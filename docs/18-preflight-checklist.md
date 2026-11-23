@@ -88,7 +88,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 
 | 模块 | 发布仓库/HEAD | 本地状态 | 差异与处理 |
 |---|---|---|---|
-| ecs-graphics | `ecs_bgfx_render` main `81dee43` | HEAD=`81dee43`，工作区干净 | 已发布 6 个提交：CMake 覆盖、box picking/wireframe、instance property budget、box-pick smoke、docs、scene streaming |
+| ecs-graphics | `ecs_bgfx_render` main `81dee43` | HEAD=`81dee43`；工作区有后续 streaming/CI 改进未提交 | 已发布 6 个提交：CMake 覆盖、box picking/wireframe、instance property budget、box-pick smoke、docs、scene streaming |
 | input | `input_system` main `ed714d8`（子树仓库） | 父仓库 Unity fork；发布树含 `INSYS_BUILD_BACKENDS` | 发布树与本地代码一致，新增 backend 拆分开关 |
 | anim | `hobi_animator` main `0b33e8e`（子树仓库） | 父仓库 `AnimancerPro` master `d19d582` | 本地 `AnimancerCpp/` 与发布树 **0 diff**；pin 有效 |
 | camera | `cine_camera` main `0a642ab`（子树仓库） | 父仓库 `com.unity.cinemachine` main `59603d3` | 本地 `CineRig/` 与发布树 **0 diff**；pin 有效 |
@@ -137,7 +137,8 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 5. **已完成并发布（2026-11-23）**：anim/camera 子树与发布 HEAD **0 diff**；
    input `ed714d8`、Parcel `b066cfc`、ecs `81dee43`（含 scene streaming）已推送；
    `deps.lock.json` 已更新。Parcel 全量测试 228/228 通过；ecs 211/15917 通过，
-   `--stream-test=8` 在 D3D11/Vulkan 通过 chunk 切换与清理。
+   `--stream-test=8` 在 D3D11/Vulkan 通过 chunk 切换与清理。ecs 之后又有
+   streaming 错误传播与 1M CI 用例改进，尚未提交。
 
 这五项完成后再进入 M0-03 之后的构建骨架，可避免返工。
 
@@ -210,7 +211,7 @@ set(TIMELINE_BUILD_TESTS OFF)
 
 ## 7. 当前缺口（按优先级）
 
-1. hdrp-bgfx 仍有 90 个未提交文件；仅作上游参考/VFX 来源，公开前处理。
+1. ecs 的 streaming 错误传播与 1M CI 用例改进待评审/提交；hdrp-bgfx 仍有 90 个未提交文件（仅作上游参考/VFX 来源）。
 2. 模块 LICENSE/公告文件、hdrp-bgfx 处理与剩余模块库化加固；引擎仓库已初始化。
 3. Parcel→hbg 适配层（Materializer/SettingsMapper/ShaderPackBuilder）按 fork API 实现（M2）。
 4. RmlUi 渲染接口、C# 宿主、Metal、每实例 Skin 性能（第 3 节）。

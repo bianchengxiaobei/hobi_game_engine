@@ -12,7 +12,7 @@
 
 | 子任务 | 命令/动作 | 验收 |
 |---|---|---|
-| ecs-graphics 提交推送 | 已完成：6 个提交已推送，HEAD=`81dee43`（含 scene streaming），工作区干净 | `origin/main` 含新提交 |
+| ecs-graphics 提交推送 | 已完成：6 个提交已推送，HEAD=`81dee43`；后续 streaming/CI 改进待提交 | `origin/main` 含新提交 |
 | hdrp-bgfx 提交 | 90 个文件按 render/vfx/docs 提交，推 master | `git status` 干净 |
 | Parcel 提交推送 | 已完成：3 个提交已推送，HEAD=`b066cfc`，工作区干净 | `origin/main` 含 importer 修复 |
 | input 发布 CMake 改动 | 已完成：`input_system` main=`ed714d8`，含 `INSYS_BUILD_BACKENDS` | 发布树可独立构建 backend |
