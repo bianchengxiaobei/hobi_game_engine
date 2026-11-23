@@ -70,6 +70,8 @@ Win32 动态库/进程/剪贴板；headless 配置不创建窗口。M1 按 D003 
 - entt 3.16.0、glm 1.0.3、flatbuffers 25.12.19、glfw3 3.4#1（override）、
   rmlui 6.3[freetype]、sol2 3.5.0、openal-soft 1.25.2、tracy 0.14.1、
   spdlog 1.17.0、tlsf 2020-03-29、doctest 2.5.3、catch2 3.16.0。
+- `hbn_world` 公共头按设计暴露 `entt::registry`/`entt::entity`，因此 `EnTT::EnTT`
+  作为 PUBLIC 头依赖传播；运行时不产生额外链接库。
 - 安装目录 `build/win-debug/vcpkg_installed`（已 gitignore）。
 
 说明：

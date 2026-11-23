@@ -92,12 +92,22 @@ include/hbn/core/module_manifest.hpp
 - 验收：`hbn.platform.headless` 不创建窗口；`hbn.platform.window` 创建 320×180
   窗口、poll 2 帧并退出；Debug/Release 均通过。
 
-### M0-07 world 骨架（1 天）
+### M0-07 world 骨架（1 天，2026-11-24 已完成）
 
-- `World`、`SystemScheduler`（阶段枚举 + 优先级 + 读写集）、`CommandBuffer`、
-  `PersistentId` 索引、`entt::dispatcher`。
-- `Null*Service` 实现。
-- 验收：单元测试覆盖命令缓冲顺序、flush、ID 查找、阶段顺序。
+- `World`：单 registry + dispatcher + scheduler + command buffer；`runFrame` 按
+  BeginFrame..Render 顺序执行，`endFrame` 跑 EndFrame 系统、flush 命令、派发事件。
+- `SystemScheduler`：固定 9 阶段、每阶段按优先级稳定排序、读写集与冲突检测
+  （读-写/写-写）。
+- `CommandBuffer`：create（可带父 ID）/destroy/destroy(PersistentId)/typed
+  add/remove/withComponent；按入队顺序 flush；create 立即返回 `PersistentId`。
+- `PersistentIdIndex` 存于 registry ctx；创建绑定、销毁解绑；`World::lookup`/
+  `persistentId` 查询。
+- 事件：`EntityCreated`/`EntityDestroyed` 在 EndFrame flush 后派发。
+- `hbn_min` 已聚合 `hbn_world`；世界模块静态库无额外运行时依赖。
+- `Null*Service` 不在 M0 预设空壳：服务接口属于 M1 的 asset/render/audio 等模块，
+  届时提供 Null 实现写入 ctx；M0 无服务消费者。
+- 验收：`hbn.world.*` 8 个用例覆盖命令顺序/flush、父链接、ID 查找、索引去重、
+  阶段/优先级、读写冲突、生命周期事件；Debug/Release 24/24 通过。
 
 ### M0-08 模块注册（1 天）
 

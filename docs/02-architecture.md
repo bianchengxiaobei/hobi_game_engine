@@ -48,6 +48,8 @@ private:
 
 - 服务实例放 `registry_.ctx()`，在模块 attach 时写入；系统构造时取一次指针并缓存。
 - `World` 不可复制；每个会话一个实例；编辑器 PIE/Prefab 使用独立 `World`（类型共享、ctx 隔离）。
+- M0-07 已落地 `registry/events/scheduler/commands`、`PersistentIdIndex` 与
+  `runFrame/endFrame`；`modules()` 随 M0-08 模块注册接入。
 - `hbg::ecs` 的自由函数直接接收 `registry()`；不使用 `hbg::ecs::World`。
 
 ## 3. 组件归类

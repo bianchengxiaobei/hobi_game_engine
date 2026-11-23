@@ -1,0 +1,50 @@
+#include "hbn/world/world.hpp"
+
+#include <hbn/world/persistent_id_index.hpp>
+
+namespace hbn {
+
+World::World() {
+    registry_.ctx().emplace<PersistentIdIndex>();
+    registry_.ctx().emplace<entt::dispatcher*>(&events_);
+}
+
+World::~World() = default;
+
+entt::registry& World::registry() noexcept { return registry_; }
+
+const entt::registry& World::registry() const noexcept { return registry_; }
+
+entt::dispatcher& World::events() noexcept { return events_; }
+
+SystemScheduler& World::scheduler() noexcept { return scheduler_; }
+
+CommandBuffer& World::commands() noexcept { return commands_; }
+
+PersistentId World::allocateId() noexcept { return commands_.allocateId(); }
+
+entt::entity World::lookup(PersistentId id) const noexcept {
+    return registry_.ctx().get<PersistentIdIndex>().lookup(id);
+}
+
+PersistentId World::persistentId(entt::entity entity) const noexcept {
+    const auto* id = registry_.try_get<PersistentId>(entity);
+    return id != nullptr ? *id : PersistentId::invalid();
+}
+
+void World::runPhase(FramePhase phase, float dt) { scheduler_.run(phase, *this, dt); }
+
+void World::runFrame(float dt) {
+    for (std::size_t i = 0; i < static_cast<std::size_t>(FramePhase::EndFrame); ++i) {
+        scheduler_.run(static_cast<FramePhase>(i), *this, dt);
+    }
+    endFrame(dt);
+}
+
+void World::endFrame(float dt) {
+    scheduler_.run(FramePhase::EndFrame, *this, dt);
+    commands_.flush(registry_);
+    events_.update();
+}
+
+} // namespace hbn

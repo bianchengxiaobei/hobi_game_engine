@@ -84,10 +84,18 @@
 ```cpp
 class CommandBuffer {
 public:
-    void create(PersistentId parent, std::function<void(entt::entity)> init);
+    PersistentId allocateId() noexcept;
+    PersistentId create(PersistentId parent = PersistentId::invalid(),
+                        std::function<void(entt::entity)> init = {});
+
     void destroy(entt::entity);
-    void addComponent(entt::entity, std::function<void(entt::entity)> fn);
-    void removeComponent(entt::entity, entt::id_type type);
+    void destroy(PersistentId);
+
+    template <typename T, typename... Args>
+    void addComponent(entt::entity, Args&&...);
+    template <typename T> void removeComponent(entt::entity);
+    void withComponent(entt::entity, std::function<void(entt::entity)> fn);
+
     void flush(entt::registry&);
     std::size_t pending() const;
 };
@@ -96,9 +104,11 @@ public:
 规则：
 
 - 系统内禁止 `registry.create/destroy/emplace/erase`；一律入队。
-- `flush` 按入队顺序执行；创建实体的命令返回的 `entt::entity` 在 flush 后才有效。
+- `create` 立即返回 `PersistentId`；实体在 `flush` 后经 `World::lookup` 获取。
+- `flush` 按入队顺序执行；同一帧内先 create 后 add 的命令保持顺序。
 - 跨帧句柄用 `PersistentId`；帧内可用 `entt::entity`。
 - 编辑器/脚本同样走 CommandBuffer。
+- `World::endFrame` 先跑 `EndFrame` 系统，再 flush 命令并派发 `EntityCreated`/`EntityDestroyed`。
 
 ## 4. entt 使用约定
 
