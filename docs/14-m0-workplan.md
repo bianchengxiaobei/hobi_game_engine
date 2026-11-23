@@ -18,7 +18,7 @@
 | input 发布 CMake 改动 | 已完成：`input_system` main=`ed714d8`，含 `INSYS_BUILD_BACKENDS` | 发布树可独立构建 backend |
 | anim/camera 核对 | 已完成：`AnimancerCpp/` vs `0b33e8e`、`CineRig/` vs `0a642ab` 均 0 diff | pin 保持不变 |
 | timeline 首次推送 | 已完成：`92a68e2` 已推送到 `hobo_timeline.git` main，工作区干净 | 远端 main 与本地一致 |
-| 本仓库初始化 | 已完成：`git init -b main`、LFS、`.gitignore`/`.gitattributes`/`.editorconfig`/`.clang-format`、LICENSE、THIRD_PARTY_NOTICES；初始提交 `13b3b15`（当前 `7d09b3d`） | 文档与 lock 全部入库 |
+| 本仓库初始化 | 已完成：`git init -b main`、LFS、`.gitignore`/`.gitattributes`/`.editorconfig`/`.clang-format`、LICENSE、THIRD_PARTY_NOTICES；初始提交 `13b3b15` | 文档与 lock 全部入库 |
 | 模块 LICENSE | 为 ecs-graphics、Parcel、input、anim、timeline 补 MIT LICENSE + THIRD_PARTY_NOTICES 占位 | 每个仓库根目录存在 LICENSE |
 | 模块库化加固 | insys 拆分已落地；为 ecs `tools`/`hbg`、Parcel 两个 CLI、anim validator 增加 opt-in 开关；引擎统一 `EXCLUDE_FROM_ALL` | 引擎构建不产出模块可执行文件 |
 
