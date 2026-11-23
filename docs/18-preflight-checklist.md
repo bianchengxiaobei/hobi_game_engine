@@ -34,6 +34,7 @@
 | insys 后端库 | GLFW 后端与 RmlUi UI 库由 `INSYS_BUILD_BACKENDS` 控制，不再被 `INSYS_BUILD_DEMO` 连带关闭 | `insys/CMakeLists.txt:10,166` |
 | 模块可执行目标 | 6 个模块已审计；可用选项 + `EXCLUDE_FROM_ALL` 排除 | 见第 6 节 |
 | 引擎仓库 | 已初始化；初始提交 `13b3b15`；LFS 已启用；vendored imgui 与文档入库 | `.gitattributes`、`git lfs ls-files` |
+| Scene streaming | `SceneStreamer` 支持同步/异步 chunk、manifest、refcount、失败回滚；释放/析构销毁实体 | `src/ecs_asset/scene_streaming.h` |
 
 ## 2. 关键决策项（P0）
 
@@ -87,7 +88,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 
 | 模块 | 发布仓库/HEAD | 本地状态 | 差异与处理 |
 |---|---|---|---|
-| ecs-graphics | `ecs_bgfx_render` main `48928d4` | HEAD=`48928d4`；另有进行中的 scene streaming 改动（4 修改 + 3 新增） | 已发布 5 个提交：CMake 覆盖、box picking/wireframe、instance property budget、box-pick smoke、docs |
+| ecs-graphics | `ecs_bgfx_render` main `81dee43` | HEAD=`81dee43`，工作区干净 | 已发布 6 个提交：CMake 覆盖、box picking/wireframe、instance property budget、box-pick smoke、docs、scene streaming |
 | input | `input_system` main `ed714d8`（子树仓库） | 父仓库 Unity fork；发布树含 `INSYS_BUILD_BACKENDS` | 发布树与本地代码一致，新增 backend 拆分开关 |
 | anim | `hobi_animator` main `0b33e8e`（子树仓库） | 父仓库 `AnimancerPro` master `d19d582` | 本地 `AnimancerCpp/` 与发布树 **0 diff**；pin 有效 |
 | camera | `cine_camera` main `0a642ab`（子树仓库） | 父仓库 `com.unity.cinemachine` main `59603d3` | 本地 `CineRig/` 与发布树 **0 diff**；pin 有效 |
@@ -134,9 +135,9 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 3. **已完成**：临时工程链接 `hbg_app` + `insys_backend_glfw`，确认单份 GLFW target 并构建通过。
 4. **已完成**：用 v1.92.8-docking 编译 `hbg_imgui` 与 `hbg_app`，确认无需改渲染器 DebugUI 代码。
 5. **已完成并发布（2026-11-23）**：anim/camera 子树与发布 HEAD **0 diff**；
-   input `ed714d8`、Parcel `b066cfc`、ecs `48928d4` 已推送；`deps.lock.json` 已更新。
-   ecs 推送后出现进行中的 scene streaming 改动，未纳入本次发布。Parcel 全量测试
-   228/228 通过（首次 watchdog 用例抖动，单测重跑与全量重跑均通过）。
+   input `ed714d8`、Parcel `b066cfc`、ecs `81dee43`（含 scene streaming）已推送；
+   `deps.lock.json` 已更新。Parcel 全量测试 228/228 通过；ecs 211/15917 通过，
+   `--stream-test=8` 在 D3D11/Vulkan 通过 chunk 切换与清理。
 
 这五项完成后再进入 M0-03 之后的构建骨架，可避免返工。
 
@@ -209,7 +210,7 @@ set(TIMELINE_BUILD_TESTS OFF)
 
 ## 7. 当前缺口（按优先级）
 
-1. ecs 的 scene streaming 功能仍在进行（4 修改 + 3 新增），待完成后评审/提交；hdrp-bgfx 仍有 90 个未提交文件。
+1. hdrp-bgfx 仍有 90 个未提交文件；仅作上游参考/VFX 来源，公开前处理。
 2. 模块 LICENSE/公告文件、hdrp-bgfx 处理与剩余模块库化加固；引擎仓库已初始化。
 3. Parcel→hbg 适配层（Materializer/SettingsMapper/ShaderPackBuilder）按 fork API 实现（M2）。
 4. RmlUi 渲染接口、C# 宿主、Metal、每实例 Skin 性能（第 3 节）。

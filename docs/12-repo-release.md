@@ -4,7 +4,7 @@
 
 | 本地目录 | git | 远端 | 远端 HEAD | 本地状态 |
 |---|---|---|---|---|
-| `E:\Learn\ecs-graphics` | 有 | origin 已配置 | `ecs_bgfx_render.git` main = `48928d4` | HEAD=`48928d4`；scene streaming 改动进行中 |
+| `E:\Learn\ecs-graphics` | 有 | origin 已配置 | `ecs_bgfx_render.git` main = `81dee43` | 与远端一致，工作区干净 |
 | `E:\Learn\Parcel` | 有 | origin 已配置 | `resource_manager.git` main = `b066cfc` | 与远端一致，工作区干净 |
 | `E:\Learn\hdrp-bgfx` | 有 | `render_bgfx.git` master | `be1ed57` | 与远端一致，90 个未提交文件 |
 | `E:\Learn\InputSystem\CppInputSystem` | 有（父仓库 `E:\Learn\InputSystem`） | `input_system.git` main | `ed714d8` | 发布树含 `INSYS_BUILD_BACKENDS`；父仓库为 Unity fork |
@@ -23,7 +23,7 @@
 cd E:\Learn\ecs-graphics
 git log --oneline -5
 git status
-# 已推送 1325279..48928d4；后续按批次继续提交
+# 已推送至 81dee43（含 scene streaming）；后续按批次继续提交
 ```
 
 建议提交批次：
