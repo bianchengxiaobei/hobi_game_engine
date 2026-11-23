@@ -38,7 +38,7 @@ public:
 struct ModuleDesc {
     const char* name;
     uint32_t apiVersion;              // HBN_MODULE_API_VERSION
-    const char* const* requires;      // nullptr 结尾
+    const char* const* dependencies;  // nullptr 结尾
     bool optional;                    // 缺失时是否允许降级
 };
 
@@ -146,7 +146,7 @@ typedef struct HbnPluginDescV1 {
     uint32_t api_version;
     const char* name;
     const char* version;
-    const char* const* requires;
+    const char* const* dependencies;
     int32_t (*attach)(void* host, const HbnHostApiV1* api);
     void    (*detach)(void* host);
 } HbnPluginDescV1;

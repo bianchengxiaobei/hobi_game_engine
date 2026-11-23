@@ -103,7 +103,7 @@ cmake/Modules.cmake          # hbn_module_add、modules.gen.cpp
 cmake/Dependencies.cmake     # vcpkg toolchain、third_party、deps.lock
 cmake/Platform.cmake         # HBN_PLATFORM_*、backend 源文件
 cmake/Crt.cmake              # /MD、anim/timeline 覆盖
-cmake/Presets.cmake          # 通用 cache 变量
+cmake/VerifyModules.cmake    # 模块清单契约测试
 CMakePresets.json            # win-debug/win-release/linux-debug/macos-debug/ci
 ```
 

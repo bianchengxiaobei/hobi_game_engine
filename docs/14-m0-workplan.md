@@ -41,7 +41,7 @@
 - 验收：`cmake --preset win-debug` 通过，12 个直接依赖及传递依赖安装到
   `build/win-debug/vcpkg_installed`，无警告。
 
-### M0-04 构建骨架（1 天）
+### M0-04 构建骨架（1 天，2026-11-23 已完成）
 
 文件：
 
@@ -51,13 +51,21 @@ cmake/Modules.cmake
 cmake/Platform.cmake
 cmake/Dependencies.cmake
 cmake/Crt.cmake
+cmake/VerifyModules.cmake
+include/hbn/core/module_manifest.hpp
 ```
 
-- `Modules.cmake`：`hbn_module_add(...)` + 生成 `modules.gen.cpp` + 契约测试注册。
-- `Platform.cmake`：`HBN_PLATFORM_WINDOWS/LINUX/MACOS` 与 backend 源文件选择。
-- `Dependencies.cmake`：vcpkg、third_party、`HBN_USE_LOCAL_DEPS`、FetchContent 缓存目录。
-- `Crt.cmake`：全局 `/MD`；对 `anim`、`timeline` 目标覆盖 `MSVC_RUNTIME_LIBRARY`。
-- 验收：空 `hbn_min` target 可配置。
+- `Modules.cmake`：`hbn_module_add(...)` 创建 target、设警告/CRT/平台定义、登记依赖；
+  `hbn_modules_finalize()` 生成 `modules.json` 与 `modules.gen.cpp`，创建 `hbn_modules_gen`，
+  并注册 `hbn.contract.modules` CTest 校验名称唯一、依赖存在、计数一致。
+- `Platform.cmake`：Windows/Linux/macOS 检测与 `HBN_PLATFORM_*` 定义；
+  `hbn_platform_add_backend_sources` 按平台收集后端源码。
+- `Dependencies.cmake`：校验 vcpkg manifest、vendored ImGui、统一 `FETCHCONTENT_BASE_DIR`、
+  校验本地模块路径。
+- `Crt.cmake`：全局 `/MD`；`hbn_fix_module_runtime_libraries` 对 anim/timeline 覆盖 CRT。
+- `hbn_min` 为空接口聚合 target，当前只链接生成的模块注册库与公共 include。
+- 验收：`cmake --preset win-debug`、`cmake --build --preset win-debug`、
+  `ctest --preset win-debug` 全部通过；临时双模块验证了依赖、`OPTIONAL` 与生成的注册表。
 
 ### M0-05 core 模块（1 天）
 

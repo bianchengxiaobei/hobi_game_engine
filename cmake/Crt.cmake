@@ -1,0 +1,21 @@
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" CACHE STRING "MSVC runtime library" FORCE)
+endif()
+
+function(hbn_set_runtime_library target)
+    if(NOT TARGET ${target})
+        return()
+    endif()
+    if(MSVC)
+        set_target_properties(${target} PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    endif()
+endfunction()
+
+function(hbn_fix_module_runtime_libraries)
+    foreach(target anim anim_debug timeline timeline_debug)
+        if(TARGET ${target})
+            hbn_set_runtime_library(${target})
+        endif()
+    endforeach()
+endfunction()
