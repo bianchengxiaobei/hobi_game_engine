@@ -11,7 +11,7 @@
     "ecs_graphics": {
       "url": "https://github.com/bianchengxiaobei/ecs_bgfx_render.git",
       "ref": "main",
-      "commit": "81dee43b9510d619ee9b4ace24395b4643831899",
+      "commit": "ca3f9c26dd61752a420b5b37e16abbe6f4bfacf1",
       "status": "pinned",
       "local_hint": "E:/Learn/ecs-graphics",
       "used_for": ["renderer", "ecs_core", "ecs_gpu"],

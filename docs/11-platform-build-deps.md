@@ -146,7 +146,7 @@ HBG_IMGUI_DIR=<repo>/third_party/imgui
 
 | 模块 | 远端 | 分支 | 锁定 commit |
 |---|---|---|---|
-| ecs_graphics | `ecs_bgfx_render.git` | main | `81dee43` |
+| ecs_graphics | `ecs_bgfx_render.git` | main | `ca3f9c2` |
 | parcel | `resource_manager.git` | main | `b066cfc` |
 | input | `input_system.git` | main | `ed714d8` |
 | anim | `hobi_animator` | main | `0b33e8e` |
