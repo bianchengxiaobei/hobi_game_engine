@@ -1,0 +1,221 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
+#include <array>
+#include <cstddef>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <hbn/core/assert.hpp>
+#include <hbn/core/ids.hpp>
+#include <hbn/core/log.hpp>
+#include <hbn/core/result.hpp>
+#include <hbn/core/span.hpp>
+#include <hbn/core/thread.hpp>
+#include <hbn/core/time.hpp>
+
+namespace {
+
+struct MoveOnly {
+    int value;
+};
+
+struct AssertCapture {
+    bool called = false;
+    std::string expression;
+    std::string message;
+};
+
+AssertCapture* g_assertCapture = nullptr;
+
+void captureAssert(const hbn::AssertInfo& info) noexcept {
+    if (g_assertCapture == nullptr) {
+        return;
+    }
+    g_assertCapture->called = true;
+    g_assertCapture->expression = info.expression;
+    g_assertCapture->message = info.message;
+}
+
+} // namespace
+
+TEST_CASE("fnv1a64 hashes strings and bytes") {
+    static_assert(hbn::fnv1a64("") == hbn::kFnv1a64OffsetBasis);
+    static_assert(hbn::fnv1a64("a") == 0xaf63dc4c8601ec8cull);
+
+    CHECK(hbn::fnv1a64("a") == 0xaf63dc4c8601ec8cull);
+    CHECK(hbn::fnv1a64("a") != hbn::fnv1a64("b"));
+
+    const std::array<std::byte, 1> bytes{std::byte{'a'}};
+    CHECK(hbn::fnv1a64(std::span<const std::byte>(bytes)) == hbn::fnv1a64("a"));
+}
+
+TEST_CASE("persistent ids are monotonic and unique") {
+    hbn::PersistentIdAllocator allocator;
+    const hbn::PersistentId first = allocator.allocate();
+    const hbn::PersistentId second = allocator.allocate();
+
+    CHECK(first.valid());
+    CHECK(first == hbn::PersistentId(1));
+    CHECK(second == hbn::PersistentId(2));
+    CHECK(allocator.next() == hbn::PersistentId(3));
+    CHECK(hbn::PersistentId::invalid().valid() == false);
+
+    hbn::PersistentIdAllocator shared;
+    std::mutex mutex;
+    std::set<hbn::PersistentId::Value> ids;
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([&] {
+            for (int i = 0; i < 500; ++i) {
+                const hbn::PersistentId id = shared.allocate();
+                std::lock_guard lock(mutex);
+                ids.insert(id.value);
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+    CHECK(ids.size() == 2000);
+}
+
+TEST_CASE("time service advances scaled and fixed time") {
+    hbn::TimeService time;
+    CHECK(time.fixedDeltaTime() == doctest::Approx(1.0 / 60.0));
+
+    CHECK(time.advance(1.0 / 30.0) == 2);
+    CHECK(time.deltaTime() == doctest::Approx(1.0 / 30.0));
+    CHECK(time.unscaledDeltaTime() == doctest::Approx(1.0 / 30.0));
+    CHECK(time.time() == doctest::Approx(1.0 / 30.0));
+    CHECK(time.unscaledTime() == doctest::Approx(1.0 / 30.0));
+    CHECK(time.fixedStepCount() == 2);
+    CHECK(time.fixedAlpha() == doctest::Approx(0.0));
+    CHECK(time.frameIndex() == 1);
+
+    time.reset();
+    time.advance(0.01);
+    CHECK(time.fixedStepCount() == 0);
+    CHECK(time.fixedAlpha() == doctest::Approx(0.6));
+
+    time.reset();
+    time.setTimeScale(0.5);
+    CHECK(time.advance(1.0 / 60.0) == 0);
+    CHECK(time.deltaTime() == doctest::Approx(1.0 / 120.0));
+    CHECK(time.time() == doctest::Approx(1.0 / 120.0));
+
+    time.reset();
+    time.setPaused(true);
+    CHECK(time.advance(0.5) == 0);
+    CHECK(time.deltaTime() == doctest::Approx(0.0));
+    CHECK(time.time() == doctest::Approx(0.0));
+    CHECK(time.unscaledTime() == doctest::Approx(0.5));
+    CHECK(time.fixedStepCount() == 0);
+    time.setPaused(false);
+    CHECK(time.advance(1.0 / 60.0) == 1);
+}
+
+TEST_CASE("time service caps fixed steps") {
+    hbn::log::setLevel(hbn::LogLevel::Off);
+    hbn::TimeService time;
+    CHECK(time.advance(1.0) == hbn::TimeService::kMaxFixedStepsPerFrame);
+    CHECK(time.fixedStepCount() == hbn::TimeService::kMaxFixedStepsPerFrame);
+    CHECK(time.fixedAlpha() == doctest::Approx(0.0));
+    CHECK(time.time() == doctest::Approx(1.0));
+    CHECK(time.advance(-1.0) == 0);
+    CHECK(time.deltaTime() == doctest::Approx(0.0));
+    hbn::log::setLevel(hbn::LogLevel::Info);
+}
+
+TEST_CASE("assertions invoke the installed handler") {
+    AssertCapture capture;
+    g_assertCapture = &capture;
+    hbn::setAssertHandler(captureAssert);
+
+    HBN_ASSERT(1 == 1);
+    CHECK_FALSE(capture.called);
+
+    HBN_ASSERT_MSG(1 == 2, "expected failure");
+    CHECK(capture.called);
+    CHECK(capture.expression == "1 == 2");
+    CHECK(capture.message == "expected failure");
+
+    g_assertCapture = nullptr;
+    hbn::setAssertHandler(nullptr);
+}
+
+TEST_CASE("log records level, category, and message") {
+    hbn::log::setLevel(hbn::LogLevel::Trace);
+    hbn::LogLevel capturedLevel = hbn::LogLevel::Off;
+    std::string capturedCategory;
+    std::string capturedMessage;
+    int calls = 0;
+    hbn::log::setSink([&](const hbn::LogRecord& record) {
+        ++calls;
+        capturedLevel = record.level;
+        capturedCategory.assign(record.category);
+        capturedMessage.assign(record.message);
+    });
+
+    HBN_LOG_INFO("core-test") << "value=" << 7;
+    CHECK(calls == 1);
+    CHECK(capturedLevel == hbn::LogLevel::Info);
+    CHECK(capturedCategory == "core-test");
+    CHECK(capturedMessage == "value=7");
+
+    hbn::log::setLevel(hbn::LogLevel::Error);
+    HBN_LOG_INFO("core-test") << "filtered";
+    CHECK(calls == 1);
+
+    HBN_LOG_ERROR("core-test") << "error";
+    CHECK(calls == 2);
+    CHECK(capturedLevel == hbn::LogLevel::Error);
+
+    hbn::log::setSink({});
+    hbn::log::setLevel(hbn::LogLevel::Info);
+}
+
+TEST_CASE("result carries values and errors") {
+    auto success = hbn::Result<int>::success(42);
+    CHECK(success.hasValue());
+    CHECK(static_cast<bool>(success));
+    CHECK(success.value() == 42);
+
+    auto failure = hbn::Result<int>::failure("bad value");
+    CHECK_FALSE(failure.hasValue());
+    CHECK(failure.error() == "bad value");
+
+    auto moveOnly = hbn::Result<MoveOnly>::success(MoveOnly{9});
+    CHECK(moveOnly.value().value == 9);
+
+    auto voidSuccess = hbn::Result<void>::success();
+    CHECK(voidSuccess.hasValue());
+    auto voidFailure = hbn::Result<void>::failure("failed");
+    CHECK_FALSE(voidFailure.hasValue());
+    CHECK(voidFailure.error() == "failed");
+}
+
+TEST_CASE("span aliases std::span") {
+    int values[] = {1, 2, 3};
+    const hbn::Span<int> span(values, 3);
+    CHECK(span.size() == 3);
+    CHECK(span[1] == 2);
+
+    const std::byte data[] = {std::byte{1}, std::byte{2}};
+    const hbn::ByteSpan bytes(data);
+    CHECK(bytes.size() == 2);
+}
+
+TEST_CASE("thread name and priority round-trip") {
+    hbn::setCurrentThreadName("hbn-core-test");
+    CHECK(hbn::currentThreadName() == "hbn-core-test");
+
+    hbn::setCurrentThreadPriority(hbn::ThreadPriority::AboveNormal);
+    CHECK(hbn::currentThreadPriority() == hbn::ThreadPriority::AboveNormal);
+
+    hbn::setCurrentThreadPriority(hbn::ThreadPriority::Normal);
+    CHECK(hbn::currentThreadPriority() == hbn::ThreadPriority::Normal);
+}

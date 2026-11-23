@@ -147,7 +147,7 @@ CI 增加脚本检查：
 
 ## 11. 数学类型
 
-- 引擎统一数学类型为 `hbn::Vec2/Vec3/Vec4/Quat/Mat4`，等价于 `hbg` core math。
+- 引擎统一数学类型为 `hbn::Vec2/Vec3/Vec4/Mat3/Mat4`，等价于 `hbg` core math（hbg 当前无 `Quat`）。
 - 跨模块公共头只允许出现引擎数学类型或 POD。
 - glm 只允许出现在 `hbn_anim` 内部；在与引擎/渲染器边界处转换为 `hbn::Mat4`。
 - CineRig 使用自带 native math，只在 `hbn_camera` 内部转换。

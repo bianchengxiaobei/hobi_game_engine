@@ -22,6 +22,6 @@ namespace detail {
 extern const GeneratedModuleDesc kGeneratedModules[];
 extern const std::size_t kGeneratedModuleCount;
 
-}
+} // namespace detail
 
-}
+} // namespace hbn

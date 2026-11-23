@@ -67,12 +67,19 @@ include/hbn/core/module_manifest.hpp
 - 验收：`cmake --preset win-debug`、`cmake --build --preset win-debug`、
   `ctest --preset win-debug` 全部通过；临时双模块验证了依赖、`OPTIONAL` 与生成的注册表。
 
-### M0-05 core 模块（1 天）
+### M0-05 core 模块（1 天，2026-11-23 已完成）
 
-- `include/hbn/core/{log,assert,time,thread,ids,math,result,span}.hpp`
-- `src/core/`：时间服务、帧索引、线程名/优先级、FNV1a64、PersistentId 分配器。
-- 统一数学别名：`hbn::Vec3 = hbg::Vec3` 等（转发 `hbg/core/math.h`）。
-- 验收：单元测试覆盖 ID 唯一性、时间推进、断言宏。
+- `include/hbn/core/{log,assert,time,thread,ids,math,result,span}.hpp`：
+  流式日志与可替换 sink、断言 handler、固定步长时间服务、线程名/优先级、
+  FNV1a64 + `PersistentId`、`Result<T>`/`Result<void>`、`Span` 别名。
+- `src/core/`：日志/断言/时间/线程/ID 实现；`hbn_core` 已通过 `hbn_module_add` 注册。
+- 数学别名在定义 `HBN_HAS_HBG_MATH` 且提供 `HBN_ECS_ROOT` 时转发
+  `hbg::Vec2/Vec3/Vec4/Mat3/Mat4`；当前 hbg 无 `Quat`，不提供该别名。
+- 测试：`tests/unit/core/test_core.cpp` 通过 doctest 接入 CTest；覆盖 FNV、
+  ID 并发唯一性、时间缩放/暂停/固定步长上限、断言 handler、日志过滤、Result、Span、
+  线程名/优先级。
+- 验收：Debug 与 Release 的 `ctest --preset win-debug/win-release` 均 10/10 通过；
+  `hbn_min` 已聚合 `hbn_core`。
 
 ### M0-06 platform 骨架（1 天）
 

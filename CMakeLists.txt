@@ -33,8 +33,12 @@ if(HBN_BUILD_TESTS)
 endif()
 
 hbn_modules_begin()
+add_subdirectory(src)
 hbn_modules_finalize()
 hbn_add_min_target()
+if(HBN_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
 hbn_fix_module_runtime_libraries()
 
 message(STATUS "hobi_new ${PROJECT_VERSION}")
