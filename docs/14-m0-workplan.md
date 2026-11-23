@@ -81,12 +81,16 @@ include/hbn/core/module_manifest.hpp
 - 验收：Debug 与 Release 的 `ctest --preset win-debug/win-release` 均 10/10 通过；
   `hbn_min` 已聚合 `hbn_core`。
 
-### M0-06 platform 骨架（1 天）
+### M0-06 platform 骨架（1 天，2026-11-23 已完成）
 
-- 接口：`IWindow`、`IFileSystem`、`IDynamicLibrary`、`IProcess`、`IClipboard`。
-- `backends/win32/`：窗口（GLFW + `glfwWindow()`）、文件、dll、process。
-- `backends/x11/`、`backends/cocoa/`：空实现或编译桩。
-- 验收：Windows 创建窗口并退出；headless 模式不创建窗口。
+- 接口：`IWindow`、`IFileSystem`、`IDynamicLibrary`、`IProcess`、`IClipboard`；
+  `Platform` 负责生命周期，`PlatformConfig.headless` 控制是否创建窗口。
+- `backends/win32/`：GLFW 窗口（`GlfwWindow`，内部保留 `glfwWindow()`）、
+  UTF-8 文件系统、`LoadLibraryW` 动态库、`CreateProcessW` 进程、Win32 剪贴板。
+- `backends/x11/`、`backends/cocoa/`：编译桩；文件系统为跨平台实现。
+- M0 先用 `IWindow` 封装 GLFW；M1 接入渲染器时按 D003 处理 `hbg::Window`/insys 收敛。
+- 验收：`hbn.platform.headless` 不创建窗口；`hbn.platform.window` 创建 320×180
+  窗口、poll 2 帧并退出；Debug/Release 均通过。
 
 ### M0-07 world 骨架（1 天）
 

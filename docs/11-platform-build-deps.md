@@ -35,13 +35,15 @@ struct PlatformServices {
 ## 2. 目录约定
 
 ```
-src/platform/
-  include/hbn/platform/         接口
-  src/                          与平台无关实现
-  backends/win32/               HWND、dll、进程
-  backends/cocoa/               NSView、dylib（编译验证）
-  backends/x11/                 X11 Window、so（编译验证）
+include/hbn/platform/          接口
+src/platform/                  与平台无关实现
+src/platform/backends/win32/   HWND、dll、进程
+src/platform/backends/cocoa/   NSView、dylib（编译桩）
+src/platform/backends/x11/     X11 Window、so（编译桩）
 ```
+
+已落地：`hbn_platform` 提供 GLFW `IWindow`（内部 `glfwWindow()`）、跨平台文件系统、
+Win32 动态库/进程/剪贴板；headless 配置不创建窗口。M1 按 D003 与 `hbg::Window`/insys 收敛。
 
 ## 3. 依赖管理
 
