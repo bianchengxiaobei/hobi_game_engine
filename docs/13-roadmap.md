@@ -1,0 +1,174 @@
+# 13 路线图（单人，12 个月 beta）
+
+月份按 4 周计；每月末有验收门。任何里程碑超期 2 周触发 `docs/15-risks.md` 的砍线规则。
+
+## M0 基础设施（0 - 0.5 月）
+
+交付：
+
+- 仓库止血：ecs-graphics 配 remote 并分批提交；Parcel 克隆合并；hdrp 分批提交；
+  input/anim/camera 对接已有远端；timeline 已首次推送；本仓库初始化。
+- 各仓库补 MIT LICENSE 与 THIRD_PARTY_NOTICES 占位。
+- 模块库化：引擎以 `EXCLUDE_FROM_ALL` 引入模块并关闭 test/demo/tool；补齐无开关的模块可执行目标。
+- 完成 `docs/18` 的前置验证；确定 ImGui/GLFW 单份方案。
+- `vcpkg.json`、`CMakePresets.json`、`cmake/{Modules,Platform,Dependencies,Crt}.cmake`。
+- 模块契约、`hbn_min`、`plugins/hello`、诊断（日志/崩溃/Tracy）。
+- CRT 统一；`deps.lock.json` 双模式。
+
+验收：
+
+- Windows Debug/Release 全链接；Linux/macOS 编译脚本可执行（本地先验 Windows）。
+- `hbn_min --smoke` 通过；示例插件加载/卸载通过；无 LNK2038。
+
+## M1 World 与帧循环（0.5 - 1 月）
+
+交付：
+
+- `World`、`SystemScheduler`、`CommandBuffer`、`PersistentId`、事件。
+- 平台窗口（Win32 后端）+ insys 输入挂接 + 时间服务。
+- 空场景循环：BeginFrame -> ... -> EndFrame -> Present。
+- CI 三平台编译 + headless ctest。
+
+验收：
+
+- 阶段顺序正确；结构变更只在 EndFrame 生效；连续运行 1 小时无泄漏。
+- 输入 action 快照可读；窗口 resize/最小化正常。
+
+## M2 资产运行时（1 - 2 月）
+
+交付：
+
+- `AssetService`（Parcel AssetSystem/ResourcePackage/AssetHandle）。
+- 异步加载、优先级、帧预算、泄漏报告。
+- 网格/纹理/材质/Skin 注册到 RenderScene；占位资源。
+- 资产浏览器所需 manifest 查询接口。
+
+验收：
+
+- 示例资产全部加载；主线程单帧阻塞 < 2ms；退出无泄漏；损坏 bundle 有错误路径测试。
+
+## M3 场景与存档（2 - 3 月）
+
+交付：
+
+- `SceneLoader`（SceneData -> 引擎组件）与全部映射。
+- 场景设置（pipeline/frame/postprocess/shadow/fog）加载。
+- 存档写回与版本迁移框架。
+- Prefab 基础实例化（独立 World）。
+
+验收：
+
+- 场景往返一致；层级/名称/变换正确；失败回滚；Prefab 实例 100 个稳定。
+
+## M4 渲染闭环（3 - 4 月）
+
+交付：
+
+- RenderWorld 提取、EcsBatchBuilder、EcsDrawSource、ForwardRenderer 提交。
+- 灯/相机从 ECS 同步；Capability 层。
+- D3D11 + Vulkan 截图回归；1M 静态基准。
+
+验收：
+
+- 截图与 reference 0 差异；1M 基准达到 ecs-graphics 基线；后端切换不改业务代码。
+
+## M5 动画（4 - 5 月）
+
+交付：
+
+- Animator 池、Clip 加载、调色板上传、动态 skin、morph 权重。
+- 根运动、事件派发。
+
+验收：
+
+- 蒙皮/morph golden 通过；1000 实例在预算内；根运动开关正确。
+
+## M6 相机与时间线（5 - 5.5 月）
+
+交付：
+
+- CineRig 适配器、CameraService、ViewState 输出。
+- TimelinePlayer、基础轨道（Animation/Activation/Signal/Audio/Control）。
+
+验收：
+
+- 虚拟相机切换/混合正确；Timeline 轨道事件在指定帧触发；暂停/缩放正确。
+
+## M7 音频与 UI（5.5 - 6.5 月）
+
+交付：
+
+- openal 后端、AudioSource/Listener、总线、流式、语音上限。
+- RmlUi 渲染接口、文档加载、输入路由、字体与本地化基础。
+
+验收：
+
+- 3D 定位/总线/静音正确；中英混排与 DPI 正确；UI pass < 0.8ms。
+
+## M8 线程与性能（6.5 - 7 月）
+
+交付：
+
+- Parcel ThreadPool 升级评估；流式加载预算；Tracy 关键 zone。
+- 1M 场景、动画、脚本、UI 的帧预算达标。
+
+验收：
+
+- 参考场景 1080p60；加载无 > 2ms 卡顿；内存无持续增长。
+
+## M9 C# 脚本（7 - 8.5 月）
+
+交付：
+
+- hostfxr/ALC/FlatBuffers、托管 API、类型注册、PropertyBag。
+- 热重载与失败回滚；编辑器脚本编译触发。
+
+验收：
+
+- 改脚本 < 3s 生效且状态保留；异常隔离；1000 实例 < 1.5ms。
+
+## M10 编辑器与打包（8.5 - 10.5 月）
+
+交付：
+
+- 层级/检查器/视口/gizmo/资产浏览器/控制台/统计/设置。
+- PIE（第二 World）、Undo/Redo、选择与拾取。
+- 基础 Prefab 编辑；打包面板与 CLI 打包器。
+
+验收：
+
+- `docs/10-editor.md` 验收清单全部通过；PIE 10 次无泄漏；打包产物可独立运行。
+
+## M11 Beta 硬化（10.5 - 11.5 月）
+
+交付：
+
+- 示例工程（场景/角色/脚本/音频/UI）。
+- 文档：快速开始、构建、脚本 API、编辑器手册。
+- 崩溃收集与符号；发布流程演练。
+
+验收：
+
+- 干净机器按文档构建成功；示例工程 1 小时稳定；release 包可运行。
+
+## M12 缓冲（11.5 - 12 月）
+
+- 修复、性能、文档、发布；不接新功能。
+
+## 依赖关系
+
+```
+M0 -> M1 -> M2 -> M3 -> M4 -> M5 -> M6
+                     \-> M7 (可与 M5/M6 并行)
+M4+M9 -> M10
+M8 横跨 M4-M7
+```
+
+## 砍线顺序（从先砍到后砍）
+
+1. Timeline（保留 CineRig）。
+2. 音频遮挡/HRTF（保留基础 3D）。
+3. 编辑器 Prefab 编辑（保留实例化）。
+4. 脚本热重载的 UI 提示（保留 CLI 触发）。
+5. VFX（已后置）。
+6. 多相机/RT（已后置）。

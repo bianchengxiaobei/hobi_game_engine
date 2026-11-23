@@ -1,0 +1,214 @@
+# 11 平台、构建与依赖
+
+## 1. 平台抽象层（PAL）
+
+```cpp
+namespace hbn::platform {
+
+class IWindow;        // create/destroy/poll/resize/nativeHandle/dpi
+class IFileSystem;    // 读写/枚举/监视（监视后置）
+class IDynamicLibrary;
+class IClipboard;
+class IDialog;        // 打开/保存/消息框（后置）
+class IIme;           // 文本输入（beta 先接 insys pending_text）
+class IPower;         // 电源/焦点（后置）
+class IProcess;       // 启动外部进程（打包/编译脚本）
+
+struct PlatformServices {
+    IWindow* window;
+    IFileSystem* files;
+    IDynamicLibrary* libraries;
+    IClipboard* clipboard;
+    IProcess* process;
+};
+
+}
+```
+
+规则：
+
+- 公共头不出现 `HWND`、`NSView`、`Window`(X11)、`GLFWwindow*`。
+- 平台宏 `_WIN32 / __APPLE__ / __linux__` 只允许出现在 `src/platform/backends/`。
+- 渲染器需要的原生窗口句柄以 `void*` 传递。
+- `hbg::Window` 的 `glfwWindow()` 访问器作为补丁记录在 `patches/`。
+
+## 2. 目录约定
+
+```
+src/platform/
+  include/hbn/platform/         接口
+  src/                          与平台无关实现
+  backends/win32/               HWND、dll、进程
+  backends/cocoa/               NSView、dylib（编译验证）
+  backends/x11/                 X11 Window、so（编译验证）
+```
+
+## 3. 依赖管理
+
+- `vcpkg.json`（manifest 模式）+ `vcpkg-configuration.json`（baseline）。
+- 本地 vcpkg：`E:\Dev\vcpkg`（已存在）。
+- triplets：`x64-windows`、`x64-windows-static-md`（可选）、`x64-linux`、`arm64-osx`。
+- 二进制缓存：CI 使用 vcpkg binary cache；本地可选 `VCPKG_BINARY_SOURCES`。
+
+首批包：
+
+```json
+{
+  "dependencies": [
+    "entt", "glm", "flatbuffers", "glfw3",
+    "rmlui", "sol2",
+    "openal-soft", "tracy", "spdlog", "tlsf",
+    "doctest", "catch2"
+  ]
+}
+```
+
+说明：
+
+- **imgui 不进 vcpkg**：固定使用 vendored `third_party/imgui`（`v1.92.8-docking`，
+  commit `b61e563`），渲染器与编辑器共用；`HBG_IMGUI_DIR` 指向它。两份 ImGui 不能共存。
+- 渲染器与 Parcel 自带的 FetchContent 依赖（bgfx、glfw、cgltf、draco、basisu、lz4、zstd 等）
+  通过 `FETCHCONTENT_BASE_DIR` 统一缓存，不重复下载。
+- `ImGuizmo`（MIT）vendored。
+- `kcp`、`stb_vorbis`、`dr_wav`、VFX 快照 vendored 到 `third_party/`。
+- 禁止在源码中硬编码本机绝对路径；全部经 CMake cache 变量。
+- 现状：RmlUi 已安装；`openal-soft`、`sol2`、`glfw3` 端口存在但尚未安装，M0 首次配置时拉取。
+
+## 4. CRT 与编译选项
+
+- 全工程 `CMAKE_MSVC_RUNTIME_LIBRARY = MultiThreaded$<$<CONFIG:Debug>:Debug>DLL`（`/MD`）。
+- 覆盖子模块强制项：
+  - AnimancerCpp：`CMakeLists.txt` 内 `set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded...")`；
+  - TimelineCpp：同样强制 `/MT`。
+  - 父工程在 `add_subdirectory` 后对 `anim`、`timeline` 相关 target 设置
+    `MSVC_RUNTIME_LIBRARY` 属性为 `/MD`。
+- 引擎自有 target：`/W4 /permissive- /utf-8 /Zc:__cplusplus`，警告即错误。
+- 第三方 target：不启用 `/WX`，减少噪音。
+- 异常/RTTI：引擎开；`parcel_core`/`parcel_runtime` 保持 `PARCEL_HAS_RTTI=0`、
+  `PARCEL_HAS_EXCEPTIONS=0` 的公开定义，调用方不得跨边界抛异常。
+
+## 5. CMake 结构
+
+```
+CMakeLists.txt               # project + options + add_subdirectory(src)
+cmake/Modules.cmake          # hbn_module_add、modules.gen.cpp
+cmake/Dependencies.cmake     # vcpkg toolchain、third_party、deps.lock
+cmake/Platform.cmake         # HBN_PLATFORM_*、backend 源文件
+cmake/Crt.cmake              # /MD、anim/timeline 覆盖
+cmake/Presets.cmake          # 通用 cache 变量
+CMakePresets.json            # win-debug/win-release/linux-debug/macos-debug/ci
+```
+
+开关：
+
+```
+HBN_ENABLE_EDITOR=ON|OFF
+HBN_ENABLE_AUDIO=ON|OFF
+HBN_ENABLE_UI=ON|OFF
+HBN_ENABLE_SCRIPT_CSHARP=ON|OFF
+HBN_ENABLE_VFX=OFF
+HBN_ENABLE_VIDEO=OFF
+HBN_USE_LOCAL_DEPS=ON|OFF
+HBN_ECS_ROOT / HBN_PARCEL_ROOT / HBN_INPUT_ROOT / HBN_ANIM_ROOT / HBN_CAMERA_ROOT / HBN_TIMELINE_ROOT
+```
+
+渲染器相关开关（子模块）：
+
+```
+HBG_BUILD_TESTS=OFF
+HBG_BUILD_SHADER_TOOLS=OFF        # shaderc 可使用现成可执行文件
+HBG_BUILD_SHADERS=OFF             # 复用 renderer/shaders/build 产物
+HBG_SHADERC=<path to shaderc.exe>
+HBG_GLFW_DIR=<vendored glfw 3.4>
+HBG_IMGUI_DIR=<repo>/third_party/imgui
+```
+
+模块库模式（见 `docs/18` 第 6 节）：引擎以 `add_subdirectory(... EXCLUDE_FROM_ALL)`
+引入模块，并在引入前把各模块的 test/demo/tool 选项设为 OFF，只构建库 target。
+
+## 6. 模块构建陷阱
+
+| 陷阱 | 现象 | 处理 |
+|---|---|---|
+| `PARCEL_HBG_ROOT` 回退 | 未设置时 Parcel 自动指向 `E:/Learn/hdrp-bgfx` 并启用 `parcel_hbg`；该适配器与 fork API 不兼容，编译失败 | 禁用适配器（M0-01 加 `PARCEL_BUILD_HBG=OFF`）；不要把 root 指向 fork |
+| Parcel 子目录 | 只加 `Parcel/cpp` 时缺 `lz4.h`/zstd/FlatBuffers | 从 Parcel 根目录 `add_subdirectory`，引入 `third_party` |
+| GLFW 双份 | 渲染器与 insys 各自引入 | 已在 renderer/insys 加 `if(NOT TARGET glfw)` 守卫；固定一份 GLFW 3.4 |
+| ImGui 双份 | 渲染器自带非 docking；旧本地目录是 1.89 | 统一用 vendored `v1.92.8-docking`，`HBG_IMGUI_DIR` 指向 `third_party/imgui` |
+| 模块可执行文件被构建 | 模块默认构建 demo/test/tool | 引擎设选项 OFF + `EXCLUDE_FROM_ALL`；见 `docs/18` 第 6 节 |
+| CRT | anim/timeline 强制 `/MT(d)` | 父工程覆盖 `MSVC_RUNTIME_LIBRARY` 为 `/MD` |
+| Parcel RTTI/异常 | `parcel_runtime` 公开 `PARCEL_HAS_RTTI=0`、`PARCEL_HAS_EXCEPTIONS=0` | 不跨边界抛异常；引擎侧 `Result` |
+| shaderc | 无编译器时 shader 构建失败 | 复用现有 shaderc 或 `HBG_BUILD_SHADERS=OFF` |
+| 第二份 EntT | Parcel 与 ecs-graphics 各自引入 | 统一 `PARCEL_ENTT_ROOT=E:/Learn/entt`（3.13），禁止 add_subdirectory 两次 |
+
+## 7. 依赖锁定
+
+仓库根目录的 `deps.lock.json` 是唯一版本来源。当前已确认的远端：
+
+| 模块 | 远端 | 分支 | 锁定 commit |
+|---|---|---|---|
+| ecs_graphics | `ecs_bgfx_render.git` | main | `48928d4` |
+| parcel | `resource_manager.git` | main | `b066cfc` |
+| input | `input_system.git` | main | `ed714d8` |
+| anim | `hobi_animator` | main | `0b33e8e` |
+| camera | `cine_camera` | main | `0a642ab` |
+| timeline | `hobo_timeline.git` | main | `92a68e2` |
+| renderer_upstream | `render_bgfx.git` | master | `be1ed57`（仅参考，不构建） |
+
+规则：
+
+- 开发：`HBN_USE_LOCAL_DEPS=ON`，使用 `HBN_*_ROOT`（本地目录名与远端仓库名不一致，见 `docs/12`）。
+- CI：`OFF`，按 lock 拉取；SHA 变更必须单独提交。
+- 任何模块 `commit` 为空时，启用该模块的配置必须在配置期失败（禁止 `null`）。
+  timeline 已于 2026-11-23 首次推送并锁定（`92a68e2`）。
+- 不把模块源码复制进本仓库（除 `third_party/` 明确 vendored 项）。
+- 本地 commit 与远端不一致时，CI 以 lock 为准；开发者推送后更新 lock。
+
+## 8. 三平台构建
+
+| 平台 | 后端 | 预设 | 验证级别 |
+|---|---|---|---|
+| Windows | D3D11 + Vulkan | `win-debug` / `win-release` | 运行 + golden + 性能 |
+| Linux | Vulkan | `linux-debug` | 编译 + headless ctest |
+| macOS | Metal（预留） | `macos-debug` | 编译 + headless ctest |
+
+- headless 模式：`--headless --smoke`，不创建窗口，跑 ECS/资产/脚本冒烟。
+- shader：Windows 产 dxbc + spirv；Linux 用 spirv；macOS 后置产 metal。
+- Python 3 用于 shader/IDL 生成；缺失时允许使用已提交生成物。
+
+## 9. CI 任务
+
+| Job | 触发 | 内容 |
+|---|---|---|
+| win-debug | 每次 push | 构建 + ctest + 契约测试 |
+| win-release | 每次 push | 构建 + 示例 headless smoke |
+| linux-debug | 每次 push | vcpkg x64-linux + 构建 + headless ctest |
+| macos-debug | 每次 push | arm64-osx 构建 + headless ctest |
+| golden | 每日/手动 | D3D11/Vulkan 截图对比 |
+| perf | 每日 | 1M 基准、帧预算 |
+| fuzz | 每周 | Parcel 格式 fuzz |
+| plugin | 每次 push | 示例插件加载/重载/卸载 |
+| lint | 每次 push | clang-format、平台宏泄漏、依赖边界 |
+
+## 10. Git LFS
+
+`.gitattributes` 至少覆盖：
+
+```
+*.png filter=lfs diff=lfs merge=lfs -text
+*.jpg filter=lfs diff=lfs merge=lfs -text
+*.exr filter=lfs diff=lfs merge=lfs -text
+*.ab  filter=lfs diff=lfs merge=lfs -text
+*.glb filter=lfs diff=lfs merge=lfs -text
+*.vfxb filter=lfs diff=lfs merge=lfs -text
+*.dll filter=lfs diff=lfs merge=lfs -text
+```
+
+shader 源码进 Git；`shaders/build` 生成物进 LFS 或作为 CI 产物。大视频/音频不进 Git。
+
+## 11. 质量工具
+
+- `.clang-format`（M0 生成，基于 LLVM 风格，120 列）。
+- `.editorconfig`（UTF-8、LF、4 空格）。
+- `clang-tidy` 可选，先跑 `bugprone-*` 与 `performance-*`。
+- Windows ASan（`/fsanitize=address`）用于单元测试；Linux/macOS ASan/UBSan。
+- 依赖边界检查脚本 `tools/check_layering.py`。

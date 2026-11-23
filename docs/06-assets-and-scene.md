@@ -1,0 +1,170 @@
+# 06 资产与场景
+
+## 1. Parcel 使用范围
+
+| Parcel target | 引擎用途 | 链接方 |
+|---|---|---|
+| `parcel_core` | Guid/Result/Error/ThreadPool/OperationScheduler/Path | hbn_asset |
+| `parcel_serialize` | 资产文件、bundle、manifest 读取 | hbn_asset |
+| `parcel_scene` | `SceneData`、组件编解码 `ComponentCodec<T>` | hbn_scene |
+| `parcel_assets` | Mesh/Texture/Material/Scene/Settings 资产 | hbn_asset |
+| `parcel_runtime` | AssetSystem / ResourcePackage / AssetHandle / 下载 / 流式 | hbn_asset |
+| `parcel_import`、`parcel_pack`、`parcel_remote` | 仅离线工具与编辑器打包 | `tools/`、编辑器 |
+| `parcel_hbg` | **不使用**：源码按旧渲染器 API 编写，对 fork 编译失败（D025） | - |
+| `parcel_entt` | **不使用**（仅 Parcel 内部测试与旧 loader） | - |
+| `parcel_hbg::SceneRenderBridge` | 不使用（组件词汇冲突 + API 漂移） | - |
+
+约束：全工程唯一 EnTT（`E:\Learn\entt` 3.13），`PARCEL_ENTT_ROOT` 指向它；不链接
+`parcel_entt`/`parcel_hbg`；Parcel 必须从其根目录 `add_subdirectory`，以引入
+`third_party` 的 lz4/zstd/FlatBuffers target。
+
+## 2. 运行时架构
+
+```
+ResourcePackage(manifest/bundles)
+        |  LoadAssetAsync / LoadSubAssetsAsync
+        v
+parcel::runtime::AssetHandle  --->  hbn::asset::AssetHandle (guid + generation + package)
+        |  LoadingLock
+        v
+AssetService (主线程 Update 预算 2-4ms)
+        |
+        +--> Mesh/Texture/Material -> hbn::asset::Materializer -> hbg_asset 注册
+        +--> SceneAsset -> hbn::scene::SceneLoader (主线程实例化)
+        +--> Audio/Video/其它 -> 对应服务
+```
+
+- `AssetSystemOptions.frame_budget` 默认 4ms；`AssetSystem::Update()` 在 BeginFrame 之后调用。
+- 句柄持有期间 bundle 不卸载；`auto_unload_bundle_when_unused` 保持 false，由引擎显式管理。
+- 退出时读取 `AssetSystem::Leaks()` 并作为测试失败条件。
+
+## 3. 资产句柄
+
+```cpp
+struct hbn::asset::AssetHandle {
+    parcel::core::AssetGuid guid{};
+    uint32_t generation = 0;
+    uint32_t packageSlot = 0;
+    bool valid() const;
+};
+```
+
+规则：
+
+- 引擎内部只传 `AssetHandle`，不传路径；路径只在加载入口使用。
+- `AssetHandle` 引用计数由 `AssetService` 管理；`release` 必须成对。
+- 缺失资产返回 invalid handle + 一次性错误日志；渲染用占位资源，不崩溃。
+
+## 4. 场景加载（D023）
+
+**不使用** `parcel_entt::EnttSceneLoader`：它会硬编码写入 `parcel::scene::TransformComponent`
+与 `parcel_entt::SceneEntityComponent`，且 `Instantiate` 在调用线程直接创建实体。
+引擎改为：
+
+```
+ResourcePackage::LoadAssetAsync<parcel::assets::SceneAsset>
+        |
+        v  (worker 解码)
+AssetReady 事件
+        |
+        v  (主线程，加载窗口内允许结构变更)
+hbn::scene::SceneLoader::instantiate(const parcel::scene::SceneData&, World&)
+        |
+        +-- 实体/名称/层级/变换 -> hbn::PersistentId/Name/Parent/LocalTransform
+        +-- ComponentChunk -> ComponentBridge -> 引擎组件
+        +-- 场景设置 GUID -> RenderService/PostProcess/Shadow/Fog
+        +-- 资产引用 -> AssetService 异步加载 -> SceneResolveSystem 回填
+```
+
+- 实例化在主线程执行；大批量场景允许分帧（每次最多 N 个实体）并显示进度。
+- 加载期间 `CommandBuffer` 可直通（`LoadingScope`），但仍不允许在系统遍历中执行。
+- 失败回滚：记录已创建实体并在失败时全部销毁。
+
+## 5. Parcel 组件 -> 引擎组件映射
+
+Parcel 类型 ID 见 `parcel/scene/components.hpp`。
+
+| Parcel 组件（type id） | 引擎产物 |
+|---|---|
+| SceneEntityRecord（非 chunk） | `PersistentId`、`Name`、`Parent`/`Children`、`LocalTransform`、`Layer`、`Disabled(flags)` |
+| `TransformComponent`(1) | 覆盖 `LocalTransform`（若 chunk 存在） |
+| `CameraComponent`(2) | `hbn::Camera` |
+| `LightComponent`(3) | `hbn::Light` |
+| `MeshRendererComponent`(4) | `hbn::MeshRenderer`（mesh/materials/submesh） |
+| `DecalComponent`(5) | `hbn::Decal` |
+| `ReflectionProbeComponent`(6) | `hbn::ReflectionProbe` |
+| `LocalFogVolumeComponent`(7) | `hbn::LocalFogVolume` |
+| `AudioSourceComponent`(8) | `hbn::AudioSource` |
+| `AudioListenerComponent`(9) | `hbn::AudioListener` |
+| `RigidBodyComponent`(10) | `hbn::RigidBody`（占位，不模拟） |
+| `ColliderComponent`(11) | `hbn::Collider`（占位） |
+| `ScriptComponent`(12) | `hbn::Script` |
+| `AnimationPlayerComponent`(13) | `hbn::Animator` |
+| `SkinComponent`(14) | 蒙皮资产引用（解析到动态 `asset::Skin`） |
+| `MorphComponent`(15) | `hbg::ecs::BlendShapeWeights` 初值 |
+
+解码方式：`parcel::scene::ComponentCodec<T>::Decode(payload)`；未知类型记录一次警告并跳过；
+版本不匹配走迁移表，迁移失败则报错并中止加载。
+
+## 5.5 Parcel→hbg 适配层（D025）
+
+`parcel_hbg` **不可用**。2026-11-23 以 `PARCEL_HBG_ROOT=E:/Learn/ecs-graphics/renderer`
+实测编译失败：
+
+- `hbg::asset` 缺 `TextureWrap/TextureFilter/TextureMipFilter/TextureSampler/SkinVertex`；
+- `Mesh` 缺 `skinVertices`，`Skin` 缺 `name/joints`；
+- `PipelineSettings` 缺 `supportLitVariants/supportLitVariantTiles`；
+- `ShadowSettings` 缺 `directionalLightAngle/directionalMaxDepthBias/imsKernelSize/cachedDirectionalShadows`；
+- `RenderScene` 缺 `nodes/animations/skins`，`RenderObject` 缺 `nodeIndex/skinIndex/morphWeights`。
+
+因此只链接 Parcel 运行时，适配层由引擎实现：
+
+- `hbn::asset::Materializer`：`MeshAsset/MaterialAsset/TextureAsset` -> `hbg::asset::*`。
+- `hbn::render::SettingsMapper`：Parcel settings -> fork `PipelineSettings/FrameSettings/ShadowSettings/...`。
+- `hbn::asset::ShaderPackBuilder`：`ShaderLibraryAsset` 落盘到缓存目录，再交给
+  `hbg::shader::ShaderLibrary`。
+
+构建：显式禁用 Parcel 的 hbg 适配器。当前 Parcel 没有开关，可把 `PARCEL_HBG_ROOT`
+指向一个不含 `src/render/scene/render_scene.h` 的目录；M0-01 给它加 `PARCEL_BUILD_HBG=OFF`。
+
+Parcel 必须从根目录 `add_subdirectory`，其 `third_party/` 才定义 `parcel_lz4`、
+`parcel_zstd`、`parcel_flatbuffers`；只加 `cpp/` 会缺 `lz4.h`。
+
+## 6. 场景设置
+
+`SceneData` 携带 pipeline/frame/post_process/shadow/volumetric_fog 的资产 GUID：
+
+1. 场景加载后由 `SceneSettingsSystem` 异步加载；
+2. 结果写入 `RenderService`；
+3. 缺省时使用引擎默认 profile（`config/engine_defaults.json`）。
+
+## 7. 存档
+
+- 写入：遍历 registry -> `SceneEntityRecord` + `ComponentChunk`（引擎组件用 `entt::meta` 或专用 codec 编码）。
+- 实体 ID：写 `PersistentId` 为 `SceneEntityId`；运行时实体先分配并固化。
+- 资产引用：写 `AssetGuid`（16 字节），不写路径。
+- 版本：头部写引擎场景版本；加载时执行迁移函数链。
+- 原子性：先写临时文件再 rename；失败保留旧档。
+
+## 8. Prefab
+
+- `PrefabAsset` 后置为新资产类型；beta 先用「场景子集 + 模板实体」实现。
+- 实例化在独立加载窗口进行：克隆组件 -> 重新分配 `PersistentId` -> 记录 `PrefabSource`。
+- 整体替换；属性覆盖与嵌套 Prefab 后置。
+
+## 9. 错误处理
+
+| 情况 | 行为 |
+|---|---|
+| bundle 缺失/校验失败 | 加载失败，示例工程给可读错误页 |
+| 资产类型不支持 | 跳过 + 警告 + 占位 |
+| 组件解码失败 | 中止当前场景加载并回滚 |
+| 资产循环依赖 | 加载器检测并报错 |
+| 磁盘 IO 失败 | 重试 1 次后失败，记录路径 |
+
+## 10. 验收
+
+1. 示例工程冷启动加载 < 5s，主线程单帧阻塞 < 2ms。
+2. 场景往返（加载 -> 保存 -> 再加载）实体数、名称、层级、变换一致。
+3. 缺失资产、损坏 bundle、非法组件三种故障路径均有测试。
+4. 退出时 `AssetSystem::Leaks()` 为空。

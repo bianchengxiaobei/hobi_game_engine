@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "updated": "2026-11-23",
+  "policy": {
+    "dev_mode": "HBN_USE_LOCAL_DEPS=ON uses HBN_*_ROOT cache variables",
+    "ci_mode": "HBN_USE_LOCAL_DEPS=OFF fetches each module url at commit",
+    "commit_required": true,
+    "notes": "所有模块均已锁定；CI 禁止 commit 为空"
+  },
+  "modules": {
+    "ecs_graphics": {
+      "url": "https://github.com/bianchengxiaobei/ecs_bgfx_render.git",
+      "ref": "main",
+      "commit": "48928d48843b58980736af03ee6fd22e2168fe29",
+      "status": "pinned",
+      "local_hint": "E:/Learn/ecs-graphics",
+      "used_for": ["renderer", "ecs_core", "ecs_gpu"],
+      "license": "MIT"
+    },
+    "parcel": {
+      "url": "https://github.com/bianchengxiaobei/resource_manager.git",
+      "ref": "main",
+      "commit": "b066cfc4ac67e838b7569992b1148d925fb01b41",
+      "status": "pinned",
+      "local_hint": "E:/Learn/Parcel",
+      "used_for": ["asset", "scene", "pack"],
+      "license": "MIT"
+    },
+    "input": {
+      "url": "https://github.com/bianchengxiaobei/input_system.git",
+      "ref": "main",
+      "commit": "ed714d87655801599daa003e1dfdaef6df903734",
+      "status": "pinned",
+      "local_hint": "E:/Learn/InputSystem/CppInputSystem",
+      "used_for": ["input"],
+      "license": "MIT"
+    },
+    "anim": {
+      "url": "https://github.com/bianchengxiaobei/hobi_animator",
+      "ref": "main",
+      "commit": "0b33e8eac8f4a2c9da698529284b9e741eaccee0",
+      "status": "pinned",
+      "local_hint": "E:/Learn/AnimancerPro/AnimancerCpp",
+      "used_for": ["anim"],
+      "license": "MIT"
+    },
+    "camera": {
+      "url": "https://github.com/bianchengxiaobei/cine_camera",
+      "ref": "main",
+      "commit": "0a642ab9f25c23432c54a78d34783f6a6bf75e2d",
+      "status": "pinned",
+      "local_hint": "E:/Learn/com.unity.cinemachine/CineRig",
+      "used_for": ["camera"],
+      "license": "MIT"
+    },
+    "timeline": {
+      "url": "https://github.com/bianchengxiaobei/hobo_timeline.git",
+      "ref": "main",
+      "commit": "92a68e2b3323fe4979d98eb83b912b19f58687a6",
+      "status": "pinned",
+      "local_hint": "E:/Learn/TimelineCpp",
+      "used_for": ["timeline"],
+      "license": "MIT"
+    }
+  },
+  "reference_only": {
+    "renderer_upstream": {
+      "url": "https://github.com/bianchengxiaobei/render_bgfx.git",
+      "ref": "master",
+      "commit": "be1ed57435f9ab4efdb074d92ddee2106f8c30fd",
+      "status": "reference",
+      "notes": "hdrp-bgfx 上游参考，不参与引擎构建；VFX 运行时代码从该仓库移植"
+    }
+  },
+  "vendored": {
+    "imgui": {
+      "source": "https://github.com/ocornut/imgui.git",
+      "tag": "v1.92.8-docking",
+      "commit": "b61e56346a92cfcaf1f43a545ca37b0b32239654",
+      "license": "MIT",
+      "status": "vendored",
+      "target": "third_party/imgui",
+      "notes": "docking 分支；渲染器与编辑器共用，HBG_IMGUI_DIR 指向此目录"
+    },
+    "vfx_snapshot": {
+      "source": "render_bgfx",
+      "source_commit": "be1ed57435f9ab4efdb074d92ddee2106f8c30fd",
+      "status": "pending_copy",
+      "target": "third_party/vfx",
+      "notes": "M7 移植时拷贝 vfx/ 与 src/render/vfx，include 指向 ecs_bgfx_render"
+    },
+    "kcp": {
+      "source": "E:/Learn/kcp",
+      "license": "MIT",
+      "status": "pending_copy",
+      "target": "third_party/kcp",
+      "notes": "后置网络使用"
+    }
+  }
+}

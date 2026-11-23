@@ -1,0 +1,133 @@
+# 05 渲染
+
+## 1. 渲染器事实
+
+唯一真源：`E:\Learn\ecs-graphics\renderer`（hdrp-bgfx 在 commit `5e74621` 的 fork 快照 +
+ECS 改动）。相对上游的关键差异：
+
+- `ForwardRenderer::setDrawSource(const EcsDrawSource*)`、ECS 命令路径、GPU compaction、间接绘制；
+- ECS 遮挡（Hi-Z）与拾取（pick readback）；
+- 没有 `vfx/` 目录（VFX 后置从 hdrp-bgfx 移植）。
+
+已有目标：`hbg_core`、`hbg_gfx`、`hbg_shader`、`hbg_imgui`、`hbg_asset`、`hbg_app`。
+引擎只链接这些库，不复制渲染器源码。
+
+## 2. 接入点
+
+| 能力 | 接口 | 引擎侧封装 |
+|---|---|---|
+| 设备 | `hbg::gfx::Device` + `DeviceDesc{nativeWindow}` | `hbn::render::RenderDevice` |
+| 窗口 | `hbg::Window`（补 `glfwWindow()`） | `hbn::platform::IWindow` |
+| 场景描述 | `hbg::render::RenderScene`（网格/材质/纹理/灯/相机/decal/probe/fog） | `RenderService::scene()` |
+| 帧渲染 | `hbg::render::ForwardRenderer::render(scene, w, h, time)` | `RenderSubmitSystem` |
+| ECS 绘制源 | `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource` | `hbn::render::EcsBridge` |
+| 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
+| Shader | `hbg::shader::ShaderLibrary` + manifest | `hbn::render::ShaderPacks` |
+
+## 3. 数据流
+
+```
+SceneAsset -> 组件桥 -> registry
+                         |
+                 extractDirty()
+                         v
+                    RenderWorld (SoA)
+                         |
+                 EcsBatchBuilder
+                         v
+                   EcsDrawSource
+                         |
+   RenderScene(灯/材质/相机) + ViewState -> ForwardRenderer -> bgfx
+```
+
+- `RenderWorld` 是派生缓存，不是第二份真相；退役批次在 EndFrame 回收。
+- 灯/相机/环境由 `RenderScene` 持有，`LightSync/CameraSync` 增量写入。
+- 材质与纹理通过 `hbg_asset` 注册，AssetHandle 解析后写入 `MaterialMeshInfo`。
+
+## 4. Capability 层
+
+渲染器现有 20+ 处 `RendererType` 分支（`backend.cpp` 26 处、`forward_renderer.cpp` 12 处、
+`material_system.cpp` 10 处）。引擎侧新增：
+
+```cpp
+struct RenderCapabilities {
+    bool compute = false;
+    bool storageBuffer = false;
+    bool indirectDraw = false;
+    bool occlusionQueries = false;
+    bool texture3D = false;
+    bool readback = false;
+    uint32_t maxTextureSize = 0;
+    uint32_t maxDrawCalls = 0;
+    bgfx::RendererType::Enum backend = bgfx::RendererType::Count;
+    ShaderProfile profile = ShaderProfile::Spirv;
+};
+```
+
+规则：
+
+- 任何后端分支先在 Capability 层判断，不在业务代码里写 `if (d3d11)`。
+- 缺失能力时明确降级（关闭 SSGI/GPU compaction/间接绘制）并记录一次日志。
+- 由 `RenderService::capabilities()` 暴露给其它模块。
+
+## 5. Shader pack
+
+现状（`renderer/tools/shader_build.py`）：只产 `dxbc`（windows, s_5_0）与 `spirv`（linux）。
+
+- 清单：`renderer/shaders/manifest.json`；产物：`renderer/shaders/build/{dxbc,spirv}/`。
+- 可设 `HBG_BUILD_SHADERS=OFF` 复用已提交产物；`HBG_SHADERC` 指向现成 shaderc
+  （本机已在 `hdrp-bgfx/build/vs2022/_deps/bgfx.cmake-build/cmake/bgfx/*/shaderc.exe`）。
+- 运行时可直接用磁盘 shader pack；Parcel `ShaderLibraryAsset` 由 `hbn::asset` 的
+  适配层落盘（D025），不再依赖 `parcel_hbg`。
+
+目标：
+
+| 平台 | Profile | 状态 |
+|---|---|---|
+| Windows | dxbc / spirv | 已有 |
+| Linux | spirv | 已有 |
+| macOS | metal | 后置（M9 产 pack，M15 运行时验证） |
+
+- 每种 profile 输出独立目录 + `manifest.json`；运行时按 Capability 选择。
+- 变体收集：构建期记录实际使用的变体；缺失变体在启动自检中报错。
+- PSO 预热与缓存后置。
+
+## 6. 提交顺序（beta）
+
+1. 阴影（方向光级联 + 点/聚光 atlas）
+2. 深度预pass（forward）/ GBuffer（deferred）
+3. 不透明（ECS batch + 间接绘制）
+4. 透明（按深度排序）
+5. 后处理链（SSAO/SSR/SSGI -> 体积雾 -> 曝光/色调映射/调色/Bloom/TAA/DOF/MB/FXAA）
+6. UI 合成（RmlUi）
+7. Debug overlay（ImGui）
+
+VFX 后置插入在不透明之后、透明之前。
+
+## 7. 相机与视图
+
+- beta 只支持一个主视图（CineRig 输出）+ 阴影视图 + probe 视图。
+- `ViewState` 由 `CameraRigSystem` 写入，渲染阶段只读。
+- 多相机/RT/分屏后置；接口先保留 `ViewRequest` 列表。
+
+## 8. 资源与内存
+
+- 纹理格式跟随 hdrp：RGBA8/BGRA8/RGBA16F/RGBA32F/BC1/BC3/BC5/BC7；ASTC 后置。
+- 纹理/缓冲分配统一走 `hbg::gfx::ResourceManager` 与 `ecs_render::GpuAllocator`。
+- GPU 内存预算与纹理流送后置；beta 记录峰值到诊断面板。
+- 热重载：shader pack 支持重建；VFX 热重载后置。
+
+## 9. 调试与验证
+
+- 内置 DebugUI 视图：light cluster、shadow atlas、GBuffer、depth、motion vectors、Hi-Z、pick。
+- 截图：`--backend=d3d11|vulkan --screenshot <path> --frames N`。
+- golden 对比：与 `ecs-graphics` 的 reference 截图对比，阈值 0 差异（同后端）。
+- 性能：Tracy zone `render/*`；每帧统计 draw call、批次数、实例数、剔除数。
+
+## 10. 验收
+
+1. D3D11 与 Vulkan 在同一场景下截图与 reference 一致。
+2. 1M 静态实体基准达到 `ecs-graphics` 基线。
+3. 灯/相机从 ECS 同步后，编辑器中移动灯/相机即时生效。
+4. 关闭 SSGI/SSR 等能力后仍可渲染（Capability 降级路径）。
+5. 后端切换只改配置，不改业务代码。

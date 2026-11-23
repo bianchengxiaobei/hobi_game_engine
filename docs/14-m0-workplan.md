@@ -1,0 +1,147 @@
+# 14 M0 工作计划（可直接执行）
+
+目标：在不动业务逻辑的前提下，把仓库、依赖、构建、模块骨架、诊断与插件契约跑通。
+预计 8-10 个工作日。
+
+前置：先完成 `docs/18-preflight-checklist.md` 第 5 节的五项验证；ImGui/GLFW 单份方案
+必须在 M0-03 之前定下来。
+
+## 任务清单
+
+### M0-01 仓库止血（2 天）
+
+| 子任务 | 命令/动作 | 验收 |
+|---|---|---|
+| ecs-graphics 提交推送 | 已完成：5 个提交已推送，HEAD=`48928d4`；另有 2 个 `scene_importer` 新修改待处理 | `origin/main` 含新提交 |
+| hdrp-bgfx 提交 | 90 个文件按 render/vfx/docs 提交，推 master | `git status` 干净 |
+| Parcel 提交推送 | 已完成：3 个提交已推送，HEAD=`b066cfc`，工作区干净 | `origin/main` 含 importer 修复 |
+| input 发布 CMake 改动 | 已完成：`input_system` main=`ed714d8`，含 `INSYS_BUILD_BACKENDS` | 发布树可独立构建 backend |
+| anim/camera 核对 | 已完成：`AnimancerCpp/` vs `0b33e8e`、`CineRig/` vs `0a642ab` 均 0 diff | pin 保持不变 |
+| timeline 首次推送 | 已完成：`92a68e2` 已推送到 `hobo_timeline.git` main，工作区干净 | 远端 main 与本地一致 |
+| 本仓库初始化 | `git init`、`.gitignore`、`.gitattributes`、LICENSE、首次提交（`deps.lock.json` 已存在） | 文档与 lock 全部入库 |
+| 模块 LICENSE | 为 ecs-graphics、Parcel、input、anim、timeline 补 MIT LICENSE + THIRD_PARTY_NOTICES 占位 | 每个仓库根目录存在 LICENSE |
+| 模块库化加固 | insys 拆分已落地；为 ecs `tools`/`hbg`、Parcel 两个 CLI、anim validator 增加 opt-in 开关；引擎统一 `EXCLUDE_FROM_ALL` | 引擎构建不产出模块可执行文件 |
+
+### M0-02 仓库基础文件（0.5 天）
+
+- `.gitignore`：`build*/`、`out/`、`Binaries*/`、`.vs/`、`vcpkg_installed/`、`*.user`、`CMakeUserPresets.json`。
+- `.gitattributes`：LFS 规则（见 `docs/11`）。
+- `.editorconfig`、`.clang-format`、`LICENSE`(MIT)、`THIRD_PARTY_NOTICES.md` 占位。
+- 验收：`git check-attr` 对 `.png/.ab/.glb` 返回 lfs。
+
+### M0-03 vcpkg 与预设（0.5 天）
+
+- `vcpkg.json`：entt、glm、flatbuffers、glfw3、imgui、rmlui、sol2、openal-soft、tracy、
+  spdlog、tlsf、doctest、catch2。
+- `vcpkg-configuration.json`：baseline 固定。
+- `CMakePresets.json`：`win-debug`、`win-release`、`linux-debug`、`macos-debug`、`ci`。
+- 验收：`cmake --preset win-debug` 能完成依赖解析（允许无源码时失败在 project 之后）。
+
+### M0-04 构建骨架（1 天）
+
+文件：
+
+```
+CMakeLists.txt
+cmake/Modules.cmake
+cmake/Platform.cmake
+cmake/Dependencies.cmake
+cmake/Crt.cmake
+```
+
+- `Modules.cmake`：`hbn_module_add(...)` + 生成 `modules.gen.cpp` + 契约测试注册。
+- `Platform.cmake`：`HBN_PLATFORM_WINDOWS/LINUX/MACOS` 与 backend 源文件选择。
+- `Dependencies.cmake`：vcpkg、third_party、`HBN_USE_LOCAL_DEPS`、FetchContent 缓存目录。
+- `Crt.cmake`：全局 `/MD`；对 `anim`、`timeline` 目标覆盖 `MSVC_RUNTIME_LIBRARY`。
+- 验收：空 `hbn_min` target 可配置。
+
+### M0-05 core 模块（1 天）
+
+- `include/hbn/core/{log,assert,time,thread,ids,math,result,span}.hpp`
+- `src/core/`：时间服务、帧索引、线程名/优先级、FNV1a64、PersistentId 分配器。
+- 统一数学别名：`hbn::Vec3 = hbg::Vec3` 等（转发 `hbg/core/math.h`）。
+- 验收：单元测试覆盖 ID 唯一性、时间推进、断言宏。
+
+### M0-06 platform 骨架（1 天）
+
+- 接口：`IWindow`、`IFileSystem`、`IDynamicLibrary`、`IProcess`、`IClipboard`。
+- `backends/win32/`：窗口（GLFW + `glfwWindow()`）、文件、dll、process。
+- `backends/x11/`、`backends/cocoa/`：空实现或编译桩。
+- 验收：Windows 创建窗口并退出；headless 模式不创建窗口。
+
+### M0-07 world 骨架（1 天）
+
+- `World`、`SystemScheduler`（阶段枚举 + 优先级 + 读写集）、`CommandBuffer`、
+  `PersistentId` 索引、`entt::dispatcher`。
+- `Null*Service` 实现。
+- 验收：单元测试覆盖命令缓冲顺序、flush、ID 查找、阶段顺序。
+
+### M0-08 模块注册（1 天）
+
+- `IModule`、`ModuleDesc`、`ModuleContext`、`ModuleRegistry`（拓扑排序）。
+- `modules.json` 解析（最小实现）。
+- `hbn_min` 模块 + `hbn_full`（占位）。
+- 验收：缺失依赖时报错清晰；禁用模块后仍构建。
+
+### M0-09 插件 ABI（1 天）
+
+- `HbnHostApiV1`、`HbnPluginDescV1`、`ForeignComponentStore`。
+- `plugins/hello`：POD 组件 + 系统 + 资产类型。
+- 验收：加载/运行/卸载；API 版本不匹配报错；POD 组件可读写。
+
+### M0-10 诊断（0.5 天）
+
+- spdlog 分类日志、断言钩子、Tracy 初始化、Windows minidump。
+- 日志文件轮转与路径（`%LOCALAPPDATA%/hobi_new/logs`）。
+- 验收：崩溃时生成 dump；Tracy 可连接；日志分类过滤。
+
+### M0-11 依赖锁定（0.5 天）
+
+- `deps.lock.json` 已创建：6 个模块全部锁定（timeline = `92a68e2`）+ renderer 上游参考。
+- `cmake/Dependencies.cmake` 实现双模式：本地 `HBN_*_ROOT`、CI 按 URL+SHA FetchContent。
+- 任一模块 `commit` 为空时，启用该模块的配置必须配置期失败（通用约束）。
+- 验收：两种模式各配置一次成功；空 commit 的失败路径有测试。
+
+### M0-12 渲染器接入冒烟（1 天）
+
+- 补丁：`ecs-graphics/renderer/src/app/window.{h,cpp}` 增加 `GLFWwindow* glfwWindow() const`，
+  记录到 `patches/0001-window-glfw-handle.md`。
+- 链接 `hbg_app`、`ecs_core`、`ecs_gpu`，headless 创建 Device 失败可接受（CI 无 GPU）。
+- 验收：Windows 本机创建 Device + 清屏一帧；Vulkan 后端同样通过。
+
+### M0-13 兄弟模块链接冒烟（1 天）
+
+- 链接 `parcel_core/serialize/scene/assets/runtime`、`insys`、`anim`、`timeline`、`cinerig`。
+- 解决 CRT 冲突、entt 单份、vcpkg 包含路径污染。
+- 验收：`hbn_full` 链接通过；运行一个空 `game` 进程 3 秒退出。
+
+### M0-14 CI 与规则检查（1 天）
+
+- GitHub Actions：win/linux/macos 构建 + ctest。
+- `tools/check_layering.py`：私有头、平台宏、公共头第三方包含。
+- `tools/check_modules.py`：模块清单与 CMake 一致性。
+- 验收：PR 上三项检查均运行。
+
+### M0-15 契约测试（0.5 天）
+
+- `hbn_min --smoke`、模块禁用矩阵、插件生命周期、命令缓冲、ID 索引。
+- 验收：`ctest` 全绿；插件测试可重复 10 次无泄漏。
+
+### M0-16 文档与提交（0.5 天）
+
+- 更新 `README.md` 状态、`docs/11` 的实际命令、`CHANGELOG.md`。
+- 提交并打 tag `v0.0.1-m0`（本地或远端按流程）。
+
+## 退出标准
+
+1. Windows Debug/Release 构建通过，`hbn_min` 与 `hbn_full` 均可执行。
+2. Linux/macOS 构建脚本可运行（本机至少完成一次交叉配置验证）。
+3. 插件示例、模块禁用矩阵、命令缓冲、ID 测试全部通过。
+4. 仓库无未提交的业务文件；`deps.lock.json` 可复现。
+5. 无 LNK2038、无重复 entt、无平台宏泄漏。
+
+## 风险提示
+
+- Parcel 远端合并可能产生大量冲突：优先保留远端历史，工作区差异按目录分批提交。
+- 渲染器链接会拉入 bgfx/glfw/imgui 等依赖，注意 include 路径污染。
+- `anim`/`timeline` 的 `/MT` 覆盖必须在 target 创建后立即设置，否则链接期才暴露。

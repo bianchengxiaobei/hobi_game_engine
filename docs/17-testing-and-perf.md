@@ -1,0 +1,98 @@
+# 17 测试与性能
+
+## 1. 测试金字塔
+
+| 层级 | 内容 | 工具 | 频率 |
+|---|---|---|---|
+| 单元 | 单个模块内部逻辑 | doctest（引擎/renderer/ecs）、catch2（Parcel）、gtest（anim） | 每次提交 |
+| 契约 | 模块 attach/detach、插件 ABI、服务缺失降级 | doctest | 每次提交 |
+| 集成 | 资产加载 -> 场景 -> 渲染 -> 脚本 | 引擎测试程序 | 每次提交 |
+| Golden | 截图与 reference 对比 | 自研 runner + PNG 对比 | 每日/手动 |
+| 性能 | 1M 实体、帧预算、加载时间 | benchmark 工具 + Tracy | 每日 |
+| Fuzz | Parcel 格式、场景/组件解码、manifest | libFuzzer/AFL | 每周 |
+
+## 2. 测试目录
+
+```
+tests/
+  unit/                 # 引擎单元测试
+  contract/             # 模块/插件契约
+  integration/          # 端到端冒烟
+  golden/               # golden runner 与配置
+  perf/                 # 基准与阈值
+  fixtures/             # 小体积测试资产（LFS）
+```
+
+各模块也可自带测试 target，但 CI 统一通过 `ctest` 聚合。
+
+## 3. Golden 策略
+
+- 每个渲染改动至少覆盖：D3D11 与 Vulkan 各一张截图。
+- 参考图来源于 `ecs-graphics` baseline；同后端要求 0 像素差异。
+- 跨平台/跨驱动允许容差（默认 0.1% 像素、单通道差 <= 2），但必须在报告中说明。
+- 固定：分辨率、相机、时间、随机种子、shader 版本、驱动版本。
+- 失败产物保存实际图、diff 图、场景与参数，便于复现。
+
+## 4. 性能门禁
+
+参考场景：1080p，RTX 2060 级，1M 静态 + 10k 动态 + 1000 动画实例 + 示例脚本/UI。
+
+| 指标 | 上限 |
+|---|---|
+| 帧总时间（CPU） | 16.6ms |
+| Transform + Motion | 1.2ms |
+| Extraction | 1.0ms |
+| 剔除 + 批次 | 2.0ms |
+| 动画 | 2.0ms |
+| 脚本 | 1.5ms |
+| UI | 0.8ms |
+| 音频逻辑 | 0.5ms |
+| 资产流式（主线程） | 2.0ms/帧 |
+| 内存峰值 | 由基线记录，回归不得超过 10% |
+
+每日跑一次并记录趋势；连续两次回归 > 10% 必须定位。
+
+## 5. 稳定性测试
+
+- 示例工程连续运行 1 小时：无崩溃、无持续增长（每小时 < 1MB 视为稳定）。
+- PIE 进入/退出 10 次：实体数、资产句柄、脚本实例回到基线。
+- 资产加载/卸载 1000 次：`LeakReport` 为空。
+- 窗口 resize/最小化/焦点切换 100 次：无崩溃、无渲染错误。
+- 热重载脚本 50 次：无 ALC 泄漏、无实体丢失。
+
+## 6. Sanitizer 与静态检查
+
+| 平台 | 工具 | 范围 |
+|---|---|---|
+| Windows | `/fsanitize=address` | 单元/契约测试 |
+| Linux | ASan + UBSan | 单元/集成 |
+| Linux | TSan（可选） | 资产/线程相关 |
+| 全部 | clang-format、clang-tidy（bugprone/performance） | 引擎自有代码 |
+| 全部 | 平台宏泄漏、依赖边界脚本 | 每次提交 |
+
+## 7. CI 任务与预算
+
+| Job | 预计时长 | 必过 |
+|---|---|---|
+| win-debug 构建 + ctest | 20-30min（含 vcpkg 缓存） | 是 |
+| win-release 构建 + headless smoke | 20min | 是 |
+| linux-debug 构建 + headless ctest | 30min | 是 |
+| macos-debug 构建 + headless ctest | 30min | 是 |
+| golden（Windows D3D11/Vulkan） | 15min | 每日 |
+| perf | 30min | 每日 |
+| fuzz | 2h | 每周 |
+
+## 8. 失败处理
+
+- 主分支红：30 分钟内回滚或修复，不允许带红合并。
+- Golden 差异：先判断是否为预期改动；预期改动需更新 reference 并在 PR 说明。
+- 性能回归：先定位系统级 zone，再定位数据结构；禁止直接放宽阈值。
+- 不稳定测试：标记 `flaky` 并限期修复；不得长期跳过。
+
+## 9. 完成定义（测试部分）
+
+1. 新逻辑有对应单元测试。
+2. 模块变更通过契约测试与禁用矩阵。
+3. 渲染变更附 golden 证据。
+4. 性能相关变更附 Tracy/基准数据。
+5. 不引入新的不稳定测试。
