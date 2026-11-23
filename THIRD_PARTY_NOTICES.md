@@ -7,19 +7,20 @@ its upstream license before a public release.
 
 | Component | Version / pin | License | Usage |
 |---|---|---|---|
-| EnTT | 3.13 | MIT | ECS registry |
+| EnTT | 3.16.0 (vcpkg) | MIT | ECS registry |
 | bgfx / bx / bimg | fork pinned in `deps.lock.json` | BSD-2-Clause | Rendering backend |
-| GLFW | 3.4 | zlib | Window/input host |
+| GLFW | 3.4#1 (vcpkg override) | zlib | Window/input host |
 | Dear ImGui | v1.92.8-docking (`third_party/imgui`) | MIT | Debug UI |
-| glm | vcpkg | MIT | Math |
-| FlatBuffers | vcpkg | Apache-2.0 | Serialized data |
-| RmlUi | vcpkg | MIT | UI documents |
-| OpenAL Soft | vcpkg | LGPL-2.1-or-later | Audio runtime (dynamic library) |
-| sol2 | vcpkg | MIT | Lua binding (post-beta) |
-| spdlog | vcpkg | MIT | Logging |
-| TLSF | local snapshot | BSD-3-Clause | Allocator |
-| doctest | vcpkg | MIT | Tests |
-| Catch2 | vcpkg | BSL-1.0 | Tests |
+| glm | 1.0.3 (vcpkg) | MIT | Math |
+| FlatBuffers | 25.12.19 (vcpkg) | Apache-2.0 | Serialized data |
+| RmlUi | 6.3 (vcpkg) | MIT | UI documents |
+| OpenAL Soft | 1.25.2 (vcpkg) | LGPL-2.0-or-later AND BSD-3-Clause AND MIT | Audio runtime (dynamic library) |
+| sol2 | 3.5.0 (vcpkg) | MIT | Lua binding (post-beta) |
+| spdlog | 1.17.0 (vcpkg) | MIT | Logging |
+| TLSF | 2020-03-29 (vcpkg) | BSD-3-Clause | Allocator |
+| doctest | 2.5.3 (vcpkg) | MIT | Tests |
+| Catch2 | 3.16.0 (vcpkg) | BSL-1.0 | Tests |
+| Tracy | 0.14.1 (vcpkg) | BSD-3-Clause | Profiler |
 | meshoptimizer | 0.18 | MIT | Geometry compression |
 | cgltf | 1.15 | MIT | glTF parsing |
 | assimp | vcpkg | BSD-3-Clause | FBX import |

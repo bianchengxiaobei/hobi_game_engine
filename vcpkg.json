@@ -1,0 +1,29 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "hobi-new",
+  "version": "0.1.0",
+  "description": "hobi_new real-time 3D game engine",
+  "homepage": "https://github.com/bianchengxiaobei/hobi_new",
+  "license": "MIT",
+  "dependencies": [
+    "catch2",
+    "doctest",
+    "entt",
+    "flatbuffers",
+    "glfw3",
+    "glm",
+    "openal-soft",
+    "rmlui",
+    "sol2",
+    "spdlog",
+    "tlsf",
+    "tracy"
+  ],
+  "overrides": [
+    {
+      "name": "glfw3",
+      "version": "3.4",
+      "port-version": 1
+    }
+  ]
+}

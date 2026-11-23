@@ -63,6 +63,13 @@ src/platform/
 }
 ```
 
+实际解析（2026-11-23，baseline `3cd21e48`，x64-windows）：
+
+- entt 3.16.0、glm 1.0.3、flatbuffers 25.12.19、glfw3 3.4#1（override）、
+  rmlui 6.3[freetype]、sol2 3.5.0、openal-soft 1.25.2、tracy 0.14.1、
+  spdlog 1.17.0、tlsf 2020-03-29、doctest 2.5.3、catch2 3.16.0。
+- 安装目录 `build/win-debug/vcpkg_installed`（已 gitignore）。
+
 说明：
 
 - **imgui 不进 vcpkg**：固定使用 vendored `third_party/imgui`（`v1.92.8-docking`，
@@ -72,7 +79,8 @@ src/platform/
 - `ImGuizmo`（MIT）vendored。
 - `kcp`、`stb_vorbis`、`dr_wav`、VFX 快照 vendored 到 `third_party/`。
 - 禁止在源码中硬编码本机绝对路径；全部经 CMake cache 变量。
-- 现状：RmlUi 已安装；`openal-soft`、`sol2`、`glfw3` 端口存在但尚未安装，M0 首次配置时拉取。
+- 现状：首批 12 个依赖已通过 `cmake --preset win-debug` 安装；`glfw3` 固定 3.4#1，
+  与渲染器共用单一 target。
 
 ## 4. CRT 与编译选项
 

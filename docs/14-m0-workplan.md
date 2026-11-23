@@ -29,13 +29,17 @@
 - `.editorconfig`、`.clang-format`、`LICENSE`(MIT)、`THIRD_PARTY_NOTICES.md` 占位。
 - 验收：`git check-attr` 对 `.png/.ab/.glb` 返回 lfs。
 
-### M0-03 vcpkg 与预设（0.5 天）
+### M0-03 vcpkg 与预设（0.5 天，2026-11-23 已完成）
 
-- `vcpkg.json`：entt、glm、flatbuffers、glfw3、imgui、rmlui、sol2、openal-soft、tracy、
-  spdlog、tlsf、doctest、catch2。
-- `vcpkg-configuration.json`：baseline 固定。
-- `CMakePresets.json`：`win-debug`、`win-release`、`linux-debug`、`macos-debug`、`ci`。
-- 验收：`cmake --preset win-debug` 能完成依赖解析（允许无源码时失败在 project 之后）。
+- `vcpkg.json`：entt、glm、flatbuffers、glfw3、rmlui、sol2、openal-soft、tracy、
+  spdlog、tlsf、doctest、catch2；**imgui 不进 vcpkg**，使用 vendored 版本。
+- `vcpkg-configuration.json`：baseline 固定 `3cd21e48a75f67acfef289da52893ce79144aaa1`；
+  `glfw3` 用 override 固定 `3.4#1`，与渲染器一致。
+- `CMakePresets.json`：`win-debug`、`win-release`、`linux-debug`、`macos-debug`、`ci`，
+  含 build/test preset；Windows 使用 VS 2022 x64，Linux/macOS 使用 Ninja。
+- 根 `CMakeLists.txt` 当前只声明 project、C++20 与选项，供预设验收；M0-04 再扩展。
+- 验收：`cmake --preset win-debug` 通过，12 个直接依赖及传递依赖安装到
+  `build/win-debug/vcpkg_installed`，无警告。
 
 ### M0-04 构建骨架（1 天）
 

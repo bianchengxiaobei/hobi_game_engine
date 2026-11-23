@@ -7,7 +7,7 @@
 
 | 项 | 结论 | 证据 |
 |---|---|---|
-| EnTT 版本 | 3.13.0，`E:\Learn\entt` | `src/entt/config/version.h` |
+| EnTT 版本 | 本地 `E:\Learn\entt` 为 3.13.0；vcpkg manifest 解析为 3.16.0 | `src/entt/config/version.h`；`build/win-debug/vcpkg_installed` |
 | Parcel 运行时依赖 | `parcel_runtime` PUBLIC 链接 `parcel_core/serialize/assets`；`parcel_assets` 链接 `parcel_scene` | `Parcel/cpp/CMakeLists.txt` |
 | Parcel 场景保存 | `parcel::scene::EncodeScene/DecodeScene` 公开 | `parcel/scene/scene_data.hpp` |
 | Parcel 场景实例化线程 | `OperationScheduler::Update` 在调用线程 tick；`ProviderBase::Integrate` 内调用 `InstantiateScene` | `operation_scheduler.cpp:59`、`resource_package.cpp:367` |
@@ -28,9 +28,9 @@
 | 相机库 | `CameraSystem(IEntityWorld&, IPhysicsWorld*, ISplineProvider*)`，`lateUpdate(dt)` | `include/cinerig/runtime/camera_system.hpp` |
 | 输入库 | `insys::backend::Runtime` 可独立使用；`GlfwBackend::initialize(GLFWwindow*, Runtime&, Manager&)` | `insys/backend/runtime.h`、`glfw_backend.h` |
 | .NET | 已安装 8.0.34 运行时与 9.x SDK，可编译/运行 net8.0 脚本 | `dotnet --list-runtimes` |
-| vcpkg | `E:\Dev\vcpkg` 存在；RmlUi 已安装；openal-soft/sol2/glfw3 端口存在但尚未安装 | 端口目录/installed |
+| vcpkg | `E:\Dev\vcpkg`；baseline `3cd21e48`；首批 12 个直接依赖已安装到 `build/win-debug/vcpkg_installed` | `vcpkg.json`、`vcpkg-configuration.json`、`cmake --preset win-debug` |
 | ImGui 停靠 | vendored `v1.92.8-docking`（commit `b61e563`）；`hbg_imgui` + `hbg_app` Debug 编译通过 | `third_party/imgui`、`renderer/CMakeLists.txt:120` |
-| GLFW 单份 | 渲染器仅在没有 `glfw` target 时获取；insys 仅在无 target 时 find_package；临时工程链接通过 | `renderer/cmake/Dependencies.cmake:47`、`insys/CMakeLists.txt:167` |
+| GLFW 单份 | 渲染器仅在没有 `glfw` target 时获取；insys 仅在无 target 时 find_package；vcpkg override 固定 3.4#1 | `renderer/cmake/Dependencies.cmake:47`、`insys/CMakeLists.txt:167`、`vcpkg.json` |
 | insys 后端库 | GLFW 后端与 RmlUi UI 库由 `INSYS_BUILD_BACKENDS` 控制，不再被 `INSYS_BUILD_DEMO` 连带关闭 | `insys/CMakeLists.txt:10,166` |
 | 模块可执行目标 | 6 个模块已审计；可用选项 + `EXCLUDE_FROM_ALL` 排除 | 见第 6 节 |
 | 引擎仓库 | 已初始化；初始提交 `13b3b15`；LFS 已启用；vendored imgui 与文档入库 | `.gitattributes`、`git lfs ls-files` |
@@ -57,7 +57,7 @@
 - 验证工程：`C:\Users\chenfuling\AppData\Local\Temp\codemaker\hbn-preflight-glfw`，
   链接 `hbg_app` + `insys_backend_glfw`，Debug 构建通过；`glfw` 为单个 `STATIC_LIBRARY`。
 - `insys_ui_rmlui` 也在 `INSYS_BUILD_DEMO=OFF` 下单独构建通过。
-- 生产构建固定一份 GLFW 3.4（vendored 或 vcpkg），由引擎先创建 target，或由渲染器创建。
+- 生产构建固定一份 GLFW 3.4（vendored 或 vcpkg override 3.4#1），由引擎先创建 target，或由渲染器创建。
 
 ### 2.3 parcel_hbg 不可用（已验证，D025 已改）
 
