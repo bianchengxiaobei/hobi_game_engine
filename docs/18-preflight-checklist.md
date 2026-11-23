@@ -33,7 +33,7 @@
 | GLFW 单份 | 渲染器仅在没有 `glfw` target 时获取；insys 仅在无 target 时 find_package；临时工程链接通过 | `renderer/cmake/Dependencies.cmake:47`、`insys/CMakeLists.txt:167` |
 | insys 后端库 | GLFW 后端与 RmlUi UI 库由 `INSYS_BUILD_BACKENDS` 控制，不再被 `INSYS_BUILD_DEMO` 连带关闭 | `insys/CMakeLists.txt:10,166` |
 | 模块可执行目标 | 6 个模块已审计；可用选项 + `EXCLUDE_FROM_ALL` 排除 | 见第 6 节 |
-| 引擎仓库 | main `13b3b15`；LFS 已启用；vendored imgui 与文档入库 | `.gitattributes`、`git lfs ls-files` |
+| 引擎仓库 | main `7d09b3d`；LFS 已启用；vendored imgui 与文档入库 | `.gitattributes`、`git lfs ls-files` |
 
 ## 2. 关键决策项（P0）
 
@@ -210,6 +210,6 @@ set(TIMELINE_BUILD_TESTS OFF)
 ## 7. 当前缺口（按优先级）
 
 1. ecs 的 scene streaming 功能仍在进行（4 修改 + 3 新增），待完成后评审/提交；hdrp-bgfx 仍有 90 个未提交文件。
-2. 模块 LICENSE/公告文件、hdrp-bgfx 处理与剩余模块库化加固；引擎仓库已初始化（`13b3b15`）。
+2. 模块 LICENSE/公告文件、hdrp-bgfx 处理与剩余模块库化加固；引擎仓库已初始化（`7d09b3d`）。
 3. Parcel→hbg 适配层（Materializer/SettingsMapper/ShaderPackBuilder）按 fork API 实现（M2）。
 4. RmlUi 渲染接口、C# 宿主、Metal、每实例 Skin 性能（第 3 节）。
