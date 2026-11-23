@@ -4,14 +4,14 @@
 
 | 本地目录 | git | 远端 | 远端 HEAD | 本地状态 |
 |---|---|---|---|---|
-| `E:\Learn\ecs-graphics` | 有 | origin 已配置 | `ecs_bgfx_render.git` main = `48928d4` | HEAD=`48928d4`；推送后新增 2 个 `scene_importer` 修改 |
+| `E:\Learn\ecs-graphics` | 有 | origin 已配置 | `ecs_bgfx_render.git` main = `48928d4` | HEAD=`48928d4`；scene streaming 改动进行中 |
 | `E:\Learn\Parcel` | 有 | origin 已配置 | `resource_manager.git` main = `b066cfc` | 与远端一致，工作区干净 |
 | `E:\Learn\hdrp-bgfx` | 有 | `render_bgfx.git` master | `be1ed57` | 与远端一致，90 个未提交文件 |
 | `E:\Learn\InputSystem\CppInputSystem` | 有（父仓库 `E:\Learn\InputSystem`） | `input_system.git` main | `ed714d8` | 发布树含 `INSYS_BUILD_BACKENDS`；父仓库为 Unity fork |
 | `E:\Learn\AnimancerPro\AnimancerCpp` | 有（父仓库 `E:\Learn\AnimancerPro`） | `hobi_animator` main | `0b33e8e` | 父仓库 master `d19d582`；`AnimancerCpp/` 与发布树 0 diff |
 | `E:\Learn\com.unity.cinemachine\CineRig` | 有（父仓库 `E:\Learn\com.unity.cinemachine`） | `cine_camera` main | `0a642ab` | 父仓库 main `59603d3`；`CineRig/` 与发布树 0 diff |
 | `E:\Learn\TimelineCpp` | 有 | origin 已配置 | `hobo_timeline.git` main = `92a68e2` | 与远端一致，工作区干净 |
-| `E:\Learn\hobi_new` | 本仓库 | 待建 | - | 文档 + `deps.lock.json` |
+| `E:\Learn\hobi_new` | 有 | 待建 | - | main `13b3b15`；LFS 已启用，vendored imgui 已入库 |
 
 结论：模块仓库已止血；剩余为 hdrp-bgfx 分批提交、LICENSE/公告文件、引擎仓库初始化。
 

@@ -33,6 +33,7 @@
 | GLFW 单份 | 渲染器仅在没有 `glfw` target 时获取；insys 仅在无 target 时 find_package；临时工程链接通过 | `renderer/cmake/Dependencies.cmake:47`、`insys/CMakeLists.txt:167` |
 | insys 后端库 | GLFW 后端与 RmlUi UI 库由 `INSYS_BUILD_BACKENDS` 控制，不再被 `INSYS_BUILD_DEMO` 连带关闭 | `insys/CMakeLists.txt:10,166` |
 | 模块可执行目标 | 6 个模块已审计；可用选项 + `EXCLUDE_FROM_ALL` 排除 | 见第 6 节 |
+| 引擎仓库 | main `13b3b15`；LFS 已启用；vendored imgui 与文档入库 | `.gitattributes`、`git lfs ls-files` |
 
 ## 2. 关键决策项（P0）
 
@@ -86,7 +87,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 
 | 模块 | 发布仓库/HEAD | 本地状态 | 差异与处理 |
 |---|---|---|---|
-| ecs-graphics | `ecs_bgfx_render` main `48928d4` | HEAD=`48928d4`；推送后新增 2 个未提交修改（`scene_importer` importedEntities） | 已发布 5 个提交：CMake 覆盖、box picking/wireframe、instance property budget、box-pick smoke、docs |
+| ecs-graphics | `ecs_bgfx_render` main `48928d4` | HEAD=`48928d4`；另有进行中的 scene streaming 改动（4 修改 + 3 新增） | 已发布 5 个提交：CMake 覆盖、box picking/wireframe、instance property budget、box-pick smoke、docs |
 | input | `input_system` main `ed714d8`（子树仓库） | 父仓库 Unity fork；发布树含 `INSYS_BUILD_BACKENDS` | 发布树与本地代码一致，新增 backend 拆分开关 |
 | anim | `hobi_animator` main `0b33e8e`（子树仓库） | 父仓库 `AnimancerPro` master `d19d582` | 本地 `AnimancerCpp/` 与发布树 **0 diff**；pin 有效 |
 | camera | `cine_camera` main `0a642ab`（子树仓库） | 父仓库 `com.unity.cinemachine` main `59603d3` | 本地 `CineRig/` 与发布树 **0 diff**；pin 有效 |
@@ -134,7 +135,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 4. **已完成**：用 v1.92.8-docking 编译 `hbg_imgui` 与 `hbg_app`，确认无需改渲染器 DebugUI 代码。
 5. **已完成并发布（2026-11-23）**：anim/camera 子树与发布 HEAD **0 diff**；
    input `ed714d8`、Parcel `b066cfc`、ecs `48928d4` 已推送；`deps.lock.json` 已更新。
-   ecs 推送后出现 2 个新的 `scene_importer` 修改，未纳入本次发布。Parcel 全量测试
+   ecs 推送后出现进行中的 scene streaming 改动，未纳入本次发布。Parcel 全量测试
    228/228 通过（首次 watchdog 用例抖动，单测重跑与全量重跑均通过）。
 
 这五项完成后再进入 M0-03 之后的构建骨架，可避免返工。
@@ -208,7 +209,7 @@ set(TIMELINE_BUILD_TESTS OFF)
 
 ## 7. 当前缺口（按优先级）
 
-1. ecs 推送后新增 2 个 `scene_importer` 修改待评审/提交；hdrp-bgfx 仍有 90 个未提交文件。
-2. 许可证（第 4 节）、引擎仓库初始化与剩余模块库化加固（第 6 节）待 M0-01/M0-02。
+1. ecs 的 scene streaming 功能仍在进行（4 修改 + 3 新增），待完成后评审/提交；hdrp-bgfx 仍有 90 个未提交文件。
+2. 模块 LICENSE/公告文件、hdrp-bgfx 处理与剩余模块库化加固；引擎仓库已初始化（`13b3b15`）。
 3. Parcel→hbg 适配层（Materializer/SettingsMapper/ShaderPackBuilder）按 fork API 实现（M2）。
 4. RmlUi 渲染接口、C# 宿主、Metal、每实例 Skin 性能（第 3 节）。

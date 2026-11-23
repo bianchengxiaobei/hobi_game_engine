@@ -12,17 +12,17 @@
 
 | 子任务 | 命令/动作 | 验收 |
 |---|---|---|
-| ecs-graphics 提交推送 | 已完成：5 个提交已推送，HEAD=`48928d4`；另有 2 个 `scene_importer` 新修改待处理 | `origin/main` 含新提交 |
+| ecs-graphics 提交推送 | 已完成：5 个提交已推送，HEAD=`48928d4`；scene streaming 改动进行中，待完成后提交 | `origin/main` 含新提交 |
 | hdrp-bgfx 提交 | 90 个文件按 render/vfx/docs 提交，推 master | `git status` 干净 |
 | Parcel 提交推送 | 已完成：3 个提交已推送，HEAD=`b066cfc`，工作区干净 | `origin/main` 含 importer 修复 |
 | input 发布 CMake 改动 | 已完成：`input_system` main=`ed714d8`，含 `INSYS_BUILD_BACKENDS` | 发布树可独立构建 backend |
 | anim/camera 核对 | 已完成：`AnimancerCpp/` vs `0b33e8e`、`CineRig/` vs `0a642ab` 均 0 diff | pin 保持不变 |
 | timeline 首次推送 | 已完成：`92a68e2` 已推送到 `hobo_timeline.git` main，工作区干净 | 远端 main 与本地一致 |
-| 本仓库初始化 | `git init`、`.gitignore`、`.gitattributes`、LICENSE、首次提交（`deps.lock.json` 已存在） | 文档与 lock 全部入库 |
+| 本仓库初始化 | 已完成：`git init -b main`、LFS、`.gitignore`/`.gitattributes`/`.editorconfig`/`.clang-format`、LICENSE、THIRD_PARTY_NOTICES；初始提交 `13b3b15` | 文档与 lock 全部入库 |
 | 模块 LICENSE | 为 ecs-graphics、Parcel、input、anim、timeline 补 MIT LICENSE + THIRD_PARTY_NOTICES 占位 | 每个仓库根目录存在 LICENSE |
 | 模块库化加固 | insys 拆分已落地；为 ecs `tools`/`hbg`、Parcel 两个 CLI、anim validator 增加 opt-in 开关；引擎统一 `EXCLUDE_FROM_ALL` | 引擎构建不产出模块可执行文件 |
 
-### M0-02 仓库基础文件（0.5 天）
+### M0-02 仓库基础文件（0.5 天，2026-11-23 已完成）
 
 - `.gitignore`：`build*/`、`out/`、`Binaries*/`、`.vs/`、`vcpkg_installed/`、`*.user`、`CMakeUserPresets.json`。
 - `.gitattributes`：LFS 规则（见 `docs/11`）。
