@@ -51,8 +51,8 @@ image/material/mesh。
 
 `addMaterialAsync` 会通过 `AssetService::findByGuid` 查询 manifest，异步加载材质引用的
 全部纹理，由 `RenderAssetRegistry::update` 在纹理就绪后完成 texture/material 注册并释放
-临时依赖句柄；`AssetService` 必须长于 registry 的 pending 生命周期。示例工程接线与帧预算
-性能测试仍待完成。
+临时依赖句柄；`AssetService` 必须长于 registry 的 pending 生命周期。packed 示例场景的
+主线程资产更新实测约 `0.435ms`，低于 `2ms` 预算；示例工程 RenderScene 接线仍待完成。
 
 ## 3. 资产句柄
 

@@ -67,7 +67,8 @@
 - 资产测试覆盖空 manifest、缺失资产、RawFile、损坏 bundle、packed Mesh/Texture/
   Material、材质纹理重映射、Skin/Morph、占位资源、clear、材质纹理依赖自动加载；
   常规 58/58、全量 60/60。
-- 待完成：示例工程 RenderScene 接线、帧预算性能测试。
+- 打包示例场景的异步纹理依赖帧实测主线程更新 `0.435ms`，测试门槛 `< 2ms`。
+- 待完成：示例工程 RenderScene 接线。
 
 验收：
 

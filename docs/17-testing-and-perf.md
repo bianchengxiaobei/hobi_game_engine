@@ -76,7 +76,8 @@ tests/
 - 资产材质化：packed Mesh/Texture/Material 加载到 `RenderAssetRegistry`，校验
   texture→material index 重映射、Mesh submesh material、skin weights、morph target、
   GUID→stable id、assetRevision、占位资源和 clear；材质纹理依赖由
-  `addMaterialAsync` 排队并自动加载。无 hbg 时验证错误路径。
+  `addMaterialAsync` 排队并自动加载，测试同时测量主线程 service/registry 更新
+  并断言单帧 `< 2ms`（本地约 `0.435ms`）。无 hbg 时验证错误路径。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续

@@ -29,6 +29,8 @@ Keep a Changelog, and the project uses semantic versioning.
 - Material texture dependencies load asynchronously through
   `AssetService::findByGuid` and `RenderAssetRegistry::addMaterialAsync`; pending
   loads finalize in `update` and release their temporary handles.
+- The packed-scene asset test gates main-thread service/registry updates below
+  2 ms per frame (about 0.435 ms locally).
 
 ### Fixed
 

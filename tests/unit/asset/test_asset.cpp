@@ -431,13 +431,23 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     service.release(textureHandle);
     REQUIRE(renderAssets.addMaterialAsync(service, materialHandle, 0, &error));
     CHECK(renderAssets.pendingCount() == 1);
+    double maxMainThreadMs = 0.0;
     for (int attempt = 0; attempt < 2000 && renderAssets.pendingCount() != 0; ++attempt) {
+        const auto frameStart = std::chrono::steady_clock::now();
         service.update(1.0);
         REQUIRE(renderAssets.update(&error));
+        const double elapsedMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameStart)
+                .count();
+        if (elapsedMs > maxMainThreadMs) {
+            maxMainThreadMs = elapsedMs;
+        }
         if (renderAssets.pendingCount() != 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
+    INFO("max main-thread asset update: " << maxMainThreadMs << " ms");
+    CHECK(maxMainThreadMs < 2.0);
     REQUIRE(renderAssets.pendingCount() == 0);
     CHECK(renderAssets.imageCount() == 1);
     CHECK(renderAssets.materialCount() == 1);
