@@ -57,8 +57,12 @@ M0 完成后应存在以下命令；在此之前以实现 `docs/14-m0-workplan.m
 cmake --preset win-debug
 cmake --build --preset win-debug
 ctest --preset win-debug
-.\build\win-debug\bin\hobi_new_game.exe --smoke
+.\build\win-debug\tests\integration\Debug\hbn_min.exe --smoke
+.\build\win-debug\game\Debug\hobi_new_game.exe
 ```
+
+全量模块链使用 `docs/11` 8.2 节的 root 参数与 `build/full-debug`；CI 使用
+`.github/workflows/ci.yml`。
 
 ## 提交约定
 

@@ -221,10 +221,15 @@ include/hbn/core/module_manifest.hpp
 - 验收：常规 Debug/Release 50/50，全量集成 Debug 52/52；插件循环 10 次通过；
   `hbn_min --smoke` 退出 0。
 
-### M0-16 文档与提交（0.5 天）
+### M0-16 文档与提交（0.5 天，2026-11-24 已完成）
 
-- 更新 `README.md` 状态、`docs/11` 的实际命令、`CHANGELOG.md`。
-- 提交并打 tag `v0.0.1-m0`（本地或远端按流程）。
+- `README.md` 更新为 M0 完成、`v0.0.1-m0`、快速开始与实际路径。
+- `docs/11` 增加 `hbn_min`、`hbn_full`、全量 CTest 与 Release 命令。
+- 新增 `CHANGELOG.md`（Keep a Changelog），记录 M0 交付、验证和已知限制。
+- `docs/13` 标记 M0 完成；`docs/14` 记录 M0-16。
+- 已提交并创建本地 annotated tag `v0.0.1-m0`；远端待仓库建立后推送。
+- 环境限制：本机无 WSL/Docker/第二平台 SDK，Linux/macOS 仅由 CI workflow 定义，
+  尚未在本地或远端实际构建；M0-16 不伪造三平台通过。
 
 ## 退出标准
 

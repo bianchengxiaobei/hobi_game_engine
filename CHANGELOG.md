@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to hobi_new are documented here. The format follows
+Keep a Changelog, and the project uses semantic versioning.
+
+## [Unreleased]
+
+## [0.0.1-m0] - 2026-11-24
+
+### Added
+
+- C++20 CMake project with `hbn_min` and `hbn_full` aggregate targets, module
+  manifest generation, and the M0 test suite.
+- Core, platform, world, plugin, and diagnostics modules, including logging,
+  crash dumps on Windows, Tracy markers, CommandBuffer, SystemScheduler,
+  PersistentIdIndex, ModuleRegistry, and the C plugin ABI.
+- `hello` and `bad_api` sample plugins with load/unload and ABI rejection tests.
+- Dependency lock with local-root and CI fetch modes for ecs-graphics, Parcel,
+  input, anim, camera, and timeline.
+- hbg/ecs-graphics D3D11/Vulkan render smoke, Parcel/insys/anim/timeline/CineRig
+  linking, and the `hobi_new_game` 3-second integration smoke.
+- GitHub Actions for rules, Windows full build, and Linux/macOS headless builds.
+- `check_layering.py`, `check_modules.py`, and their self-tests.
+- `hbn_min --smoke`, optional-module disable matrix, and 10-cycle plugin
+  lifecycle tests.
+
+### Changed
+
+- MSVC runtime is `/MD`; anim/timeline `/MT` targets are overridden after import.
+- Platform-specific thread name/priority code lives under
+  `src/platform/backends/*/thread_*.cpp`.
+- Public-header exceptions are limited to EnTT and the hbg math alias.
+
+### Verified
+
+- Windows Debug and Release: 50/50 CTest tests.
+- Full Windows integration Debug: 52/52 CTest tests.
+- `hbn_min --smoke` and `hobi_new_game` exit successfully.
+- Rules scripts and five tool self-tests pass.
+
+### Known limitations
+
+- Linux and macOS workflows are defined but have not run on a remote runner;
+  they build the headless `hbn_min` path.
+- GitHub Actions has not run because the repository has no remote yet.
+- The `ecs-graphics` `glfwWindow()` patch is local-only; the fetch lock does not
+  include it. Render smoke does not require the patch.
+- Module LICENSE/NOTICE files and the hdrp-bgfx cleanup remain open.
+- spdlog file sinks use narrow paths; non-ASCII Windows profile paths may fail.

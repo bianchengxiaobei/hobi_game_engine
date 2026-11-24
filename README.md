@@ -11,16 +11,32 @@ headless 测试常绿，编辑器内嵌（ImGui），玩法脚本以 C# 为主�
 |---|---|
 | 规划文档 | 完成（v1.0，2026-11-23） |
 | 依赖锁定 | `deps.lock.json`：6 个模块全部锁定（timeline `92a68e2`） |
-| 构建依赖 | M0-03 完成：vcpkg manifest（baseline `3cd21e48`）+ CMake presets，x64-windows 已解析 |
-| 代码 | M0-15 完成：hbn_min 冒烟、禁用矩阵、插件 10 轮生命周期、命令缓冲/ID 契约 |
-| 下一步 | `docs/14-m0-workplan.md` 的 M0-16 |
+| 构建依赖 | M0 完成：vcpkg baseline `3cd21e48`、CMake presets、Windows 全量链接 |
+| 代码 | M0 完成：core/platform/world/plugin/diagnostics、hbn_min/hbn_full、CI 与契约测试 |
+| 当前版本 | `v0.0.1-m0`（本地 tag，2026-11-24） |
+| 下一步 | M1 World 与帧循环（`docs/13-roadmap.md`） |
+
+## 快速开始
+
+设置 `VCPKG_ROOT` 后执行：
+
+```powershell
+cmake --preset win-debug
+cmake --build --preset win-debug
+ctest --preset win-debug
+.\build\win-debug\tests\integration\Debug\hbn_min.exe --smoke
+```
+
+Release 使用同名 `win-release` preset 与 `Release` 配置。全量模块构建、`hobi_new_game`
+和 CI 命令见 [docs/11-platform-build-deps.md](docs/11-platform-build-deps.md)。
 
 ## 文档索引
 
 | 文档 | 内容 |
 |---|---|
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更与 M0 已知限制 |
 | [docs/00-vision-and-scope.md](docs/00-vision-and-scope.md) | 定位、beta 范围与砍线、非目标、成功标准 |
-| [docs/01-decisions.md](docs/01-decisions.md) | 决策记录（D001-D022），实现时不得擅自推翻 |
+| [docs/01-decisions.md](docs/01-decisions.md) | 决策记录（D001-D028），实现时不得擅自推翻 |
 | [docs/02-architecture.md](docs/02-architecture.md) | 分层、World 模型、阶段、线程、目录、依赖规则 |
 | [docs/03-modules-and-plugins.md](docs/03-modules-and-plugins.md) | 模块契约、服务、静态模块与 DLL 插件 ABI |
 | [docs/04-ecs-world.md](docs/04-ecs-world.md) | 组件分层、系统表、实体标识、命令缓冲、存档 |

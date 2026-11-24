@@ -251,6 +251,38 @@ cmake --preset win-debug `
 | Linux | Vulkan | `linux-debug` | 编译 + headless ctest |
 | macOS | Metal（预留） | `macos-debug` | 编译 + headless ctest |
 
+### 8.1 Windows 最小构建（hbn_min）
+
+```powershell
+$env:VCPKG_ROOT = "E:/Dev/vcpkg"
+cmake --preset win-debug
+cmake --build --preset win-debug
+ctest --preset win-debug
+.\build\win-debug\tests\integration\Debug\hbn_min.exe --smoke
+```
+
+Release 将 preset 改为 `win-release`，可执行文件在 `...\Release\`。`ctest` 会同时运行
+`hbn.integration.min_smoke`、单元/契约测试与插件 10 轮生命周期测试。
+
+### 8.2 Windows 全量模块构建（hbn_full）
+
+```powershell
+cmake --preset win-debug -B build/full-debug `
+  -DHBN_ECS_ROOT=E:/Learn/ecs-graphics `
+  -DHBN_PARCEL_ROOT=E:/Learn/Parcel `
+  -DHBN_INPUT_ROOT=E:/Learn/InputSystem/CppInputSystem `
+  -DHBN_ANIM_ROOT=E:/Learn/AnimancerPro/AnimancerCpp `
+  -DHBN_CAMERA_ROOT=E:/Learn/com.unity.cinemachine/CineRig `
+  -DHBN_TIMELINE_ROOT=E:/Learn/TimelineCpp
+cmake --build "build/full-debug" --config Debug --target hobi_new_game
+ctest --test-dir "build/full-debug" -C Debug
+.\build\full-debug\game\Debug\hobi_new_game.exe
+```
+
+hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7.1 节传入缓存路径。
+`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug 当前 52/52；常规
+`win-debug`/`win-release` 为 50/50。
+
 - headless 模式：`--headless --smoke`，不创建窗口，跑 ECS/资产/脚本冒烟。
 - shader：Windows 产 dxbc + spirv；Linux 用 spirv；macOS 后置产 metal。
 - Python 3 用于 shader/IDL 生成；缺失时允许使用已提交生成物。
