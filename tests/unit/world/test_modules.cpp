@@ -151,6 +151,36 @@ TEST_CASE("module registry rejects cycles, duplicates, and API mismatches") {
     CHECK(mismatch.error().find("API version") != std::string::npos);
 }
 
+TEST_CASE("optional module disable matrix cascades through dependencies") {
+    hbn::World world;
+    hbn::ModuleContext context{world};
+    std::vector<std::string> attachLog;
+    std::vector<std::string> detachLog;
+
+    REQUIRE(world.modules().add(makeModule("base", {}, false, attachLog, detachLog)).hasValue());
+    REQUIRE(world.modules()
+                .add(makeModule("feature", {"missing"}, true, attachLog, detachLog))
+                .hasValue());
+    REQUIRE(
+        world.modules().add(makeModule("app", {"feature"}, true, attachLog, detachLog)).hasValue());
+    REQUIRE(
+        world.modules().add(makeModule("tool", {"base"}, true, attachLog, detachLog)).hasValue());
+    REQUIRE(world.modules().validate().hasValue());
+    REQUIRE(world.modules().attachAll(context).hasValue());
+
+    REQUIRE(world.modules().order().size() == 2);
+    CHECK(world.modules().order()[0] == "base");
+    CHECK(world.modules().order()[1] == "tool");
+    CHECK_FALSE(world.modules().isAttached("feature"));
+    CHECK_FALSE(world.modules().isAttached("app"));
+    CHECK(attachLog.size() == 2);
+
+    world.modules().detachAll(context);
+    CHECK(detachLog.size() == 2);
+    CHECK(detachLog[0] == "tool");
+    CHECK(detachLog[1] == "base");
+}
+
 TEST_CASE("failed module attach rolls back previously attached modules") {
     hbn::World world;
     hbn::ModuleContext context{world};

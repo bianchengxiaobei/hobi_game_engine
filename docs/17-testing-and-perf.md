@@ -64,6 +64,10 @@ tests/
   无 GPU/窗口时以 77 退出并标记 skipped。
 - 全量链接冒烟：`hbn.integration.game_3s` 启动 `hobi_new_game`，链接 Parcel/insys/anim/
   timeline/cinerig 后空转 3 秒退出；Debug/Release 均运行。
+- 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
+  创建/销毁与 `PersistentId` 查找。
+- 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续
+  10 轮加载/卸载，检查实体、调度器、组件/资产类型登记全部清理。
 
 ## 6. Sanitizer 与静态检查
 

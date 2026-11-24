@@ -208,10 +208,18 @@ include/hbn/core/module_manifest.hpp
 - 验收：PR 上 `rules`、Windows 全量、Linux/macOS headless 四类 job 均定义；远端首次运行
   待推送仓库后确认。
 
-### M0-15 契约测试（0.5 天）
+### M0-15 契约测试（0.5 天，2026-11-24 已完成）
 
-- `hbn_min --smoke`、模块禁用矩阵、插件生命周期、命令缓冲、ID 索引。
-- 验收：`ctest` 全绿；插件测试可重复 10 次无泄漏。
+- 新增 `tests/integration/min_smoke.cpp`，目标 `hbn_min_smoke` 输出 `hbn_min`：
+  链接 `hbn_min`，执行 `hbn_min --smoke`，验证 CommandBuffer 创建/销毁与
+  `PersistentId` 查找；CTest `hbn.integration.min_smoke`。
+- `test_modules.cpp` 增加 optional 依赖缺失的禁用矩阵级联测试：缺失 feature 跳过自身、
+  依赖它的 app 也跳过，base/tool 仍按顺序 attach/detach。
+- `test_plugin.cpp` 增加同一 World/PluginHost 连续 10 次 load/unload；每轮校验实体销毁、
+  scheduler/component/asset 注册清空、无残留实体。
+- 既有 command buffer 顺序/flush、parent/destroy、PersistentId、重复 bind 测试保留并通过。
+- 验收：常规 Debug/Release 50/50，全量集成 Debug 52/52；插件循环 10 次通过；
+  `hbn_min --smoke` 退出 0。
 
 ### M0-16 文档与提交（0.5 天）
 

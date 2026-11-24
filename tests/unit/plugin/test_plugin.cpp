@@ -122,4 +122,31 @@ TEST_CASE("plugin with an incompatible API version is rejected") {
     CHECK_FALSE(host.loaded());
     CHECK(world.scheduler().size() == 0);
 }
+
+TEST_CASE("plugin load/unload cycles release all registrations") {
+    hbn::World world;
+    hbn::plugin::PluginHost host(world);
+
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        REQUIRE(host.load(HBN_HELLO_PLUGIN).hasValue());
+        world.endFrame();
+        REQUIRE(host.createdEntities().size() == 1);
+        const HbnEntity entityId = host.createdEntities()[0];
+        const entt::entity entity = world.lookup(hbn::PersistentId{entityId});
+        REQUIRE_FALSE(isNull(entity));
+        CHECK(world.registry().valid(entity));
+
+        host.unload();
+        world.endFrame();
+
+        CHECK_FALSE(host.loaded());
+        CHECK(host.createdEntities().empty());
+        CHECK(host.components().typeCount() == 0);
+        CHECK(host.components().entityCount() == 0);
+        CHECK(host.assetTypeCount() == 0);
+        CHECK(world.scheduler().size() == 0);
+        CHECK(isNull(world.lookup(hbn::PersistentId{entityId})));
+        CHECK_FALSE(world.registry().valid(entity));
+    }
+}
 #endif

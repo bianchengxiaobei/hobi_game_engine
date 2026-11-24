@@ -1,3 +1,16 @@
+add_executable(hbn_min_smoke min_smoke.cpp)
+target_link_libraries(hbn_min_smoke PRIVATE hbn_min)
+hbn_set_engine_warnings(hbn_min_smoke)
+hbn_set_runtime_library(hbn_min_smoke)
+set_target_properties(hbn_min_smoke PROPERTIES
+    OUTPUT_NAME "hbn_min"
+    FOLDER "tests")
+
+add_test(NAME hbn.integration.min_smoke COMMAND hbn_min_smoke --smoke)
+set_tests_properties(hbn.integration.min_smoke PROPERTIES
+    LABELS integration
+    TIMEOUT 10)
+
 if(NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu)
     return()
 endif()
