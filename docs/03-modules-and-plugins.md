@@ -111,6 +111,10 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | editor | `hbn_editor` | 全部（可选） | 编辑器 | 编辑期系统 |
 | game | `hobi_new_game` | 全部 | 可执行 | - |
 
+M0-13 的 `hbn_full` 是接口聚合 target：`hbn_min` + `hbn_plugin` + `hbg_app`/`ecs_core`/
+`ecs_gpu` + Parcel 五个库、insys 后端、anim、timeline、cinerig。`hobi_new_game` 链接它，
+用于验证完整静态链接图；真正的服务模块在 M1/M4 逐步替换这些底层 target。
+
 后置模块：`hbn_vfx`、`hbn_video`、`hbn_terrain`、`hbn_water`、`hbn_vegetation`、
 `hbn_net`、`hbn_ai`、`hbn_script_lua`、`hbn_script_python`。
 

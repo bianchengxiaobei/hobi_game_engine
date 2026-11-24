@@ -213,6 +213,36 @@ ctest --test-dir build/win-debug -C Debug -R hbn.render
 
 `hbn.render.smoke_d3d11`/`hbn.render.smoke_vulkan` 在无窗口/GPU 时返回 77，CTest 记为 skipped。
 
+### 7.2 兄弟模块
+
+`cmake/SiblingModules.cmake` 在对应 `HBN_*_ROOT` 非空时以 `EXCLUDE_FROM_ALL` 引入：
+
+| 模块 | 本地路径示例 | 链接目标 |
+|---|---|---|
+| Parcel | `E:/Learn/Parcel` | `parcel_core/serialize/scene/assets/runtime` |
+| insys | `E:/Learn/InputSystem/CppInputSystem` | `insys`、`insys_backend_glfw`、`insys_ui_rmlui` |
+| anim | `E:/Learn/AnimancerPro/AnimancerCpp` | `anim`（Timeline 内嵌） |
+| timeline | `E:/Learn/TimelineCpp` | `timeline` |
+| cinerig | `E:/Learn/com.unity.cinemachine/CineRig` | `cinerig` |
+
+- 全部模块的 test/demo/tool 关闭；Parcel 的 `parcel_entt` 与 `parcel_hbg` 显式禁用；
+  AnimancerCpp 的 EnTT adapter 关闭；EnTT 只保留宿主副本。
+- `hbn_fix_module_runtime_libraries()` 在游戏链接前把 anim/timeline 的 `/MT` 覆盖为 `/MD`。
+- `hbn_full` 汇总渲染与兄弟模块；`game/` 的 `hobi_new_game` 链接它并空转 3 秒。
+- 常规 `win-debug`/`win-release` 不设置 root，仍只跑引擎测试；传入全部 root 后再跑
+  `ctest -R "hbn.integration.game_3s"`。
+
+```powershell
+cmake --preset win-debug `
+  -DHBN_PARCEL_ROOT=E:/Learn/Parcel `
+  -DHBN_INPUT_ROOT=E:/Learn/InputSystem/CppInputSystem `
+  -DHBN_ANIM_ROOT=E:/Learn/AnimancerPro/AnimancerCpp `
+  -DHBN_CAMERA_ROOT=E:/Learn/com.unity.cinemachine/CineRig `
+  -DHBN_TIMELINE_ROOT=E:/Learn/TimelineCpp
+```
+
+`HBN_TIMELINE_ROOT` 需要同时设置 `HBN_ANIM_ROOT`；缺少 anim root 时 timeline 会跳过。
+
 ## 8. 三平台构建
 
 | 平台 | 后端 | 预设 | 验证级别 |

@@ -178,11 +178,19 @@ include/hbn/core/module_manifest.hpp
 - 验收：本机 RTX 2060 上 D3D11 与 Vulkan 均 `--require-device` 通过并清屏；
   集成构建 Debug 48/48；常规 Debug/Release 仍 46/46。
 
-### M0-13 兄弟模块链接冒烟（1 天）
+### M0-13 兄弟模块链接冒烟（1 天，2026-11-24 已完成）
 
-- 链接 `parcel_core/serialize/scene/assets/runtime`、`insys`、`anim`、`timeline`、`cinerig`。
-- 解决 CRT 冲突、entt 单份、vcpkg 包含路径污染。
-- 验收：`hbn_full` 链接通过；运行一个空 `game` 进程 3 秒退出。
+- `cmake/SiblingModules.cmake` 以 `EXCLUDE_FROM_ALL` 接入 Parcel、insys、AnimancerCpp/
+  TimelineCpp、CineRig；`hbn_full` 链接 `parcel_core/serialize/scene/assets/runtime`、
+  `insys`/`insys_backend_glfw`/`insys_ui_rmlui`、`anim`、`timeline`、`cinerig`。
+- 全部模块的 test/demo/tool 关闭；Parcel 的 `parcel_entt`/`parcel_hbg` 显式禁用，
+  AnimancerCpp 的 EnTT adapter 关闭，保持宿主 EnTT 单份；Timeline 内嵌 AnimancerCpp。
+- `hbn_fix_module_runtime_libraries()` 在游戏链接前把 anim/timeline 的 `/MT` 覆盖为 `/MD`；
+  Debug 与 Release 均无 LNK2038。
+- `game/main.cpp` 的 `hobi_new_game` 链接 `hbn_full`，条件引用 Parcel 五个库、insys、
+  anim、timeline、cinerig 的符号后睡眠 3 秒退出；CTest 为 `hbn.integration.game_3s`。
+- 验收：全量集成 Debug/Release 的 game 冒烟分别 3.09s/3.30s 退出 0；集成 Debug 49/49；
+  常规 Debug/Release 47/47；模块输出目录无 demo/CLI/tool 可执行文件。
 
 ### M0-14 CI 与规则检查（1 天）
 

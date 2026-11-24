@@ -62,6 +62,8 @@ tests/
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
 - Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 创建设备并清屏；
   无 GPU/窗口时以 77 退出并标记 skipped。
+- 全量链接冒烟：`hbn.integration.game_3s` 启动 `hobi_new_game`，链接 Parcel/insys/anim/
+  timeline/cinerig 后空转 3 秒退出；Debug/Release 均运行。
 
 ## 6. Sanitizer 与静态检查
 
