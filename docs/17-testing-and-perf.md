@@ -60,6 +60,8 @@ tests/
 - 窗口 resize/最小化/焦点切换 100 次：无崩溃、无渲染错误。
 - 热重载脚本 50 次：无 ALC 泄漏、无实体丢失。
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
+- Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 创建设备并清屏；
+  无 GPU/窗口时以 77 退出并标记 skipped。
 
 ## 6. Sanitizer 与静态检查
 

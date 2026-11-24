@@ -12,6 +12,10 @@ ECS 改动）。相对上游的关键差异：
 已有目标：`hbg_core`、`hbg_gfx`、`hbg_shader`、`hbg_imgui`、`hbg_asset`、`hbg_app`。
 引擎只链接这些库，不复制渲染器源码。
 
+M0-12 已接入冒烟：`cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时引入
+`hbg_app`/`ecs_core`/`ecs_gpu`，`tests/integration/render_smoke.cpp` 在 D3D11/Vulkan
+创建窗口与设备并清屏一帧。完整 `hbn_render` 服务与 ECS 提交路径在 M4 落地。
+
 ## 2. 接入点
 
 | 能力 | 接口 | 引擎侧封装 |

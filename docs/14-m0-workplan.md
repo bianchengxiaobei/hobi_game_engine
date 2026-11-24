@@ -166,12 +166,17 @@ include/hbn/core/module_manifest.hpp
 - 验收：本地模式与本地 git fixture 的 fetch 模式各配置一次；空 commit 配置失败；
   Debug/Release 46/46 通过。
 
-### M0-12 渲染器接入冒烟（1 天）
+### M0-12 渲染器接入冒烟（1 天，2026-11-24 已完成）
 
 - 补丁：`ecs-graphics/renderer/src/app/window.{h,cpp}` 增加 `GLFWwindow* glfwWindow() const`，
-  记录到 `patches/0001-window-glfw-handle.md`。
-- 链接 `hbg_app`、`ecs_core`、`ecs_gpu`，headless 创建 Device 失败可接受（CI 无 GPU）。
-- 验收：Windows 本机创建 Device + 清屏一帧；Vulkan 后端同样通过。
+  记录在 `patches/0001-window-glfw-handle.md`。
+- `cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时以 `EXCLUDE_FROM_ALL` 引入
+  `hbg_app`/`ecs_core`/`ecs_gpu`；关闭 renderer/ecs 的 test、shader tool、IDL 生成，
+  复用宿主 EnTT target，并把三个 target 接入 `hbn_full`。
+- `tests/integration/render_smoke.cpp` 用 `hbg::Window` + `hbg::gfx::Device` 创建窗口和
+  设备，D3D11/Vulkan 各清屏一帧；无窗口/设备时返回 77，ctest 标记为 skipped。
+- 验收：本机 RTX 2060 上 D3D11 与 Vulkan 均 `--require-device` 通过并清屏；
+  集成构建 Debug 48/48；常规 Debug/Release 仍 46/46。
 
 ### M0-13 兄弟模块链接冒烟（1 天）
 

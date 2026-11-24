@@ -191,6 +191,28 @@ cmake --preset win-debug -DHBN_USE_LOCAL_DEPS=OFF -DHBN_DEPS=timeline
 
 `ci` preset 固定 `HBN_USE_LOCAL_DEPS=OFF`。
 
+### 7.1 渲染器子依赖
+
+`HBN_ECS_ROOT` 非空时，`cmake/EcsGraphics.cmake` 以 `EXCLUDE_FROM_ALL` 引入
+`hbg_app`/`ecs_core`/`ecs_gpu`。宿主 EnTT target 通过空 shim 复用，不重复拉取 EnTT；
+renderer/ecs 的 test、shader tool、IDL 生成默认关闭。
+
+hbg 自己的 bgfx/cgltf/MikkTSpace/nlohmann_json 依赖默认走 FetchContent。离线开发可指向
+已有 checkout：
+
+```powershell
+cmake --preset win-debug `
+  -DHBN_ECS_ROOT=<ecs-graphics> `
+  -DHBG_BGFX_CMAKE_DIR=<bgfx.cmake> `
+  -DHBG_BGFX_SOURCE_DIR=<bgfx> `
+  -DHBG_CGLTF_DIR=<cgltf> `
+  -DHBG_MIKKTSPACE_DIR=<MikkTSpace> `
+  -DHBG_NLOHMANN_JSON_DIR=<nlohmann_json>
+ctest --test-dir build/win-debug -C Debug -R hbn.render
+```
+
+`hbn.render.smoke_d3d11`/`hbn.render.smoke_vulkan` 在无窗口/GPU 时返回 77，CTest 记为 skipped。
+
 ## 8. 三平台构建
 
 | 平台 | 后端 | 预设 | 验证级别 |

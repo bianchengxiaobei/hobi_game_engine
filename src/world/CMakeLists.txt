@@ -1,4 +1,7 @@
 find_package(EnTT CONFIG REQUIRED)
+if(TARGET EnTT::EnTT)
+    set_target_properties(EnTT::EnTT PROPERTIES IMPORTED_GLOBAL TRUE)
+endif()
 
 hbn_module_add(hbn_world
     MODULE_NAME world

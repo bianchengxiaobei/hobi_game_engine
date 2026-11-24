@@ -5,8 +5,10 @@ add_subdirectory(unit/diagnostics)
 if(HBN_BUILD_PLUGIN_SAMPLES)
     add_subdirectory(unit/plugin)
 endif()
+add_subdirectory(integration)
 
 add_test(NAME hbn.contract.deps_lock
+
     COMMAND "${CMAKE_COMMAND}"
         "-DLOCK=${PROJECT_SOURCE_DIR}/deps.lock.json"
         "-DDEPS_LOCK_MODULE=${PROJECT_SOURCE_DIR}/cmake/DepsLock.cmake"
