@@ -52,7 +52,11 @@ image/material/mesh。
 `addMaterialAsync` 会通过 `AssetService::findByGuid` 查询 manifest，异步加载材质引用的
 全部纹理，由 `RenderAssetRegistry::update` 在纹理就绪后完成 texture/material 注册并释放
 临时依赖句柄；`AssetService` 必须长于 registry 的 pending 生命周期。packed 示例场景的
-主线程资产更新实测约 `0.435ms`，低于 `2ms` 预算；示例工程 RenderScene 接线仍待完成。
+主线程资产更新实测约 `0.435ms`，低于 `2ms` 预算。
+
+示例工程 `hobi_new_game` 已接入 `AssetScene`：通过 `--assets-root`/`--package` 加载
+Parcel 示例包，异步取得 Mesh/Material/Texture，注册到 `RenderScene`，在 BeginFrame
+系统内持续更新并在退出时释放句柄；`hbn.integration.game_assets` 验证场景计数与零泄漏。
 
 ## 3. 资产句柄
 

@@ -6,6 +6,7 @@ add_subdirectory(unit/diagnostics)
 if(HBN_BUILD_PLUGIN_SAMPLES)
     add_subdirectory(unit/plugin)
 endif()
+add_subdirectory(fixtures)
 add_subdirectory(integration)
 
 add_test(NAME hbn.contract.deps_lock

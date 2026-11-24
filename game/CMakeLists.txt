@@ -1,4 +1,4 @@
-add_executable(hobi_new_game main.cpp)
+add_executable(hobi_new_game main.cpp asset_scene.cpp)
 target_link_libraries(hobi_new_game PRIVATE hbn_full)
 hbn_set_engine_warnings(hobi_new_game)
 hbn_set_runtime_library(hobi_new_game)

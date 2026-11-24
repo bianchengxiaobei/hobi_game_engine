@@ -46,6 +46,25 @@ set_tests_properties(hbn.integration.app_window PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 15)
 
+if(WIN32 AND TARGET hbn_sample_pack AND TARGET hobi_new_game AND TARGET hbg_asset)
+    set(hbn_sample_fixture_root "${CMAKE_CURRENT_BINARY_DIR}/sample_assets")
+    add_test(NAME hbn.asset.sample_pack_create
+        COMMAND hbn_sample_pack "${hbn_sample_fixture_root}")
+    set_tests_properties(hbn.asset.sample_pack_create PROPERTIES
+        LABELS "asset;fixture"
+        FIXTURES_SETUP hbn_sample_assets
+        TIMEOUT 30)
+
+    add_test(NAME hbn.integration.game_assets
+        COMMAND hobi_new_game --headless --frames=3
+            "--assets-root=${hbn_sample_fixture_root}/package/windows/hbn_sample/1.0.0"
+            --package=hbn_sample --expect-scene)
+    set_tests_properties(hbn.integration.game_assets PROPERTIES
+        LABELS integration
+        FIXTURES_REQUIRED hbn_sample_assets
+        TIMEOUT 30)
+endif()
+
 if(NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu)
     return()
 endif()

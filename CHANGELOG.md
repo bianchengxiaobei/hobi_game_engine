@@ -31,6 +31,9 @@ Keep a Changelog, and the project uses semantic versioning.
   loads finalize in `update` and release their temporary handles.
 - The packed-scene asset test gates main-thread service/registry updates below
   2 ms per frame (about 0.435 ms locally).
+- The sample game loads a generated Parcel asset pack through `AssetScene`,
+  registers Mesh/Material/Texture into `RenderScene`, streams updates in
+  BeginFrame, and verifies zero leaked handles on shutdown.
 
 ### Fixed
 

@@ -46,7 +46,7 @@
 - 阶段顺序正确；结构变更只在 EndFrame 生效；连续运行 1 小时无泄漏。
 - 输入 action 快照可读；窗口 resize/最小化正常。
 
-## M2 资产运行时（1 - 2 月）
+## M2 资产运行时（1 - 2 月，功能完成）
 
 交付：
 
@@ -66,9 +66,11 @@
 - 占位 image/material/mesh；无 hbg 时 API 返回明确错误。
 - 资产测试覆盖空 manifest、缺失资产、RawFile、损坏 bundle、packed Mesh/Texture/
   Material、材质纹理重映射、Skin/Morph、占位资源、clear、材质纹理依赖自动加载；
-  常规 58/58、全量 60/60。
+  常规 58/58、全量 62/62。
 - 打包示例场景的异步纹理依赖帧实测主线程更新 `0.435ms`，测试门槛 `< 2ms`。
-- 待完成：示例工程 RenderScene 接线。
+- `hobi_new_game` 已接入 `AssetScene`：加载打包的示例 Mesh/Material/Texture，注册到
+  RenderScene，BeginFrame 流式更新，退出释放句柄；`hbn.integration.game_assets`
+  覆盖示例资产全量加载、场景计数与零泄漏。
 
 验收：
 
