@@ -20,8 +20,8 @@ Keep a Changelog, and the project uses semantic versioning.
 - `hbn_asset` with `AssetService`: Parcel runtime wrapper providing async
   handles, priority/frame-budget updates, manifest queries, raw-file bytes,
   leak reporting, and a stub build without Parcel.
-- Asset tests cover an empty manifest, missing assets, and a packed RawFile
-  loaded asynchronously from a generated Parcel package.
+- Asset tests cover an empty manifest, missing assets, a packed RawFile loaded
+  asynchronously from a generated Parcel package, and a corrupt bundle failure.
 
 ### Fixed
 

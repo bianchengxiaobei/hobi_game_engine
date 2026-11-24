@@ -9,6 +9,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(HBN_HAS_PARCEL)
 #include <parcel/assets/asset_codec.hpp>
@@ -167,6 +168,31 @@ TEST_CASE("asset service loads a packaged raw asset") {
     CHECK(service.handleCount() == 0);
     service.shutdown();
     CHECK(service.leaks());
+
+    const std::filesystem::path packageRoot = packResult.Value().output_directory;
+    const std::filesystem::path corruptRoot = root / "corrupt";
+    std::filesystem::copy(packageRoot, corruptRoot, std::filesystem::copy_options::recursive);
+    REQUIRE_FALSE(packResult.Value().report.bundles.empty());
+    const auto& bundle = packResult.Value().report.bundles.front();
+    std::vector<std::byte> corruptBytes(64, std::byte{0});
+    WriteFile(corruptRoot / bundle.file_name, corruptBytes);
+
+    hbn::asset::AssetConfig corruptConfig = config;
+    corruptConfig.root = corruptRoot.string();
+    hbn::asset::AssetService corruptService;
+    REQUIRE(corruptService.initialize(corruptConfig, &error));
+    hbn::asset::AssetHandle corruptHandle = corruptService.load(address);
+    REQUIRE(corruptHandle.valid());
+    for (int frame = 0;
+         frame < 2000 && corruptService.state(corruptHandle) == hbn::asset::AssetState::Loading;
+         ++frame) {
+        corruptService.update(1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(corruptService.state(corruptHandle) == hbn::asset::AssetState::Failed);
+    corruptService.release(corruptHandle);
+    corruptService.shutdown();
+    CHECK(corruptService.leaks());
     std::filesystem::remove_all(root, fsError);
 #endif
 }
