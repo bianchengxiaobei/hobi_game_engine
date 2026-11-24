@@ -232,6 +232,10 @@ POD 组件存储于 `ForeignComponentStore`（类型擦除池，按 ID 索引，
 M0-09 已落地 `hbn_plugin`：`PluginHost` 加载前校验 `struct_size`/ABI 版本；
 `ForeignComponentStore` 负责 POD 类型注册、对齐分配、实体键索引与卸载清理。
 
+M0-10 已落地 `hbn_diagnostics`：默认日志目录 `%LOCALAPPDATA%/hobi_new/logs`，
+旋转文件 sink、Windows minidump（`crashes/`）、Tracy 初始化；`hbn_min` 已聚合
+core/platform/world/diagnostics。
+
 ### 5.4 加载/卸载
 
 | 场景 | 行为 |

@@ -224,3 +224,14 @@ shader 源码进 Git；`shaders/build` 生成物进 LFS 或作为 CI 产物。�
 - `clang-tidy` 可选，先跑 `bugprone-*` 与 `performance-*`。
 - Windows ASan（`/fsanitize=address`）用于单元测试；Linux/macOS ASan/UBSan。
 - 依赖边界检查脚本 `tools/check_layering.py`。
+
+## 12. 诊断产物
+
+- 日志：`%LOCALAPPDATA%/hobi_new/logs/hobi_new.log`，rotating 5 MiB × 5；
+  `hbn_diagnostics::DiagnosticsConfig.logDirectory` 可覆盖。
+- 崩溃：Windows unhandled exception 生成
+  `%LOCALAPPDATA%/hobi_new/crashes/hbn_<reason>_<timestamp>_<pid>.dmp`；
+  `crashDirectory` 可覆盖。
+- Tracy：`TRACY_ENABLE` 客户端初始化，默认监听 8086；`TracyClient.dll` 由
+  vcpkg app-local 复制到可执行文件目录。
+- Linux/macOS 目前仅保留 `ICrashHandler` 空实现；跨平台 minidump 后置。

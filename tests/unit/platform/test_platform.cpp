@@ -7,6 +7,8 @@
 #include <string>
 #include <system_error>
 
+#include <hbn/platform/crash_handler.hpp>
+#include <hbn/platform/paths.hpp>
 #include <hbn/platform/platform.hpp>
 
 TEST_CASE("platform initializes headless without a window") {
@@ -80,5 +82,48 @@ TEST_CASE("process returns the child exit code") {
     const hbn::Result<int> result = process->run(desc);
     REQUIRE(result.hasValue());
     CHECK(result.value() == 7);
+}
+#endif
+
+TEST_CASE("platform resolves user data and executable paths") {
+    const hbn::Result<std::string> data = hbn::platform::userDataDirectory("hobi_new_test");
+    REQUIRE(data.hasValue());
+    CHECK(data.value().find("hobi_new_test") != std::string::npos);
+
+    const hbn::Result<std::string> executable = hbn::platform::executablePath();
+    REQUIRE(executable.hasValue());
+    CHECK(std::filesystem::exists(executable.value()));
+
+    const hbn::Result<std::string> directory = hbn::platform::executableDirectory();
+    REQUIRE(directory.hasValue());
+    CHECK(std::filesystem::is_directory(directory.value()));
+}
+
+#if defined(_WIN32)
+TEST_CASE("crash handler writes a minidump") {
+    const auto handler = hbn::platform::createCrashHandler();
+    REQUIRE(handler != nullptr);
+
+    std::error_code error;
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path(error) / "hbn_platform_crash_test";
+    REQUIRE_FALSE(error);
+    std::filesystem::remove_all(directory, error);
+    error.clear();
+
+    std::string installError;
+    REQUIRE(handler->install(directory.string(), &installError));
+    CHECK(handler->installed());
+
+    const hbn::Result<std::string> dump = handler->writeDump("unit-test");
+    REQUIRE(dump.hasValue());
+    CHECK(std::filesystem::exists(dump.value()));
+    CHECK(std::filesystem::file_size(dump.value(), error) > 0);
+    REQUIRE_FALSE(error);
+
+    handler->uninstall();
+    CHECK_FALSE(handler->installed());
+    std::filesystem::remove_all(directory, error);
+    REQUIRE_FALSE(error);
 }
 #endif

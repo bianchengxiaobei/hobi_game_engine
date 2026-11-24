@@ -59,6 +59,7 @@ tests/
 - 资产加载/卸载 1000 次：`LeakReport` 为空。
 - 窗口 resize/最小化/焦点切换 100 次：无崩溃、无渲染错误。
 - 热重载脚本 50 次：无 ALC 泄漏、无实体丢失。
+- Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
 
 ## 6. Sanitizer 与静态检查
 

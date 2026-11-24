@@ -4,6 +4,7 @@
 
 #include <hbn/core/result.hpp>
 #include <hbn/platform/clipboard.hpp>
+#include <hbn/platform/crash_handler.hpp>
 #include <hbn/platform/dynamic_library.hpp>
 #include <hbn/platform/file_system.hpp>
 #include <hbn/platform/process.hpp>
@@ -17,6 +18,7 @@ struct PlatformServices {
     IDynamicLibrary* libraries = nullptr;
     IClipboard* clipboard = nullptr;
     IProcess* process = nullptr;
+    ICrashHandler* crash = nullptr;
 };
 
 struct PlatformConfig {
@@ -45,6 +47,7 @@ class Platform {
     std::unique_ptr<IDynamicLibrary> libraries_;
     std::unique_ptr<IClipboard> clipboard_;
     std::unique_ptr<IProcess> process_;
+    std::unique_ptr<ICrashHandler> crash_;
     PlatformServices services_;
     bool initialized_ = false;
 };
@@ -53,5 +56,6 @@ std::unique_ptr<IWindow> createWindow();
 std::unique_ptr<IFileSystem> createFileSystem();
 std::unique_ptr<IClipboard> createClipboard();
 std::unique_ptr<IProcess> createProcess();
+std::unique_ptr<ICrashHandler> createCrashHandler();
 
 } // namespace hbn::platform

@@ -18,6 +18,7 @@ Result<void> Platform::initialize(const PlatformConfig& config) {
     libraries_ = createDynamicLibrary();
     clipboard_ = createClipboard();
     process_ = createProcess();
+    crash_ = createCrashHandler();
 
     if (!config.headless) {
         window_ = createWindow();
@@ -33,6 +34,7 @@ Result<void> Platform::initialize(const PlatformConfig& config) {
     services_.libraries = libraries_.get();
     services_.clipboard = clipboard_.get();
     services_.process = process_.get();
+    services_.crash = crash_.get();
     initialized_ = true;
     return Result<void>::success();
 }
@@ -46,6 +48,7 @@ void Platform::shutdown() {
     libraries_.reset();
     clipboard_.reset();
     process_.reset();
+    crash_.reset();
     services_ = {};
     initialized_ = false;
 }

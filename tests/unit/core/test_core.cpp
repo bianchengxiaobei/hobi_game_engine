@@ -3,12 +3,14 @@
 
 #include <array>
 #include <cstddef>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -288,3 +290,62 @@ TEST_CASE("generated module manifest parses") {
     CHECK(hasWorld);
 }
 #endif
+
+TEST_CASE("log categories honor per-category thresholds") {
+    hbn::log::setLevel(hbn::LogLevel::Trace);
+    hbn::log::setCategoryLevel("quiet", hbn::LogLevel::Off);
+
+    int calls = 0;
+    std::string category;
+    hbn::log::setSink([&](const hbn::LogRecord& record) {
+        ++calls;
+        category.assign(record.category);
+    });
+
+    HBN_LOG_INFO("quiet") << "hidden";
+    HBN_LOG_INFO("loud") << "visible";
+
+    CHECK(calls == 1);
+    CHECK(category == "loud");
+    CHECK(hbn::log::categoryLevel("quiet") == hbn::LogLevel::Off);
+    CHECK_FALSE(hbn::log::enabled(hbn::LogLevel::Error, "quiet"));
+
+    hbn::log::clearCategoryLevel("quiet");
+    HBN_LOG_INFO("quiet") << "visible again";
+    CHECK(calls == 2);
+
+    hbn::log::setSink({});
+    hbn::log::setLevel(hbn::LogLevel::Info);
+}
+
+TEST_CASE("log writes a rotating file sink") {
+    std::error_code error;
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path(error) / "hbn_core_log_test";
+    REQUIRE_FALSE(error);
+    std::filesystem::remove_all(directory, error);
+    error.clear();
+    REQUIRE(std::filesystem::create_directories(directory, error));
+    REQUIRE_FALSE(error);
+
+    hbn::LogFileOptions options;
+    options.path = (directory / "engine.log").string();
+    options.maxBytes = 1024 * 1024;
+    options.maxFiles = 2;
+    REQUIRE(hbn::log::addFileSink(options).hasValue());
+
+    hbn::log::setLevel(hbn::LogLevel::Trace);
+    HBN_LOG_INFO("file-test") << "file-message";
+    hbn::log::flush();
+    hbn::log::removeFileSink();
+
+    std::ifstream input(options.path, std::ios::binary);
+    REQUIRE(input.good());
+    const std::string content((std::istreambuf_iterator<char>(input)),
+                              std::istreambuf_iterator<char>());
+    CHECK(content.find("[file-test]") != std::string::npos);
+    CHECK(content.find("file-message") != std::string::npos);
+
+    hbn::log::setLevel(hbn::LogLevel::Info);
+    std::filesystem::remove_all(directory, error);
+}

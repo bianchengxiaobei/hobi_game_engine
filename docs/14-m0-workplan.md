@@ -135,11 +135,21 @@ include/hbn/core/module_manifest.hpp
 - 验收：加载后创建实体并读写 POD、运行系统更新角度、卸载清理系统/组件/资产；
   重新加载、API 版本不匹配均通过；Debug/Release 36/36 通过。
 
-### M0-10 诊断（0.5 天）
+### M0-10 诊断（0.5 天，2026-11-24 已完成）
 
-- spdlog 分类日志、断言钩子、Tracy 初始化、Windows minidump。
-- 日志文件轮转与路径（`%LOCALAPPDATA%/hobi_new/logs`）。
-- 验收：崩溃时生成 dump；Tracy 可连接；日志分类过滤。
+- core 日志后端切换为 spdlog：每个分类独立 logger，支持全局级别、
+  `setCategoryLevel`/`clearCategoryLevel`、控制台与 rotating file sink
+  （默认 5 MiB × 5）；提供 `addFileSink`/`removeFileSink`/`flush`。
+- `hbn_diagnostics`：`DiagnosticsConfig` 控制日志等级、文件轮转、崩溃处理与 Tracy；
+  默认日志目录 `%LOCALAPPDATA%/hobi_new/logs`、崩溃目录 `.../hobi_new/crashes`，
+  测试或嵌入方可覆盖路径；`Diagnostics::shutdown` 关闭 sink、卸载崩溃处理器。
+- `hbn_platform` 新增 `platform::userDataDirectory`/`executablePath`/`executableDirectory`
+  与 `ICrashHandler`；Windows 使用 unhandled exception filter + `MiniDumpWriteDump`，
+  Linux/macOS 为空实现。
+- Tracy：`TRACY_ENABLE` + `TracySetProgramName`；`TracyClient.dll` 随可执行文件
+  app-local 复制。断言仍走 core 的 `HBN_ASSERT` 钩子并写入分类日志。
+- 验收：日志分类过滤与文件轮转、路径解析、手动 minidump、真实崩溃子进程生成 dump、
+  diagnostics 重复初始化均通过；Debug/Release 44/44 通过。
 
 ### M0-11 依赖锁定（0.5 天）
 

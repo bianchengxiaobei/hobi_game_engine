@@ -1,10 +1,13 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <sstream>
 #include <string>
 #include <string_view>
+
+#include <hbn/core/result.hpp>
 
 namespace hbn {
 
@@ -18,14 +21,29 @@ struct LogRecord {
 
 using LogSink = std::function<void(const LogRecord&)>;
 
+struct LogFileOptions {
+    std::string path;
+    std::size_t maxBytes = 5 * 1024 * 1024;
+    std::size_t maxFiles = 5;
+};
+
 namespace log {
 
 void setLevel(LogLevel level) noexcept;
 LogLevel level() noexcept;
 bool enabled(LogLevel level) noexcept;
+bool enabled(LogLevel level, std::string_view category) noexcept;
+
+void setCategoryLevel(std::string_view category, LogLevel level);
+LogLevel categoryLevel(std::string_view category) noexcept;
+void clearCategoryLevel(std::string_view category);
 
 void setSink(LogSink sink);
 void write(LogLevel level, std::string_view category, std::string_view message) noexcept;
+void flush() noexcept;
+
+Result<void> addFileSink(const LogFileOptions& options);
+void removeFileSink() noexcept;
 
 class Message {
   public:

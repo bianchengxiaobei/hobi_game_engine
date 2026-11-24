@@ -128,7 +128,12 @@ hobi_new/
 
 - 引擎层允许异常，但跨模块 API 不抛异常：返回 `Result<T>` 或 `bool + error`。
 - Parcel 关闭 RTTI/异常，调用方不得期待其抛异常。
-- 日志分级：Trace/Debug/Info/Warn/Error/Fatal；模块名自动作为分类。
+- 日志分级：Trace/Debug/Info/Warn/Error/Fatal；日志分类由模块名/子系统名传入，
+  spdlog 为每个分类维护独立等级。
+- 日志后端：spdlog 控制台 + rotating file sink；默认目录
+  `%LOCALAPPDATA%/hobi_new/logs`，默认 5 MiB × 5 文件。
+- 诊断：`hbn_diagnostics` 负责日志路径/轮转、Windows minidump（`crashes/`）与 Tracy 初始化；
+  Linux/macOS 崩溃处理为空实现。
 - 断言：debug 用 `HBN_ASSERT`，release 记录并降级；fatal 走崩溃路径。
 
 ## 9. 时间
