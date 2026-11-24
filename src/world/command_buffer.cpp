@@ -50,6 +50,10 @@ CommandBuffer::~CommandBuffer() = default;
 
 PersistentId CommandBuffer::allocateId() noexcept { return allocator_.allocate(); }
 
+void CommandBuffer::reserveIdsThrough(PersistentId::Value last) noexcept {
+    allocator_.reserveThrough(last);
+}
+
 PersistentId CommandBuffer::create(PersistentId parent, std::function<void(entt::entity)> init) {
     const PersistentId id = allocator_.allocate();
     commands_.emplace_back([id, parent, init = std::move(init)](entt::registry& registry) mutable {

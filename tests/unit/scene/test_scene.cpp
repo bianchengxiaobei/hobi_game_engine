@@ -1,0 +1,315 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include <hbn/core/ids.hpp>
+#include <hbn/scene/components.hpp>
+#include <hbn/scene/scene_loader.hpp>
+#include <hbn/world/persistent_id_index.hpp>
+#include <hbn/world/world.hpp>
+
+#include <parcel/scene/component_codec.hpp>
+#include <parcel/scene/scene_data.hpp>
+
+namespace {
+
+bool isNull(entt::entity entity) { return entity == entt::null; }
+
+parcel::scene::SceneEntityId entityId(std::uint64_t value) { return {value}; }
+
+parcel::core::AssetGuid guid(std::uint8_t value) {
+    parcel::core::AssetGuid result;
+    result.bytes[0] = value;
+    result.bytes[15] = 0x5a;
+    return result;
+}
+
+template <typename T>
+void addComponent(parcel::scene::SceneData& scene, parcel::scene::SceneEntityId owner,
+                  const T& value) {
+    auto encoded = parcel::scene::EncodeComponent(value);
+    REQUIRE(encoded);
+
+    parcel::scene::ComponentChunk chunk;
+    chunk.type = parcel::scene::ComponentCodec<T>::type_id;
+    chunk.schema_version = parcel::scene::ComponentCodec<T>::schema_version;
+    chunk.owners.push_back(owner);
+    chunk.payloads.push_back(encoded.Value());
+    scene.components.push_back(std::move(chunk));
+}
+
+parcel::scene::SceneEntityRecord record(std::uint64_t id, std::uint64_t parent, std::string name,
+                                        parcel::scene::TransformData transform = {}) {
+    parcel::scene::SceneEntityRecord result;
+    result.id = entityId(id);
+    result.parent = entityId(parent);
+    result.name = std::move(name);
+    result.transform = transform;
+    return result;
+}
+
+parcel::scene::SceneData completeScene() {
+    parcel::scene::SceneData scene;
+    scene.entities.push_back(record(10, 0, "Root"));
+    scene.entities.push_back(record(20, 10, "Child"));
+    scene.entities.push_back(record(30, 20, "Grand"));
+    scene.entities[0].layer = 4;
+    scene.entities[1].flags = 2;
+
+    parcel::scene::TransformComponent childTransform;
+    childTransform.position = {4.0f, 5.0f, 6.0f};
+    childTransform.scale = {2.0f, 2.0f, 2.0f};
+    childTransform.parent = entityId(10);
+    addComponent(scene, entityId(20), childTransform);
+
+    parcel::scene::CameraComponent camera;
+    camera.projection = parcel::scene::CameraComponent::Projection::Orthographic;
+    camera.yfov = 0.75f;
+    camera.aspect = 1.5f;
+    camera.near_clip = 0.2f;
+    camera.far_clip = 200.0f;
+    camera.clear_color = {0.1f, 0.2f, 0.3f, 1.0f};
+    camera.culling_mask = 0x0f0fU;
+    camera.priority = 3;
+    addComponent(scene, entityId(10), camera);
+
+    parcel::scene::LightComponent light;
+    light.type = parcel::scene::LightType::Spot;
+    light.color = {0.8f, 0.9f, 1.0f};
+    light.intensity = 4.0f;
+    light.outer_cone_angle = 0.5f;
+    light.cast_shadows = true;
+    light.shadow.blocker_samples = 32;
+    addComponent(scene, entityId(20), light);
+
+    parcel::scene::MeshRendererComponent mesh;
+    mesh.mesh = guid(7);
+    mesh.materials = {guid(8), guid(9)};
+    mesh.submesh_materials = {1};
+    mesh.cast_shadows = false;
+    mesh.light_layer_mask = 0x00ffU;
+    addComponent(scene, entityId(20), mesh);
+
+    parcel::scene::DecalComponent decal;
+    decal.albedo = guid(11);
+    decal.position = {1.0f, 2.0f, 3.0f};
+    decal.base_color = {0.5f, 0.6f, 0.7f, 0.8f};
+    decal.layer_mask = 0x03U;
+    addComponent(scene, entityId(30), decal);
+
+    parcel::scene::ReflectionProbeComponent probe;
+    probe.image = guid(12);
+    probe.box_extents = {2.0f, 3.0f, 4.0f};
+    probe.blend_distance = 0.25f;
+    addComponent(scene, entityId(30), probe);
+
+    parcel::scene::LocalFogVolumeComponent fog;
+    fog.shape = parcel::scene::LocalFogShape::Sphere;
+    fog.falloff = parcel::scene::LocalFogFalloff::Exponential;
+    fog.size = {5.0f, 6.0f, 7.0f};
+    fog.mask_plane = parcel::scene::LocalFogMaskPlane::YZ;
+    addComponent(scene, entityId(30), fog);
+
+    parcel::scene::AudioSourceComponent audioSource;
+    audioSource.clip = guid(13);
+    audioSource.volume = 0.4f;
+    audioSource.loop = true;
+    audioSource.rolloff = parcel::scene::AudioRolloffMode::Linear;
+    addComponent(scene, entityId(30), audioSource);
+
+    parcel::scene::AudioListenerComponent listener;
+    listener.enabled = false;
+    addComponent(scene, entityId(10), listener);
+
+    parcel::scene::RigidBodyComponent body;
+    body.motion_type = parcel::scene::MotionType::Kinematic;
+    body.mass = 2.5f;
+    body.interpolation = parcel::scene::RigidBodyInterpolation::Interpolate;
+    addComponent(scene, entityId(20), body);
+
+    parcel::scene::ColliderComponent collider;
+    collider.shape = parcel::scene::ColliderShape::Capsule;
+    collider.size = {1.0f, 2.0f, 3.0f};
+    collider.trigger = true;
+    addComponent(scene, entityId(20), collider);
+
+    parcel::scene::ScriptProperty property;
+    property.name = "speed";
+    property.type = parcel::scene::PropertyType::Float;
+    property.float_value = 3.5f;
+    parcel::scene::ScriptComponent script;
+    script.script = guid(14);
+    script.class_name = "PlayerController";
+    script.properties.properties.push_back(property);
+    addComponent(scene, entityId(10), script);
+
+    parcel::scene::AnimationPlayerComponent animation;
+    animation.clips = {guid(15)};
+    addComponent(scene, entityId(20), animation);
+
+    parcel::scene::SkinComponent skin;
+    skin.joints = {entityId(20), entityId(30)};
+    skin.inverse_bind_matrices = {parcel::Mat4{}, parcel::Mat4{}};
+    addComponent(scene, entityId(20), skin);
+
+    parcel::scene::MorphComponent morph;
+    morph.weights = {0.25f, 0.5f};
+    addComponent(scene, entityId(20), morph);
+    return scene;
+}
+
+} // namespace
+
+TEST_CASE("scene loader maps records, components, and hierarchy") {
+    const parcel::scene::SceneData scene = completeScene();
+    const auto encoded =
+        parcel::scene::EncodeScene(scene, parcel::scene::StandardComponentRegistry());
+    REQUIRE(encoded);
+
+    hbn::scene::SceneData document;
+    hbn::World world;
+    hbn::scene::SceneLoader loader;
+    hbn::scene::SceneLoadStats stats;
+    std::string error;
+    REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document, &error));
+    REQUIRE(loader.instantiate(document, world, &error, &stats));
+
+    CHECK(error.empty());
+    CHECK(stats.entities == 3);
+    CHECK(stats.components == 15);
+    CHECK(stats.skippedComponents == 0);
+
+    const entt::entity root = world.lookup(hbn::PersistentId(10));
+    const entt::entity child = world.lookup(hbn::PersistentId(20));
+    const entt::entity grand = world.lookup(hbn::PersistentId(30));
+    REQUIRE_FALSE(isNull(root));
+    REQUIRE_FALSE(isNull(child));
+    REQUIRE_FALSE(isNull(grand));
+
+    auto& registry = world.registry();
+    CHECK(registry.get<hbn::Name>(root).value == "Root");
+    CHECK(registry.get<hbn::Name>(child).value == "Child");
+    CHECK(registry.get<hbn::Layer>(root).value == 4);
+    CHECK(registry.get<hbn::Disabled>(child).flags == 2);
+    CHECK(registry.get<hbn::Disabled>(child).disabled());
+
+    const auto& rootTransform = registry.get<hbn::LocalTransform>(root);
+    CHECK(rootTransform.scale == (hbn::Vec3{1.0f, 1.0f, 1.0f}));
+    const auto& childTransform = registry.get<hbn::LocalTransform>(child);
+    CHECK(childTransform.position == (hbn::Vec3{4.0f, 5.0f, 6.0f}));
+    CHECK(childTransform.scale == (hbn::Vec3{2.0f, 2.0f, 2.0f}));
+
+    REQUIRE(registry.all_of<hbn::Parent>(child));
+    REQUIRE(registry.all_of<hbn::Parent>(grand));
+    CHECK(registry.get<hbn::Parent>(child).value == root);
+    CHECK(registry.get<hbn::Parent>(grand).value == child);
+    const auto& rootChildren = registry.get<hbn::Children>(root).value;
+    const auto& childChildren = registry.get<hbn::Children>(child).value;
+    CHECK(rootChildren.size() == 1);
+    CHECK(childChildren.size() == 1);
+    CHECK(rootChildren.front() == child);
+    CHECK(childChildren.front() == grand);
+
+    const auto& camera = registry.get<hbn::Camera>(root);
+    CHECK(camera.projection == hbn::CameraProjection::Orthographic);
+    CHECK(camera.yfov == doctest::Approx(0.75f));
+    CHECK(camera.nearClip == doctest::Approx(0.2f));
+    CHECK(camera.priority == 3);
+
+    const auto& light = registry.get<hbn::Light>(child);
+    CHECK(light.type == hbn::LightType::Spot);
+    CHECK(light.intensity == doctest::Approx(4.0f));
+    CHECK(light.castShadows);
+    CHECK(light.shadow.blockerSamples == 32);
+
+    const auto& mesh = registry.get<hbn::MeshRenderer>(child);
+    CHECK(mesh.mesh.bytes[0] == 7);
+    REQUIRE(mesh.materials.size() == 2);
+    CHECK(mesh.materials[1].bytes[0] == 9);
+    CHECK(mesh.lightLayerMask == 0x00ffU);
+    CHECK_FALSE(mesh.castShadows);
+
+    const auto& decal = registry.get<hbn::Decal>(grand);
+    CHECK(decal.albedo.bytes[0] == 11);
+    CHECK(decal.layerMask == 0x03U);
+    const auto& probe = registry.get<hbn::ReflectionProbe>(grand);
+    CHECK(probe.boxExtents == (hbn::Vec3{2.0f, 3.0f, 4.0f}));
+    const auto& fog = registry.get<hbn::LocalFogVolume>(grand);
+    CHECK(fog.shape == hbn::LocalFogShape::Sphere);
+    CHECK(fog.falloff == hbn::LocalFogFalloff::Exponential);
+    CHECK(fog.maskPlane == hbn::LocalFogMaskPlane::YZ);
+
+    const auto& source = registry.get<hbn::AudioSource>(grand);
+    CHECK(source.clip.bytes[0] == 13);
+    CHECK(source.rolloff == hbn::AudioRolloffMode::Linear);
+    CHECK_FALSE(registry.get<hbn::AudioListener>(root).enabled);
+
+    const auto& body = registry.get<hbn::RigidBody>(child);
+    CHECK(body.motionType == hbn::MotionType::Kinematic);
+    CHECK(body.interpolation == hbn::RigidBodyInterpolation::Interpolate);
+    const auto& collider = registry.get<hbn::Collider>(child);
+    CHECK(collider.shape == hbn::ColliderShape::Capsule);
+    CHECK(collider.trigger);
+
+    const auto& script = registry.get<hbn::Script>(root);
+    CHECK(script.className == "PlayerController");
+    REQUIRE(script.properties.size() == 1);
+    CHECK(script.properties.front().type == hbn::ScriptPropertyType::Float);
+    CHECK(script.properties.front().floatValue == doctest::Approx(3.5f));
+
+    CHECK(registry.get<hbn::AnimationPlayer>(child).clips.front().bytes[0] == 15);
+    const auto& skin = registry.get<hbn::SkinBinding>(child);
+    REQUIRE(skin.joints.size() == 2);
+    CHECK(skin.joints[0] == hbn::PersistentId(20));
+    CHECK(skin.inverseBindMatrices.size() == 2);
+    CHECK(registry.get<hbn::MorphWeights>(child).weights[1] == doctest::Approx(0.5f));
+
+    CHECK(world.allocateId() == hbn::PersistentId(31));
+}
+
+TEST_CASE("scene loader rolls back partially created entities") {
+    parcel::scene::SceneData scene;
+    scene.entities.push_back(record(1, 0, "Root"));
+
+    parcel::scene::ComponentChunk light;
+    const auto encodedLight = parcel::scene::EncodeComponent(parcel::scene::LightComponent{});
+    REQUIRE(encodedLight);
+    light.type = parcel::scene::kLightComponentType;
+    light.owners.push_back(entityId(1));
+    light.payloads.push_back(encodedLight.Value());
+    scene.components.push_back(std::move(light));
+
+    parcel::scene::ComponentChunk malformedCamera;
+    malformedCamera.type = parcel::scene::kCameraComponentType;
+    malformedCamera.owners.push_back(entityId(1));
+    malformedCamera.payloads.push_back({std::byte{0x01}});
+    scene.components.push_back(std::move(malformedCamera));
+
+    const auto encoded =
+        parcel::scene::EncodeScene(scene, parcel::scene::StandardComponentRegistry());
+    REQUIRE(encoded);
+
+    hbn::scene::SceneData document;
+    hbn::World world;
+    hbn::scene::SceneLoader loader;
+    std::string error;
+    REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document));
+    CHECK_FALSE(loader.instantiate(document, world, &error));
+    CHECK_FALSE(error.empty());
+    CHECK(world.registry().view<hbn::Name>().size() == 0);
+    CHECK(isNull(world.lookup(hbn::PersistentId(1))));
+}
+
+TEST_CASE("scene loader rejects malformed scene bytes") {
+    const std::array<std::byte, 4> bytes{std::byte{0x00}, std::byte{0x01}, std::byte{0x02},
+                                         std::byte{0x03}};
+    hbn::scene::SceneData document;
+    std::string error;
+    CHECK_FALSE(hbn::scene::SceneLoader::decode(bytes, document, &error));
+    CHECK_FALSE(error.empty());
+}

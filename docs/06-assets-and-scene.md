@@ -100,6 +100,14 @@ hbn::scene::SceneLoader::instantiate(const parcel::scene::SceneData&, World&)
 - 加载期间 `CommandBuffer` 可直通（`LoadingScope`），但仍不允许在系统遍历中执行。
 - 失败回滚：记录已创建实体并在失败时全部销毁。
 
+实现状态（2026-11-24）：`hbn::scene::SceneLoader` 已落地，15 类标准组件全部映射到
+`hbn_scene/components.hpp` 的引擎组件。场景实体使用 Parcel `SceneEntityId` 作为
+`PersistentId`；加载后推进 `CommandBuffer` 的 ID 分配器，避免运行时实体冲突。父节点、
+子节点、名称、变换、层与 Disabled 标志均已验证。`SceneData` 使用 pimpl 隔离 Parcel；
+`SceneLoader::decode` 接收 Parcel 场景二进制，`SceneLoader::load` 接收
+`AssetService::AssetKind::Scene` 句柄，均不向公共头泄漏 Parcel。损坏组件解码、
+缺失父节点、重复 ID、层级环均触发整体回滚。场景设置资产、存档与 Prefab 尚未接入。
+
 ## 5. Parcel 组件 -> 引擎组件映射
 
 Parcel 类型 ID 见 `parcel/scene/components.hpp`。
@@ -123,8 +131,9 @@ Parcel 类型 ID 见 `parcel/scene/components.hpp`。
 | `SkinComponent`(14) | 蒙皮资产引用（解析到动态 `asset::Skin`） |
 | `MorphComponent`(15) | `hbg::ecs::BlendShapeWeights` 初值 |
 
-解码方式：`parcel::scene::ComponentCodec<T>::Decode(payload)`；未知类型记录一次警告并跳过；
-版本不匹配走迁移表，迁移失败则报错并中止加载。
+解码方式：`parcel::scene::ComponentCodec<T>::Decode(payload)`。当前 Parcel `DecodeScene`
+对未知类型返回 `Unsupported` 并中止；`SceneLoader` 对已解析数据中的未知 chunk 保留
+防御性警告跳过。版本不匹配走迁移表，迁移失败则报错并中止加载。
 
 ## 5.5 Parcel→hbg 适配层（D025）
 

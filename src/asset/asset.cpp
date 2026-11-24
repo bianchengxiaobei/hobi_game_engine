@@ -1,4 +1,4 @@
-﻿#include <hbn/asset/asset.hpp>
+#include <hbn/asset/asset.hpp>
 
 #include <hbn/core/log.hpp>
 
@@ -178,6 +178,9 @@ struct AssetService::Impl {
             break;
         case AssetKind::Material:
             type = parcel::assets::kMaterialAssetType;
+            break;
+        case AssetKind::Scene:
+            type = parcel::assets::kSceneAssetType;
             break;
         case AssetKind::Raw:
             break;

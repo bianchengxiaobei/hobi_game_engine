@@ -1,0 +1,52 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+#include <hbn/asset/asset.hpp>
+
+namespace hbn {
+
+class World;
+
+namespace scene {
+
+struct SceneLoadStats {
+    std::size_t entities = 0;
+    std::size_t components = 0;
+    std::size_t skippedComponents = 0;
+};
+
+class SceneData {
+  public:
+    SceneData();
+    ~SceneData();
+
+    SceneData(const SceneData&) = delete;
+    SceneData& operator=(const SceneData&) = delete;
+    SceneData(SceneData&&) noexcept;
+    SceneData& operator=(SceneData&&) noexcept;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+
+    friend class SceneLoader;
+};
+
+class SceneLoader {
+  public:
+    static bool decode(std::span<const std::byte> bytes, SceneData& out,
+                       std::string* error = nullptr);
+    static bool load(const asset::AssetService& assets, asset::AssetHandle handle, SceneData& out,
+                     std::string* error = nullptr);
+
+    bool instantiate(const SceneData& scene, World& world, std::string* error = nullptr,
+                     SceneLoadStats* stats = nullptr);
+};
+
+} // namespace scene
+} // namespace hbn

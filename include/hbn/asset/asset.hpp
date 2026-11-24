@@ -10,6 +10,12 @@
 #include <string_view>
 #include <vector>
 
+namespace hbn {
+namespace scene {
+class SceneLoader;
+}
+} // namespace hbn
+
 namespace hbn::asset {
 
 class RenderAssetRegistry;
@@ -19,6 +25,7 @@ enum class AssetKind : std::uint8_t {
     Mesh,
     Texture,
     Material,
+    Scene,
 };
 
 struct AssetGuid {
@@ -96,6 +103,7 @@ class AssetService {
 
   private:
     friend class RenderAssetRegistry;
+    friend class hbn::scene::SceneLoader;
 
     const void* readyAsset(AssetHandle handle) const noexcept;
     AssetKind assetKind(AssetHandle handle) const noexcept;

@@ -81,6 +81,10 @@ tests/
 - 示例资产：`hbn.asset.sample_pack_create` 生成 Mesh/Material/Texture Parcel 包；
   `hbn.integration.game_assets` 让 `hobi_new_game` 加载并注册到 RenderScene，
   在 BeginFrame 更新，校验场景计数与退出零泄漏。
+- 场景加载：`hbn.scene.*` 验证 15 类 Parcel 组件映射、名称/层级/变换、PersistentId
+  分配器预留、损坏组件整体回滚，以及损坏 Parcel 场景字节的失败路径；
+  `hbn.asset.asset service loads a packaged scene through the scene loader` 覆盖
+  `AssetKind::Scene` 异步加载后实例化到 World。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续

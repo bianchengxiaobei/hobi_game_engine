@@ -1,8 +1,11 @@
-﻿#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <hbn/asset/asset.hpp>
 #include <hbn/asset/render_assets.hpp>
+#include <hbn/scene/components.hpp>
+#include <hbn/scene/scene_loader.hpp>
+#include <hbn/world/world.hpp>
 
 #include <array>
 #include <chrono>
@@ -19,6 +22,7 @@
 #include <parcel/assets/material_asset.hpp>
 #include <parcel/assets/mesh_asset.hpp>
 #include <parcel/assets/raw_file_asset.hpp>
+#include <parcel/assets/scene_asset.hpp>
 #include <parcel/assets/serializers.hpp>
 #include <parcel/assets/texture_asset.hpp>
 #include <parcel/core/hash.hpp>
@@ -224,6 +228,88 @@ TEST_CASE("asset service loads a packaged raw asset") {
 #endif
 }
 
+TEST_CASE("asset service loads a packaged scene through the scene loader") {
+#if !defined(HBN_HAS_PARCEL)
+    MESSAGE("Parcel runtime is unavailable");
+#else
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_asset_scene_pack";
+    std::filesystem::remove_all(root, fsError);
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = project / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(cooked);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+    parcel::assets::SceneAsset asset;
+    asset.name = "sample-scene";
+    parcel::scene::SceneEntityRecord rootRecord;
+    rootRecord.id = parcel::scene::SceneEntityId{1};
+    rootRecord.name = "PackagedRoot";
+    rootRecord.transform.position = {1.0f, 2.0f, 3.0f};
+    asset.scene.entities.push_back(rootRecord);
+
+    const parcel::core::AssetGuid guid = GuidFrom("scene");
+    const auto encoded = parcel::assets::EncodeAssetBytes(asset, registry);
+    REQUIRE(encoded);
+    const std::string address = "scenes/" + guid.ToHex() + ".prca";
+    WriteFile(cooked / "scenes" / (guid.ToHex() + ".prca"), encoded.Value());
+
+    parcel::pack::PackConfig packConfig;
+    packConfig.project_root = ToUtf8(project);
+    packConfig.cooked_root = ToUtf8(cooked);
+    packConfig.output_root = ToUtf8(output);
+    packConfig.package_name = "hbn_asset_scene_pack";
+    packConfig.package_version = "1.0.0";
+    packConfig.target = "windows";
+    packConfig.jobs = 1;
+    parcel::pack::CollectorConfig collector;
+    collector.name = "scenes";
+    collector.type = parcel::pack::CollectorType::Main;
+    collector.path = "scenes";
+    collector.address_rule = parcel::pack::AddressRule::AssetPath;
+    collector.bundle = "scenes";
+    packConfig.collectors.push_back(collector);
+    const auto packResult = parcel::pack::RunPack(packConfig);
+    REQUIRE(packResult);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = packConfig.package_name;
+    config.root = packResult.Value().output_directory;
+    config.workerThreads = 1;
+    config.frameBudgetMs = 2.0;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+
+    hbn::asset::AssetHandle handle = service.load(address, hbn::asset::AssetKind::Scene);
+    REQUIRE(handle.valid());
+    for (int frame = 0; frame < 2000 && !service.ready(handle); ++frame) {
+        service.update(1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(service.ready(handle));
+
+    hbn::scene::SceneData document;
+    REQUIRE(hbn::scene::SceneLoader::load(service, handle, document, &error));
+    hbn::World world;
+    hbn::scene::SceneLoader loader;
+    hbn::scene::SceneLoadStats stats;
+    REQUIRE(loader.instantiate(document, world, &error, &stats));
+    CHECK(stats.entities == 1);
+    const entt::entity rootEntity = world.lookup(hbn::PersistentId(1));
+    REQUIRE(world.registry().valid(rootEntity));
+    CHECK(world.registry().get<hbn::Name>(rootEntity).value == "PackagedRoot");
+
+    service.release(handle);
+    CHECK(service.handleCount() == 0);
+    service.shutdown();
+    CHECK(service.leaks());
+    std::filesystem::remove_all(root, fsError);
+#endif
+}
 TEST_CASE("render asset registry materializes a packaged scene") {
 #if !defined(HBN_HAS_PARCEL) || !defined(HBN_HAS_HBG)
     MESSAGE("Parcel runtime or hbg renderer is unavailable");

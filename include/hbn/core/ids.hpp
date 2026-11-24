@@ -67,6 +67,7 @@ class PersistentIdAllocator {
     explicit PersistentIdAllocator(PersistentId::Value first = 1) noexcept;
 
     PersistentId allocate() noexcept;
+    void reserveThrough(PersistentId::Value last) noexcept;
     PersistentId next() const noexcept;
 
   private:

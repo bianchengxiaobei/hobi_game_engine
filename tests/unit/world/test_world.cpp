@@ -283,3 +283,9 @@ TEST_CASE("command buffer can flush into a plain registry") {
     CHECK_FALSE(isNull(registry.ctx().get<hbn::PersistentIdIndex>().lookup(id)));
     CHECK(commands.pending() == 0);
 }
+
+TEST_CASE("command buffer can reserve persistent id ranges") {
+    hbn::World world;
+    world.commands().reserveIdsThrough(50);
+    CHECK(world.allocateId() == hbn::PersistentId(51));
+}

@@ -85,6 +85,21 @@
 - 存档写回与版本迁移框架。
 - Prefab 基础实例化（独立 World）。
 
+当前进度（2026-11-24）：
+
+- 新增 `hbn_scene` 与 `SceneLoader`：Parcel `SceneEntityRecord`/`ComponentChunk` 映射为
+  `Name`/`Parent`/`Children`/`LocalTransform`/`Layer`/`Disabled` 及 Camera、Light、
+  MeshRenderer、Decal、ReflectionProbe、LocalFogVolume、Audio、RigidBody、Collider、
+  Script、AnimationPlayer、SkinBinding、MorphWeights；15 类标准组件全部映射。
+- 场景实体沿用 Parcel `SceneEntityId` 作为 `PersistentId`；加载完成后推进 ID 分配器，
+  层级按场景顺序构建，缺失父节点/重复 ID/环/组件解码失败均回滚已创建实体。
+- `SceneData` 使用 pimpl 隔离 Parcel；`SceneLoader::decode` 解析 Parcel 二进制，
+  `SceneLoader::load` 从 `AssetService` 的 `AssetKind::Scene` 句柄复制场景后实例化。
+- 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节，以及
+  Parcel 打包 SceneAsset 的异步加载；全量 67/67、常规 60/60。
+
+待完成：场景设置资产加载、存档写回/迁移、Prefab 基础实例化。
+
 验收：
 
 - 场景往返一致；层级/名称/变换正确；失败回滚；Prefab 实例 100 个稳定。

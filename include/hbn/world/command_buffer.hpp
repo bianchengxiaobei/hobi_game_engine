@@ -22,6 +22,7 @@ class CommandBuffer {
     CommandBuffer& operator=(CommandBuffer&&) = delete;
 
     PersistentId allocateId() noexcept;
+    void reserveIdsThrough(PersistentId::Value last) noexcept;
 
     PersistentId create(PersistentId parent = PersistentId::invalid(),
                         std::function<void(entt::entity)> init = {});

@@ -34,6 +34,13 @@ Keep a Changelog, and the project uses semantic versioning.
 - The sample game loads a generated Parcel asset pack through `AssetScene`,
   registers Mesh/Material/Texture into `RenderScene`, streams updates in
   BeginFrame, and verifies zero leaked handles on shutdown.
+- `hbn_scene` adds `SceneLoader` with complete mapping for all 15 standard Parcel
+  scene components, stable `SceneEntityId`/`PersistentId` binding, hierarchy
+  construction, ID-range reservation, and rollback on decode or hierarchy
+  failure.
+- `SceneData` keeps Parcel behind a pimpl; `SceneLoader::decode` accepts Parcel
+  scene bytes and `SceneLoader::load` accepts `AssetKind::Scene` handles from
+  `AssetService`.
 
 ### Fixed
 
