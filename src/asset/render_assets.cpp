@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -368,12 +369,36 @@ bool materializeMesh(const MeshAsset& source, hbg::asset::Mesh& destination, std
     return true;
 }
 
+void appendTextureDependencies(const MaterialAsset& source, std::vector<AssetGuid>& result) {
+    const parcel::assets::TextureRef* refs[] = {
+        &source.base_color_texture, &source.metallic_roughness_texture, &source.normal_texture,
+        &source.occlusion_texture,  &source.emissive_texture,
+    };
+    for (const parcel::assets::TextureRef* ref : refs) {
+        if (ref->IsValid()) {
+            result.push_back(toEngineGuid(ref->texture));
+        }
+    }
+}
+
+void releaseHandles(AssetService& service, const std::vector<AssetHandle>& handles) {
+    for (const AssetHandle handle : handles) {
+        service.release(handle);
+    }
+}
+
 #endif
 
 } // namespace
 
 struct RenderAssetRegistry::Impl {
 #if defined(HBN_HAS_PARCEL) && defined(HBN_HAS_HBG)
+    struct PendingMaterial {
+        AssetService* service = nullptr;
+        AssetHandle material;
+        std::vector<AssetHandle> textures;
+    };
+
     hbg::render::RenderScene scene;
     std::unordered_map<AssetGuid, std::uint32_t, GuidHash> meshIndices;
     std::unordered_map<AssetGuid, std::uint32_t, GuidHash> materialIndices;
@@ -381,6 +406,7 @@ struct RenderAssetRegistry::Impl {
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> meshIds;
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> materialIds;
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> imageIds;
+    std::vector<PendingMaterial> pendingMaterials;
     std::uint64_t nextMeshId = 1;
     std::uint64_t nextMaterialId = 1;
     std::uint64_t nextImageId = 1;
@@ -489,6 +515,112 @@ bool RenderAssetRegistry::addMaterial(AssetService& service, AssetHandle handle,
     return true;
 }
 
+bool RenderAssetRegistry::addMaterialAsync(AssetService& service, AssetHandle handle, int priority,
+                                           std::string* error) {
+    if (!handle.valid() || service.assetKind(handle) != AssetKind::Material) {
+        return fail(error, "asset handle is not a material");
+    }
+    const auto* object = static_cast<const MaterialAsset*>(service.readyAsset(handle));
+    if (object == nullptr) {
+        return fail(error, "material asset is not ready");
+    }
+    if (impl_->materialIndices.contains(handle.guid)) {
+        return true;
+    }
+    for (const Impl::PendingMaterial& pending : impl_->pendingMaterials) {
+        if (pending.material.guid == handle.guid) {
+            return true;
+        }
+    }
+
+    std::vector<AssetGuid> dependencies;
+    appendTextureDependencies(*object, dependencies);
+    std::vector<AssetHandle> textures;
+    std::unordered_set<AssetGuid, GuidHash> seen;
+    for (const AssetGuid& guid : dependencies) {
+        if (impl_->imageIndices.contains(guid) || !seen.insert(guid).second) {
+            continue;
+        }
+        const std::optional<AssetInfo> info = service.findByGuid(guid);
+        if (!info) {
+            releaseHandles(service, textures);
+            return fail(error, "material texture is not in the manifest");
+        }
+        const AssetHandle texture = service.load(info->address, AssetKind::Texture, priority);
+        if (!texture.valid()) {
+            releaseHandles(service, textures);
+            return fail(error, "material texture could not be loaded");
+        }
+        textures.push_back(texture);
+    }
+
+    if (textures.empty()) {
+        return addMaterial(service, handle, error);
+    }
+    impl_->pendingMaterials.push_back(Impl::PendingMaterial{&service, handle, std::move(textures)});
+    return true;
+}
+
+bool RenderAssetRegistry::update(std::string* error) {
+    bool success = true;
+    for (auto pending = impl_->pendingMaterials.begin();
+         pending != impl_->pendingMaterials.end();) {
+        if (pending->service == nullptr) {
+            pending = impl_->pendingMaterials.erase(pending);
+            success = false;
+            if (error != nullptr) {
+                *error = "pending material has no asset service";
+            }
+            continue;
+        }
+        AssetService& service = *pending->service;
+        bool ready = true;
+        bool failed = false;
+        for (const AssetHandle texture : pending->textures) {
+            const AssetState state = service.state(texture);
+            if (state == AssetState::Failed || state == AssetState::Invalid) {
+                failed = true;
+                break;
+            }
+            ready = ready && state == AssetState::Ready;
+        }
+        if (failed) {
+            releaseHandles(service, pending->textures);
+            pending = impl_->pendingMaterials.erase(pending);
+            success = false;
+            if (error != nullptr) {
+                *error = "material texture failed to load";
+            }
+            continue;
+        }
+        if (!ready) {
+            ++pending;
+            continue;
+        }
+
+        std::string localError;
+        bool materialized = true;
+        for (const AssetHandle texture : pending->textures) {
+            if (!addTexture(service, texture, &localError)) {
+                materialized = false;
+                break;
+            }
+        }
+        if (materialized) {
+            materialized = addMaterial(service, pending->material, &localError);
+        }
+        releaseHandles(service, pending->textures);
+        pending = impl_->pendingMaterials.erase(pending);
+        if (!materialized) {
+            success = false;
+            if (error != nullptr) {
+                *error = std::move(localError);
+            }
+        }
+    }
+    return success;
+}
+
 bool RenderAssetRegistry::ensurePlaceholders(std::string* error) {
     if (impl_->placeholders) {
         return true;
@@ -534,6 +666,12 @@ bool RenderAssetRegistry::ensurePlaceholders(std::string* error) {
 }
 
 void RenderAssetRegistry::clear() {
+    for (Impl::PendingMaterial& pending : impl_->pendingMaterials) {
+        if (pending.service != nullptr) {
+            releaseHandles(*pending.service, pending.textures);
+        }
+    }
+    impl_->pendingMaterials.clear();
     impl_->scene = {};
     impl_->meshIndices.clear();
     impl_->materialIndices.clear();
@@ -546,6 +684,10 @@ void RenderAssetRegistry::clear() {
     impl_->nextImageId = 1;
     impl_->placeholders = false;
     impl_->scene.assetRevision = ++impl_->revision;
+}
+
+std::size_t RenderAssetRegistry::pendingCount() const noexcept {
+    return impl_->pendingMaterials.size();
 }
 
 std::size_t RenderAssetRegistry::meshCount() const noexcept { return impl_->scene.meshes.size(); }
@@ -594,11 +736,19 @@ bool RenderAssetRegistry::addMaterial(AssetService&, AssetHandle, std::string* e
     return fail(error, "hbg renderer is unavailable");
 }
 
+bool RenderAssetRegistry::addMaterialAsync(AssetService&, AssetHandle, int, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
+bool RenderAssetRegistry::update(std::string*) { return true; }
+
 bool RenderAssetRegistry::ensurePlaceholders(std::string* error) {
     return fail(error, "hbg renderer is unavailable");
 }
 
 void RenderAssetRegistry::clear() {}
+
+std::size_t RenderAssetRegistry::pendingCount() const noexcept { return 0; }
 
 std::size_t RenderAssetRegistry::meshCount() const noexcept { return 0; }
 std::size_t RenderAssetRegistry::materialCount() const noexcept { return 0; }

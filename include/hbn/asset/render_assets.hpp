@@ -28,9 +28,14 @@ class RenderAssetRegistry {
                  std::span<const AssetGuid> submeshMaterials = {}, std::string* error = nullptr);
     bool addTexture(AssetService& service, AssetHandle handle, std::string* error = nullptr);
     bool addMaterial(AssetService& service, AssetHandle handle, std::string* error = nullptr);
+    bool addMaterialAsync(AssetService& service, AssetHandle handle, int priority = 0,
+                          std::string* error = nullptr);
+    bool update(std::string* error = nullptr);
 
     bool ensurePlaceholders(std::string* error = nullptr);
     void clear();
+
+    std::size_t pendingCount() const noexcept;
 
     std::size_t meshCount() const noexcept;
     std::size_t materialCount() const noexcept;

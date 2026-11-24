@@ -26,6 +26,9 @@ Keep a Changelog, and the project uses semantic versioning.
   `hbg::render::RenderScene`, remapping texture and submesh material indices,
   preserving GUID-to-asset IDs, converting skin/morph data, and providing
   placeholder image/material/mesh assets.
+- Material texture dependencies load asynchronously through
+  `AssetService::findByGuid` and `RenderAssetRegistry::addMaterialAsync`; pending
+  loads finalize in `update` and release their temporary handles.
 
 ### Fixed
 

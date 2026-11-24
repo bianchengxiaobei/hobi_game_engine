@@ -355,6 +355,9 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     REQUIRE_FALSE(textureAddress.empty());
     REQUIRE_FALSE(materialAddress.empty());
     REQUIRE_FALSE(meshAddress.empty());
+    const auto textureInfo = service.findByGuid(hbn::asset::AssetGuid{textureGuid.bytes});
+    REQUIRE(textureInfo);
+    CHECK(textureInfo->address == textureAddress);
     const hbn::asset::AssetHandle textureHandle =
         service.load(textureAddress, hbn::asset::AssetKind::Texture);
     const hbn::asset::AssetHandle materialHandle =
@@ -426,6 +429,25 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(renderAssets.meshId(meshHandle.guid) == 0);
 
     service.release(textureHandle);
+    REQUIRE(renderAssets.addMaterialAsync(service, materialHandle, 0, &error));
+    CHECK(renderAssets.pendingCount() == 1);
+    for (int attempt = 0; attempt < 2000 && renderAssets.pendingCount() != 0; ++attempt) {
+        service.update(1.0);
+        REQUIRE(renderAssets.update(&error));
+        if (renderAssets.pendingCount() != 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    REQUIRE(renderAssets.pendingCount() == 0);
+    CHECK(renderAssets.imageCount() == 1);
+    CHECK(renderAssets.materialCount() == 1);
+    CHECK(renderAssets.imageId(textureHandle.guid) != 0);
+    CHECK(renderAssets.materialId(materialHandle.guid) != 0);
+    REQUIRE(renderAssets.addMesh(service, meshHandle, meshMaterials, &error));
+    CHECK(renderAssets.meshCount() == 1);
+    CHECK(scene->materials.size() == 1);
+    CHECK(scene->materials[0].baseColorTexture.imageIndex == 0);
+
     service.release(materialHandle);
     service.release(meshHandle);
     service.shutdown();

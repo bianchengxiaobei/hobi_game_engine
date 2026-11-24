@@ -88,6 +88,7 @@ class AssetService {
 
     std::vector<AssetInfo> assets() const;
     std::optional<AssetInfo> find(std::string_view location) const;
+    std::optional<AssetInfo> findByGuid(AssetGuid guid) const;
 
     std::size_t handleCount() const noexcept;
     bool leaks() const;

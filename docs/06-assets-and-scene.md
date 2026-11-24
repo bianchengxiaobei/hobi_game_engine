@@ -47,7 +47,12 @@ AssetService (主线程 Update 预算 2-4ms)
 MaterialAsset → Material（纹理 GUID 重映射为 scene image index），MeshAsset →
 Mesh（submesh、morph、skin weights → boneWeight/skinInfluence），并维护 GUID 到
 scene index/stable id 的映射和 assetRevision。缺少 hbg 时接口返回错误；提供占位
-image/material/mesh。材质纹理依赖的自动异步加载和示例工程接线仍待完成。
+image/material/mesh。
+
+`addMaterialAsync` 会通过 `AssetService::findByGuid` 查询 manifest，异步加载材质引用的
+全部纹理，由 `RenderAssetRegistry::update` 在纹理就绪后完成 texture/material 注册并释放
+临时依赖句柄；`AssetService` 必须长于 registry 的 pending 生命周期。示例工程接线与帧预算
+性能测试仍待完成。
 
 ## 3. 资产句柄
 

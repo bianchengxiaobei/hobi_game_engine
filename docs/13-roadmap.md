@@ -65,8 +65,9 @@
   skin weights 转为 hbg boneWeight/skinInfluence，morph target 转换。
 - 占位 image/material/mesh；无 hbg 时 API 返回明确错误。
 - 资产测试覆盖空 manifest、缺失资产、RawFile、损坏 bundle、packed Mesh/Texture/
-  Material、材质纹理重映射、Skin/Morph、占位资源与 clear；常规 58/58、全量 60/60。
-- 待完成：材质纹理依赖自动异步加载、示例工程 RenderScene 接线、帧预算性能测试。
+  Material、材质纹理重映射、Skin/Morph、占位资源、clear、材质纹理依赖自动加载；
+  常规 58/58、全量 60/60。
+- 待完成：示例工程 RenderScene 接线、帧预算性能测试。
 
 验收：
 

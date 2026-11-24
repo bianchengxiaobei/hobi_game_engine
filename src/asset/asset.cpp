@@ -255,6 +255,19 @@ struct AssetService::Impl {
         return toEngineInfo(*info);
     }
 
+    std::optional<AssetInfo> findByGuid(AssetGuid guid) const {
+        if (package_ == nullptr || !guid.valid()) {
+            return std::nullopt;
+        }
+        const auto infos = package_->GetAllAssetInfos();
+        for (const auto& info : infos) {
+            if (toEngineGuid(info.asset_guid) == guid) {
+                return toEngineInfo(info);
+            }
+        }
+        return std::nullopt;
+    }
+
     const void* readyAsset(AssetHandle handle) const noexcept {
         const Entry* entry = findEntry(handle);
         if (entry == nullptr ||
@@ -335,6 +348,7 @@ struct AssetService::Impl {
     void release(AssetHandle) noexcept {}
     std::vector<AssetInfo> assets() const { return {}; }
     std::optional<AssetInfo> find(std::string_view) const { return std::nullopt; }
+    std::optional<AssetInfo> findByGuid(AssetGuid) const { return std::nullopt; }
     const void* readyAsset(AssetHandle) const noexcept { return nullptr; }
     AssetKind assetKind(AssetHandle) const noexcept { return AssetKind::Raw; }
     std::size_t handleCount() const noexcept { return 0; }
@@ -399,6 +413,10 @@ std::vector<AssetInfo> AssetService::assets() const { return impl_->assets(); }
 
 std::optional<AssetInfo> AssetService::find(std::string_view location) const {
     return impl_->find(location);
+}
+
+std::optional<AssetInfo> AssetService::findByGuid(AssetGuid guid) const {
+    return impl_->findByGuid(guid);
 }
 
 std::size_t AssetService::handleCount() const noexcept { return impl_->handleCount(); }
