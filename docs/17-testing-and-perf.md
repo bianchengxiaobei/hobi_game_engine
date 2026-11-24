@@ -79,13 +79,13 @@ tests/
 
 | Job | 预计时长 | 必过 |
 |---|---|---|
-| win-debug 构建 + ctest | 20-30min（含 vcpkg 缓存） | 是 |
-| win-release 构建 + headless smoke | 20min | 是 |
-| linux-debug 构建 + headless ctest | 30min | 是 |
-| macos-debug 构建 + headless ctest | 30min | 是 |
-| golden（Windows D3D11/Vulkan） | 15min | 每日 |
-| perf | 30min | 每日 |
-| fuzz | 2h | 每周 |
+| rules（规则 + 工具 self-test） | 2min | 是 |
+| windows-full（fetch 模块 + ctest） | ≤120min | 是 |
+| linux-headless（`hbn_min` + ctest） | ≤60min | 是 |
+| macos-headless（arm64 `hbn_min` + ctest） | ≤60min | 是 |
+| golden（Windows D3D11/Vulkan） | 15min | 每日（后置） |
+| perf | 30min | 每日（后置） |
+| fuzz | 2h | 每周（后置） |
 
 ## 8. 失败处理
 

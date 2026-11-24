@@ -28,3 +28,8 @@ Testing/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Python tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/

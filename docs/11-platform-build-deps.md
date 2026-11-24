@@ -257,17 +257,30 @@ cmake --preset win-debug `
 
 ## 9. CI 任务
 
+`.github/workflows/ci.yml` 使用 vcpkg baseline `3cd21e48`：
+
 | Job | 触发 | 内容 |
 |---|---|---|
-| win-debug | 每次 push | 构建 + ctest + 契约测试 |
-| win-release | 每次 push | 构建 + 示例 headless smoke |
-| linux-debug | 每次 push | vcpkg x64-linux + 构建 + headless ctest |
-| macos-debug | 每次 push | arm64-osx 构建 + headless ctest |
-| golden | 每日/手动 | D3D11/Vulkan 截图对比 |
-| perf | 每日 | 1M 基准、帧预算 |
-| fuzz | 每周 | Parcel 格式 fuzz |
-| plugin | 每次 push | 示例插件加载/重载/卸载 |
-| lint | 每次 push | clang-format、平台宏泄漏、依赖边界 |
+| `rules` | push / PR | `check_layering.py`、`check_modules.py`、工具 unittest |
+| `windows-full` | push / PR | `ci` preset fetch 全部模块，构建 + 全量 ctest |
+| `linux-headless` | push / PR | `linux-debug`，`hbn_min` + headless ctest |
+| `macos-headless` | push / PR | `macos-debug`，`hbn_min` + arm64 headless ctest |
+| golden | 每日/手动 | D3D11/Vulkan 截图对比（后置） |
+| perf | 每日 | 1M 基准、帧预算（后置） |
+| fuzz | 每周 | Parcel 格式 fuzz（后置） |
+
+Linux/macOS CI 不设置 `HBN_*_ROOT`，只构建引擎自有模块与 `hbn_min`；完整外部模块链接由
+Windows `ci` 与本地全量构建覆盖。Windows `ci` 在 configure 后执行
+`check_modules.py --manifest build/ci/generated/hbn_modules/modules.json`。
+
+规则检查：
+
+```powershell
+python tools/check_layering.py
+python tools/check_modules.py
+python tools/check_modules.py --manifest build/win-debug/generated/hbn_modules/modules.json
+python -m unittest discover -s tools/tests -v
+```
 
 ## 10. Git LFS
 
@@ -291,7 +304,7 @@ shader 源码进 Git；`shaders/build` 生成物进 LFS 或作为 CI 产物。�
 - `.editorconfig`（UTF-8、LF、4 空格）。
 - `clang-tidy` 可选，先跑 `bugprone-*` 与 `performance-*`。
 - Windows ASan（`/fsanitize=address`）用于单元测试；Linux/macOS ASan/UBSan。
-- 依赖边界检查脚本 `tools/check_layering.py`。
+- 依赖边界检查脚本 `tools/check_layering.py`；模块清单检查 `tools/check_modules.py`。
 
 ## 12. 诊断产物
 

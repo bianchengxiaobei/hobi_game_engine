@@ -192,12 +192,21 @@ include/hbn/core/module_manifest.hpp
 - 验收：全量集成 Debug/Release 的 game 冒烟分别 3.09s/3.30s 退出 0；集成 Debug 49/49；
   常规 Debug/Release 47/47；模块输出目录无 demo/CLI/tool 可执行文件。
 
-### M0-14 CI 与规则检查（1 天）
+### M0-14 CI 与规则检查（1 天，2026-11-24 已完成）
 
-- GitHub Actions：win/linux/macos 构建 + ctest。
-- `tools/check_layering.py`：私有头、平台宏、公共头第三方包含。
-- `tools/check_modules.py`：模块清单与 CMake 一致性。
-- 验收：PR 上三项检查均运行。
+- `.github/workflows/ci.yml`：`rules` 规则 job、`windows-full`（`ci` preset，fetch 全部模块）、
+  `linux-headless`/`macos-headless`（`linux-debug`/`macos-debug`，`hbn_min` + ctest）。
+  vcpkg 固定到 baseline `3cd21e48`。
+- `tools/check_layering.py`：跨模块私有头、`_WIN32`/`__APPLE__`/`__linux__` 泄漏、
+  公共头第三方 include/native handle。`entt/` 与 `core/math.h` 为已记录例外。
+- `tools/check_modules.py`：静态解析 `hbn_module_add`、`src/CMakeLists.txt` 与
+  `include/hbn/<module>/`，校验依赖/循环，并可用 `--manifest` 对比生成的 `modules.json`。
+- 线程名/优先级实现从 `src/core` 移到 `src/platform/backends/{win32,cocoa,x11}/thread_*.cpp`，
+  由 `hbn_core` 按平台选择编译；`hbn_platform` 的 glob 排除这些文件，消除平台宏越界。
+- `tools/tests/test_checks.py` 5 个自测；本地规则、manifest 对比与自测均通过；
+  常规 Debug/Release 47/47，全量集成 Debug 49/49，Release game 冒烟 3.27s。
+- 验收：PR 上 `rules`、Windows 全量、Linux/macOS headless 四类 job 均定义；远端首次运行
+  待推送仓库后确认。
 
 ### M0-15 契约测试（0.5 天）
 

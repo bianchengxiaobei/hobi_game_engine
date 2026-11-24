@@ -43,6 +43,7 @@ function(hbn_platform_add_backend_sources target)
                 "${backend_dir}/*.m"
                 "${backend_dir}/*.mm")
             if(sources)
+                list(FILTER sources EXCLUDE REGEX "/thread_(win32|cocoa|x11)\\.cpp$")
                 target_sources(${target} PRIVATE ${sources})
             endif()
         endif()

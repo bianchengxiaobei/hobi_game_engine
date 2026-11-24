@@ -145,12 +145,20 @@ hobi_new/
 
 ## 10. 依赖规则检查
 
-CI 增加脚本检查：
+CI 的 `tools/check_layering.py` 检查：
 
 - `src/<module>` 不得包含 `src/<other>/` 私有头。
 - 公共头不得包含第三方头（除接口需要的 forward declaration）。
-- `_WIN32/__APPLE__` 只允许出现在 `src/platform/backends/`。
+- `_WIN32/__APPLE__/__linux__` 只允许出现在 `src/platform/backends/`。
+- 公共头不得暴露 `HWND`、`NSView`、`GLFWwindow*` 等 native handle。
 - 新增 `entt/flatbuffers/glm` 之外的大型依赖必须更新 `deps.lock.json`。
+
+已记录的公共头例外：`entt/`（D001/D017 的 World 公共类型）与 `core/math.h`
+（hbg 数学别名，`hbn/core/math.hpp`）。线程名/优先级是唯一放置在
+`src/platform/backends/*/thread_*.cpp` 但编入 `hbn_core` 的后端实现。
+
+`tools/check_modules.py` 解析每个 `hbn_module_add`、`src/CMakeLists.txt`、
+`include/hbn/<module>/` 与生成的 `modules.json`，校验 target/name/依赖/循环一致。
 
 ## 11. 数学类型
 

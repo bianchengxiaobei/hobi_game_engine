@@ -1,0 +1,112 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+  VCPKG_BASELINE: 3cd21e48a75f67acfef289da52893ce79144aaa1
+
+jobs:
+  rules:
+    name: rules
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Layering rules
+        run: python tools/check_layering.py
+      - name: Module manifest rules
+        run: python tools/check_modules.py
+      - name: Tool self-tests
+        run: python -m unittest discover -s tools/tests -v
+
+  windows:
+    name: windows-full
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ env.VCPKG_BASELINE }}
+          path: vcpkg
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg/downloads
+          key: ${{ runner.os }}-vcpkg-${{ env.VCPKG_BASELINE }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+      - name: Bootstrap vcpkg
+        shell: pwsh
+        run: .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Configure
+        run: cmake --preset ci
+      - name: Check generated module manifest
+        run: python tools/check_modules.py --manifest build/ci/generated/hbn_modules/modules.json
+      - name: Build
+        run: cmake --build --preset ci --parallel 4
+      - name: Test
+        run: ctest --preset ci
+
+  linux:
+    name: linux-headless
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ env.VCPKG_BASELINE }}
+          path: vcpkg
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg/downloads
+          key: ${{ runner.os }}-vcpkg-${{ env.VCPKG_BASELINE }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Bootstrap vcpkg
+        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+      - name: Configure
+        run: cmake --preset linux-debug
+      - name: Build
+        run: cmake --build --preset linux-debug --parallel 4
+      - name: Test
+        run: ctest --preset linux-debug
+
+  macos:
+    name: macos-headless
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ env.VCPKG_BASELINE }}
+          path: vcpkg
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg/downloads
+          key: ${{ runner.os }}-vcpkg-${{ env.VCPKG_BASELINE }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Bootstrap vcpkg
+        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+      - name: Configure
+        run: cmake --preset macos-debug
+      - name: Build
+        run: cmake --build --preset macos-debug --parallel 4
+      - name: Test
+        run: ctest --preset macos-debug

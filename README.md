@@ -12,8 +12,8 @@ headless 测试常绿，编辑器内嵌（ImGui），玩法脚本以 C# 为主�
 | 规划文档 | 完成（v1.0，2026-11-23） |
 | 依赖锁定 | `deps.lock.json`：6 个模块全部锁定（timeline `92a68e2`） |
 | 构建依赖 | M0-03 完成：vcpkg manifest（baseline `3cd21e48`）+ CMake presets，x64-windows 已解析 |
-| 代码 | M0-13 完成：Parcel/insys/anim/timeline/CineRig 并入 hbn_full，空 game 冒烟 |
-| 下一步 | `docs/14-m0-workplan.md` 的 M0-14 |
+| 代码 | M0-14 完成：GitHub Actions、依赖边界/模块清单检查、工具自测 |
+| 下一步 | `docs/14-m0-workplan.md` 的 M0-15 |
 
 ## 文档索引
 
