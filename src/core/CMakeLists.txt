@@ -6,6 +6,7 @@ hbn_module_add(hbn_core
         "${CMAKE_CURRENT_SOURCE_DIR}/assert.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ids.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/log.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/module_manifest.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/thread.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/time.cpp"
     PUBLIC_INCLUDE "${PROJECT_SOURCE_DIR}/include"

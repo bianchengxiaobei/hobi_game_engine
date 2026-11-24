@@ -21,6 +21,10 @@ SystemScheduler& World::scheduler() noexcept { return scheduler_; }
 
 CommandBuffer& World::commands() noexcept { return commands_; }
 
+ModuleRegistry& World::modules() noexcept { return modules_; }
+
+const ModuleRegistry& World::modules() const noexcept { return modules_; }
+
 PersistentId World::allocateId() noexcept { return commands_.allocateId(); }
 
 entt::entity World::lookup(PersistentId id) const noexcept {

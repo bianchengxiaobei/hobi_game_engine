@@ -63,6 +63,9 @@ hbn_module_add(hbn_audio
 `hbn_module_add` 负责：创建 target、设警告/CRT、写入模块清单、生成 `modules.gen.cpp`、
 注册契约测试。新增模块只改一行。
 
+M0-08 已落地 `hbn::IModule`/`ModuleDesc`/`ModuleContext` 与 `ModuleRegistry`；
+服务指针在对应模块接入前保持空，可选模块缺依赖时跳过。
+
 ## 2.1 库模式与独立模式（D028）
 
 - **引擎构建 = 库模式**：模块只产出静态库（以及必要的运行时 DLL 插件），不产出

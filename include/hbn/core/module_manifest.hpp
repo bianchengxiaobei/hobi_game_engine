@@ -2,6 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <hbn/core/result.hpp>
 
 namespace hbn {
 
@@ -16,6 +21,15 @@ struct GeneratedModuleDesc {
     bool optional;
     const char* const* dependencies;
 };
+
+struct ModuleManifestEntry {
+    std::string name;
+    std::string target;
+    bool optional = false;
+    std::vector<std::string> dependencies;
+};
+
+Result<std::vector<ModuleManifestEntry>> parseModuleManifest(std::string_view json);
 
 namespace detail {
 

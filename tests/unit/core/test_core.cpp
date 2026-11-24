@@ -3,15 +3,19 @@
 
 #include <array>
 #include <cstddef>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include <hbn/core/assert.hpp>
 #include <hbn/core/ids.hpp>
 #include <hbn/core/log.hpp>
+#include <hbn/core/module_manifest.hpp>
 #include <hbn/core/result.hpp>
 #include <hbn/core/span.hpp>
 #include <hbn/core/thread.hpp>
@@ -219,3 +223,68 @@ TEST_CASE("thread name and priority round-trip") {
     hbn::setCurrentThreadPriority(hbn::ThreadPriority::Normal);
     CHECK(hbn::currentThreadPriority() == hbn::ThreadPriority::Normal);
 }
+
+TEST_CASE("module manifest parses modules and dependencies") {
+    constexpr std::string_view json = R"({
+        "schema": 1,
+        "modules": [
+            {"name": "core", "target": "hbn_core", "optional": false, "requires": []},
+            {"name": "world", "target": "hbn_world", "optional": false, "requires": ["core"]},
+            {"name": "extra", "target": "hbn_extra", "optional": true, "requires": ["core", "world"]}
+        ]
+    })";
+
+    const auto parsed = hbn::parseModuleManifest(json);
+    REQUIRE(parsed.hasValue());
+    REQUIRE(parsed.value().size() == 3);
+
+    CHECK(parsed.value()[0].name == "core");
+    CHECK(parsed.value()[0].target == "hbn_core");
+    CHECK_FALSE(parsed.value()[0].optional);
+    CHECK(parsed.value()[0].dependencies.empty());
+
+    CHECK(parsed.value()[1].name == "world");
+    REQUIRE(parsed.value()[1].dependencies.size() == 1);
+    CHECK(parsed.value()[1].dependencies[0] == "core");
+
+    CHECK(parsed.value()[2].optional);
+    REQUIRE(parsed.value()[2].dependencies.size() == 2);
+    CHECK(parsed.value()[2].dependencies[1] == "world");
+}
+
+TEST_CASE("module manifest rejects invalid input") {
+    const auto missingModules = hbn::parseModuleManifest(R"({"schema": 1})");
+    CHECK_FALSE(missingModules.hasValue());
+    CHECK(missingModules.error().find("modules") != std::string::npos);
+
+    const auto badSchema = hbn::parseModuleManifest(R"({"schema": 2, "modules": []})");
+    CHECK_FALSE(badSchema.hasValue());
+    CHECK(badSchema.error().find("schema") != std::string::npos);
+
+    const auto malformed =
+        hbn::parseModuleManifest(R"({"schema": 1, "modules": [{"target": "x"}]})");
+    CHECK_FALSE(malformed.hasValue());
+    CHECK(malformed.error().find("name") != std::string::npos);
+}
+
+#if defined(HBN_MODULES_JSON)
+TEST_CASE("generated module manifest parses") {
+    std::ifstream stream(HBN_MODULES_JSON, std::ios::binary);
+    REQUIRE(stream.good());
+    const std::string json((std::istreambuf_iterator<char>(stream)),
+                           std::istreambuf_iterator<char>());
+
+    const auto parsed = hbn::parseModuleManifest(json);
+    REQUIRE(parsed.hasValue());
+    CHECK(parsed.value().size() >= 3);
+
+    bool hasCore = false;
+    bool hasWorld = false;
+    for (const auto& module : parsed.value()) {
+        hasCore = hasCore || module.name == "core";
+        hasWorld = hasWorld || module.name == "world";
+    }
+    CHECK(hasCore);
+    CHECK(hasWorld);
+}
+#endif

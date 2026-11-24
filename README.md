@@ -12,8 +12,8 @@ headless 测试常绿，编辑器内嵌（ImGui），玩法脚本以 C# 为主�
 | 规划文档 | 完成（v1.0，2026-11-23） |
 | 依赖锁定 | `deps.lock.json`：6 个模块全部锁定（timeline `92a68e2`） |
 | 构建依赖 | M0-03 完成：vcpkg manifest（baseline `3cd21e48`）+ CMake presets，x64-windows 已解析 |
-| 代码 | M0-07 完成：world/scheduler/command buffer/PersistentId 索引 |
-| 下一步 | `docs/14-m0-workplan.md` 的 M0-08 |
+| 代码 | M0-08 完成：模块注册/拓扑排序、modules.json 解析、hbn_full 占位 |
+| 下一步 | `docs/14-m0-workplan.md` 的 M0-09 |
 
 ## 文档索引
 

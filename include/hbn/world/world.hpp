@@ -4,6 +4,7 @@
 
 #include <hbn/core/ids.hpp>
 #include <hbn/world/command_buffer.hpp>
+#include <hbn/world/module_registry.hpp>
 #include <hbn/world/system_scheduler.hpp>
 
 namespace hbn {
@@ -25,6 +26,8 @@ class World {
 
     SystemScheduler& scheduler() noexcept;
     CommandBuffer& commands() noexcept;
+    ModuleRegistry& modules() noexcept;
+    const ModuleRegistry& modules() const noexcept;
 
     PersistentId allocateId() noexcept;
 
@@ -40,6 +43,7 @@ class World {
     entt::dispatcher events_;
     SystemScheduler scheduler_;
     CommandBuffer commands_;
+    ModuleRegistry modules_;
 };
 
 } // namespace hbn

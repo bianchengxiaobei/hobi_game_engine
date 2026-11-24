@@ -109,12 +109,18 @@ include/hbn/core/module_manifest.hpp
 - 验收：`hbn.world.*` 8 个用例覆盖命令顺序/flush、父链接、ID 查找、索引去重、
   阶段/优先级、读写冲突、生命周期事件；Debug/Release 24/24 通过。
 
-### M0-08 模块注册（1 天）
+### M0-08 模块注册（1 天，2026-11-24 已完成）
 
-- `IModule`、`ModuleDesc`、`ModuleContext`、`ModuleRegistry`（拓扑排序）。
-- `modules.json` 解析（最小实现）。
-- `hbn_min` 模块 + `hbn_full`（占位）。
-- 验收：缺失依赖时报错清晰；禁用模块后仍构建。
+- `include/hbn/world/{module,module_registry}.hpp`：`IModule`、`ModuleDesc`、
+  `ModuleContext`、`ModuleRegistry`；服务指针在 M1 前保持空。
+- 拓扑排序（Kahn）：缺依赖/不可用依赖报错；可选模块缺依赖时跳过；检测环、
+  重名、API 版本不匹配；attach 失败按逆序回滚。
+- `parseModuleManifest` 最小 JSON 解析器（core），支持 `schema/modules/name/target/
+  optional/requires`，测试同时解析生成的 `modules.json`。
+- `World::modules()` 接入；`hbn_min` 聚合全部已实现模块，`hbn_full` 作为占位
+  aggregate 目标（当前等价 `hbn_min`）。
+- 禁用/缺失可选模块时 registry 跳过，不阻断引擎构建或启动。
+- 验收：core manifest 测试 + 5 个 module registry 用例；Debug/Release 32/32 通过。
 
 ### M0-09 插件 ABI（1 天）
 
