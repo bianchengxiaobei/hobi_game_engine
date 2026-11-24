@@ -2,5 +2,6 @@ hbn_module_add(hbn_scene
     MODULE_NAME scene
     SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/scene_loader.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scene_settings.cpp"
     PUBLIC_INCLUDE "${PROJECT_SOURCE_DIR}/include"
     DEPS hbn_core hbn_world hbn_asset)

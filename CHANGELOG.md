@@ -38,6 +38,9 @@ Keep a Changelog, and the project uses semantic versioning.
   scene components, stable `SceneEntityId`/`PersistentId` binding, hierarchy
   construction, ID-range reservation, and rollback on decode or hierarchy
   failure.
+- `SceneSettingsLoader` loads the five scene settings assets by GUID, maps them
+  to engine-neutral pipeline/frame/post-process/shadow/volumetric-fog settings,
+  applies Parcel validation, and falls back to engine defaults when unset.
 - `SceneData` keeps Parcel behind a pimpl; `SceneLoader::decode` accepts Parcel
   scene bytes and `SceneLoader::load` accepts `AssetKind::Scene` handles from
   `AssetService`.

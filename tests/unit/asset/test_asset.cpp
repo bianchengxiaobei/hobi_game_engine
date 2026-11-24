@@ -24,6 +24,7 @@
 #include <parcel/assets/raw_file_asset.hpp>
 #include <parcel/assets/scene_asset.hpp>
 #include <parcel/assets/serializers.hpp>
+#include <parcel/assets/settings_assets.hpp>
 #include <parcel/assets/texture_asset.hpp>
 #include <parcel/core/hash.hpp>
 #include <parcel/pack/pack.hpp>
@@ -305,6 +306,236 @@ TEST_CASE("asset service loads a packaged scene through the scene loader") {
 
     service.release(handle);
     CHECK(service.handleCount() == 0);
+    service.shutdown();
+    CHECK(service.leaks());
+    std::filesystem::remove_all(root, fsError);
+#endif
+}
+TEST_CASE("scene settings load and map packaged assets") {
+#if !defined(HBN_HAS_PARCEL)
+    MESSAGE("Parcel runtime is unavailable");
+#else
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_asset_settings_pack";
+    std::filesystem::remove_all(root, fsError);
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = project / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(cooked);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+
+    const parcel::core::AssetGuid pipelineGuid = GuidFrom("settings-pipeline");
+    const parcel::core::AssetGuid frameGuid = GuidFrom("settings-frame");
+    const parcel::core::AssetGuid postGuid = GuidFrom("settings-post");
+    const parcel::core::AssetGuid shadowGuid = GuidFrom("settings-shadow");
+    const parcel::core::AssetGuid fogGuid = GuidFrom("settings-fog");
+
+    parcel::assets::PipelineSettingsAsset pipeline;
+    pipeline.settings.supported_lit_shader_mode =
+        parcel::assets::SupportedLitShaderMode::DeferredOnly;
+    pipeline.settings.color_buffer_format = parcel::assets::ColorBufferFormat::R16G16B16A16F;
+    pipeline.settings.msaa_sample_count = parcel::assets::MSAASamples::MSAA4X;
+    pipeline.settings.support_shadows = false;
+    pipeline.settings.support_ssr = true;
+    pipeline.settings.cookie_atlas_size = 2048;
+    pipeline.settings.light_list_capacity = 32;
+    const auto pipelineBytes = parcel::assets::EncodeAssetBytes(pipeline, registry);
+    REQUIRE(pipelineBytes);
+    WriteFile(cooked / "settings" / (pipelineGuid.ToHex() + ".prca"), pipelineBytes.Value());
+
+    parcel::assets::FrameSettingsAsset frameAsset;
+    frameAsset.settings.bit_data = {std::uint64_t{1} << 27, std::uint64_t{1} << 24};
+    frameAsset.settings.lod_bias = 2.5f;
+    frameAsset.settings.lod_bias_mode = parcel::assets::LODBiasMode::OverrideQualitySettings;
+    frameAsset.settings.maximum_lod_level = 3;
+    frameAsset.settings.msaa_mode = parcel::assets::MSAAMode::MSAA2X;
+    frameAsset.settings.material_quality = parcel::assets::MaterialQuality::Low;
+    const auto frameBytes = parcel::assets::EncodeAssetBytes(frameAsset, registry);
+    REQUIRE(frameBytes);
+    WriteFile(cooked / "settings" / (frameGuid.ToHex() + ".prca"), frameBytes.Value());
+
+    parcel::assets::PostProcessProfileAsset post;
+    post.profile.name = "scene-profile";
+    post.profile.settings.limit_min = -2.0f;
+    post.profile.settings.limit_max = 12.0f;
+    post.profile.settings.bloom.enabled = true;
+    post.profile.settings.bloom.threshold = 1.1f;
+    post.profile.settings.bloom.resolution = 4;
+    post.profile.settings.taa.enabled = true;
+    post.profile.settings.color_grading.enabled = true;
+    post.profile.settings.color_grading.contrast = 0.25f;
+    post.profile.settings.color_grading.color_filter = {0.9f, 0.8f, 0.7f};
+    const auto postBytes = parcel::assets::EncodeAssetBytes(post, registry);
+    REQUIRE(postBytes);
+    WriteFile(cooked / "settings" / (postGuid.ToHex() + ".prca"), postBytes.Value());
+
+    parcel::assets::ShadowSettingsAsset shadow;
+    shadow.settings.cascade_count = 2;
+    shadow.settings.max_requests = 8;
+    shadow.settings.directional_filter = parcel::assets::ShadowFilter::Pcf5x5;
+    shadow.settings.contact_shadows.enabled = true;
+    shadow.settings.contact_shadows.sample_count = 7;
+    shadow.settings.shadow_tint = {0.25f, 0.5f, 0.75f};
+    const auto shadowBytes = parcel::assets::EncodeAssetBytes(shadow, registry);
+    REQUIRE(shadowBytes);
+    WriteFile(cooked / "settings" / (shadowGuid.ToHex() + ".prca"), shadowBytes.Value());
+
+    parcel::assets::VolumetricFogProfileAsset fog;
+    fog.settings.enabled = true;
+    fog.settings.mean_free_path = 80.0f;
+    fog.settings.albedo = {0.2f, 0.4f, 0.6f};
+    fog.settings.maximum_height = 25.0f;
+    fog.settings.step_count = 24;
+    fog.settings.temporal = false;
+    const auto fogBytes = parcel::assets::EncodeAssetBytes(fog, registry);
+    REQUIRE(fogBytes);
+    WriteFile(cooked / "settings" / (fogGuid.ToHex() + ".prca"), fogBytes.Value());
+
+    parcel::assets::SceneAsset sceneAsset;
+    sceneAsset.name = "settings-scene";
+    parcel::scene::SceneEntityRecord rootRecord;
+    rootRecord.id = parcel::scene::SceneEntityId{1};
+    rootRecord.name = "SettingsRoot";
+    sceneAsset.scene.entities.push_back(rootRecord);
+    sceneAsset.scene.pipeline_settings = pipelineGuid;
+    sceneAsset.scene.frame_settings = frameGuid;
+    sceneAsset.scene.post_process_profile = postGuid;
+    sceneAsset.scene.shadow_settings = shadowGuid;
+    sceneAsset.scene.volumetric_fog_profile = fogGuid;
+    const parcel::core::AssetGuid sceneGuid = GuidFrom("settings-scene");
+    const auto sceneBytes = parcel::assets::EncodeAssetBytes(sceneAsset, registry);
+    REQUIRE(sceneBytes);
+    const std::string sceneAddress = "scenes/" + sceneGuid.ToHex() + ".prca";
+    WriteFile(cooked / "scenes" / (sceneGuid.ToHex() + ".prca"), sceneBytes.Value());
+
+    parcel::pack::PackConfig packConfig;
+    packConfig.project_root = ToUtf8(project);
+    packConfig.cooked_root = ToUtf8(cooked);
+    packConfig.output_root = ToUtf8(output);
+    packConfig.package_name = "hbn_asset_settings_pack";
+    packConfig.package_version = "1.0.0";
+    packConfig.target = "windows";
+    packConfig.jobs = 1;
+    for (const auto& [name, path] : std::array<std::tuple<const char*, const char*>, 2>{
+             std::tuple{"scenes", "scenes"}, std::tuple{"settings", "settings"}}) {
+        parcel::pack::CollectorConfig collector;
+        collector.name = name;
+        collector.type = parcel::pack::CollectorType::Main;
+        collector.path = path;
+        collector.address_rule = parcel::pack::AddressRule::AssetPath;
+        collector.bundle = name;
+        packConfig.collectors.push_back(std::move(collector));
+    }
+    const auto packResult = parcel::pack::RunPack(packConfig);
+    REQUIRE(packResult);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = packConfig.package_name;
+    config.root = packResult.Value().output_directory;
+    config.workerThreads = 1;
+    config.frameBudgetMs = 2.0;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+
+    hbn::asset::AssetHandle sceneHandle = service.load(sceneAddress, hbn::asset::AssetKind::Scene);
+    REQUIRE(sceneHandle.valid());
+    for (int frame = 0; frame < 2000 && !service.ready(sceneHandle); ++frame) {
+        service.update(1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(service.ready(sceneHandle));
+
+    hbn::scene::SceneData document;
+    REQUIRE(hbn::scene::SceneLoader::load(service, sceneHandle, document, &error));
+    const hbn::scene::SceneSettingsReferences references = document.settings();
+    CHECK(references.pipelineSettings.valid());
+    CHECK(references.frameSettings.valid());
+    CHECK(references.postProcessProfile.valid());
+    CHECK(references.shadowSettings.valid());
+    CHECK(references.volumetricFogProfile.valid());
+
+    hbn::scene::SceneSettingsLoader settingsLoader;
+    hbn::scene::SceneSettingsRequest request;
+    REQUIRE(settingsLoader.request(service, references, request, &error));
+    hbn::scene::SceneSettings settings;
+    for (int frame = 0; frame < 2000; ++frame) {
+        if (hbn::scene::SceneSettingsLoader::poll(service, request, settings, &error)) {
+            break;
+        }
+        if (request.state() == hbn::scene::SceneSettingsState::Failed) {
+            break;
+        }
+        service.update(1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(request.state() == hbn::scene::SceneSettingsState::Ready);
+    CHECK(settings.pipeline.supportedLitShaderMode ==
+          hbn::scene::SupportedLitShaderMode::DeferredOnly);
+    CHECK(settings.pipeline.colorBufferFormat == hbn::scene::ColorBufferFormat::R16G16B16A16F);
+    CHECK(settings.pipeline.msaaSampleCount == hbn::scene::MSAASamples::MSAA4X);
+    CHECK_FALSE(settings.pipeline.supportShadows);
+    CHECK(settings.pipeline.supportSSR);
+    CHECK(settings.pipeline.cookieAtlasSize == 2048);
+    CHECK(settings.pipeline.lightListCapacity == 32);
+
+    CHECK(settings.frame.lodBias == doctest::Approx(2.5f));
+    CHECK(settings.frame.lodBiasMode == hbn::scene::LODBiasMode::OverrideQualitySettings);
+    CHECK(settings.frame.maximumLODLevel == 3);
+    CHECK(settings.frame.msaaMode == hbn::scene::MSAAMode::MSAA2X);
+    CHECK(settings.frame.materialQuality == hbn::scene::MaterialQuality::Low);
+    CHECK(settings.frame.enabled(hbn::scene::FrameSettingsField::AtmosphericScattering));
+    CHECK(settings.frame.enabled(hbn::scene::FrameSettingsField::ColorGrading));
+    CHECK_FALSE(settings.frame.enabled(hbn::scene::FrameSettingsField::Bloom));
+
+    CHECK(settings.postProcess.name == "scene-profile");
+    CHECK(settings.postProcess.settings.limitMin == doctest::Approx(-2.0f));
+    CHECK(settings.postProcess.settings.limitMax == doctest::Approx(12.0f));
+    CHECK(settings.postProcess.settings.bloom.enabled);
+    CHECK(settings.postProcess.settings.bloom.resolution == 4);
+    CHECK(settings.postProcess.settings.taa.enabled);
+    CHECK(settings.postProcess.settings.colorGrading.enabled);
+    CHECK(settings.postProcess.settings.colorGrading.contrast == doctest::Approx(0.25f));
+    CHECK(settings.postProcess.settings.colorGrading.colorFilter == (hbn::Vec3{0.9f, 0.8f, 0.7f}));
+
+    CHECK(settings.shadow.cascadeCount == 2);
+    CHECK(settings.shadow.maxRequests == 8);
+    CHECK(settings.shadow.directionalFilter == hbn::scene::ShadowFilter::Pcf5x5);
+    CHECK(settings.shadow.contactShadows.enabled);
+    CHECK(settings.shadow.contactShadows.sampleCount == 7);
+    CHECK(settings.shadow.shadowTint == (hbn::Vec3{0.25f, 0.5f, 0.75f}));
+
+    CHECK(settings.volumetricFog.enabled);
+    CHECK(settings.volumetricFog.meanFreePath == doctest::Approx(80.0f));
+    CHECK(settings.volumetricFog.albedo == (hbn::Vec3{0.2f, 0.4f, 0.6f}));
+    CHECK(settings.volumetricFog.stepCount == 24);
+    CHECK_FALSE(settings.volumetricFog.temporal);
+
+    hbn::scene::SceneSettingsLoader::release(service, request);
+    service.release(sceneHandle);
+    CHECK(service.handleCount() == 0);
+
+    hbn::scene::SceneSettingsRequest defaultRequest;
+    hbn::scene::SceneSettings defaults;
+    REQUIRE(settingsLoader.request(service, {}, defaultRequest, &error));
+    REQUIRE(hbn::scene::SceneSettingsLoader::poll(service, defaultRequest, defaults, &error));
+    CHECK(defaultRequest.state() == hbn::scene::SceneSettingsState::Ready);
+    CHECK(defaults.pipeline.supportShadows);
+    CHECK(defaults.pipeline.lightListCapacity == 64);
+    CHECK(defaults.shadow.cascadeCount == 4);
+    CHECK(defaults.volumetricFog.stepCount == 16);
+    hbn::scene::SceneSettingsLoader::release(service, defaultRequest);
+
+    hbn::scene::SceneSettingsReferences missing;
+    missing.pipelineSettings.bytes[0] = 0x42;
+    hbn::scene::SceneSettingsRequest missingRequest;
+    CHECK_FALSE(settingsLoader.request(service, missing, missingRequest, &error));
+    CHECK(missingRequest.state() == hbn::scene::SceneSettingsState::Failed);
+    CHECK_FALSE(error.empty());
+
     service.shutdown();
     CHECK(service.leaks());
     std::filesystem::remove_all(root, fsError);

@@ -106,7 +106,7 @@ hbn::scene::SceneLoader::instantiate(const parcel::scene::SceneData&, World&)
 子节点、名称、变换、层与 Disabled 标志均已验证。`SceneData` 使用 pimpl 隔离 Parcel；
 `SceneLoader::decode` 接收 Parcel 场景二进制，`SceneLoader::load` 接收
 `AssetService::AssetKind::Scene` 句柄，均不向公共头泄漏 Parcel。损坏组件解码、
-缺失父节点、重复 ID、层级环均触发整体回滚。场景设置资产、存档与 Prefab 尚未接入。
+缺失父节点、重复 ID、层级环均触发整体回滚。场景设置资产已由 `SceneSettingsLoader` 接入；存档与 Prefab 尚未接入。
 
 ## 5. Parcel 组件 -> 引擎组件映射
 
@@ -163,9 +163,17 @@ Parcel 必须从根目录 `add_subdirectory`，其 `third_party/` 才定义 `par
 
 `SceneData` 携带 pipeline/frame/post_process/shadow/volumetric_fog 的资产 GUID：
 
-1. 场景加载后由 `SceneSettingsSystem` 异步加载；
-2. 结果写入 `RenderService`；
-3. 缺省时使用引擎默认 profile（`config/engine_defaults.json`）。
+1. 场景加载后由 `SceneSettingsLoader` 异步加载；
+2. 结果写入 `hbn::scene::SceneSettings`（M4 再映射到 `RenderService`）；
+3. 缺省时使用引擎内置默认值（后续对齐 `config/engine_defaults.json`）。
+
+实现状态（2026-11-24）：`SceneSettingsLoader::request` 从 `SceneData::settings()` 取得
+pipeline/frame/postprocess/shadow/volumetric fog 的 5 个 `AssetGuid`，通过 `AssetService`
+按 GUID 查地址并异步加载；`poll` 全部就绪后一次性映射到引擎无关的 `SceneSettings`。
+字段与合法性检查对齐 Parcel `cpp/src/hbg/settings_bridge.cpp`，枚举值对齐
+`hdrp-bgfx` 的 `pipeline/frame/shadow/postprocess` 设置。没有设置引用时直接返回默认
+profile；引用存在但资产缺失、类型不匹配或映射校验失败时返回错误。`hbn_render` 尚未
+落地，因此本阶段只保存设置快照，不写入渲染器。
 
 ## 7. 存档
 

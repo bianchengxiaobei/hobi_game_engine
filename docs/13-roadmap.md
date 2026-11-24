@@ -95,10 +95,14 @@
   层级按场景顺序构建，缺失父节点/重复 ID/环/组件解码失败均回滚已创建实体。
 - `SceneData` 使用 pimpl 隔离 Parcel；`SceneLoader::decode` 解析 Parcel 二进制，
   `SceneLoader::load` 从 `AssetService` 的 `AssetKind::Scene` 句柄复制场景后实例化。
-- 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节，以及
-  Parcel 打包 SceneAsset 的异步加载；全量 67/67、常规 60/60。
+- 新增 `SceneSettingsLoader`：按场景内 5 个设置 GUID 异步加载 pipeline/frame/
+  postprocess/shadow/volumetric fog，映射为引擎无关的 `hbn::scene::SceneSettings`；
+  字段与校验对齐 Parcel `settings_bridge.cpp`，枚举值对齐 `hdrp-bgfx`；无引用时使用
+  引擎默认 profile，缺失/类型错误/校验失败均走失败路径。
+- 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节、Parcel
+  打包 SceneAsset 的异步加载，以及 5 类场景设置资产加载与映射；全量 68/68、常规 61/61。
 
-待完成：场景设置资产加载、存档写回/迁移、Prefab 基础实例化。
+待完成：存档写回/迁移、Prefab 基础实例化。
 
 验收：
 

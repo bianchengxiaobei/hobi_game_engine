@@ -7,6 +7,7 @@
 #include <string>
 
 #include <hbn/asset/asset.hpp>
+#include <hbn/scene/scene_settings.hpp>
 
 namespace hbn {
 
@@ -29,6 +30,8 @@ class SceneData {
     SceneData& operator=(const SceneData&) = delete;
     SceneData(SceneData&&) noexcept;
     SceneData& operator=(SceneData&&) noexcept;
+
+    SceneSettingsReferences settings() const noexcept;
 
   private:
     struct Impl;

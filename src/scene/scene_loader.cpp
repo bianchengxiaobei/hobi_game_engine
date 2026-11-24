@@ -733,6 +733,16 @@ SceneData::~SceneData() = default;
 SceneData::SceneData(SceneData&&) noexcept = default;
 SceneData& SceneData::operator=(SceneData&&) noexcept = default;
 
+SceneSettingsReferences SceneData::settings() const noexcept {
+    SceneSettingsReferences result;
+    result.pipelineSettings = toEngine(impl_->scene.pipeline_settings);
+    result.frameSettings = toEngine(impl_->scene.frame_settings);
+    result.postProcessProfile = toEngine(impl_->scene.post_process_profile);
+    result.shadowSettings = toEngine(impl_->scene.shadow_settings);
+    result.volumetricFogProfile = toEngine(impl_->scene.volumetric_fog_profile);
+    return result;
+}
+
 bool SceneLoader::decode(std::span<const std::byte> bytes, SceneData& out, std::string* error) {
     auto decoded = parcel::scene::DecodeScene(bytes, parcel::scene::StandardComponentRegistry());
     if (!decoded) {
@@ -771,6 +781,8 @@ SceneData::SceneData() : impl_(std::make_unique<Impl>()) {}
 SceneData::~SceneData() = default;
 SceneData::SceneData(SceneData&&) noexcept = default;
 SceneData& SceneData::operator=(SceneData&&) noexcept = default;
+
+SceneSettingsReferences SceneData::settings() const noexcept { return {}; }
 
 bool SceneLoader::decode(std::span<const std::byte>, SceneData&, std::string* error) {
     if (error != nullptr) {

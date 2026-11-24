@@ -182,6 +182,21 @@ struct AssetService::Impl {
         case AssetKind::Scene:
             type = parcel::assets::kSceneAssetType;
             break;
+        case AssetKind::PipelineSettings:
+            type = parcel::assets::kPipelineSettingsAssetType;
+            break;
+        case AssetKind::FrameSettings:
+            type = parcel::assets::kFrameSettingsAssetType;
+            break;
+        case AssetKind::PostProcessProfile:
+            type = parcel::assets::kPostProcessProfileAssetType;
+            break;
+        case AssetKind::ShadowSettings:
+            type = parcel::assets::kShadowSettingsAssetType;
+            break;
+        case AssetKind::VolumetricFogProfile:
+            type = parcel::assets::kVolumetricFogProfileAssetType;
+            break;
         case AssetKind::Raw:
             break;
         }

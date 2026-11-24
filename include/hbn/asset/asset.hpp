@@ -13,7 +13,8 @@
 namespace hbn {
 namespace scene {
 class SceneLoader;
-}
+class SceneSettingsLoader;
+} // namespace scene
 } // namespace hbn
 
 namespace hbn::asset {
@@ -26,6 +27,11 @@ enum class AssetKind : std::uint8_t {
     Texture,
     Material,
     Scene,
+    PipelineSettings,
+    FrameSettings,
+    PostProcessProfile,
+    ShadowSettings,
+    VolumetricFogProfile,
 };
 
 struct AssetGuid {
@@ -104,6 +110,7 @@ class AssetService {
   private:
     friend class RenderAssetRegistry;
     friend class hbn::scene::SceneLoader;
+    friend class hbn::scene::SceneSettingsLoader;
 
     const void* readyAsset(AssetHandle handle) const noexcept;
     AssetKind assetKind(AssetHandle handle) const noexcept;

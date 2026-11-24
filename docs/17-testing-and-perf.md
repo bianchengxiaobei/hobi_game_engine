@@ -85,6 +85,9 @@ tests/
   分配器预留、损坏组件整体回滚，以及损坏 Parcel 场景字节的失败路径；
   `hbn.asset.asset service loads a packaged scene through the scene loader` 覆盖
   `AssetKind::Scene` 异步加载后实例化到 World。
+- 场景设置：`hbn.asset.scene settings load and map packaged assets` 打包 5 类设置资产并
+  经 GUID 异步加载，校验 pipeline/frame/postprocess/shadow/volumetric fog 映射、
+  frame bit 查询、无引用默认 profile 和缺失设置资产失败路径。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续
