@@ -229,7 +229,9 @@ ctest --test-dir build/win-debug -C Debug -R hbn.render
   AnimancerCpp 的 EnTT adapter 关闭；EnTT 只保留宿主副本。
 - `hbn_fix_module_runtime_libraries()` 在游戏链接前把 anim/timeline 的 `/MT` 覆盖为 `/MD`。
 - `hbn_full` 汇总渲染与兄弟模块；`game/` 的 `hobi_new_game` 使用 `hbn_app::FrameLoop`，
-  `--headless --frames=N` 为无窗口空场景循环，`--window` 创建窗口并挂接 insys 输入。
+  `--headless --frames=N` 为无窗口空场景循环，`--window` 创建窗口并挂接 insys 输入，
+  `--realtime` 按固定 60 FPS 节流。1 小时稳定性用
+  `tools/soak.ps1 -Frames 216000 -SampleSeconds 60`。
 - 常规 `win-debug`/`win-release` 不设置 root，仍只跑引擎测试；传入全部 root 后再跑
   `ctest --test-dir build/full-debug -C Debug`（含 `hbn.integration.game_loop`）。
 

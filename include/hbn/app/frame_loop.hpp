@@ -13,6 +13,7 @@ namespace hbn::app {
 
 struct FrameLoopConfig {
     bool headless = true;
+    bool realtime = false;
     int maxFrames = 0;
     double fixedDeltaTime = 1.0 / 60.0;
     platform::WindowDesc window;

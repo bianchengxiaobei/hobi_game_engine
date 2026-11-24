@@ -55,6 +55,8 @@ tests/
 ## 5. 稳定性测试
 
 - 示例工程连续运行 1 小时：无崩溃、无持续增长（每小时 < 1MB 视为稳定）。
+  空场景循环可用 `tools/soak.ps1 -Frames 216000 -SampleSeconds 60` 记录进程内存曲线；
+  该命令按 60 FPS realtime 运行约 1 小时。
 - PIE 进入/退出 10 次：实体数、资产句柄、脚本实例回到基线。
 - 资产加载/卸载 1000 次：`LeakReport` 为空。
 - 窗口 resize/最小化/焦点切换 100 次：无崩溃、无渲染错误。
@@ -66,7 +68,7 @@ tests/
   链接 Parcel/insys/anim/timeline/cinerig 后运行空场景循环。
 - 帧循环冒烟：`hbn.integration.frame_loop` 验证 3 帧、BeginFrame..EndFrame 顺序与
   present 回调；`hbn.integration.app_window` 在窗口模式下验证 input snapshot。
-- 输入冒烟：`hbn.input.smoke` 建立 insys Move/Jump/Fire 快照；无 insys/窗口时以 77 跳过。
+- 输入冒烟：`hbn.input.smoke` 建立 insys Move/Jump/Fire 快照，注入 W/D/Space 验证移动归一化与跳跃按下/释放；无 insys/窗口时以 77 跳过。
 - 窗口状态：`hbn.platform.window_state` 验证 minimize/restore 与 resize/takeResized。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。

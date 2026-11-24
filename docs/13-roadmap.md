@@ -35,9 +35,10 @@
 - `hbn_app::FrameLoop` 连接平台窗口、TimeService、InputService、World::runFrame 与 present 回调；
   `hobi_new_game` 使用 headless frame loop。
 - `hbn_frame_loop_smoke`、`hbn_app_window_smoke`、`hbn_input_smoke` 与
-  `hbn.platform.window_state` 覆盖阶段顺序、输入快照、窗口 resize/minimize。
-- 待完成：真实按键输入注入测试、连续 1 小时稳定性/内存曲线；当前测试为
-  Debug/Release 54/54、全量 56/56。
+  `hbn.platform.window_state` 覆盖阶段顺序、输入 action、窗口 resize/minimize。
+- `hbn.input.smoke` 通过确定性按键事件注入验证 Move 对角归一化、Jump 按下/释放。
+- `tools/soak.ps1` 记录 realtime 空场景循环的进程内存曲线；216000 帧加速冒烟通过。
+- 待完成：连续 1 小时墙钟稳定性实测；当前测试为 Debug/Release 54/54、全量 56/56。
 
 验收：
 

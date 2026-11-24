@@ -38,6 +38,7 @@ struct InputService {
     bool initialized() const noexcept;
     void update(double deltaTime);
     InputSnapshot snapshot() const;
+    bool injectKey(char key, bool down);
 
   private:
     struct Impl;

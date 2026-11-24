@@ -1,10 +1,14 @@
 #include <hbn/input/input.hpp>
 
+#include <array>
+
 #if defined(HBN_HAS_INSYS)
 #include <insys/actions/action_asset.h>
 #include <insys/actions/action_state.h>
 #include <insys/backend/glfw_backend.h>
 #include <insys/backend/runtime.h>
+#include <insys/low/event.h>
+#include <insys/low/state_format.h>
 #include <insys/system.h>
 #include <insys/types.h>
 #include <insys/update_type.h>
@@ -53,7 +57,8 @@ struct InputService::Impl {
         move_ = actions_->find_action("Move");
         jump_ = actions_->find_action("Jump");
         fire_ = actions_->find_action("Fire");
-        if (move_ == nullptr || jump_ == nullptr || fire_ == nullptr) {
+        keyboard_ = static_cast<insys::Keyboard*>(system_->manager().device_by_layout("Keyboard"));
+        if (move_ == nullptr || jump_ == nullptr || fire_ == nullptr || keyboard_ == nullptr) {
             backend_.shutdown();
             system_.reset();
             actions_.reset();
@@ -63,6 +68,8 @@ struct InputService::Impl {
             return false;
         }
 
+        keyBits_.fill(0);
+        injectedDirty_ = false;
         initialized_ = true;
         frame_ = 0;
         return true;
@@ -83,9 +90,56 @@ struct InputService::Impl {
             return;
         }
         (void)deltaTime;
+        if (injectedDirty_) {
+            const auto event = insys::low::make_state_event(
+                insys::kFormatKeyboard, keyBits_.data(),
+                static_cast<std::uint32_t>(keyBits_.size()), keyboard_->deviceId, runtime_.now());
+            system_->manager().queue_event(
+                reinterpret_cast<const insys::low::Event*>(event.data()));
+            injectedDirty_ = false;
+        }
         backend_.poll();
         system_->update(insys::UpdateType::Dynamic);
         ++frame_;
+    }
+
+    bool injectKey(char key, bool down) {
+        if (!initialized_ || keyboard_ == nullptr) {
+            return false;
+        }
+        insys::Key mapped{};
+        switch (key) {
+        case 'w':
+        case 'W':
+            mapped = insys::Key::W;
+            break;
+        case 'a':
+        case 'A':
+            mapped = insys::Key::A;
+            break;
+        case 's':
+        case 'S':
+            mapped = insys::Key::S;
+            break;
+        case 'd':
+        case 'D':
+            mapped = insys::Key::D;
+            break;
+        case ' ':
+            mapped = insys::Key::Space;
+            break;
+        default:
+            return false;
+        }
+        const std::uint32_t bit = static_cast<std::uint32_t>(mapped);
+        const std::uint8_t mask = static_cast<std::uint8_t>(1u << (bit % 8));
+        if (down) {
+            keyBits_[bit / 8] |= mask;
+        } else {
+            keyBits_[bit / 8] &= static_cast<std::uint8_t>(~mask);
+        }
+        injectedDirty_ = true;
+        return true;
     }
 
     InputSnapshot snapshot() const {
@@ -117,6 +171,9 @@ struct InputService::Impl {
     insys::ActionDef* move_ = nullptr;
     insys::ActionDef* jump_ = nullptr;
     insys::ActionDef* fire_ = nullptr;
+    insys::Keyboard* keyboard_ = nullptr;
+    std::array<std::uint8_t, (insys::kKeyCount + 7) / 8> keyBits_{};
+    bool injectedDirty_ = false;
     bool initialized_ = false;
     std::uint64_t frame_ = 0;
 };
@@ -134,6 +191,11 @@ struct InputService::Impl {
 
     void shutdown() noexcept {}
     void update(double deltaTime) { (void)deltaTime; }
+    bool injectKey(char key, bool down) {
+        (void)key;
+        (void)down;
+        return false;
+    }
     InputSnapshot snapshot() const { return InputSnapshot{}; }
 
     bool initialized_ = false;
@@ -157,5 +219,7 @@ bool InputService::initialized() const noexcept { return impl_->initialized_; }
 void InputService::update(double deltaTime) { impl_->update(deltaTime); }
 
 InputSnapshot InputService::snapshot() const { return impl_->snapshot(); }
+
+bool InputService::injectKey(char key, bool down) { return impl_->injectKey(key, down); }
 
 } // namespace hbn

@@ -11,10 +11,12 @@ Keep a Changelog, and the project uses semantic versioning.
   Move/Jump/Fire `Snapshot`.
 - `hbn_app::FrameLoop` drives window polling, TimeService, input updates,
   `World::runFrame`, and present callbacks.
-- `hobi_new_game` supports `--headless`, `--window`, and `--frames=N`.
+- `hobi_new_game` supports `--headless`, `--window`, `--realtime`, and `--frames=N`.
+- `tools/soak.ps1` runs a realtime empty-scene soak and samples process memory.
 - Window `inputHandle`, resize, minimize/restore APIs, and a registry-based
   framebuffer callback that avoids GLFW user-pointer conflicts with insys.
-- Frame-loop, app-window, input, and window-state smoke tests.
+- Frame-loop, app-window, input, and window-state smoke tests; input smoke
+  injects W/D/Space and verifies Move/Jump state.
 
 ### Fixed
 

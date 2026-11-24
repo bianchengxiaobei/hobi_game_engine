@@ -1,11 +1,14 @@
 #include <hbn/input/input.hpp>
 #include <hbn/platform/platform.hpp>
 
+#include <cmath>
 #include <cstdio>
 
 namespace {
 constexpr int kUnavailable = 77;
-}
+
+bool near(float value, float expected) { return std::fabs(value - expected) < 0.01f; }
+} // namespace
 
 int main() {
     hbn::platform::PlatformConfig config;
@@ -36,9 +39,46 @@ int main() {
     }
 
     input.update(0.0);
-    const hbn::InputSnapshot snapshot = input.snapshot();
-    if (!snapshot.available) {
+    if (!input.snapshot().available) {
         std::fprintf(stderr, "input smoke: snapshot unavailable\n");
+        return 1;
+    }
+
+    if (!input.injectKey('w', true) || !input.injectKey('d', true)) {
+        std::fprintf(stderr, "input smoke: key injection unavailable\n");
+        return 1;
+    }
+    input.update(1.0 / 60.0);
+    hbn::InputSnapshot snapshot = input.snapshot();
+    if (!near(snapshot.move.x, 0.70710678f) || !near(snapshot.move.y, 0.70710678f)) {
+        std::fprintf(stderr, "input smoke: diagonal move mismatch (%.3f, %.3f)\n", snapshot.move.x,
+                     snapshot.move.y);
+        return 1;
+    }
+
+    input.injectKey('w', false);
+    input.update(1.0 / 60.0);
+    snapshot = input.snapshot();
+    if (!near(snapshot.move.x, 1.0f) || !near(snapshot.move.y, 0.0f)) {
+        std::fprintf(stderr, "input smoke: horizontal move mismatch (%.3f, %.3f)\n",
+                     snapshot.move.x, snapshot.move.y);
+        return 1;
+    }
+
+    input.injectKey('d', false);
+    input.injectKey(' ', true);
+    input.update(1.0 / 60.0);
+    snapshot = input.snapshot();
+    if (!snapshot.jumpPressed || !snapshot.jumpHeld) {
+        std::fprintf(stderr, "input smoke: jump press not observed\n");
+        return 1;
+    }
+
+    input.injectKey(' ', false);
+    input.update(1.0 / 60.0);
+    snapshot = input.snapshot();
+    if (!snapshot.jumpReleased || snapshot.jumpHeld) {
+        std::fprintf(stderr, "input smoke: jump release not observed\n");
         return 1;
     }
 

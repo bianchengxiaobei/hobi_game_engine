@@ -1,5 +1,7 @@
 #include <hbn/app/frame_loop.hpp>
 
+#include <chrono>
+#include <thread>
 #include <utility>
 
 namespace hbn::app {
@@ -96,9 +98,21 @@ int FrameLoop::run() {
         return 1;
     }
 
+    const double frameTime = config_.fixedDeltaTime;
+    auto nextFrame = std::chrono::steady_clock::now();
     while (running_) {
-        if (!step(1.0 / 60.0)) {
+        if (!step(frameTime)) {
             break;
+        }
+        if (config_.realtime) {
+            nextFrame += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(frameTime));
+            const auto now = std::chrono::steady_clock::now();
+            if (nextFrame > now) {
+                std::this_thread::sleep_until(nextFrame);
+            } else {
+                nextFrame = now;
+            }
         }
     }
     return 0;

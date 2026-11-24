@@ -28,12 +28,15 @@ int parseFrames(const char* value) {
 
 int main(int argc, char** argv) {
     bool headless = true;
+    bool realtime = false;
     int frames = 3;
     for (int index = 1; index < argc; ++index) {
         if (std::strcmp(argv[index], "--headless") == 0) {
             headless = true;
         } else if (std::strcmp(argv[index], "--window") == 0) {
             headless = false;
+        } else if (std::strcmp(argv[index], "--realtime") == 0) {
+            realtime = true;
         } else if (std::strncmp(argv[index], "--frames=", 9) == 0) {
             frames = parseFrames(argv[index] + 9);
         } else {
@@ -70,6 +73,7 @@ int main(int argc, char** argv) {
     hbn::app::FrameLoop loop(world);
     hbn::app::FrameLoopConfig config;
     config.headless = headless;
+    config.realtime = realtime;
     config.maxFrames = frames;
     config.window.width = 640;
     config.window.height = 360;
