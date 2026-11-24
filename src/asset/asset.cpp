@@ -1,0 +1,362 @@
+#include <hbn/asset/asset.hpp>
+
+#include <hbn/core/log.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <utility>
+
+#if defined(HBN_HAS_PARCEL)
+#include <parcel/assets/raw_file_asset.hpp>
+#include <parcel/runtime/asset_system.hpp>
+#include <parcel/runtime/asset_types.hpp>
+#include <parcel/runtime/handle.hpp>
+#include <parcel/runtime/resource_package.hpp>
+#endif
+
+namespace hbn::asset {
+
+namespace {
+
+constexpr char kHexDigits[] = "0123456789abcdef";
+
+} // namespace
+
+bool AssetGuid::valid() const noexcept {
+    return std::any_of(bytes.begin(), bytes.end(), [](std::uint8_t value) { return value != 0; });
+}
+
+std::string AssetGuid::toHex() const {
+    std::string result;
+    result.reserve(bytes.size() * 2);
+    for (std::uint8_t value : bytes) {
+        result.push_back(kHexDigits[value >> 4]);
+        result.push_back(kHexDigits[value & 0x0f]);
+    }
+    return result;
+}
+
+#if defined(HBN_HAS_PARCEL)
+
+namespace {
+
+AssetGuid toEngineGuid(const parcel::core::AssetGuid& guid) {
+    AssetGuid result;
+    std::copy(guid.bytes.begin(), guid.bytes.end(), result.bytes.begin());
+    return result;
+}
+
+AssetInfo toEngineInfo(const parcel::runtime::AssetInfo& info) {
+    AssetInfo result;
+    result.guid = toEngineGuid(info.asset_guid);
+    result.address = info.address;
+    result.path = info.asset_path;
+    result.type = info.type_name;
+    result.tags = info.tags;
+    return result;
+}
+
+AssetState toEngineState(parcel::core::OperationStatus status) {
+    switch (status) {
+    case parcel::core::OperationStatus::None:
+    case parcel::core::OperationStatus::Running:
+        return AssetState::Loading;
+    case parcel::core::OperationStatus::Succeeded:
+        return AssetState::Ready;
+    case parcel::core::OperationStatus::Failed:
+    case parcel::core::OperationStatus::Canceled:
+        return AssetState::Failed;
+    }
+    return AssetState::Failed;
+}
+
+} // namespace
+
+struct AssetService::Impl {
+    struct Entry {
+        parcel::runtime::AssetHandle handle;
+        std::uint32_t generation = 1;
+        bool active = false;
+    };
+
+    bool initialize(const AssetConfig& config, std::string* error) {
+        shutdown();
+        if (config.packageName.empty() || config.root.empty()) {
+            if (error != nullptr) {
+                *error = "asset package name and root are required";
+            }
+            return false;
+        }
+
+        auto system = std::make_unique<parcel::runtime::AssetSystem>();
+        parcel::runtime::AssetSystemOptions systemOptions;
+        systemOptions.worker_threads = config.workerThreads;
+        if (config.frameBudgetMs > 0.0) {
+            systemOptions.frame_budget = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::duration<double, std::milli>(config.frameBudgetMs));
+        }
+        auto systemResult = system->Initialize(systemOptions);
+        if (!systemResult) {
+            if (error != nullptr) {
+                *error = systemResult.GetError().ToString();
+            }
+            return false;
+        }
+
+        parcel::runtime::ResourcePackageOptions packageOptions;
+        packageOptions.package_name = config.packageName;
+        packageOptions.builtin_root = config.root;
+        packageOptions.verify_bundle_on_load = config.verifyBundleOnLoad;
+        packageOptions.auto_unload_bundle_when_unused = false;
+        auto packageResult = system->CreatePackage(packageOptions);
+        if (!packageResult) {
+            if (error != nullptr) {
+                *error = packageResult.GetError().ToString();
+            }
+            system->Shutdown();
+            return false;
+        }
+
+        config_ = config;
+        system_ = std::move(system);
+        package_ = packageResult.Value();
+        entries_.clear();
+        initialized_ = true;
+        return true;
+    }
+
+    void shutdown() noexcept {
+        for (Entry& entry : entries_) {
+            if (entry.active) {
+                entry.handle.Release();
+                entry.handle = {};
+                entry.active = false;
+            }
+        }
+        entries_.clear();
+        package_ = nullptr;
+        if (system_) {
+            if (!config_.packageName.empty()) {
+                (void)system_->DestroyPackage(config_.packageName);
+            }
+            system_->Shutdown();
+            system_.reset();
+        }
+        initialized_ = false;
+    }
+
+    void update(double budgetMs) {
+        if (!initialized_ || system_ == nullptr) {
+            return;
+        }
+        if (budgetMs < 0.0) {
+            system_->Update();
+        } else {
+            system_->Update(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::duration<double, std::milli>(budgetMs)));
+        }
+    }
+
+    AssetHandle load(std::string_view location, int priority) {
+        if (!initialized_ || package_ == nullptr || location.empty()) {
+            return {};
+        }
+        const auto info = package_->GetAssetInfo(location);
+        if (!info) {
+            HBN_LOG_WARN("asset") << "missing asset: " << location;
+            return {};
+        }
+
+        auto native = package_->LoadAssetAsync(location, parcel::assets::kInvalidTypeId, priority);
+        if (!native.IsValid()) {
+            return {};
+        }
+
+        Entry entry;
+        entry.handle = std::move(native);
+        entry.generation = 1;
+        entry.active = true;
+        entries_.push_back(std::move(entry));
+        AssetHandle result;
+        result.guid = toEngineGuid(info->asset_guid);
+        result.generation = 1;
+        result.packageSlot = static_cast<std::uint32_t>(entries_.size());
+        return result;
+    }
+
+    AssetState state(AssetHandle handle) const noexcept {
+        const Entry* entry = findEntry(handle);
+        if (entry == nullptr) {
+            return AssetState::Invalid;
+        }
+        return toEngineState(entry->handle.Status());
+    }
+
+    std::span<const std::byte> bytes(AssetHandle handle) const noexcept {
+        const Entry* entry = findEntry(handle);
+        if (entry == nullptr ||
+            entry->handle.Status() != parcel::core::OperationStatus::Succeeded) {
+            return {};
+        }
+        if (const auto* raw = entry->handle.Get<parcel::assets::RawFileAsset>()) {
+            return raw->data;
+        }
+        return entry->handle.Data();
+    }
+
+    void release(AssetHandle handle) noexcept {
+        Entry* entry = findEntry(handle);
+        if (entry == nullptr) {
+            return;
+        }
+        entry->handle.Release();
+        entry->handle = {};
+        entry->active = false;
+        ++entry->generation;
+    }
+
+    std::vector<AssetInfo> assets() const {
+        std::vector<AssetInfo> result;
+        if (package_ == nullptr) {
+            return result;
+        }
+        const auto infos = package_->GetAllAssetInfos();
+        result.reserve(infos.size());
+        for (const auto& info : infos) {
+            result.push_back(toEngineInfo(info));
+        }
+        return result;
+    }
+
+    std::optional<AssetInfo> find(std::string_view location) const {
+        if (package_ == nullptr) {
+            return std::nullopt;
+        }
+        const auto info = package_->GetAssetInfo(location);
+        if (!info) {
+            return std::nullopt;
+        }
+        return toEngineInfo(*info);
+    }
+
+    std::size_t handleCount() const noexcept {
+        return static_cast<std::size_t>(std::count_if(
+            entries_.begin(), entries_.end(), [](const Entry& entry) { return entry.active; }));
+    }
+
+    bool leaks() const {
+        if (system_ == nullptr) {
+            return true;
+        }
+        return system_->Leaks().Empty();
+    }
+
+    std::string leakReport() const {
+        if (system_ == nullptr) {
+            return {};
+        }
+        return system_->LeakReportText();
+    }
+
+    Entry* findEntry(const AssetHandle& handle) noexcept {
+        if (handle.packageSlot == 0 || handle.packageSlot > entries_.size()) {
+            return nullptr;
+        }
+        Entry& entry = entries_[handle.packageSlot - 1];
+        if (!entry.active || entry.generation != handle.generation) {
+            return nullptr;
+        }
+        return &entry;
+    }
+
+    const Entry* findEntry(const AssetHandle& handle) const noexcept {
+        if (handle.packageSlot == 0 || handle.packageSlot > entries_.size()) {
+            return nullptr;
+        }
+        const Entry& entry = entries_[handle.packageSlot - 1];
+        if (!entry.active || entry.generation != handle.generation) {
+            return nullptr;
+        }
+        return &entry;
+    }
+
+    AssetConfig config_;
+    std::unique_ptr<parcel::runtime::AssetSystem> system_;
+    parcel::runtime::ResourcePackage* package_ = nullptr;
+    std::vector<Entry> entries_;
+    bool initialized_ = false;
+};
+
+#else
+
+struct AssetService::Impl {
+    bool initialize(const AssetConfig&, std::string* error) {
+        if (error != nullptr) {
+            *error = "Parcel asset runtime is unavailable";
+        }
+        return false;
+    }
+
+    void shutdown() noexcept {}
+    void update(double) {}
+    AssetHandle load(std::string_view, int) { return {}; }
+    AssetState state(AssetHandle) const noexcept { return AssetState::Invalid; }
+    std::span<const std::byte> bytes(AssetHandle) const noexcept { return {}; }
+    void release(AssetHandle) noexcept {}
+    std::vector<AssetInfo> assets() const { return {}; }
+    std::optional<AssetInfo> find(std::string_view) const { return std::nullopt; }
+    std::size_t handleCount() const noexcept { return 0; }
+    bool leaks() const { return true; }
+    std::string leakReport() const { return {}; }
+    bool initialized_ = false;
+};
+
+#endif
+
+AssetService::AssetService() : impl_(std::make_unique<Impl>()) {}
+
+AssetService::~AssetService() { shutdown(); }
+
+bool AssetService::initialize(const AssetConfig& config, std::string* error) {
+    return impl_->initialize(config, error);
+}
+
+void AssetService::shutdown() { impl_->shutdown(); }
+
+bool AssetService::initialized() const noexcept { return impl_->initialized_; }
+
+void AssetService::update(double budgetMs) { impl_->update(budgetMs); }
+
+AssetHandle AssetService::load(std::string_view location, int priority) {
+    return impl_->load(location, priority);
+}
+
+AssetHandle AssetService::loadAsync(std::string_view location, int priority) {
+    return load(location, priority);
+}
+
+AssetState AssetService::state(AssetHandle handle) const noexcept { return impl_->state(handle); }
+
+bool AssetService::ready(AssetHandle handle) const noexcept {
+    return state(handle) == AssetState::Ready;
+}
+
+std::span<const std::byte> AssetService::bytes(AssetHandle handle) const noexcept {
+    return impl_->bytes(handle);
+}
+
+void AssetService::release(AssetHandle handle) noexcept { impl_->release(handle); }
+
+std::vector<AssetInfo> AssetService::assets() const { return impl_->assets(); }
+
+std::optional<AssetInfo> AssetService::find(std::string_view location) const {
+    return impl_->find(location);
+}
+
+std::size_t AssetService::handleCount() const noexcept { return impl_->handleCount(); }
+
+bool AssetService::leaks() const { return impl_->leaks(); }
+
+std::string AssetService::leakReport() const { return impl_->leakReport(); }
+
+} // namespace hbn::asset

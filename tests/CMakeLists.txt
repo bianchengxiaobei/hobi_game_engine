@@ -1,6 +1,7 @@
 add_subdirectory(unit/core)
 add_subdirectory(unit/platform)
 add_subdirectory(unit/world)
+add_subdirectory(unit/asset)
 add_subdirectory(unit/diagnostics)
 if(HBN_BUILD_PLUGIN_SAMPLES)
     add_subdirectory(unit/plugin)

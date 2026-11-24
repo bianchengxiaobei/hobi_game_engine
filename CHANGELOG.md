@@ -17,6 +17,11 @@ Keep a Changelog, and the project uses semantic versioning.
   framebuffer callback that avoids GLFW user-pointer conflicts with insys.
 - Frame-loop, app-window, input, and window-state smoke tests; input smoke
   injects W/D/Space and verifies Move/Jump state.
+- `hbn_asset` with `AssetService`: Parcel runtime wrapper providing async
+  handles, priority/frame-budget updates, manifest queries, raw-file bytes,
+  leak reporting, and a stub build without Parcel.
+- Asset tests cover an empty manifest, missing assets, and a packed RawFile
+  loaded asynchronously from a generated Parcel package.
 
 ### Fixed
 

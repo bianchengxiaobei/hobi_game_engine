@@ -20,7 +20,7 @@
 - Windows Debug/Release 全链接；Linux/macOS 编译脚本可执行（本地先验 Windows）。
 - `hbn_min --smoke` 通过；示例插件加载/卸载通过；无 LNK2038。
 
-## M1 World 与帧循环（0.5 - 1 月）
+## M1 World 与帧循环（0.5 - 1 月，功能完成；1 小时墙钟 soak 延后）
 
 交付：
 
@@ -38,7 +38,8 @@
   `hbn.platform.window_state` 覆盖阶段顺序、输入 action、窗口 resize/minimize。
 - `hbn.input.smoke` 通过确定性按键事件注入验证 Move 对角归一化、Jump 按下/释放。
 - `tools/soak.ps1` 记录 realtime 空场景循环的进程内存曲线；216000 帧加速冒烟通过。
-- 待完成：连续 1 小时墙钟稳定性实测；当前测试为 Debug/Release 54/54、全量 56/56。
+- 按用户要求，连续 1 小时墙钟 soak 延后，不阻塞 M2；M1 完成时测试为
+  Debug/Release 54/54、全量 56/56。
 
 验收：
 
@@ -53,6 +54,16 @@
 - 异步加载、优先级、帧预算、泄漏报告。
 - 网格/纹理/材质/Skin 注册到 RenderScene；占位资源。
 - 资产浏览器所需 manifest 查询接口。
+
+当前进度（2026-11-24）：
+
+- 新增 `hbn_asset` 与 `AssetService`：Parcel `AssetSystem`/`ResourcePackage`/
+  `AssetHandle` 封装、异步加载、优先级、帧预算、句柄 generation/slot、manifest 查询、
+  `Leaks()` 报告；无 Parcel 时降级为 stub。
+- 资产测试覆盖空 manifest 生命周期、缺失资产错误路径、Parcel pack 生成的 RawFile
+  资产异步加载/字节读取/释放；常规 56/56、全量 58/58。
+- 待完成：Parcel→hbg Materializer（Mesh/Texture/Material/Skin）、RenderScene 注册、
+  占位资源、损坏 bundle 与帧预算性能测试。
 
 验收：
 

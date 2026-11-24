@@ -70,6 +70,8 @@ tests/
   present 回调；`hbn.integration.app_window` 在窗口模式下验证 input snapshot。
 - 输入冒烟：`hbn.input.smoke` 建立 insys Move/Jump/Fire 快照，注入 W/D/Space 验证移动归一化与跳跃按下/释放；无 insys/窗口时以 77 跳过。
 - 窗口状态：`hbn.platform.window_state` 验证 minimize/restore 与 resize/takeResized。
+- 资产服务：`hbn.asset.*` 覆盖空 manifest 生命周期、缺失资产、Parcel pack 生成的
+  RawFile 异步加载/字节读取/释放与 `Leaks()`；无 Parcel 时验证 stub 错误路径。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续

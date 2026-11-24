@@ -38,6 +38,11 @@ AssetService (主线程 Update 预算 2-4ms)
 - 句柄持有期间 bundle 不卸载；`auto_unload_bundle_when_unused` 保持 false，由引擎显式管理。
 - 退出时读取 `AssetSystem::Leaks()` 并作为测试失败条件。
 
+实现状态（2026-11-24）：`hbn_asset::AssetService` 已封装 Parcel 初始化、package
+创建、异步 load、优先级、帧预算、manifest 查询、句柄 generation/slot、RawFile
+字节读取与泄漏报告；无 Parcel 时提供 stub。Mesh/Texture/Material/Skin 到
+`hbg::asset` 的 Materializer 与 RenderScene 注册仍待实现。
+
 ## 3. 资产句柄
 
 ```cpp
