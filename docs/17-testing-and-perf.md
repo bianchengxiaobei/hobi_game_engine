@@ -88,6 +88,9 @@ tests/
 - 场景设置：`hbn.asset.scene settings load and map packaged assets` 打包 5 类设置资产并
   经 GUID 异步加载，校验 pipeline/frame/postprocess/shadow/volumetric fog 映射、
   frame bit 查询、无引用默认 profile 和缺失设置资产失败路径。
+- 场景写回：`hbn.scene.scene writer round trips a world` 验证 World→SceneData→编码→
+  解码→World 后实体数、名称、层级、变换和组件值一致；`hbn.scene.scene envelope
+  migrates older format versions` 验证 0→1 迁移链及未来版本拒绝。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续

@@ -1,5 +1,7 @@
 #include "hbn/scene/scene_loader.hpp"
 
+#include "scene_format.hpp"
+
 #include <hbn/core/log.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/persistent_id_index.hpp>
@@ -733,6 +735,9 @@ SceneData::~SceneData() = default;
 SceneData::SceneData(SceneData&&) noexcept = default;
 SceneData& SceneData::operator=(SceneData&&) noexcept = default;
 
+void* SceneData::nativeScene() noexcept { return &impl_->scene; }
+const void* SceneData::nativeScene() const noexcept { return &impl_->scene; }
+
 SceneSettingsReferences SceneData::settings() const noexcept {
     SceneSettingsReferences result;
     result.pipelineSettings = toEngine(impl_->scene.pipeline_settings);
@@ -744,7 +749,11 @@ SceneSettingsReferences SceneData::settings() const noexcept {
 }
 
 bool SceneLoader::decode(std::span<const std::byte> bytes, SceneData& out, std::string* error) {
-    auto decoded = parcel::scene::DecodeScene(bytes, parcel::scene::StandardComponentRegistry());
+    std::vector<std::byte> payload;
+    if (!detail::unwrapScenePayload(bytes, payload, error)) {
+        return false;
+    }
+    auto decoded = parcel::scene::DecodeScene(payload, parcel::scene::StandardComponentRegistry());
     if (!decoded) {
         return fail(error, decoded.GetError().ToString());
     }
@@ -781,6 +790,9 @@ SceneData::SceneData() : impl_(std::make_unique<Impl>()) {}
 SceneData::~SceneData() = default;
 SceneData::SceneData(SceneData&&) noexcept = default;
 SceneData& SceneData::operator=(SceneData&&) noexcept = default;
+
+void* SceneData::nativeScene() noexcept { return nullptr; }
+const void* SceneData::nativeScene() const noexcept { return nullptr; }
 
 SceneSettingsReferences SceneData::settings() const noexcept { return {}; }
 

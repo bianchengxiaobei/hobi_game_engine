@@ -41,6 +41,13 @@ Keep a Changelog, and the project uses semantic versioning.
 - `SceneSettingsLoader` loads the five scene settings assets by GUID, maps them
   to engine-neutral pipeline/frame/post-process/shadow/volumetric-fog settings,
   applies Parcel validation, and falls back to engine defaults when unset.
+- `SceneWriter` saves a World back to Parcel scene records and component chunks,
+  preserving persistent IDs, hierarchy, names, transforms, layers, disabled
+  flags, asset GUIDs, and the 14 scene components. `SceneWriter::encode` emits an
+  `HBNS` versioned envelope; `SceneLoader::decode` accepts both the envelope and
+  raw Parcel scene bytes.
+- `registerSceneMigration` adds a byte-level migration chain for older scene
+  envelope versions; unsupported or missing migrations fail before decoding.
 - `SceneData` keeps Parcel behind a pimpl; `SceneLoader::decode` accepts Parcel
   scene bytes and `SceneLoader::load` accepts `AssetKind::Scene` handles from
   `AssetService`.

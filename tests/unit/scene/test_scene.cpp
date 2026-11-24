@@ -10,6 +10,7 @@
 #include <hbn/core/ids.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/scene_loader.hpp>
+#include <hbn/scene/scene_writer.hpp>
 #include <hbn/world/persistent_id_index.hpp>
 #include <hbn/world/world.hpp>
 
@@ -272,6 +273,125 @@ TEST_CASE("scene loader maps records, components, and hierarchy") {
     CHECK(world.allocateId() == hbn::PersistentId(31));
 }
 
+TEST_CASE("scene writer round trips a world") {
+    const parcel::scene::SceneData source = completeScene();
+    const auto encoded =
+        parcel::scene::EncodeScene(source, parcel::scene::StandardComponentRegistry());
+    REQUIRE(encoded);
+
+    hbn::scene::SceneData document;
+    REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document));
+    hbn::World first;
+    hbn::scene::SceneLoader loader;
+    REQUIRE(loader.instantiate(document, first));
+
+    hbn::scene::SceneData saved;
+    hbn::scene::SceneSaveStats saveStats;
+    std::string error;
+    hbn::scene::SceneSettingsReferences references;
+    references.shadowSettings.bytes[0] = 0x33;
+    references.shadowSettings.bytes[15] = 0x44;
+    REQUIRE(hbn::scene::SceneWriter::write(first, references, saved, &error, &saveStats));
+    CHECK(saveStats.entities == 3);
+    CHECK(saveStats.components == 14);
+    CHECK(saved.settings().shadowSettings.bytes[0] == 0x33);
+    CHECK(saved.settings().shadowSettings.bytes[15] == 0x44);
+
+    std::vector<std::byte> savedBytes;
+    REQUIRE(hbn::scene::SceneWriter::encode(saved, savedBytes, &error));
+    REQUIRE(savedBytes.size() > 128);
+
+    hbn::scene::SceneData reloaded;
+    REQUIRE(hbn::scene::SceneLoader::decode(savedBytes, reloaded, &error));
+    hbn::World second;
+    hbn::scene::SceneLoadStats reloadStats;
+    REQUIRE(loader.instantiate(reloaded, second, &error, &reloadStats));
+    CHECK(reloadStats.entities == 3);
+    CHECK(reloadStats.components == 14);
+    CHECK(reloaded.settings().shadowSettings.bytes[0] == 0x33);
+
+    const entt::entity firstRoot = second.lookup(hbn::PersistentId(10));
+    const entt::entity firstChild = second.lookup(hbn::PersistentId(20));
+    const entt::entity firstGrand = second.lookup(hbn::PersistentId(30));
+    REQUIRE_FALSE(isNull(firstRoot));
+    REQUIRE_FALSE(isNull(firstChild));
+    REQUIRE_FALSE(isNull(firstGrand));
+
+    auto& registry = second.registry();
+    CHECK(registry.get<hbn::Name>(firstRoot).value == "Root");
+    CHECK(registry.get<hbn::Name>(firstChild).value == "Child");
+    CHECK(registry.get<hbn::Layer>(firstRoot).value == 4);
+    CHECK(registry.get<hbn::Disabled>(firstChild).flags == 2);
+    CHECK(registry.get<hbn::Parent>(firstChild).value == firstRoot);
+    CHECK(registry.get<hbn::Parent>(firstGrand).value == firstChild);
+    CHECK(registry.get<hbn::LocalTransform>(firstChild).position == (hbn::Vec3{4.0f, 5.0f, 6.0f}));
+    CHECK(registry.get<hbn::Camera>(firstRoot).nearClip == doctest::Approx(0.2f));
+    const auto& light = registry.get<hbn::Light>(firstChild);
+    CHECK(light.type == hbn::LightType::Spot);
+    CHECK(light.shadow.blockerSamples == 32);
+    CHECK(registry.get<hbn::MeshRenderer>(firstChild).materials.size() == 2);
+    CHECK(registry.get<hbn::Decal>(firstGrand).albedo.bytes[0] == 11);
+    CHECK(registry.get<hbn::ReflectionProbe>(firstGrand).boxExtents ==
+          (hbn::Vec3{2.0f, 3.0f, 4.0f}));
+    CHECK(registry.get<hbn::LocalFogVolume>(firstGrand).maskPlane == hbn::LocalFogMaskPlane::YZ);
+    CHECK(registry.get<hbn::AudioSource>(firstGrand).volume == doctest::Approx(0.4f));
+    CHECK_FALSE(registry.get<hbn::AudioListener>(firstRoot).enabled);
+    CHECK(registry.get<hbn::RigidBody>(firstChild).mass == doctest::Approx(2.5f));
+    CHECK(registry.get<hbn::Collider>(firstChild).shape == hbn::ColliderShape::Capsule);
+    const auto& script = registry.get<hbn::Script>(firstRoot);
+    CHECK(script.className == "PlayerController");
+    REQUIRE(script.properties.size() == 1);
+    CHECK(script.properties.front().floatValue == doctest::Approx(3.5f));
+    const auto& skin = registry.get<hbn::SkinBinding>(firstChild);
+    REQUIRE(skin.joints.size() == 2);
+    CHECK(skin.joints[0] == hbn::PersistentId(20));
+    CHECK(registry.get<hbn::MorphWeights>(firstChild).weights[1] == doctest::Approx(0.5f));
+    CHECK(second.allocateId() == hbn::PersistentId(31));
+}
+
+namespace {
+
+bool copyScenePayload(std::span<const std::byte> input, std::vector<std::byte>& output,
+                      std::string* error) {
+    (void)error;
+    output.assign(input.begin(), input.end());
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("scene envelope migrates older format versions") {
+    const parcel::scene::SceneData source = completeScene();
+    const auto encoded =
+        parcel::scene::EncodeScene(source, parcel::scene::StandardComponentRegistry());
+    REQUIRE(encoded);
+
+    hbn::scene::SceneData document;
+    REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document));
+    hbn::World world;
+    hbn::scene::SceneLoader loader;
+    REQUIRE(loader.instantiate(document, world));
+
+    hbn::scene::SceneData saved;
+    hbn::scene::SceneSaveStats stats;
+    std::string error;
+    REQUIRE(hbn::scene::SceneWriter::write(world, document.settings(), saved, &error, &stats));
+    std::vector<std::byte> envelope;
+    REQUIRE(hbn::scene::SceneWriter::encode(saved, envelope, &error));
+    REQUIRE(envelope.size() > 24);
+    envelope[4] = std::byte{0};
+    envelope[5] = std::byte{0};
+    REQUIRE(hbn::scene::registerSceneMigration(0, 1, copyScenePayload));
+
+    hbn::scene::SceneData migrated;
+    REQUIRE(hbn::scene::SceneLoader::decode(envelope, migrated, &error));
+    CHECK(migrated.settings().pipelineSettings.valid() == false);
+
+    envelope[4] = std::byte{2};
+    envelope[5] = std::byte{0};
+    CHECK_FALSE(hbn::scene::SceneLoader::decode(envelope, migrated, &error));
+    CHECK_FALSE(error.empty());
+}
 TEST_CASE("scene loader rolls back partially created entities") {
     parcel::scene::SceneData scene;
     scene.entities.push_back(record(1, 0, "Root"));

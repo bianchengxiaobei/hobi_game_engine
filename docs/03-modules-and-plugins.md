@@ -101,7 +101,7 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | input | `hbn_input` | core, platform | `InputService`（insys） | InputSystem |
 | asset | `hbn_asset` | core, platform | `AssetService`（Parcel） | Streaming |
 | render | `hbn_render` | core, platform, world | `RenderService` | Extraction/RenderSubmit |
-| scene | `hbn_scene` | world, asset | 场景/设置/存档/Prefab | SceneLoader/SceneSettingsLoader/SceneResolve |
+| scene | `hbn_scene` | world, asset | 场景/设置/存档/Prefab | SceneLoader/SceneSettingsLoader/SceneWriter/SceneResolve |
 | anim | `hbn_anim` | world, asset | 动画运行时桥 | AnimatorSystem |
 | camera | `hbn_camera` | world | `CameraService` | CameraRigSystem |
 | timeline | `hbn_timeline` | world, anim, camera | `TimelineService` | TimelineSystem |
@@ -115,7 +115,7 @@ M0-13 的 `hbn_full` 是接口聚合 target：`hbn_min` + `hbn_plugin` + `hbg_ap
 `ecs_gpu` + Parcel 五个库、insys 后端、anim、timeline、cinerig。M1 另加 `hbn_input`
 （insys action 快照）与 `hbn_app`（平台/时间/帧循环）；M2 加入 `hbn_asset`
 （Parcel AssetSystem/ResourcePackage 封装与 RenderAssetRegistry→hbg RenderScene
-材质化）；M3 加入 `hbn_scene`（SceneLoader、组件词汇、SceneAsset 与场景设置加载）；
+材质化）；M3 加入 `hbn_scene`（SceneLoader、SceneWriter、组件词汇、SceneAsset 与场景设置加载）；
 `hobi_new_game` 链接这些 target。
 真正的服务模块在 M1/M4 逐步替换这些底层 target。
 

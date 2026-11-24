@@ -106,7 +106,7 @@ hbn::scene::SceneLoader::instantiate(const parcel::scene::SceneData&, World&)
 子节点、名称、变换、层与 Disabled 标志均已验证。`SceneData` 使用 pimpl 隔离 Parcel；
 `SceneLoader::decode` 接收 Parcel 场景二进制，`SceneLoader::load` 接收
 `AssetService::AssetKind::Scene` 句柄，均不向公共头泄漏 Parcel。损坏组件解码、
-缺失父节点、重复 ID、层级环均触发整体回滚。场景设置资产已由 `SceneSettingsLoader` 接入；存档与 Prefab 尚未接入。
+缺失父节点、重复 ID、层级环均触发整体回滚。场景设置资产已由 `SceneSettingsLoader` 接入；存档写回已由 `SceneWriter` 接入；Prefab 尚未接入。
 
 ## 5. Parcel 组件 -> 引擎组件映射
 
@@ -182,6 +182,13 @@ profile；引用存在但资产缺失、类型不匹配或映射校验失败时�
 - 资产引用：写 `AssetGuid`（16 字节），不写路径。
 - 版本：头部写引擎场景版本；加载时执行迁移函数链。
 - 原子性：先写临时文件再 rename；失败保留旧档。
+
+实现状态（2026-11-24）：`SceneWriter::write` 从 World 按 `PersistentId` 生成
+`SceneEntityRecord` 与组件 chunk，转换 14 类引擎组件（Transform 写入实体记录）并
+保留 layer/flags/层级/资产 GUID；`SceneWriter::encode` 用 Parcel `EncodeScene` 编码后
+包上 `HBNS` 版本头。`SceneLoader::decode` 同时接受原始 Parcel 场景和 `HBNS` 封装。
+当前版本为 1，`registerSceneMigration` 提供逐级字节迁移链；文件级临时文件 + rename
+的原子写尚未接入。
 
 ## 8. Prefab
 

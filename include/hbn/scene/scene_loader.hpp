@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include <hbn/asset/asset.hpp>
 #include <hbn/scene/scene_settings.hpp>
@@ -14,6 +15,14 @@ namespace hbn {
 class World;
 
 namespace scene {
+
+inline constexpr std::uint16_t kSceneFormatVersion = 1;
+
+using SceneMigrationFn = bool (*)(std::span<const std::byte> input, std::vector<std::byte>& output,
+                                  std::string* error);
+
+bool registerSceneMigration(std::uint16_t fromVersion, std::uint16_t toVersion,
+                            SceneMigrationFn apply);
 
 struct SceneLoadStats {
     std::size_t entities = 0;
@@ -38,6 +47,10 @@ class SceneData {
     std::unique_ptr<Impl> impl_;
 
     friend class SceneLoader;
+    friend class SceneWriter;
+
+    void* nativeScene() noexcept;
+    const void* nativeScene() const noexcept;
 };
 
 class SceneLoader {

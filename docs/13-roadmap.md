@@ -99,10 +99,17 @@
   postprocess/shadow/volumetric fog，映射为引擎无关的 `hbn::scene::SceneSettings`；
   字段与校验对齐 Parcel `settings_bridge.cpp`，枚举值对齐 `hdrp-bgfx`；无引用时使用
   引擎默认 profile，缺失/类型错误/校验失败均走失败路径。
+- 新增 `SceneWriter`：按 `PersistentId` 遍历 World，写回实体记录、名称/层级/变换/
+  layer/flags 和 14 类场景组件；`SceneWriter::encode` 生成带 `HBNS` 版本头的引擎场景
+  封装，`SceneLoader::decode` 同时兼容原始 Parcel 场景字节。
+- 新增场景迁移框架：`registerSceneMigration(from, to, fn)` 注册字节迁移链；
+  `kSceneFormatVersion` 当前为 1，旧版本封装在 Parcel 解码前逐级迁移，缺失迁移或
+  版本过高会报错。
 - 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节、Parcel
-  打包 SceneAsset 的异步加载，以及 5 类场景设置资产加载与映射；全量 68/68、常规 61/61。
+  打包 SceneAsset 的异步加载、5 类场景设置资产加载与映射，以及 World 往返保存/
+  重新加载和 0→1 迁移；全量 70/70、常规 61/61。
 
-待完成：存档写回/迁移、Prefab 基础实例化。
+待完成：Prefab 基础实例化；文件级原子替换 save 尚未接入。
 
 验收：
 
