@@ -151,12 +151,20 @@ include/hbn/core/module_manifest.hpp
 - 验收：日志分类过滤与文件轮转、路径解析、手动 minidump、真实崩溃子进程生成 dump、
   diagnostics 重复初始化均通过；Debug/Release 44/44 通过。
 
-### M0-11 依赖锁定（0.5 天）
+### M0-11 依赖锁定（0.5 天，2026-11-24 已完成）
 
 - `deps.lock.json` 已创建：6 个模块全部锁定（timeline = `92a68e2`）+ renderer 上游参考。
-- `cmake/Dependencies.cmake` 实现双模式：本地 `HBN_*_ROOT`、CI 按 URL+SHA FetchContent。
-- 任一模块 `commit` 为空时，启用该模块的配置必须配置期失败（通用约束）。
-- 验收：两种模式各配置一次成功；空 commit 的失败路径有测试。
+- `cmake/DepsLock.cmake` 统一读取/校验 lock；`cmake/Dependencies.cmake` 实现双模式：
+  - 本地 `HBN_USE_LOCAL_DEPS=ON`：按 `HBN_*_ROOT` 校验并解析，根未设置时跳过；
+  - CI `HBN_USE_LOCAL_DEPS=OFF`：按 lock 的 URL + commit 执行 `FetchContent_Populate`，
+    只下载源码，不 `add_subdirectory`；解析结果写入 `HBN_DEP_<NAME>_SOURCE_DIR` 与
+    `HBN_*_ROOT`。
+- `HBN_DEPS` 选择要解析的 lock key（默认全部），`HBN_DEPS_LOCK` 可替换 lock 文件；
+  `ci` preset 已切到 `HBN_USE_LOCAL_DEPS=OFF`。
+- 任一选中模块 `commit` 为空时配置期失败；`hbn.contract.deps_lock` 校验真实 lock，
+  `hbn.contract.deps_lock_rejects_empty_commit` 覆盖失败路径。
+- 验收：本地模式与本地 git fixture 的 fetch 模式各配置一次；空 commit 配置失败；
+  Debug/Release 46/46 通过。
 
 ### M0-12 渲染器接入冒烟（1 天）
 

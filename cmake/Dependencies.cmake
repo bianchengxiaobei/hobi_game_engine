@@ -1,3 +1,5 @@
+include(DepsLock)
+
 if(NOT VCPKG_TARGET_TRIPLET)
     message(FATAL_ERROR "hobi_new requires vcpkg manifest mode; configure with a CMake preset")
 endif()
@@ -15,10 +17,63 @@ if(NOT DEFINED FETCHCONTENT_BASE_DIR)
     set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}/_deps" CACHE PATH "Shared FetchContent cache")
 endif()
 
-set(HBN_LOCAL_DEPS_ROOT "" CACHE PATH "Parent directory containing local dependency checkouts")
+set(HBN_DEPS_LOCK "${PROJECT_SOURCE_DIR}/deps.lock.json" CACHE FILEPATH
+    "Dependency lock file consumed by Dependencies.cmake")
+set(HBN_DEPS "" CACHE STRING
+    "Semicolon-separated dependency lock keys to resolve; empty means all modules")
 
-foreach(root HBN_ECS_ROOT HBN_PARCEL_ROOT HBN_INPUT_ROOT HBN_ANIM_ROOT HBN_CAMERA_ROOT HBN_TIMELINE_ROOT)
-    if(${root} AND NOT EXISTS "${${root}}")
-        message(FATAL_ERROR "${root} does not exist: ${${root}}")
+hbn_deps_read_lock("${HBN_DEPS_LOCK}")
+if(HBN_DEPS)
+    set(hbn_requested_deps ${HBN_DEPS})
+else()
+    set(hbn_requested_deps ${HBN_DEPS_LOCK_MODULES})
+endif()
+
+include(FetchContent)
+if(POLICY CMP0169)
+    cmake_policy(SET CMP0169 OLD)
+endif()
+
+foreach(module IN LISTS hbn_requested_deps)
+    if(NOT module IN_LIST HBN_DEPS_LOCK_MODULES)
+        message(FATAL_ERROR "HBN_DEPS contains unknown dependency '${module}'")
     endif()
+
+    hbn_deps_root_var("${module}" root_var)
+    set(root "${${root_var}}")
+
+    if(HBN_USE_LOCAL_DEPS AND NOT root)
+        message(STATUS "dependency ${module}: skipped (set ${root_var} or use HBN_USE_LOCAL_DEPS=OFF)")
+        continue()
+    endif()
+
+    hbn_deps_validate_module("${HBN_DEPS_LOCK_CONTENT}" "${module}")
+
+    if(HBN_USE_LOCAL_DEPS)
+        if(NOT EXISTS "${root}")
+            message(FATAL_ERROR "${root_var} does not exist: ${root}")
+        endif()
+        set(source_dir "${root}")
+        set(mode "local")
+    else()
+        hbn_deps_get_field("${HBN_DEPS_LOCK_CONTENT}" "${module}" url url)
+        hbn_deps_get_field("${HBN_DEPS_LOCK_CONTENT}" "${module}" commit commit)
+
+        FetchContent_Declare(${module}
+            GIT_REPOSITORY "${url}"
+            GIT_TAG "${commit}"
+            GIT_SHALLOW FALSE)
+        FetchContent_GetProperties(${module})
+        if(NOT ${module}_POPULATED)
+            FetchContent_Populate(${module})
+        endif()
+        set(source_dir "${${module}_SOURCE_DIR}")
+        set(mode "fetch")
+    endif()
+
+    string(TOUPPER "${module}" module_upper)
+    set(HBN_DEP_${module_upper}_SOURCE_DIR "${source_dir}" CACHE INTERNAL
+        "Resolved source directory for ${module}")
+    set(${root_var} "${source_dir}" CACHE PATH "Resolved source directory for ${module}" FORCE)
+    message(STATUS "dependency ${module}: ${mode} -> ${source_dir}")
 endforeach()

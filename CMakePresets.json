@@ -95,7 +95,8 @@
       "inherits": "win-base",
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "RelWithDebInfo",
-        "HBN_ENABLE_EDITOR": "OFF"
+        "HBN_ENABLE_EDITOR": "OFF",
+        "HBN_USE_LOCAL_DEPS": "OFF"
       }
     }
   ],

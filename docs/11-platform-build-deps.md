@@ -121,6 +121,8 @@ HBN_ENABLE_SCRIPT_CSHARP=ON|OFF
 HBN_ENABLE_VFX=OFF
 HBN_ENABLE_VIDEO=OFF
 HBN_USE_LOCAL_DEPS=ON|OFF
+HBN_DEPS=<semicolon-separated lock keys>
+HBN_DEPS_LOCK=<path to deps.lock.json>
 HBN_ECS_ROOT / HBN_PARCEL_ROOT / HBN_INPUT_ROOT / HBN_ANIM_ROOT / HBN_CAMERA_ROOT / HBN_TIMELINE_ROOT
 ```
 
@@ -170,10 +172,24 @@ HBG_IMGUI_DIR=<repo>/third_party/imgui
 
 - 开发：`HBN_USE_LOCAL_DEPS=ON`，使用 `HBN_*_ROOT`（本地目录名与远端仓库名不一致，见 `docs/12`）。
 - CI：`OFF`，按 lock 拉取；SHA 变更必须单独提交。
-- 任何模块 `commit` 为空时，启用该模块的配置必须在配置期失败（禁止 `null`）。
+- `HBN_DEPS` 选择要解析的 lock key（默认全部）；`HBN_DEPS_LOCK` 可替换 lock 文件。
+- 本地模式根未设置时跳过；设置后校验目录与 commit，并把 `HBN_DEP_<NAME>_SOURCE_DIR`
+  与对应 `HBN_*_ROOT` 指向该目录。
+- CI 模式校验 url/commit 后执行 `FetchContent_Populate`（不 add_subdirectory），
+  commit 作为 `GIT_TAG`；结果同样写入 `HBN_DEP_<NAME>_SOURCE_DIR` 与 `HBN_*_ROOT`。
+- 任一选中模块 `commit` 为空时，配置期失败（禁止 `null`）。
   timeline 已于 2026-11-23 首次推送并锁定（`92a68e2`）。
 - 不把模块源码复制进本仓库（除 `third_party/` 明确 vendored 项）。
 - 本地 commit 与远端不一致时，CI 以 lock 为准；开发者推送后更新 lock。
+
+示例：
+
+```powershell
+cmake --preset win-debug -DHBN_DEPS=timeline -DHBN_TIMELINE_ROOT=E:/Learn/TimelineCpp
+cmake --preset win-debug -DHBN_USE_LOCAL_DEPS=OFF -DHBN_DEPS=timeline
+```
+
+`ci` preset 固定 `HBN_USE_LOCAL_DEPS=OFF`。
 
 ## 8. 三平台构建
 

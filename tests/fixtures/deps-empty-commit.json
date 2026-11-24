@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "policy": {
+    "commit_required": true
+  },
+  "modules": {
+    "timeline": {
+      "url": "https://example.invalid/timeline.git",
+      "ref": "main",
+      "commit": "",
+      "status": "pinned"
+    }
+  }
+}

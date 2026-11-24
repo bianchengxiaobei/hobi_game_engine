@@ -5,3 +5,20 @@ add_subdirectory(unit/diagnostics)
 if(HBN_BUILD_PLUGIN_SAMPLES)
     add_subdirectory(unit/plugin)
 endif()
+
+add_test(NAME hbn.contract.deps_lock
+    COMMAND "${CMAKE_COMMAND}"
+        "-DLOCK=${PROJECT_SOURCE_DIR}/deps.lock.json"
+        "-DDEPS_LOCK_MODULE=${PROJECT_SOURCE_DIR}/cmake/DepsLock.cmake"
+        -P "${PROJECT_SOURCE_DIR}/cmake/VerifyDepsLock.cmake")
+set_tests_properties(hbn.contract.deps_lock PROPERTIES LABELS contract)
+
+add_test(NAME hbn.contract.deps_lock_rejects_empty_commit
+    COMMAND "${CMAKE_COMMAND}"
+        "-DLOCK=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/deps-empty-commit.json"
+        "-DDEPS_LOCK_MODULE=${PROJECT_SOURCE_DIR}/cmake/DepsLock.cmake"
+        "-DMODULE=timeline"
+        -P "${PROJECT_SOURCE_DIR}/cmake/VerifyDepsLock.cmake")
+set_tests_properties(hbn.contract.deps_lock_rejects_empty_commit PROPERTIES
+    LABELS contract
+    WILL_FAIL TRUE)
