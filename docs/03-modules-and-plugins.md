@@ -95,6 +95,7 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | core | `hbn_core` | 无 | 日志/断言/时间/线程/ID/math 别名 | - |
 | platform | `hbn_platform` | core | `PlatformService` | - |
 | world | `hbn_world` | core | `World`、调度、命令缓冲 | - |
+| plugin | `hbn_plugin` | core, platform, world | `PluginHost`、`ForeignComponentStore` | 插件加载/系统/POD 组件 |
 | reflection | `hbn_reflection` | core | `ComponentBinder`、meta 注册 | - |
 | diagnostics | `hbn_diagnostics` | core, platform | `DiagnosticsService` | 统计、崩溃、Tracy |
 | input | `hbn_input` | core, platform | `InputService`（insys） | InputSystem |
@@ -144,6 +145,37 @@ struct DiagnosticsService { /* log/metrics/tracy markers */ };
 ### 5.1 导出
 
 ```c
+#define HBN_PLUGIN_ABI_VERSION 1u
+#define HBN_HOST_API_VERSION   1u
+
+typedef uint64_t HbnEntity;
+typedef uint64_t HbnAsset;
+
+typedef struct HbnComponentDesc {
+    uint32_t struct_size;
+    const char* name;
+    uint64_t type_id;
+    uint32_t size;
+    uint32_t alignment;
+    uint32_t version;
+    uint32_t flags;
+} HbnComponentDesc;
+
+typedef struct HbnAssetTypeDesc {
+    uint32_t struct_size;
+    const char* name;
+    const char* extension;
+} HbnAssetTypeDesc;
+
+typedef struct HbnSystemDesc {
+    uint32_t struct_size;
+    const char* name;
+    int32_t phase;                 // FramePhase 序号
+    int32_t priority;
+    void (*update)(void* user_data, float dt);
+    void* user_data;
+} HbnSystemDesc;
+
 typedef struct HbnPluginDescV1 {
     uint32_t struct_size;
     uint32_t api_version;
@@ -154,8 +186,10 @@ typedef struct HbnPluginDescV1 {
     void    (*detach)(void* host);
 } HbnPluginDescV1;
 
-HBN_EXPORT const HbnPluginDescV1* hbn_plugin_desc_v1(void);
+const HbnPluginDescV1* hbn_plugin_desc_v1(void);
 ```
+
+插件 DLL 由 CMake `WINDOWS_EXPORT_ALL_SYMBOLS`/默认可见性导出该符号，不依赖平台宏。
 
 ### 5.2 宿主 API（只追加，不修改旧字段）
 
@@ -175,13 +209,17 @@ typedef struct HbnHostApiV1 {
     void (*log)(int32_t level, const char* category, const char* msg);
     HbnAsset (*load_asset)(void* w, const char* guid);
     void (*release_asset)(void* w, HbnAsset);
+
+    // V1 追加字段：资产类型注册
+    uint64_t (*register_asset_type)(void* w, const HbnAssetTypeDesc* desc);
 } HbnHostApiV1;
 ```
 
 规则：
 
 - 只允许 C 类型：指针 + 长度、`int32_t` 错误码、`uint64_t` 句柄。
-- 组件描述包含名称、稳定 ID、大小、对齐、版本、字段表（供编辑器/脚本显示）。
+- 插件描述符与宿主 API 都带 `struct_size`；版本不匹配或结构过小时加载失败。
+- `attach` 收到的 `HbnHostApiV1*` 在宿主生命周期内稳定；插件可缓存。
 - 插件系统以「实体快照 + 回调」方式迭代，不暴露 entt view。
 - 插件不得注册渲染 pass；需要绘制时通过宿主 API 提交自定义 draw（后置）。
 
@@ -190,6 +228,9 @@ typedef struct HbnHostApiV1 {
 `type_id = FNV1a64("plugin.<namespace>.<Type>")`。引擎维护全局表，冲突即加载失败。
 POD 组件存储于 `ForeignComponentStore`（类型擦除池，按 ID 索引，按实体键索引），
 由引擎负责生命周期；插件退出时连同实体销毁。
+
+M0-09 已落地 `hbn_plugin`：`PluginHost` 加载前校验 `struct_size`/ABI 版本；
+`ForeignComponentStore` 负责 POD 类型注册、对齐分配、实体键索引与卸载清理。
 
 ### 5.4 加载/卸载
 

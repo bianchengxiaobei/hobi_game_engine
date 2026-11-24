@@ -110,7 +110,7 @@ hobi_new/
   cmake/            Modules.cmake Platform.cmake Dependencies.cmake Crt.cmake
   patches/          对子模块的补丁记录
   src/
-    core/ platform/ world/ reflection/ components/ systems/
+    core/ platform/ world/ plugin/ reflection/ components/ systems/
     input/ asset/ scene/ render/ anim/ camera/ timeline/ audio/ ui/
     script/ editor/ diagnostics/ save/ l10n/ net/ ai/
     vfx/ terrain/ water/ vegetation/ video/      （后置模块占位）

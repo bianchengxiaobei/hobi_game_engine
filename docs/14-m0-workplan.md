@@ -117,16 +117,23 @@ include/hbn/core/module_manifest.hpp
   重名、API 版本不匹配；attach 失败按逆序回滚。
 - `parseModuleManifest` 最小 JSON 解析器（core），支持 `schema/modules/name/target/
   optional/requires`，测试同时解析生成的 `modules.json`。
-- `World::modules()` 接入；`hbn_min` 聚合全部已实现模块，`hbn_full` 作为占位
-  aggregate 目标（当前等价 `hbn_min`）。
+- `World::modules()` 接入；`hbn_min` 聚合 core/platform/world；`hbn_full` 作为
+  aggregate 目标（M0-09 追加 plugin host，当前等价 min + plugin）。
 - 禁用/缺失可选模块时 registry 跳过，不阻断引擎构建或启动。
 - 验收：core manifest 测试 + 5 个 module registry 用例；Debug/Release 32/32 通过。
 
-### M0-09 插件 ABI（1 天）
+### M0-09 插件 ABI（1 天，2026-11-24 已完成）
 
-- `HbnHostApiV1`、`HbnPluginDescV1`、`ForeignComponentStore`。
-- `plugins/hello`：POD 组件 + 系统 + 资产类型。
-- 验收：加载/运行/卸载；API 版本不匹配报错；POD 组件可读写。
+- `include/hbn/plugin/abi.h`：`HbnPluginDescV1`、`HbnHostApiV1`、
+  `HbnComponentDesc`、`HbnSystemDesc`、`HbnAssetTypeDesc`；纯 C 类型。
+- `hbn_plugin`：`ForeignComponentStore`（稳定 ID、对齐分配、实体键索引、
+  类型卸载）+ `PluginHost`（结构/ABI 校验、attach/detach、系统/实体/类型/资产跟踪）。
+- `plugins/hello`：注册 `plugin.hello.Spin` POD 组件、资产类型与 Update 系统；
+  `plugins/bad_api`：API 版本不匹配用例。
+- 插件 DLL 使用 `WINDOWS_EXPORT_ALL_SYMBOLS` 导出 `hbn_plugin_desc_v1`；
+  宿主 API 指针在宿主生命周期内稳定。
+- 验收：加载后创建实体并读写 POD、运行系统更新角度、卸载清理系统/组件/资产；
+  重新加载、API 版本不匹配均通过；Debug/Release 36/36 通过。
 
 ### M0-10 诊断（0.5 天）
 
