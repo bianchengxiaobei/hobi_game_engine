@@ -70,6 +70,12 @@ if(TARGET hbn_asset)
     endif()
 endif()
 
+if(TARGET hbn_asset AND TARGET hbg_asset)
+    target_link_libraries(hbn_asset PRIVATE hbg_asset)
+    target_compile_definitions(hbn_asset PRIVATE HBN_HAS_HBG=1)
+    message(STATUS "asset render integration: hbg_asset")
+endif()
+
 if(TARGET hbn_app AND TARGET hbn_full)
     target_link_libraries(hbn_full INTERFACE hbn_app)
 endif()

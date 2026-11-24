@@ -1,0 +1,51 @@
+#pragma once
+
+#include <hbn/asset/asset.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+namespace hbg::render {
+struct RenderScene;
+}
+
+namespace hbn::asset {
+
+class RenderAssetRegistry {
+  public:
+    RenderAssetRegistry();
+    ~RenderAssetRegistry();
+
+    RenderAssetRegistry(const RenderAssetRegistry&) = delete;
+    RenderAssetRegistry& operator=(const RenderAssetRegistry&) = delete;
+    RenderAssetRegistry(RenderAssetRegistry&&) = delete;
+    RenderAssetRegistry& operator=(RenderAssetRegistry&&) = delete;
+
+    bool addMesh(AssetService& service, AssetHandle handle,
+                 std::span<const AssetGuid> submeshMaterials = {}, std::string* error = nullptr);
+    bool addTexture(AssetService& service, AssetHandle handle, std::string* error = nullptr);
+    bool addMaterial(AssetService& service, AssetHandle handle, std::string* error = nullptr);
+
+    bool ensurePlaceholders(std::string* error = nullptr);
+    void clear();
+
+    std::size_t meshCount() const noexcept;
+    std::size_t materialCount() const noexcept;
+    std::size_t imageCount() const noexcept;
+    std::uint64_t meshId(AssetGuid guid) const noexcept;
+    std::uint64_t materialId(AssetGuid guid) const noexcept;
+    std::uint64_t imageId(AssetGuid guid) const noexcept;
+    std::uint64_t revision() const noexcept;
+
+    hbg::render::RenderScene* scene() noexcept;
+    const hbg::render::RenderScene* scene() const noexcept;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace hbn::asset

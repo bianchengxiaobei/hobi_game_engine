@@ -1,4 +1,4 @@
-#include <hbn/asset/asset.hpp>
+﻿#include <hbn/asset/asset.hpp>
 
 #include <hbn/core/log.hpp>
 
@@ -75,6 +75,7 @@ AssetState toEngineState(parcel::core::OperationStatus status) {
 struct AssetService::Impl {
     struct Entry {
         parcel::runtime::AssetHandle handle;
+        AssetKind kind = AssetKind::Raw;
         std::uint32_t generation = 1;
         bool active = false;
     };
@@ -157,7 +158,7 @@ struct AssetService::Impl {
         }
     }
 
-    AssetHandle load(std::string_view location, int priority) {
+    AssetHandle load(std::string_view location, AssetKind kind, int priority) {
         if (!initialized_ || package_ == nullptr || location.empty()) {
             return {};
         }
@@ -167,13 +168,28 @@ struct AssetService::Impl {
             return {};
         }
 
-        auto native = package_->LoadAssetAsync(location, parcel::assets::kInvalidTypeId, priority);
+        parcel::assets::TypeId type = parcel::assets::kInvalidTypeId;
+        switch (kind) {
+        case AssetKind::Mesh:
+            type = parcel::assets::kMeshAssetType;
+            break;
+        case AssetKind::Texture:
+            type = parcel::assets::kTextureAssetType;
+            break;
+        case AssetKind::Material:
+            type = parcel::assets::kMaterialAssetType;
+            break;
+        case AssetKind::Raw:
+            break;
+        }
+        auto native = package_->LoadAssetAsync(location, type, priority);
         if (!native.IsValid()) {
             return {};
         }
 
         Entry entry;
         entry.handle = std::move(native);
+        entry.kind = kind;
         entry.generation = 1;
         entry.active = true;
         entries_.push_back(std::move(entry));
@@ -239,6 +255,20 @@ struct AssetService::Impl {
         return toEngineInfo(*info);
     }
 
+    const void* readyAsset(AssetHandle handle) const noexcept {
+        const Entry* entry = findEntry(handle);
+        if (entry == nullptr ||
+            entry->handle.Status() != parcel::core::OperationStatus::Succeeded) {
+            return nullptr;
+        }
+        return entry->handle.GetObject();
+    }
+
+    AssetKind assetKind(AssetHandle handle) const noexcept {
+        const Entry* entry = findEntry(handle);
+        return entry != nullptr ? entry->kind : AssetKind::Raw;
+    }
+
     std::size_t handleCount() const noexcept {
         return static_cast<std::size_t>(std::count_if(
             entries_.begin(), entries_.end(), [](const Entry& entry) { return entry.active; }));
@@ -299,12 +329,14 @@ struct AssetService::Impl {
 
     void shutdown() noexcept {}
     void update(double) {}
-    AssetHandle load(std::string_view, int) { return {}; }
+    AssetHandle load(std::string_view, AssetKind, int) { return {}; }
     AssetState state(AssetHandle) const noexcept { return AssetState::Invalid; }
     std::span<const std::byte> bytes(AssetHandle) const noexcept { return {}; }
     void release(AssetHandle) noexcept {}
     std::vector<AssetInfo> assets() const { return {}; }
     std::optional<AssetInfo> find(std::string_view) const { return std::nullopt; }
+    const void* readyAsset(AssetHandle) const noexcept { return nullptr; }
+    AssetKind assetKind(AssetHandle) const noexcept { return AssetKind::Raw; }
     std::size_t handleCount() const noexcept { return 0; }
     bool leaks() const { return true; }
     std::string leakReport() const { return {}; }
@@ -328,11 +360,27 @@ bool AssetService::initialized() const noexcept { return impl_->initialized_; }
 void AssetService::update(double budgetMs) { impl_->update(budgetMs); }
 
 AssetHandle AssetService::load(std::string_view location, int priority) {
-    return impl_->load(location, priority);
+    return impl_->load(location, AssetKind::Raw, priority);
+}
+
+AssetHandle AssetService::load(std::string_view location, AssetKind kind, int priority) {
+    return impl_->load(location, kind, priority);
 }
 
 AssetHandle AssetService::loadAsync(std::string_view location, int priority) {
     return load(location, priority);
+}
+
+AssetHandle AssetService::loadAsync(std::string_view location, AssetKind kind, int priority) {
+    return load(location, kind, priority);
+}
+
+const void* AssetService::readyAsset(AssetHandle handle) const noexcept {
+    return impl_->readyAsset(handle);
+}
+
+AssetKind AssetService::assetKind(AssetHandle handle) const noexcept {
+    return impl_->assetKind(handle);
 }
 
 AssetState AssetService::state(AssetHandle handle) const noexcept { return impl_->state(handle); }

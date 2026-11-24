@@ -16,4 +16,9 @@ if(TARGET parcel_pack)
     target_link_libraries(hbn_asset_tests PRIVATE parcel_pack)
 endif()
 
+if(TARGET hbg_asset)
+    target_compile_definitions(hbn_asset_tests PRIVATE HBN_HAS_HBG=1)
+    target_link_libraries(hbn_asset_tests PRIVATE hbg_asset)
+endif()
+
 doctest_discover_tests(hbn_asset_tests TEST_PREFIX "hbn.asset.")

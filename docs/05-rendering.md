@@ -16,6 +16,10 @@ M0-12 已接入冒烟：`cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时�
 `hbg_app`/`ecs_core`/`ecs_gpu`，`tests/integration/render_smoke.cpp` 在 D3D11/Vulkan
 创建窗口与设备并清屏一帧。完整 `hbn_render` 服务与 ECS 提交路径在 M4 落地。
 
+M2 已加入 `hbn::asset::RenderAssetRegistry`：Parcel Mesh/Texture/Material 可解析为
+`hbg::asset::*` 并写入 `hbg::render::RenderScene`（含 stable id、材质纹理索引重映射、
+submesh 材质、skin weights/morph、占位资源）；尚未接入 ECS 绘制源与 `hbn_render`。
+
 ## 2. 接入点
 
 | 能力 | 接口 | 引擎侧封装 |

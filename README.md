@@ -12,9 +12,9 @@ headless 测试常绿，编辑器内嵌（ImGui），玩法脚本以 C# 为主�
 | 规划文档 | 完成（v1.0，2026-11-23） |
 | 依赖锁定 | `deps.lock.json`：6 个模块全部锁定（timeline `92a68e2`） |
 | 构建依赖 | M0 完成：vcpkg baseline `3cd21e48`、CMake presets、Windows 全量链接 |
-| 代码 | M1 功能完成（1 小时墙钟 soak 延后）；M2 进行中：`hbn_asset` 异步加载与 manifest 查询 |
+| 代码 | M1 功能完成（1 小时墙钟 soak 延后）；M2 进行中：`hbn_asset` + RenderScene 材质化 |
 | 当前版本 | `v0.0.1-m0`（M0 tag，继续 M2） |
-| 下一步 | M2：Materializer/RenderScene 注册、占位资源与损坏 bundle 路径（`docs/13-roadmap.md`） |
+| 下一步 | M2 收尾：材质纹理依赖自动加载、示例工程接线与帧预算测试（`docs/13-roadmap.md`） |
 
 ## 快速开始
 

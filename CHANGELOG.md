@@ -22,6 +22,10 @@ Keep a Changelog, and the project uses semantic versioning.
   leak reporting, and a stub build without Parcel.
 - Asset tests cover an empty manifest, missing assets, a packed RawFile loaded
   asynchronously from a generated Parcel package, and a corrupt bundle failure.
+- `RenderAssetRegistry` materializes Parcel Mesh/Texture/Material assets into
+  `hbg::render::RenderScene`, remapping texture and submesh material indices,
+  preserving GUID-to-asset IDs, converting skin/morph data, and providing
+  placeholder image/material/mesh assets.
 
 ### Fixed
 

@@ -40,8 +40,14 @@ AssetService (主线程 Update 预算 2-4ms)
 
 实现状态（2026-11-24）：`hbn_asset::AssetService` 已封装 Parcel 初始化、package
 创建、异步 load、优先级、帧预算、manifest 查询、句柄 generation/slot、RawFile
-字节读取、损坏 bundle 失败路径与泄漏报告；无 Parcel 时提供 stub。Mesh/Texture/
-Material/Skin 到 `hbg::asset` 的 Materializer 与 RenderScene 注册仍待实现。
+字节读取、损坏 bundle 失败路径与泄漏报告；无 Parcel 时提供 stub。
+
+`hbn::asset::RenderAssetRegistry` 已实现 Parcel Mesh/Texture/Material 到
+`hbg::render::RenderScene` 的注册：TextureAsset（base mip）→ ImageAsset，
+MaterialAsset → Material（纹理 GUID 重映射为 scene image index），MeshAsset →
+Mesh（submesh、morph、skin weights → boneWeight/skinInfluence），并维护 GUID 到
+scene index/stable id 的映射和 assetRevision。缺少 hbg 时接口返回错误；提供占位
+image/material/mesh。材质纹理依赖的自动异步加载和示例工程接线仍待完成。
 
 ## 3. 资产句柄
 

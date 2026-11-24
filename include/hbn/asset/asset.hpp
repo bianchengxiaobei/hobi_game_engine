@@ -12,11 +12,22 @@
 
 namespace hbn::asset {
 
+class RenderAssetRegistry;
+
+enum class AssetKind : std::uint8_t {
+    Raw = 0,
+    Mesh,
+    Texture,
+    Material,
+};
+
 struct AssetGuid {
     std::array<std::uint8_t, 16> bytes{};
 
     bool valid() const noexcept;
     std::string toHex() const;
+
+    friend bool operator==(const AssetGuid&, const AssetGuid&) = default;
 };
 
 struct AssetHandle {
@@ -67,7 +78,9 @@ class AssetService {
     void update(double budgetMs = -1.0);
 
     AssetHandle load(std::string_view location, int priority = 0);
+    AssetHandle load(std::string_view location, AssetKind kind, int priority = 0);
     AssetHandle loadAsync(std::string_view location, int priority = 0);
+    AssetHandle loadAsync(std::string_view location, AssetKind kind, int priority = 0);
     AssetState state(AssetHandle handle) const noexcept;
     bool ready(AssetHandle handle) const noexcept;
     std::span<const std::byte> bytes(AssetHandle handle) const noexcept;
@@ -81,6 +94,11 @@ class AssetService {
     std::string leakReport() const;
 
   private:
+    friend class RenderAssetRegistry;
+
+    const void* readyAsset(AssetHandle handle) const noexcept;
+    AssetKind assetKind(AssetHandle handle) const noexcept;
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

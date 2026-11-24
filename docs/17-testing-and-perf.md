@@ -73,6 +73,9 @@ tests/
 - 资产服务：`hbn.asset.*` 覆盖空 manifest 生命周期、缺失资产、Parcel pack 生成的
   RawFile 异步加载/字节读取/释放、损坏 bundle 失败路径与 `Leaks()`；无 Parcel 时验证
   stub 错误路径。
+- 资产材质化：packed Mesh/Texture/Material 加载到 `RenderAssetRegistry`，校验
+  texture→material index 重映射、Mesh submesh material、skin weights、morph target、
+  GUID→stable id、assetRevision、占位资源和 clear；无 hbg 时验证错误路径。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续

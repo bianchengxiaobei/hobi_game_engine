@@ -60,10 +60,13 @@
 - 新增 `hbn_asset` 与 `AssetService`：Parcel `AssetSystem`/`ResourcePackage`/
   `AssetHandle` 封装、异步加载、优先级、帧预算、句柄 generation/slot、manifest 查询、
   `Leaks()` 报告；无 Parcel 时降级为 stub。
-- 资产测试覆盖空 manifest 生命周期、缺失资产、Parcel pack 生成的 RawFile
-  异步加载/字节读取/释放及损坏 bundle 的失败路径；常规 56/56、全量 58/58。
-- 待完成：Parcel→hbg Materializer（Mesh/Texture/Material/Skin）、RenderScene 注册、
-  占位资源与帧预算性能测试。
+- 新增 `RenderAssetRegistry`：Mesh/Texture/Material 解析到 `hbg::render::RenderScene`，
+  保留 Parcel GUID→scene index/stable id 映射；材质纹理引用重映射，Mesh 子材质映射，
+  skin weights 转为 hbg boneWeight/skinInfluence，morph target 转换。
+- 占位 image/material/mesh；无 hbg 时 API 返回明确错误。
+- 资产测试覆盖空 manifest、缺失资产、RawFile、损坏 bundle、packed Mesh/Texture/
+  Material、材质纹理重映射、Skin/Morph、占位资源与 clear；常规 58/58、全量 60/60。
+- 待完成：材质纹理依赖自动异步加载、示例工程 RenderScene 接线、帧预算性能测试。
 
 验收：
 
