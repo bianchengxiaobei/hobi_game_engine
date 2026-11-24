@@ -188,7 +188,8 @@ include/hbn/core/module_manifest.hpp
 - `hbn_fix_module_runtime_libraries()` 在游戏链接前把 anim/timeline 的 `/MT` 覆盖为 `/MD`；
   Debug 与 Release 均无 LNK2038。
 - `game/main.cpp` 的 `hobi_new_game` 链接 `hbn_full`，条件引用 Parcel 五个库、insys、
-  anim、timeline、cinerig 的符号后睡眠 3 秒退出；CTest 为 `hbn.integration.game_3s`。
+  anim、timeline、cinerig 的符号后运行 3 帧空场景循环；CTest 为
+  `hbn.integration.game_loop`（M1 起替代 M0 的 3 秒 sleep 冒烟）。
 - 验收：全量集成 Debug/Release 的 game 冒烟分别 3.09s/3.30s 退出 0；集成 Debug 49/49；
   常规 Debug/Release 47/47；模块输出目录无 demo/CLI/tool 可执行文件。
 

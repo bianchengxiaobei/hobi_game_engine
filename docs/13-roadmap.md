@@ -29,6 +29,16 @@
 - 空场景循环：BeginFrame -> ... -> EndFrame -> Present。
 - CI 三平台编译 + headless ctest。
 
+当前进度（2026-11-24）：
+
+- `hbn_input` 以 insys `GlfwBackend` 建立 Move/Jump/Fire action 快照；无 insys 时降级为 stub。
+- `hbn_app::FrameLoop` 连接平台窗口、TimeService、InputService、World::runFrame 与 present 回调；
+  `hobi_new_game` 使用 headless frame loop。
+- `hbn_frame_loop_smoke`、`hbn_app_window_smoke`、`hbn_input_smoke` 与
+  `hbn.platform.window_state` 覆盖阶段顺序、输入快照、窗口 resize/minimize。
+- 待完成：真实按键输入注入测试、连续 1 小时稳定性/内存曲线；当前测试为
+  Debug/Release 54/54、全量 56/56。
+
 验收：
 
 - 阶段顺序正确；结构变更只在 EndFrame 生效；连续运行 1 小时无泄漏。

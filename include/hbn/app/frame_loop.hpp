@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+#include <hbn/core/time.hpp>
+#include <hbn/input/input.hpp>
+#include <hbn/platform/platform.hpp>
+#include <hbn/world/world.hpp>
+
+namespace hbn::app {
+
+struct FrameLoopConfig {
+    bool headless = true;
+    int maxFrames = 0;
+    double fixedDeltaTime = 1.0 / 60.0;
+    platform::WindowDesc window;
+};
+
+class FrameLoop {
+  public:
+    explicit FrameLoop(World& world);
+    ~FrameLoop();
+
+    FrameLoop(const FrameLoop&) = delete;
+    FrameLoop& operator=(const FrameLoop&) = delete;
+    FrameLoop(FrameLoop&&) = delete;
+    FrameLoop& operator=(FrameLoop&&) = delete;
+
+    bool initialize(const FrameLoopConfig& config, std::string* error = nullptr);
+    void shutdown();
+
+    void setPresentCallback(std::function<void()> callback);
+    bool step(double realDeltaSeconds);
+    int run();
+
+    bool initialized() const noexcept;
+    bool running() const noexcept;
+    TimeService& time() noexcept;
+    const TimeService& time() const noexcept;
+    InputSnapshot inputSnapshot() const noexcept;
+
+  private:
+    World* world_ = nullptr;
+    platform::Platform platform_;
+    InputService input_;
+    TimeService time_;
+    FrameLoopConfig config_;
+    std::function<void()> present_;
+    int frameCount_ = 0;
+    bool initialized_ = false;
+    bool running_ = false;
+};
+
+} // namespace hbn::app

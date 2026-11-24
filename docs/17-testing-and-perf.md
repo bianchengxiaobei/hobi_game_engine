@@ -62,8 +62,12 @@ tests/
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
 - Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 创建设备并清屏；
   无 GPU/窗口时以 77 退出并标记 skipped。
-- 全量链接冒烟：`hbn.integration.game_3s` 启动 `hobi_new_game`，链接 Parcel/insys/anim/
-  timeline/cinerig 后空转 3 秒退出；Debug/Release 均运行。
+- 全量链接冒烟：`hbn.integration.game_loop` 启动 `hobi_new_game --headless --frames=3`，
+  链接 Parcel/insys/anim/timeline/cinerig 后运行空场景循环。
+- 帧循环冒烟：`hbn.integration.frame_loop` 验证 3 帧、BeginFrame..EndFrame 顺序与
+  present 回调；`hbn.integration.app_window` 在窗口模式下验证 input snapshot。
+- 输入冒烟：`hbn.input.smoke` 建立 insys Move/Jump/Fire 快照；无 insys/窗口时以 77 跳过。
+- 窗口状态：`hbn.platform.window_state` 验证 minimize/restore 与 resize/takeResized。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续

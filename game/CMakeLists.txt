@@ -9,8 +9,8 @@ if(HBN_HAS_ALL_SIBLING_MODULES)
 endif()
 
 if(HBN_BUILD_TESTS)
-    add_test(NAME hbn.integration.game_3s COMMAND hobi_new_game)
-    set_tests_properties(hbn.integration.game_3s PROPERTIES
+    add_test(NAME hbn.integration.game_loop COMMAND hobi_new_game --headless --frames=3)
+    set_tests_properties(hbn.integration.game_loop PROPERTIES
         LABELS integration
         TIMEOUT 15)
 endif()

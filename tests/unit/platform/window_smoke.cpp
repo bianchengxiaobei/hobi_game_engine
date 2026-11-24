@@ -6,6 +6,7 @@
 
 int main(int argc, char** argv) {
     bool headless = false;
+    bool stateTest = false;
     int frames = 1;
 
     for (int i = 1; i < argc; ++i) {
@@ -13,6 +14,8 @@ int main(int argc, char** argv) {
             headless = true;
         } else if (std::strncmp(argv[i], "--frames=", 9) == 0) {
             frames = std::atoi(argv[i] + 9);
+        } else if (std::strcmp(argv[i], "--state-test") == 0) {
+            stateTest = true;
         }
     }
 
@@ -46,6 +49,28 @@ int main(int argc, char** argv) {
     if (window == nullptr) {
         std::fprintf(stderr, "window unavailable\n");
         return 4;
+    }
+
+    if (stateTest) {
+        window->minimize();
+        window->pollEvents();
+        if (!window->minimized()) {
+            std::fprintf(stderr, "window did not minimize\n");
+            return 5;
+        }
+        window->restore();
+        window->pollEvents();
+        if (window->minimized()) {
+            std::fprintf(stderr, "window did not restore\n");
+            return 6;
+        }
+
+        window->resize(400, 240);
+        window->pollEvents();
+        if (window->width() <= 0 || window->height() <= 0 || !window->takeResized()) {
+            std::fprintf(stderr, "window did not resize\n");
+            return 7;
+        }
     }
 
     for (int i = 0; i < frames; ++i) {

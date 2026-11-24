@@ -17,11 +17,16 @@ class GlfwWindow final : public IWindow {
     void waitEvents(double seconds) override;
     bool shouldClose() const override;
     void requestClose() override;
+    void minimize() override;
+    void restore() override;
+    void resize(int width, int height) override;
 
     void* nativeHandle() const override;
+    void* inputHandle() const override;
     int width() const override;
     int height() const override;
     float dpiScale() const override;
+    bool minimized() const override;
     bool takeResized() override;
 
     GLFWwindow* glfwWindow() const noexcept;

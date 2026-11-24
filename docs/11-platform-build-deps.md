@@ -228,9 +228,10 @@ ctest --test-dir build/win-debug -C Debug -R hbn.render
 - 全部模块的 test/demo/tool 关闭；Parcel 的 `parcel_entt` 与 `parcel_hbg` 显式禁用；
   AnimancerCpp 的 EnTT adapter 关闭；EnTT 只保留宿主副本。
 - `hbn_fix_module_runtime_libraries()` 在游戏链接前把 anim/timeline 的 `/MT` 覆盖为 `/MD`。
-- `hbn_full` 汇总渲染与兄弟模块；`game/` 的 `hobi_new_game` 链接它并空转 3 秒。
+- `hbn_full` 汇总渲染与兄弟模块；`game/` 的 `hobi_new_game` 使用 `hbn_app::FrameLoop`，
+  `--headless --frames=N` 为无窗口空场景循环，`--window` 创建窗口并挂接 insys 输入。
 - 常规 `win-debug`/`win-release` 不设置 root，仍只跑引擎测试；传入全部 root 后再跑
-  `ctest -R "hbn.integration.game_3s"`。
+  `ctest --test-dir build/full-debug -C Debug`（含 `hbn.integration.game_loop`）。
 
 ```powershell
 cmake --preset win-debug `
@@ -276,12 +277,13 @@ cmake --preset win-debug -B build/full-debug `
   -DHBN_TIMELINE_ROOT=E:/Learn/TimelineCpp
 cmake --build "build/full-debug" --config Debug --target hobi_new_game
 ctest --test-dir "build/full-debug" -C Debug
-.\build\full-debug\game\Debug\hobi_new_game.exe
+.\build\full-debug\game\Debug\hobi_new_game.exe --headless --frames=3
 ```
 
 hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7.1 节传入缓存路径。
-`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug 当前 52/52；常规
-`win-debug`/`win-release` 为 50/50。
+`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 56/56；常规
+`win-debug`/`win-release` 为 54/54（`hbn.input.smoke` 与 `hbn.integration.app_window`
+在无 insys/窗口时 skipped）。
 
 - headless 模式：`--headless --smoke`，不创建窗口，跑 ECS/资产/脚本冒烟。
 - shader：Windows 产 dxbc + spirv；Linux 用 spirv；macOS 后置产 metal。

@@ -23,11 +23,16 @@ class IWindow {
     virtual void waitEvents(double seconds) = 0;
     virtual bool shouldClose() const = 0;
     virtual void requestClose() = 0;
+    virtual void minimize() = 0;
+    virtual void restore() = 0;
+    virtual void resize(int width, int height) = 0;
 
     virtual void* nativeHandle() const = 0;
+    virtual void* inputHandle() const = 0;
     virtual int width() const = 0;
     virtual int height() const = 0;
     virtual float dpiScale() const = 0;
+    virtual bool minimized() const = 0;
     virtual bool takeResized() = 0;
 };
 

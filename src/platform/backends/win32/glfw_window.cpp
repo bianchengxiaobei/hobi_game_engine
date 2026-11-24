@@ -9,8 +9,18 @@
 #endif
 
 #include <string>
+#include <unordered_map>
 
 namespace hbn::platform {
+
+namespace {
+
+std::unordered_map<GLFWwindow*, GlfwWindow*>& windowRegistry() {
+    static std::unordered_map<GLFWwindow*, GlfwWindow*> windows;
+    return windows;
+}
+
+} // namespace
 
 GlfwWindow::~GlfwWindow() { shutdown(); }
 
@@ -41,8 +51,8 @@ bool GlfwWindow::initialize(const WindowDesc& desc, std::string* error) {
         return false;
     }
 
-    glfwSetWindowUserPointer(window_, this);
     glfwSetFramebufferSizeCallback(window_, framebufferSizeCallback);
+    windowRegistry()[window_] = this;
     glfwGetFramebufferSize(window_, &width_, &height_);
 
     float scaleX = 1.0f;
@@ -55,6 +65,7 @@ bool GlfwWindow::initialize(const WindowDesc& desc, std::string* error) {
 
 void GlfwWindow::shutdown() {
     if (window_ != nullptr) {
+        windowRegistry().erase(window_);
         glfwDestroyWindow(window_);
         window_ = nullptr;
         glfwTerminate();
@@ -94,6 +105,24 @@ void GlfwWindow::requestClose() {
     }
 }
 
+void GlfwWindow::minimize() {
+    if (window_ != nullptr) {
+        glfwIconifyWindow(window_);
+    }
+}
+
+void GlfwWindow::restore() {
+    if (window_ != nullptr) {
+        glfwRestoreWindow(window_);
+    }
+}
+
+void GlfwWindow::resize(int width, int height) {
+    if (window_ != nullptr) {
+        glfwSetWindowSize(window_, width, height);
+    }
+}
+
 void* GlfwWindow::nativeHandle() const {
 #if defined(_WIN32)
     return window_ != nullptr ? reinterpret_cast<void*>(glfwGetWin32Window(window_)) : nullptr;
@@ -102,11 +131,17 @@ void* GlfwWindow::nativeHandle() const {
 #endif
 }
 
+void* GlfwWindow::inputHandle() const { return window_; }
+
 int GlfwWindow::width() const { return width_; }
 
 int GlfwWindow::height() const { return height_; }
 
 float GlfwWindow::dpiScale() const { return dpiScale_; }
+
+bool GlfwWindow::minimized() const {
+    return window_ != nullptr && glfwGetWindowAttrib(window_, GLFW_ICONIFIED) != GLFW_FALSE;
+}
 
 bool GlfwWindow::takeResized() {
     const bool resized = resized_;
@@ -117,7 +152,11 @@ bool GlfwWindow::takeResized() {
 GLFWwindow* GlfwWindow::glfwWindow() const noexcept { return window_; }
 
 void GlfwWindow::framebufferSizeCallback(GLFWwindow* window, int width, int height) {
-    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(window));
+    const auto it = windowRegistry().find(window);
+    if (it == windowRegistry().end()) {
+        return;
+    }
+    GlfwWindow* self = it->second;
     if (self == nullptr) {
         return;
     }

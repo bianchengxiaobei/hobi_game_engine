@@ -1,7 +1,3 @@
-if(WIN32)
-    find_package(glfw3 CONFIG REQUIRED)
-endif()
-
 hbn_module_add(hbn_platform
     MODULE_NAME platform
     SOURCES

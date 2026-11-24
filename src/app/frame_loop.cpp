@@ -1,0 +1,117 @@
+#include <hbn/app/frame_loop.hpp>
+
+#include <utility>
+
+namespace hbn::app {
+
+FrameLoop::FrameLoop(World& world) : world_(&world), time_(1.0 / 60.0) {}
+
+FrameLoop::~FrameLoop() { shutdown(); }
+
+bool FrameLoop::initialize(const FrameLoopConfig& config, std::string* error) {
+    shutdown();
+    config_ = config;
+    time_ = TimeService(config.fixedDeltaTime);
+
+    platform::PlatformConfig platformConfig;
+    platformConfig.headless = config.headless;
+    platformConfig.window = config.window;
+    const Result<void> platformResult = platform_.initialize(platformConfig);
+    if (!platformResult) {
+        if (error != nullptr) {
+            *error = platformResult.error();
+        }
+        return false;
+    }
+
+    if (!config_.headless) {
+        platform::IWindow* window = platform_.services().window;
+        if (window == nullptr) {
+            if (error != nullptr) {
+                *error = "frame loop has no window";
+            }
+            platform_.shutdown();
+            return false;
+        }
+        if (!input_.initialize(window->inputHandle(), error)) {
+            platform_.shutdown();
+            return false;
+        }
+    }
+
+    frameCount_ = 0;
+    initialized_ = true;
+    running_ = true;
+    return true;
+}
+
+void FrameLoop::shutdown() {
+    input_.shutdown();
+    platform_.shutdown();
+    initialized_ = false;
+    running_ = false;
+    frameCount_ = 0;
+}
+
+void FrameLoop::setPresentCallback(std::function<void()> callback) {
+    present_ = std::move(callback);
+}
+
+bool FrameLoop::step(double realDeltaSeconds) {
+    if (!initialized_ || !running_) {
+        return false;
+    }
+
+    if (!config_.headless) {
+        platform::IWindow* window = platform_.services().window;
+        if (window == nullptr || !window->pollEvents() || window->shouldClose()) {
+            running_ = false;
+            return false;
+        }
+        if (window->minimized()) {
+            return true;
+        }
+    }
+
+    if (!config_.headless) {
+        input_.update(realDeltaSeconds);
+    }
+
+    time_.advance(realDeltaSeconds);
+    world_->runFrame(static_cast<float>(time_.deltaTime()));
+    ++frameCount_;
+
+    if (present_) {
+        present_();
+    }
+
+    if (config_.maxFrames > 0 && frameCount_ >= config_.maxFrames) {
+        running_ = false;
+    }
+    return running_;
+}
+
+int FrameLoop::run() {
+    if (!initialized_) {
+        return 1;
+    }
+
+    while (running_) {
+        if (!step(1.0 / 60.0)) {
+            break;
+        }
+    }
+    return 0;
+}
+
+bool FrameLoop::initialized() const noexcept { return initialized_; }
+
+bool FrameLoop::running() const noexcept { return running_; }
+
+TimeService& FrameLoop::time() noexcept { return time_; }
+
+const TimeService& FrameLoop::time() const noexcept { return time_; }
+
+InputSnapshot FrameLoop::inputSnapshot() const noexcept { return input_.snapshot(); }
+
+} // namespace hbn::app

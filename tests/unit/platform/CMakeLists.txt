@@ -21,4 +21,7 @@ set_tests_properties(hbn.platform.headless PROPERTIES LABELS platform)
 if(WIN32)
     add_test(NAME hbn.platform.window COMMAND hbn_platform_smoke --frames=2)
     set_tests_properties(hbn.platform.window PROPERTIES LABELS "platform;window")
+
+    add_test(NAME hbn.platform.window_state COMMAND hbn_platform_smoke --state-test)
+    set_tests_properties(hbn.platform.window_state PROPERTIES LABELS "platform;window")
 endif()

@@ -1,3 +1,4 @@
+#include <hbn/app/frame_loop.hpp>
 #include <hbn/core/log.hpp>
 
 #if defined(HBN_LINK_SIBLING_MODULES)
@@ -12,12 +13,36 @@
 #include <timeline/Version.h>
 #endif
 
-#include <chrono>
-#include <thread>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
-int main() {
-    HBN_LOG_INFO("game") << "empty game smoke";
+namespace {
 
+int parseFrames(const char* value) {
+    const int frames = std::atoi(value);
+    return frames > 0 ? frames : 3;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    bool headless = true;
+    int frames = 3;
+    for (int index = 1; index < argc; ++index) {
+        if (std::strcmp(argv[index], "--headless") == 0) {
+            headless = true;
+        } else if (std::strcmp(argv[index], "--window") == 0) {
+            headless = false;
+        } else if (std::strncmp(argv[index], "--frames=", 9) == 0) {
+            frames = parseFrames(argv[index] + 9);
+        } else {
+            std::fprintf(stderr, "unknown argument: %s\n", argv[index]);
+            return 2;
+        }
+    }
+
+    HBN_LOG_INFO("game") << "starting empty game loop";
 #if defined(HBN_LINK_SIBLING_MODULES)
     const auto version = timeline::versionString();
     (void)version;
@@ -41,6 +66,19 @@ int main() {
     (void)assets.IsInitialized();
 #endif
 
-    std::this_thread::sleep_for(std::chrono::seconds(3));
-    return 0;
+    hbn::World world;
+    hbn::app::FrameLoop loop(world);
+    hbn::app::FrameLoopConfig config;
+    config.headless = headless;
+    config.maxFrames = frames;
+    config.window.width = 640;
+    config.window.height = 360;
+    config.window.title = "hobi_new";
+
+    std::string error;
+    if (!loop.initialize(config, &error)) {
+        std::fprintf(stderr, "game loop initialization failed: %s\n", error.c_str());
+        return 1;
+    }
+    return loop.run();
 }

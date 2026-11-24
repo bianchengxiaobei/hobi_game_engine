@@ -5,6 +5,22 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `hbn_input` wraps insys GLFW keyboard/mouse backends and exposes a typed
+  Move/Jump/Fire `Snapshot`.
+- `hbn_app::FrameLoop` drives window polling, TimeService, input updates,
+  `World::runFrame`, and present callbacks.
+- `hobi_new_game` supports `--headless`, `--window`, and `--frames=N`.
+- Window `inputHandle`, resize, minimize/restore APIs, and a registry-based
+  framebuffer callback that avoids GLFW user-pointer conflicts with insys.
+- Frame-loop, app-window, input, and window-state smoke tests.
+
+### Fixed
+
+- GLFW is resolved once before renderer/input integration, preventing static
+  GLFW and `glfw3dll` duplicate symbols in full builds.
+
 ## [0.0.1-m0] - 2026-11-24
 
 ### Added

@@ -11,6 +11,41 @@ set_tests_properties(hbn.integration.min_smoke PROPERTIES
     LABELS integration
     TIMEOUT 10)
 
+add_executable(hbn_frame_loop_smoke frame_loop_smoke.cpp)
+target_link_libraries(hbn_frame_loop_smoke PRIVATE hbn_app)
+hbn_set_engine_warnings(hbn_frame_loop_smoke)
+hbn_set_runtime_library(hbn_frame_loop_smoke)
+set_target_properties(hbn_frame_loop_smoke PROPERTIES FOLDER "tests")
+
+add_test(NAME hbn.integration.frame_loop COMMAND hbn_frame_loop_smoke)
+set_tests_properties(hbn.integration.frame_loop PROPERTIES
+    LABELS integration
+    TIMEOUT 10)
+
+add_executable(hbn_input_smoke input_smoke.cpp)
+target_link_libraries(hbn_input_smoke PRIVATE hbn_input hbn_platform)
+hbn_set_engine_warnings(hbn_input_smoke)
+hbn_set_runtime_library(hbn_input_smoke)
+set_target_properties(hbn_input_smoke PROPERTIES FOLDER "tests")
+
+add_test(NAME hbn.input.smoke COMMAND hbn_input_smoke)
+set_tests_properties(hbn.input.smoke PROPERTIES
+    LABELS integration
+    SKIP_RETURN_CODE 77
+    TIMEOUT 15)
+
+add_executable(hbn_app_window_smoke app_window_smoke.cpp)
+target_link_libraries(hbn_app_window_smoke PRIVATE hbn_app)
+hbn_set_engine_warnings(hbn_app_window_smoke)
+hbn_set_runtime_library(hbn_app_window_smoke)
+set_target_properties(hbn_app_window_smoke PROPERTIES FOLDER "tests")
+
+add_test(NAME hbn.integration.app_window COMMAND hbn_app_window_smoke)
+set_tests_properties(hbn.integration.app_window PROPERTIES
+    LABELS integration
+    SKIP_RETURN_CODE 77
+    TIMEOUT 15)
+
 if(NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu)
     return()
 endif()
