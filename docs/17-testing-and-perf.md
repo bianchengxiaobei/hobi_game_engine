@@ -98,6 +98,9 @@ tests/
   校验根到叶 TRS；`hbn.render.transform rejects a cyclic hierarchy` 校验失败不写入；
   `hbn.render.ECS bridge extracts renderables and rebuilds batches` 校验 RenderWorld
   提取、batch 分配和实体移除后的重建。
+- 场景解析：`hbn.asset.render asset registry materializes a packaged scene` 同时验证
+  `SceneResolveSystem` 写入 `MaterialMeshInfo`/`RenderBounds`/`RenderFilterSettings`、
+  未注册材质跳过，以及移除 `MeshRenderer` 后组件清理。
 - Prefab：`hbn.scene.prefab instantiates a template world repeatedly` 连续实例化 100 个
   三实体 Prefab，校验 300 个实体、100 个根、ID 唯一、层级/变换/Skin 重映射和
   `PrefabSource`；`hbn.scene.prefab extracts a subtree and rejects invalid parents`

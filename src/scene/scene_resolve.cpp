@@ -1,0 +1,180 @@
+#include <hbn/scene/scene_resolve.hpp>
+
+#include <hbn/asset/render_assets.hpp>
+#include <hbn/world/world.hpp>
+
+#if defined(HBN_HAS_HBG)
+#include <hbn/components/render.hpp>
+#include <hbn/scene/components.hpp>
+#include <render/scene/render_scene.h>
+
+#include <algorithm>
+#include <optional>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#endif
+
+namespace hbn::scene {
+namespace {
+
+bool fail(std::string* error, std::string message) {
+    if (error != nullptr) {
+        *error = std::move(message);
+    }
+    return false;
+}
+
+#if defined(HBN_HAS_HBG)
+
+struct SceneResolveMarker {};
+
+struct DesiredRenderable {
+    components::MaterialMeshInfo info;
+    components::RenderBounds bounds;
+    components::RenderFilterSettings filter;
+};
+
+#endif
+
+} // namespace
+
+struct SceneResolveSystem::Impl {
+    SceneResolveStats stats;
+};
+
+SceneResolveSystem::SceneResolveSystem() : impl_(std::make_unique<Impl>()) {}
+
+SceneResolveSystem::~SceneResolveSystem() = default;
+
+bool SceneResolveSystem::update(World& world, const asset::RenderAssetRegistry& assets,
+                                std::string* error) {
+#if !defined(HBN_HAS_HBG)
+    (void)world;
+    (void)assets;
+    impl_->stats = {};
+    return fail(error, "hbg renderer is unavailable");
+#else
+    if (error != nullptr) {
+        error->clear();
+    }
+    impl_->stats = {};
+
+    const hbg::render::RenderScene* scene = assets.scene();
+    if (scene == nullptr) {
+        return fail(error, "render assets are unavailable");
+    }
+
+    entt::registry& registry = world.registry();
+    const auto rendererView = registry.view<MeshRenderer>();
+    std::unordered_map<entt::entity, DesiredRenderable> desired;
+    desired.reserve(rendererView.size());
+
+    for (const entt::entity entity : rendererView) {
+        const MeshRenderer& renderer = registry.get<MeshRenderer>(entity);
+        ++impl_->stats.renderers;
+
+        const std::optional<std::uint32_t> meshIndex = assets.meshIndex(renderer.mesh);
+        if (!meshIndex || *meshIndex >= scene->meshes.size()) {
+            continue;
+        }
+
+        const hbg::asset::Mesh& mesh = scene->meshes[*meshIndex];
+        const std::size_t submeshCount = mesh.submeshes.empty() ? 1 : mesh.submeshes.size();
+        if (submeshCount > 1) {
+            impl_->stats.submeshesSkipped += submeshCount - 1;
+        }
+
+        std::optional<std::uint32_t> materialIndex;
+        if (!renderer.materials.empty()) {
+            std::size_t slot = 0;
+            if (!renderer.submeshMaterials.empty()) {
+                const std::int32_t selected = renderer.submeshMaterials.front();
+                if (selected < 0 ||
+                    static_cast<std::size_t>(selected) >= renderer.materials.size()) {
+                    continue;
+                }
+                slot = static_cast<std::size_t>(selected);
+            }
+            materialIndex = assets.materialIndex(renderer.materials[slot]);
+        } else if (!mesh.submeshes.empty()) {
+            const std::int32_t baked = mesh.submeshes.front().materialIndex;
+            if (baked >= 0 && static_cast<std::size_t>(baked) < assets.materialCount()) {
+                materialIndex = static_cast<std::uint32_t>(baked);
+            }
+        }
+
+        if (!materialIndex || *materialIndex >= scene->materials.size()) {
+            continue;
+        }
+
+        DesiredRenderable renderable;
+        renderable.info = components::MaterialMeshInfo::fromArrayIndices(
+            static_cast<std::int32_t>(*materialIndex), static_cast<std::int32_t>(*meshIndex), 0);
+        renderable.bounds.value = mesh.bounds;
+        renderable.filter.motionMode = components::MotionVectorGenerationMode::Object;
+        renderable.filter.shadowCastingMode = renderer.castShadows
+                                                  ? components::ShadowCastingMode::On
+                                                  : components::ShadowCastingMode::Off;
+        renderable.filter.receiveShadows = renderer.receiveShadows;
+        renderable.filter.renderingLayerMask = renderer.lightLayerMask;
+        if (const Layer* layer = registry.try_get<Layer>(entity)) {
+            renderable.filter.layer =
+                static_cast<std::int32_t>(std::min<std::uint32_t>(layer->value, 255u));
+        }
+
+        desired.emplace(entity, renderable);
+    }
+
+    std::vector<entt::entity> stale;
+    for (const entt::entity entity : registry.view<SceneResolveMarker>()) {
+        if (!desired.contains(entity)) {
+            stale.push_back(entity);
+        }
+    }
+    for (const entt::entity entity : stale) {
+        if (registry.all_of<components::MaterialMeshInfo>(entity)) {
+            world.commands().removeComponent<components::MaterialMeshInfo>(entity);
+        }
+        if (registry.all_of<components::RenderBounds>(entity)) {
+            world.commands().removeComponent<components::RenderBounds>(entity);
+        }
+        if (registry.all_of<components::RenderFilterSettings>(entity)) {
+            world.commands().removeComponent<components::RenderFilterSettings>(entity);
+        }
+        world.commands().removeComponent<SceneResolveMarker>(entity);
+    }
+
+    for (const auto& [entity, renderable] : desired) {
+        if (registry.all_of<components::MaterialMeshInfo>(entity)) {
+            registry.get<components::MaterialMeshInfo>(entity) = renderable.info;
+        } else {
+            world.commands().addComponent<components::MaterialMeshInfo>(entity, renderable.info);
+        }
+        if (registry.all_of<components::RenderBounds>(entity)) {
+            registry.get<components::RenderBounds>(entity) = renderable.bounds;
+        } else {
+            world.commands().addComponent<components::RenderBounds>(entity, renderable.bounds);
+        }
+        if (registry.all_of<components::RenderFilterSettings>(entity)) {
+            registry.get<components::RenderFilterSettings>(entity) = renderable.filter;
+        } else {
+            world.commands().addComponent<components::RenderFilterSettings>(entity,
+                                                                            renderable.filter);
+        }
+        if (!registry.all_of<SceneResolveMarker>(entity)) {
+            world.commands().addComponent<SceneResolveMarker>(entity);
+        }
+    }
+
+    impl_->stats.resolved = desired.size();
+    impl_->stats.skipped = impl_->stats.renderers - impl_->stats.resolved;
+    return true;
+#endif
+}
+
+const SceneResolveStats& SceneResolveSystem::stats() const noexcept { return impl_->stats; }
+
+void SceneResolveSystem::reset() noexcept { impl_->stats = {}; }
+
+} // namespace hbn::scene

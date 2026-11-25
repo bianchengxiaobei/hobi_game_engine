@@ -99,6 +99,8 @@ hbn::scene::SceneLoader::instantiate(const parcel::scene::SceneData&, World&)
 - 实例化在主线程执行；大批量场景允许分帧（每次最多 N 个实体）并显示进度。
 - 加载期间 `CommandBuffer` 可直通（`LoadingScope`），但仍不允许在系统遍历中执行。
 - 失败回滚：记录已创建实体并在失败时全部销毁。
+- M4 已落地 `SceneResolveSystem`：Mesh/Material GUID 经 `RenderAssetRegistry` 解析为
+  `MaterialMeshInfo`，并写入 `RenderBounds`/`RenderFilterSettings`；未注册资产跳过。
 
 实现状态（2026-11-24）：`hbn::scene::SceneLoader` 已落地，15 类标准组件全部映射到
 `hbn_scene/components.hpp` 的引擎组件。场景实体使用 Parcel `SceneEntityId` 作为
@@ -118,7 +120,7 @@ Parcel 类型 ID 见 `parcel/scene/components.hpp`。
 | `TransformComponent`(1) | 覆盖 `LocalTransform`（若 chunk 存在） |
 | `CameraComponent`(2) | `hbn::Camera` |
 | `LightComponent`(3) | `hbn::Light` |
-| `MeshRendererComponent`(4) | `hbn::MeshRenderer`（mesh/materials/submesh） |
+| `MeshRendererComponent`(4) | `hbn::MeshRenderer`（mesh/materials/submeshMaterials） |
 | `DecalComponent`(5) | `hbn::Decal` |
 | `ReflectionProbeComponent`(6) | `hbn::ReflectionProbe` |
 | `LocalFogVolumeComponent`(7) | `hbn::LocalFogVolume` |

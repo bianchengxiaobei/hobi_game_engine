@@ -713,6 +713,30 @@ std::uint64_t RenderAssetRegistry::imageId(AssetGuid guid) const noexcept {
     return found != impl_->imageIds.end() ? found->second : 0;
 }
 
+std::optional<std::uint32_t> RenderAssetRegistry::meshIndex(AssetGuid guid) const noexcept {
+    const auto found = impl_->meshIndices.find(guid);
+    if (found == impl_->meshIndices.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
+std::optional<std::uint32_t> RenderAssetRegistry::materialIndex(AssetGuid guid) const noexcept {
+    const auto found = impl_->materialIndices.find(guid);
+    if (found == impl_->materialIndices.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
+std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid guid) const noexcept {
+    const auto found = impl_->imageIndices.find(guid);
+    if (found == impl_->imageIndices.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
 std::uint64_t RenderAssetRegistry::revision() const noexcept { return impl_->revision; }
 
 hbg::render::RenderScene* RenderAssetRegistry::scene() noexcept { return &impl_->scene; }
@@ -756,6 +780,15 @@ std::size_t RenderAssetRegistry::imageCount() const noexcept { return 0; }
 std::uint64_t RenderAssetRegistry::meshId(AssetGuid) const noexcept { return 0; }
 std::uint64_t RenderAssetRegistry::materialId(AssetGuid) const noexcept { return 0; }
 std::uint64_t RenderAssetRegistry::imageId(AssetGuid) const noexcept { return 0; }
+std::optional<std::uint32_t> RenderAssetRegistry::meshIndex(AssetGuid) const noexcept {
+    return std::nullopt;
+}
+std::optional<std::uint32_t> RenderAssetRegistry::materialIndex(AssetGuid) const noexcept {
+    return std::nullopt;
+}
+std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid) const noexcept {
+    return std::nullopt;
+}
 std::uint64_t RenderAssetRegistry::revision() const noexcept { return 0; }
 hbg::render::RenderScene* RenderAssetRegistry::scene() noexcept { return nullptr; }
 const hbg::render::RenderScene* RenderAssetRegistry::scene() const noexcept { return nullptr; }

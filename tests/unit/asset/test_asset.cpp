@@ -5,6 +5,7 @@
 #include <hbn/asset/render_assets.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/scene_loader.hpp>
+#include <hbn/scene/scene_resolve.hpp>
 #include <hbn/world/world.hpp>
 
 #include <array>
@@ -32,6 +33,7 @@
 #endif
 
 #if defined(HBN_HAS_HBG)
+#include <hbn/components/render.hpp>
 #include <render/scene/render_scene.h>
 #endif
 
@@ -699,6 +701,12 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(renderAssets.imageId(textureHandle.guid) != 0);
     CHECK(renderAssets.materialId(materialHandle.guid) != 0);
     CHECK(renderAssets.meshId(meshHandle.guid) != 0);
+    REQUIRE(renderAssets.imageIndex(textureHandle.guid));
+    REQUIRE(renderAssets.materialIndex(materialHandle.guid));
+    REQUIRE(renderAssets.meshIndex(meshHandle.guid));
+    CHECK(*renderAssets.imageIndex(textureHandle.guid) == 0);
+    CHECK(*renderAssets.materialIndex(materialHandle.guid) == 0);
+    CHECK(*renderAssets.meshIndex(meshHandle.guid) == 0);
 
     auto* scene = renderAssets.scene();
     REQUIRE(scene != nullptr);
@@ -730,6 +738,62 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(renderMesh.morphWeights.size() == 1);
     CHECK(renderMesh.morphTargets[0].positionDeltas.size() == 3);
 
+    hbn::World resolveWorld;
+    entt::registry& resolveRegistry = resolveWorld.registry();
+    const entt::entity resolvedEntity = resolveRegistry.create();
+    hbn::MeshRenderer resolvedRenderer;
+    resolvedRenderer.mesh = meshHandle.guid;
+    resolvedRenderer.materials = {materialHandle.guid};
+    resolvedRenderer.submeshMaterials = {0};
+    resolvedRenderer.castShadows = false;
+    resolvedRenderer.lightLayerMask = 0x00ffU;
+    resolveRegistry.emplace<hbn::MeshRenderer>(resolvedEntity, resolvedRenderer);
+    resolveRegistry.emplace<hbn::Layer>(resolvedEntity, hbn::Layer{3});
+
+    const entt::entity unresolvedEntity = resolveRegistry.create();
+    hbn::MeshRenderer unresolvedRenderer;
+    unresolvedRenderer.mesh = meshHandle.guid;
+    unresolvedRenderer.materials = {hbn::asset::AssetGuid{}};
+    resolveRegistry.emplace<hbn::MeshRenderer>(unresolvedEntity, unresolvedRenderer);
+
+    hbn::scene::SceneResolveSystem resolver;
+    REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
+    CHECK(error.empty());
+    CHECK(resolver.stats().renderers == 2);
+    CHECK(resolver.stats().resolved == 1);
+    CHECK(resolver.stats().skipped == 1);
+    resolveWorld.endFrame();
+
+    REQUIRE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo, hbn::components::RenderBounds,
+                                   hbn::components::RenderFilterSettings>(resolvedEntity));
+    const auto& resolvedInfo =
+        resolveRegistry.get<hbn::components::MaterialMeshInfo>(resolvedEntity);
+    CHECK(resolvedInfo.meshArrayIndex() == 0);
+    CHECK(resolvedInfo.materialArrayIndex() == 0);
+    CHECK(resolvedInfo.submesh == 0);
+    CHECK(resolveRegistry.get<hbn::components::RenderBounds>(resolvedEntity).value.valid());
+    const auto& resolvedFilter =
+        resolveRegistry.get<hbn::components::RenderFilterSettings>(resolvedEntity);
+    CHECK(resolvedFilter.layer == 3);
+    CHECK(resolvedFilter.renderingLayerMask == 0x00ffU);
+    CHECK(resolvedFilter.shadowCastingMode == hbg::ecs::ShadowCastingMode::Off);
+    CHECK(resolvedFilter.receiveShadows);
+    CHECK_FALSE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo>(unresolvedEntity));
+
+    REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
+    CHECK(resolver.stats().resolved == 1);
+    CHECK(resolver.stats().skipped == 1);
+    resolveWorld.endFrame();
+
+    resolveWorld.commands().removeComponent<hbn::MeshRenderer>(resolvedEntity);
+    resolveWorld.endFrame();
+    REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
+    CHECK(resolver.stats().renderers == 1);
+    CHECK(resolver.stats().resolved == 0);
+    CHECK(resolver.stats().skipped == 1);
+    resolveWorld.endFrame();
+    CHECK_FALSE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo>(resolvedEntity));
+
     REQUIRE(renderAssets.ensurePlaceholders(&error));
     CHECK(renderAssets.imageCount() == 2);
     CHECK(renderAssets.materialCount() == 2);
@@ -744,6 +808,9 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(renderAssets.materialCount() == 0);
     CHECK(renderAssets.meshCount() == 0);
     CHECK(renderAssets.meshId(meshHandle.guid) == 0);
+    CHECK_FALSE(renderAssets.meshIndex(meshHandle.guid));
+    CHECK_FALSE(renderAssets.materialIndex(materialHandle.guid));
+    CHECK_FALSE(renderAssets.imageIndex(textureHandle.guid));
 
     service.release(textureHandle);
     REQUIRE(renderAssets.addMaterialAsync(service, materialHandle, 0, &error));
@@ -772,6 +839,10 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(renderAssets.materialId(materialHandle.guid) != 0);
     REQUIRE(renderAssets.addMesh(service, meshHandle, meshMaterials, &error));
     CHECK(renderAssets.meshCount() == 1);
+    REQUIRE(renderAssets.meshIndex(meshHandle.guid));
+    REQUIRE(renderAssets.materialIndex(materialHandle.guid));
+    CHECK(*renderAssets.meshIndex(meshHandle.guid) == 0);
+    CHECK(*renderAssets.materialIndex(materialHandle.guid) == 0);
     CHECK(scene->materials.size() == 1);
     CHECK(scene->materials[0].baseColorTexture.imageIndex == 0);
 

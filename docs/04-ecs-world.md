@@ -37,7 +37,7 @@
 
 | 组件 | 字段（摘要） | 解析产物 |
 |---|---|---|
-| `hbn::MeshRenderer` | `AssetGuid mesh; std::vector<AssetGuid> materials; int32_t submesh` | `MaterialMeshInfo`、`RenderBounds`、`RenderFilterSettings` |
+| `hbn::MeshRenderer` | `AssetGuid mesh; std::vector<AssetGuid> materials; std::vector<int32_t> submeshMaterials` | `MaterialMeshInfo`、`RenderBounds`、`RenderFilterSettings` |
 | `hbn::Light` | 类型/颜色/强度/范围/阴影/层/Ies/Cookie | `render::RenderScene` 灯光项 |
 | `hbn::Camera` | 投影/视场/裁剪/优先级/清除色 | 相机服务 + `ViewRequest` |
 | `hbn::Decal` | 材质/尺寸/淡出 | `RenderScene` decal |
@@ -52,6 +52,10 @@
 | `hbn::TimelinePlayer` | `uint32_t slot; AssetGuid timeline` | Timeline 播放器 |
 
 约束：桥组件只存资产引用与配置，不存运行时指针；解析由系统完成并可重入（热重载/重新导入）。
+
+M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索引查询写入
+`MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`，资产未就绪时跳过。当前每个
+`MeshRenderer` 解析首个 submesh，多 submesh 拆分待 `EcsDrawSource` 前补齐。
 
 ## 2. 系统表
 

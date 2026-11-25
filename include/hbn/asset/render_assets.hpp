@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -43,6 +44,9 @@ class RenderAssetRegistry {
     std::uint64_t meshId(AssetGuid guid) const noexcept;
     std::uint64_t materialId(AssetGuid guid) const noexcept;
     std::uint64_t imageId(AssetGuid guid) const noexcept;
+    std::optional<std::uint32_t> meshIndex(AssetGuid guid) const noexcept;
+    std::optional<std::uint32_t> materialIndex(AssetGuid guid) const noexcept;
+    std::optional<std::uint32_t> imageIndex(AssetGuid guid) const noexcept;
     std::uint64_t revision() const noexcept;
 
     hbg::render::RenderScene* scene() noexcept;

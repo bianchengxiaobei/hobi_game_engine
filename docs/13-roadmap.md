@@ -140,11 +140,14 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `hbn::components::LocalToWorld`；检测层级环并拒绝部分写入。
 - `EcsBridge` 持有独立 `RenderWorld`、`InstanceStore`、`BatchTable` 与
   `EcsBatchBuilder`，通过 `extractAll` 提取可渲染实体并重建 batch；CPU 模式可测试。
-- 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取与 batch 重建；全量
-  76/76、常规 61/61。
+- `hbn_scene::SceneResolveSystem` 将 `MeshRenderer` 的 Mesh/Material GUID 经
+  `RenderAssetRegistry` 解析为 `MaterialMeshInfo`、`RenderBounds` 与
+  `RenderFilterSettings`；当前取首个 submesh。
+- 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建与资产解析；
+  全量 76/76、常规 61/61。
 
-待完成：`SceneResolve` 资产到 `MaterialMeshInfo`、`EcsDrawSource`、`ForwardRenderer`
-提交、Capability 查询、灯/相机同步、D3D11/Vulkan 截图回归与 1M 基准。
+待完成：多 submesh 拆分、`EcsDrawSource`、`ForwardRenderer` 提交、Capability 查询、
+灯/相机同步、D3D11/Vulkan 截图回归与 1M 基准。
 
 ## M5 动画（4 - 5 月）
 

@@ -25,4 +25,8 @@ if(TARGET hbg_asset)
     target_link_libraries(hbn_asset_tests PRIVATE hbg_asset)
 endif()
 
+if(TARGET hbn_render)
+    target_link_libraries(hbn_asset_tests PRIVATE hbn_render)
+endif()
+
 doctest_discover_tests(hbn_asset_tests TEST_PREFIX "hbn.asset.")

@@ -54,6 +54,12 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added the `hbn_render` module with `hbn::components` aliases, a hierarchy
   `updateLocalToWorld` transform pass, and an `EcsBridge` that extracts a
   `RenderWorld` and rebuilds batches through `EcsBatchBuilder`.
+- `SceneResolveSystem` resolves `MeshRenderer` mesh/material GUIDs through
+  `RenderAssetRegistry` into `MaterialMeshInfo`, `RenderBounds`, and
+  `RenderFilterSettings`; unresolved assets are skipped. Each renderer currently
+  resolves its first submesh.
+- `RenderAssetRegistry` exposes scene indices for registered mesh, material, and
+  image GUIDs in addition to stable asset IDs.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

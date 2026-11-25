@@ -18,14 +18,18 @@ M0-12 已接入冒烟：`cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时�
 
 M2 已加入 `hbn::asset::RenderAssetRegistry`：Parcel Mesh/Texture/Material 可解析为
 `hbg::asset::*` 并写入 `hbg::render::RenderScene`（含 stable id、材质纹理索引重映射、
-submesh 材质、skin weights/morph、占位资源）；尚未接入 ECS 绘制源与 `hbn_render`。
+submesh 材质、skin weights/morph、占位资源），并提供 GUID→Mesh/Material/Image
+索引查询；尚未接入 ECS 绘制源与 `hbn_render`。
 
 M4 当前进度（2026-11-25）：`hbn_render` 已落地基础 ECS 链路。`updateLocalToWorld`
 按 `Parent` 根到叶组合 `LocalTransform` 的 TRS，写入 `hbn::components::LocalToWorld`；
 `EcsBridge` 持有 `RenderWorld`、`InstanceStore`、`BatchTable` 与 `EcsBatchBuilder`，
 通过 `hbg::ecs_render::extractAll` 提取后重建 batch。`hbn::components` 只做
-`using hbg::ecs::*` 别名导出。尚未接入 `SceneResolve`（Parcel 材质到
-`MaterialMeshInfo`）、`EcsDrawSource`、`ForwardRenderer`、Capability 查询与截图回归。
+`using hbg::ecs::*` 别名导出。`hbn_scene::SceneResolveSystem` 已通过
+`RenderAssetRegistry` 的 GUID→索引查询把 `MeshRenderer` 解析为
+`MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`；当前取首个 submesh，
+多 submesh 拆分待后续。尚未接入 `EcsDrawSource`、`ForwardRenderer`、Capability
+查询与截图回归。
 
 ## 2. 接入点
 
@@ -44,6 +48,8 @@ M4 当前进度（2026-11-25）：`hbn_render` 已落地基础 ECS 链路。`upd
 ```
 SceneAsset -> 组件桥 -> registry
                          |
+                 SceneResolveSystem
+                         |
                  extractDirty()
                          v
                     RenderWorld (SoA)
@@ -57,7 +63,8 @@ SceneAsset -> 组件桥 -> registry
 
 - `RenderWorld` 是派生缓存，不是第二份真相；退役批次在 EndFrame 回收。
 - 灯/相机/环境由 `RenderScene` 持有，`LightSync/CameraSync` 增量写入。
-- 材质与纹理通过 `hbg_asset` 注册，AssetHandle 解析后写入 `MaterialMeshInfo`。
+- 材质与纹理通过 `hbg_asset` 注册，`SceneResolveSystem` 按 GUID 查询索引后写入
+  `MaterialMeshInfo`；未注册资产跳过并等待后续帧重试。
 
 ## 4. Capability 层
 
