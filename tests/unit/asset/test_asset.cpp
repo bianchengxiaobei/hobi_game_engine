@@ -20,6 +20,7 @@
 
 #if defined(HBN_HAS_PARCEL)
 #include <parcel/assets/asset_codec.hpp>
+#include <parcel/assets/ies_profile_asset.hpp>
 #include <parcel/assets/material_asset.hpp>
 #include <parcel/assets/mesh_asset.hpp>
 #include <parcel/assets/raw_file_asset.hpp>
@@ -1054,4 +1055,144 @@ TEST_CASE("light sync writes ECS lights into the render scene") {
     CHECK(sync.stats().lights == 0);
     CHECK(scene.lights.empty());
 }
+
+#if defined(HBN_HAS_PARCEL)
+TEST_CASE("light sync bakes Cookie and IES assets from the render registry") {
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_light_asset_pack";
+    std::filesystem::remove_all(root, fsError);
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = project / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(cooked);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+
+    parcel::assets::TextureAsset texture;
+    texture.format = parcel::assets::TextureFormat::RGBA8;
+    texture.mip_count = 1;
+    parcel::assets::TextureMip mip;
+    mip.width = 2;
+    mip.height = 2;
+    mip.row_pitch = 8;
+    mip.data.assign(16, std::byte{128});
+    texture.mips.push_back(std::move(mip));
+    const parcel::core::AssetGuid textureGuid = GuidFrom("cookie");
+    const auto textureBytes = parcel::assets::EncodeAssetBytes(texture, registry);
+    REQUIRE(textureBytes);
+    const std::string textureAddress = "textures/" + textureGuid.ToHex() + ".prca";
+    WriteFile(cooked / "textures" / (textureGuid.ToHex() + ".prca"), textureBytes.Value());
+
+    parcel::assets::IesProfileAsset ies;
+    ies.name = "spot.ies";
+    ies.vertical_angles = {0.0f, 90.0f};
+    ies.horizontal_angles = {0.0f};
+    ies.values = {1.0f, 0.25f};
+    const parcel::core::AssetGuid iesGuid = GuidFrom("ies");
+    const auto iesBytes = parcel::assets::EncodeAssetBytes(ies, registry);
+    REQUIRE(iesBytes);
+    const std::string iesAddress = "ies/" + iesGuid.ToHex() + ".prca";
+    WriteFile(cooked / "ies" / (iesGuid.ToHex() + ".prca"), iesBytes.Value());
+
+    parcel::pack::PackConfig packConfig;
+    packConfig.project_root = ToUtf8(project);
+    packConfig.cooked_root = ToUtf8(cooked);
+    packConfig.output_root = ToUtf8(output);
+    packConfig.package_name = "hbn_light_asset_pack";
+    packConfig.package_version = "1.0.0";
+    packConfig.target = "windows";
+    packConfig.jobs = 1;
+    for (const auto& [name, path] : std::array<std::tuple<const char*, const char*>, 2>{
+             std::tuple{"textures", "textures"}, std::tuple{"ies", "ies"}}) {
+        parcel::pack::CollectorConfig collector;
+        collector.name = name;
+        collector.type = parcel::pack::CollectorType::Main;
+        collector.path = path;
+        collector.address_rule = parcel::pack::AddressRule::AssetPath;
+        collector.bundle = name;
+        packConfig.collectors.push_back(std::move(collector));
+    }
+    const auto packResult = parcel::pack::RunPack(packConfig);
+    REQUIRE(packResult);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = packConfig.package_name;
+    config.root = packResult.Value().output_directory;
+    config.workerThreads = 1;
+    config.frameBudgetMs = 2.0;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+    const hbn::asset::AssetHandle textureHandle =
+        service.load(textureAddress, hbn::asset::AssetKind::Texture);
+    const hbn::asset::AssetHandle iesHandle =
+        service.load(iesAddress, hbn::asset::AssetKind::IesProfile);
+    REQUIRE(textureHandle.valid());
+    REQUIRE(iesHandle.valid());
+    for (int frame = 0; frame < 2000; ++frame) {
+        service.update(1.0);
+        if (service.ready(textureHandle) && service.ready(iesHandle)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(service.ready(textureHandle));
+    REQUIRE(service.ready(iesHandle));
+
+    hbn::asset::RenderAssetRegistry assets;
+    REQUIRE(assets.addTexture(service, textureHandle, &error));
+    REQUIRE(assets.addIesProfile(service, iesHandle, &error));
+    REQUIRE(assets.lightCookie(textureHandle.guid).has_value());
+    REQUIRE(assets.lightIes(iesHandle.guid) != nullptr);
+
+    hbn::World world;
+    entt::registry& worldRegistry = world.registry();
+    const entt::entity lightEntity = worldRegistry.create();
+    hbn::Light light;
+    light.type = hbn::LightType::Spot;
+    light.cookie = textureHandle.guid;
+    light.cookieMode = hbn::LightCookieMode::Clamp;
+    light.cookieType = hbn::LightCookieType::Spot2D;
+    light.cookieScale = {0.5f, 0.75f};
+    light.cookieOffset = {0.1f, 0.2f};
+    light.ies = iesHandle.guid;
+    light.hasIes = true;
+    worldRegistry.emplace<hbn::Light>(lightEntity, light);
+    hbn::components::LocalToWorld transform;
+    worldRegistry.emplace<hbn::components::LocalToWorld>(lightEntity, transform);
+
+    hbg::render::RenderScene scene;
+    hbn::scene::LightSyncSystem sync;
+    sync.setAssetRegistry(&assets);
+    REQUIRE(sync.update(world, scene, &error));
+    CHECK(error.empty());
+    REQUIRE(scene.lights.size() == 1);
+    const hbg::render::Light& synced = scene.lights.front();
+    CHECK(sync.stats().cookies == 1);
+    CHECK(sync.stats().ies == 1);
+    CHECK(sync.stats().missingAssets == 0);
+    CHECK(synced.cookieMode == hbg::render::LightCookieMode::Clamp);
+    CHECK(synced.cookieType == hbg::render::LightCookieType::Spot2D);
+    CHECK(synced.cookieScale.x == doctest::Approx(0.5f));
+    CHECK(synced.cookieOffset.y == doctest::Approx(0.2f));
+    CHECK(synced.cookieSamples[0] == doctest::Approx(128.0f / 255.0f).epsilon(1.0e-3));
+    CHECK(synced.cookieNativeWidth == 8);
+    CHECK(synced.cookieNativeHeight == 8);
+    REQUIRE(synced.cookieNative.size() == 64);
+    CHECK(synced.cookieNative[0] == doctest::Approx(128.0f / 255.0f).epsilon(1.0e-3));
+    CHECK(synced.hasIes);
+    CHECK(synced.iesSamples[0] == doctest::Approx(1.0f));
+    CHECK(synced.iesSamples[7] == doctest::Approx(0.25f));
+    CHECK(synced.iesCut == doctest::Approx(0.0f).epsilon(1.0e-6));
+
+    assets.clear();
+    service.release(textureHandle);
+    service.release(iesHandle);
+    service.shutdown();
+    CHECK(service.leaks());
+    std::filesystem::remove_all(root, fsError);
+}
+#endif
 #endif

@@ -95,6 +95,12 @@ tests/
   `EcsBridge::updateDeformation` 打包，compute shader 应用 position delta；校验
   `gpuDeformation=true`、`deformationDispatches>0`，并使用分后端
   `tests/golden/hbn_render_morph_d3d11.png`（2629B）、`_vulkan.png`（2615B）基线。
+- Cookie/IES：`hbn.render.cookie_d3d11` / `hbn.render.cookie_vulkan` 以
+  `--scene=cookie --frames=5` 渲染带 checker cookie 与 IES cutoff 的 spot quad；
+  校验 `opaqueInstances=1`，两后端分别匹配 `hbn_render_cookie_d3d11.png` /
+  `_vulkan.png`。资产测试从临时 Parcel package 加载 RGBA8 texture 与 IES profile，
+  经 `RenderAssetRegistry` 与 `LightSyncSystem` 校验 cookieSamples/cookieNative/
+  iesSamples 及 `cookies=1`、`ies=1`、`missingAssets=0`。
 - Culling/compaction：`hbn.render.culling_d3d11` / `hbn.render.culling_vulkan` 以
   `--scene=culling --frames=5` 放两个同 batch cube，一个在视锥内、一个完全在外；
   校验 `opaqueInstances=1`、`liveEntities=2`、`ecsDrawCommands=1`、

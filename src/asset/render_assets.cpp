@@ -17,6 +17,7 @@
 #include <asset/material.h>
 #include <asset/mesh.h>
 #include <asset/texture_loader.h>
+#include <parcel/assets/ies_profile_asset.hpp>
 #include <parcel/assets/material_asset.hpp>
 #include <parcel/assets/mesh_asset.hpp>
 #include <parcel/assets/texture_asset.hpp>
@@ -46,6 +47,7 @@ bool fail(std::string* error, std::string message) {
 
 #if defined(HBN_HAS_PARCEL) && defined(HBN_HAS_HBG)
 
+using parcel::assets::IesProfileAsset;
 using parcel::assets::MaterialAsset;
 using parcel::assets::MeshAsset;
 using parcel::assets::TextureAsset;
@@ -61,6 +63,38 @@ hbg::Vec2 toHbg(const parcel::Vec2& value) { return hbg::Vec2(value.x, value.y);
 hbg::Vec3 toHbg(const parcel::Vec3& value) { return hbg::Vec3(value.x, value.y, value.z); }
 
 hbg::Vec4 toHbg(const parcel::Vec4& value) { return hbg::Vec4(value.x, value.y, value.z, value.w); }
+
+std::optional<LightCookieFormat> toLightCookieFormat(const hbg::gfx::TextureFormat format) {
+    switch (format) {
+    case hbg::gfx::TextureFormat::R8:
+        return LightCookieFormat::R8;
+    case hbg::gfx::TextureFormat::RGBA8:
+        return LightCookieFormat::RGBA8;
+    case hbg::gfx::TextureFormat::BGRA8:
+        return LightCookieFormat::BGRA8;
+    case hbg::gfx::TextureFormat::RGBA16F:
+        return LightCookieFormat::RGBA16F;
+    case hbg::gfx::TextureFormat::RGBA32F:
+        return LightCookieFormat::RGBA32F;
+    default:
+        return std::nullopt;
+    }
+}
+
+std::size_t lightCookieBytesPerPixel(const LightCookieFormat format) {
+    switch (format) {
+    case LightCookieFormat::R8:
+        return 1;
+    case LightCookieFormat::RGBA8:
+    case LightCookieFormat::BGRA8:
+        return 4;
+    case LightCookieFormat::RGBA16F:
+        return 8;
+    case LightCookieFormat::RGBA32F:
+        return 16;
+    }
+    return 0;
+}
 
 void setVec4(hbg::Vec4& value, std::size_t index, float component) {
     switch (index) {
@@ -408,6 +442,7 @@ struct RenderAssetRegistry::Impl {
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> meshIds;
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> materialIds;
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> imageIds;
+    std::unordered_map<AssetGuid, LightIesProfile, GuidHash> iesProfiles;
     std::map<std::tuple<std::uint32_t, std::uint32_t, std::int32_t>, std::uint32_t> meshViews;
     std::map<std::pair<std::uint32_t, std::vector<std::uint32_t>>, std::uint32_t> submeshMeshViews;
     std::vector<PendingMaterial> pendingMaterials;
@@ -489,6 +524,30 @@ bool RenderAssetRegistry::addTexture(AssetService& service, AssetHandle handle,
     impl_->imageIndices.emplace(handle.guid, index);
     impl_->imageIds.emplace(handle.guid, id);
     impl_->scene.assetRevision = ++impl_->revision;
+    return true;
+}
+
+bool RenderAssetRegistry::addIesProfile(AssetService& service, AssetHandle handle,
+                                        std::string* error) {
+    if (!handle.valid() || service.assetKind(handle) != AssetKind::IesProfile) {
+        return fail(error, "asset handle is not an IES profile");
+    }
+    const auto* object = static_cast<const IesProfileAsset*>(service.readyAsset(handle));
+    if (object == nullptr) {
+        return fail(error, "IES profile asset is not ready");
+    }
+    auto valid = parcel::assets::ValidateIesProfile(*object);
+    if (!valid) {
+        return fail(error, valid.GetError().ToString());
+    }
+    if (impl_->iesProfiles.contains(handle.guid)) {
+        return true;
+    }
+    LightIesProfile profile;
+    profile.verticalAngles = object->vertical_angles;
+    profile.horizontalAngles = object->horizontal_angles;
+    profile.values = object->values;
+    impl_->iesProfiles.emplace(handle.guid, std::move(profile));
     return true;
 }
 
@@ -683,6 +742,7 @@ void RenderAssetRegistry::clear() {
     impl_->meshIds.clear();
     impl_->materialIds.clear();
     impl_->imageIds.clear();
+    impl_->iesProfiles.clear();
     impl_->meshViews.clear();
     impl_->submeshMeshViews.clear();
     impl_->nextMeshId = 1;
@@ -741,6 +801,37 @@ std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid guid) con
         return std::nullopt;
     }
     return found->second;
+}
+
+std::optional<LightCookieImage> RenderAssetRegistry::lightCookie(AssetGuid guid) const noexcept {
+    const auto found = impl_->imageIndices.find(guid);
+    if (found == impl_->imageIndices.end() || found->second >= impl_->scene.images.size()) {
+        return std::nullopt;
+    }
+    const hbg::asset::ImageAsset& image = impl_->scene.images[found->second];
+    const std::optional<LightCookieFormat> format = toLightCookieFormat(image.format);
+    if (!format.has_value() || image.width == 0 || image.height == 0) {
+        return std::nullopt;
+    }
+    const std::size_t pixelSize = lightCookieBytesPerPixel(*format);
+    const std::uint64_t rowBytes = static_cast<std::uint64_t>(image.width) * pixelSize;
+    const std::uint64_t required = rowBytes * image.height;
+    if (pixelSize == 0 || rowBytes > UINT32_MAX || required > image.pixels.size()) {
+        return std::nullopt;
+    }
+    LightCookieImage result;
+    result.width = image.width;
+    result.height = image.height;
+    result.rowPitch = static_cast<std::uint32_t>(rowBytes);
+    result.format = *format;
+    result.pixels = std::span<const std::byte>(
+        reinterpret_cast<const std::byte*>(image.pixels.data()), image.pixels.size());
+    return result;
+}
+
+const LightIesProfile* RenderAssetRegistry::lightIes(AssetGuid guid) const noexcept {
+    const auto found = impl_->iesProfiles.find(guid);
+    return found != impl_->iesProfiles.end() ? &found->second : nullptr;
 }
 
 std::optional<std::uint32_t> RenderAssetRegistry::resolveMeshView(const std::uint32_t meshIndex,
@@ -916,6 +1007,10 @@ bool RenderAssetRegistry::addTexture(AssetService&, AssetHandle, std::string* er
     return fail(error, "hbg renderer is unavailable");
 }
 
+bool RenderAssetRegistry::addIesProfile(AssetService&, AssetHandle, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
 bool RenderAssetRegistry::addMaterial(AssetService&, AssetHandle, std::string* error) {
     return fail(error, "hbg renderer is unavailable");
 }
@@ -949,6 +1044,10 @@ std::optional<std::uint32_t> RenderAssetRegistry::materialIndex(AssetGuid) const
 std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid) const noexcept {
     return std::nullopt;
 }
+std::optional<LightCookieImage> RenderAssetRegistry::lightCookie(AssetGuid) const noexcept {
+    return std::nullopt;
+}
+const LightIesProfile* RenderAssetRegistry::lightIes(AssetGuid) const noexcept { return nullptr; }
 std::optional<std::uint32_t> RenderAssetRegistry::resolveMeshView(std::uint32_t, std::uint32_t,
                                                                   std::int32_t, std::string*) {
     return std::nullopt;

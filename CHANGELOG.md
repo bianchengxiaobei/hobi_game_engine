@@ -7,6 +7,11 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Added
 
+- Light cookies and IES profiles now flow from `RenderAssetRegistry` through
+  `LightSyncSystem`: cookie textures bake legacy/native luminance samples,
+  IES profiles bake angular cutoff samples, and missing assets disable the
+  corresponding light effect while reporting `missingAssets`. Added D3D11 and
+  Vulkan cookie screenshot baselines and asset-backed light sync coverage.
 - GPU ECS deformation now drives skinning and morph targets through
   `hbg::ecs_deform::DeformationFrame`: `EcsBridge` packs source vertices,
   palettes, morph ranges/deltas/weights, and the renderer dispatches

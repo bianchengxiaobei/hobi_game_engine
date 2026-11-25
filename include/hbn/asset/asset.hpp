@@ -32,6 +32,7 @@ enum class AssetKind : std::uint8_t {
     PostProcessProfile,
     ShadowSettings,
     VolumetricFogProfile,
+    IesProfile,
 };
 
 struct AssetGuid {

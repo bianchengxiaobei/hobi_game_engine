@@ -11,6 +11,10 @@ namespace hbn {
 
 class World;
 
+namespace asset {
+class RenderAssetRegistry;
+}
+
 namespace scene {
 
 struct CameraSyncStats {
@@ -42,6 +46,9 @@ struct LightSyncStats {
     std::size_t lights = 0;
     std::size_t synced = 0;
     std::size_t skipped = 0;
+    std::size_t cookies = 0;
+    std::size_t ies = 0;
+    std::size_t missingAssets = 0;
 };
 
 class LightSyncSystem {
@@ -54,12 +61,14 @@ class LightSyncSystem {
     LightSyncSystem(LightSyncSystem&&) = delete;
     LightSyncSystem& operator=(LightSyncSystem&&) = delete;
 
+    void setAssetRegistry(const asset::RenderAssetRegistry* assets) noexcept;
     bool update(World& world, hbg::render::RenderScene& scene, std::string* error = nullptr);
 
     const LightSyncStats& stats() const noexcept;
     void reset() noexcept;
 
   private:
+    const asset::RenderAssetRegistry* assets_ = nullptr;
     LightSyncStats stats_;
 };
 

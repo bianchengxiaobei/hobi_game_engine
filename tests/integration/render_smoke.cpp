@@ -17,6 +17,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -42,6 +43,7 @@ struct Options {
     bool skinScene = false;
     bool morphScene = false;
     bool cullingScene = false;
+    bool cookieScene = false;
     std::string screenshotPath;
     std::string goldenPath;
 };
@@ -83,26 +85,37 @@ bool parseOptions(int argc, char** argv, Options& options) {
                 options.skinScene = false;
                 options.morphScene = false;
                 options.cullingScene = false;
+                options.cookieScene = false;
             } else if (sceneName == "reference") {
                 options.referenceScene = true;
                 options.skinScene = false;
                 options.morphScene = false;
                 options.cullingScene = false;
+                options.cookieScene = false;
             } else if (sceneName == "skin") {
                 options.referenceScene = false;
                 options.skinScene = true;
                 options.morphScene = false;
                 options.cullingScene = false;
+                options.cookieScene = false;
             } else if (sceneName == "morph") {
                 options.referenceScene = false;
                 options.skinScene = false;
                 options.morphScene = true;
                 options.cullingScene = false;
+                options.cookieScene = false;
             } else if (sceneName == "culling") {
                 options.referenceScene = false;
                 options.skinScene = false;
                 options.morphScene = false;
                 options.cullingScene = true;
+                options.cookieScene = false;
+            } else if (sceneName == "cookie") {
+                options.referenceScene = false;
+                options.skinScene = false;
+                options.morphScene = false;
+                options.cullingScene = false;
+                options.cookieScene = true;
             } else {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
@@ -299,6 +312,34 @@ hbg::asset::Mesh makeCubeMesh() {
     return mesh;
 }
 
+hbg::asset::Mesh makeQuadMesh() {
+    hbg::asset::Mesh mesh;
+    mesh.name = "smoke_quad";
+    mesh.vertices.resize(4);
+    mesh.vertices[0].position = hbg::Vec3(-1.0f, -1.0f, 0.0f);
+    mesh.vertices[1].position = hbg::Vec3(1.0f, -1.0f, 0.0f);
+    mesh.vertices[2].position = hbg::Vec3(1.0f, 1.0f, 0.0f);
+    mesh.vertices[3].position = hbg::Vec3(-1.0f, 1.0f, 0.0f);
+    for (hbg::asset::MeshVertex& vertex : mesh.vertices) {
+        vertex.normal = hbg::Vec3(0.0f, 0.0f, 1.0f);
+        vertex.tangent = hbg::Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        vertex.texcoord0 =
+            hbg::Vec2(vertex.position.x * 0.5f + 0.5f, vertex.position.y * 0.5f + 0.5f);
+    }
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    mesh.hasNormals = true;
+    mesh.hasTangents = true;
+    mesh.hasUv0 = true;
+    mesh.bounds.min = hbg::Vec3(-1.0f, -1.0f, 0.0f);
+    mesh.bounds.max = hbg::Vec3(1.0f, 1.0f, 0.0f);
+
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = static_cast<std::uint32_t>(mesh.indices.size());
+    submesh.bounds = mesh.bounds;
+    mesh.submeshes.push_back(submesh);
+    return mesh;
+}
+
 void buildScene(hbg::render::RenderScene& scene) {
     scene.meshes.push_back(makeCubeMesh());
     scene.meshIds.push_back(1);
@@ -360,6 +401,19 @@ void buildMorphScene(hbg::render::RenderScene& scene) {
 
     scene.bounds.min = hbg::Vec3(-1.0f, -1.0f, -1.0f);
     scene.bounds.max = hbg::Vec3(1.0f, 1.0f, 1.0f);
+}
+
+void buildCookieScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "cookie";
+    scene.meshes.push_back(makeQuadMesh());
+
+    hbg::asset::Material material;
+    material.name = "default";
+    material.baseColorFactor = hbg::Vec4(0.8f, 0.8f, 0.8f, 1.0f);
+    scene.materials.push_back(std::move(material));
+
+    scene.bounds.min = hbg::Vec3(-1.0f, -1.0f, 0.0f);
+    scene.bounds.max = hbg::Vec3(1.0f, 1.0f, 0.0f);
 }
 
 void buildReferenceScene(hbg::render::RenderScene& scene) {
@@ -435,6 +489,8 @@ int main(int argc, char** argv) {
         buildSkinScene(scene);
     } else if (options.morphScene) {
         buildMorphScene(scene);
+    } else if (options.cookieScene) {
+        buildCookieScene(scene);
     } else {
         buildScene(scene);
     }
@@ -514,16 +570,25 @@ int main(int argc, char** argv) {
 
     const entt::entity lightEntity = world.registry().create();
     hbn::Light light;
-    light.type = hbn::LightType::Directional;
-    const bool litReference = options.referenceScene || options.skinScene || options.morphScene;
+    const bool litReference =
+        options.referenceScene || options.skinScene || options.morphScene || options.cookieScene;
+    const bool cookieLight = options.cookieScene;
+    light.type = cookieLight ? hbn::LightType::Spot : hbn::LightType::Directional;
     light.color = litReference ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
-    light.intensity = litReference ? 4.0f : 2.0f;
-    light.castShadows = litReference;
-    light.shadowConfigured = litReference;
+    light.intensity = cookieLight ? 30.0f : (litReference ? 4.0f : 2.0f);
+    light.range = cookieLight ? 12.0f : 10.0f;
+    light.innerConeAngle = 0.15f;
+    light.outerConeAngle = 0.75f;
+    light.castShadows = litReference && !cookieLight;
+    light.shadowConfigured = litReference && !cookieLight;
     world.registry().emplace<hbn::Light>(lightEntity, light);
-    world.registry().emplace<hbn::Name>(lightEntity, hbn::Name{"sun"});
+    world.registry().emplace<hbn::Name>(lightEntity, hbn::Name{cookieLight ? "spot" : "sun"});
     hbn::components::LocalToWorld lightTransform;
     lightTransform.value = hbn::Mat4::identity();
+    if (cookieLight) {
+        lightTransform.value = hbg::inverse(hbg::lookAtRH(
+            hbg::Vec3(0.0f, 0.5f, 2.0f), hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
+    }
     world.registry().emplace<hbn::components::LocalToWorld>(lightEntity, lightTransform);
 
     hbn::scene::CameraSyncSystem cameraSync;
@@ -535,6 +600,24 @@ int main(int argc, char** argv) {
         window.shutdown();
         hbg::log::shutdown();
         return 1;
+    }
+    if (options.cookieScene) {
+        hbg::render::Light& spot = scene.lights.front();
+        spot.cookieMode = hbg::render::LightCookieMode::Clamp;
+        spot.cookieType = hbg::render::LightCookieType::Spot2D;
+        spot.cookieNativeWidth = 8;
+        spot.cookieNativeHeight = 8;
+        spot.cookieNative.assign(64, 0.0f);
+        for (std::uint32_t y = 0; y < 8; ++y) {
+            for (std::uint32_t x = 0; x < 8; ++x) {
+                const float value = ((x / 2U) + (y / 2U)) % 2U == 0 ? 1.0f : 0.1f;
+                spot.cookieSamples[static_cast<std::size_t>(y) * 8 + x] = value;
+                spot.cookieNative[static_cast<std::size_t>(y) * 8 + x] = value;
+            }
+        }
+        spot.iesSamples = {1.0f, 0.9f, 0.7f, 0.4f, 0.15f, 0.0f, 0.0f, 0.0f};
+        spot.iesCut = 0.5f;
+        spot.hasIes = true;
     }
 
     hbn::render::RenderDeviceConfig deviceConfig;
@@ -631,6 +714,7 @@ int main(int argc, char** argv) {
                 : options.skinScene    ? "skin"
                 : options.morphScene   ? "morph"
                 : options.cullingScene ? "culling"
+                : options.cookieScene  ? "cookie"
                                        : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,

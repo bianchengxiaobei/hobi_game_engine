@@ -139,7 +139,10 @@ public:
 ecs-graphics 的灯/相机在 `render::RenderScene`，不在 ECS。M4 先做可验证的全量同步：
 
 - `LightSyncSystem` 遍历 `Light` + `LocalToWorld`，重建 `RenderScene::lights`；缺少
-  `LocalToWorld` 的实体跳过并计入统计。cookie/IES 数据尚未映射。
+  `LocalToWorld` 的实体跳过并计入统计。`setAssetRegistry` 后按 cookie/IES GUID 从
+  `RenderAssetRegistry` 取纹理和 IES profile，采样为 `hbg::render::Light` 的
+  cookieSamples/cookieNative/iesSamples；资产缺失时关闭对应效果并计入
+  `missingAssets`。
 - `CameraSyncSystem` 遍历 `Camera` + `LocalToWorld`，按 `priority` 降序重建
   `RenderScene::cameras`；缺少 `LocalToWorld` 的实体跳过并计入统计。
 - 后续再按 `PersistentId` 建索引、脏标记增量更新；环境/天空/后处理配置仍由

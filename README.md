@@ -12,9 +12,9 @@ headless 测试常绿，编辑器内嵌（ImGui），玩法脚本以 C# 为主�
 | 规划文档 | 完成（v1.0，2026-11-23） |
 | 依赖锁定 | `deps.lock.json`：6 个模块全部锁定（timeline `92a68e2`） |
 | 构建依赖 | M0 完成：vcpkg baseline `3cd21e48`、CMake presets、Windows 全量链接 |
-| 代码 | M3 完成；M4 进行中：RenderDevice/ForwardRenderer、多 submesh EcsDrawSource、相机/灯同步、Capability、D3D11/Vulkan 截图 golden、ecs-graphics reference 0-diff、1M forward 基准达标、skin/morph GPU deformation 与 GPU compaction 命令路径已接入；M1 1 小时墙钟 soak 延后 |
+| 代码 | M3 完成；M4 进行中：RenderDevice/ForwardRenderer、多 submesh EcsDrawSource、相机/灯同步、Capability、D3D11/Vulkan 截图 golden、ecs-graphics reference 0-diff、1M forward 基准达标、skin/morph GPU deformation、GPU compaction 命令路径与 Light cookie/IES 已接入；M1 1 小时墙钟 soak 延后 |
 | 当前版本 | `v0.0.1-m0`（M0 tag；M2/M3 完成，M4 进行中） |
-| 下一步 | M4：Light cookie/IES、Camera clear color/culling mask；M5 动态 skin/morph |
+| 下一步 | M4：Camera clear color/culling mask；M5 动态 skin/morph |
 
 ## 快速开始
 

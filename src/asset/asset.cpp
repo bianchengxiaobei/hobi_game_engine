@@ -197,6 +197,9 @@ struct AssetService::Impl {
         case AssetKind::VolumetricFogProfile:
             type = parcel::assets::kVolumetricFogProfileAssetType;
             break;
+        case AssetKind::IesProfile:
+            type = parcel::assets::kIesProfileAssetType;
+            break;
         case AssetKind::Raw:
             break;
         }

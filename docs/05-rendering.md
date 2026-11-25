@@ -41,7 +41,12 @@ draw source 绑定、resize 与 `bgfx::frame`/`ResourceManager::endFrame`；`Ren
 实例和 ECS draw source 统计。`CameraSyncSystem` 按 `priority` 降序把 `Camera` +
 `LocalToWorld` 写入 `RenderScene::cameras`；`LightSyncSystem` 把 `Light` +
 `LocalToWorld` 的基础、区域和阴影参数写入 `RenderScene::lights`。两者跳过缺少
-`LocalToWorld` 的实体，并重建对应列表。D3D11 与 Vulkan 冒烟均已走通实际正向渲染。
+`LocalToWorld` 的实体，并重建对应列表。`LightSyncSystem::setAssetRegistry` 连接
+`RenderAssetRegistry`：cookie 纹理按 GUID 采样为 8x8 legacy 与
+`kCookieAtlasMaxNativeSize` 上限的 native 数组，IES profile 按 vertical/horizontal
+角度插值成 8 个 cutoff 采样，算法与 Parcel `SceneRenderBridge` 的
+`LoadCookieSamples`/`ApplyIesProfile` 对齐；缺失资产清零 cookie/IES 状态并计入
+`LightSyncStats::missingAssets`。D3D11 与 Vulkan 冒烟均已走通实际正向渲染。
 `RenderDevice::capabilities()` 从 bgfx caps 暴露 compute、间接绘制、遮挡查询、3D 纹理、
 readback、最大纹理/Draw 数与 shader profile；`--screenshot` 会在最后一帧提交前请求
 bgfx 截图，冒烟随后校验 PNG 签名与 640x360 尺寸，并与内置
@@ -69,9 +74,10 @@ item 时关闭命令路径，避免逐实例骨骼数据被 batch compaction 绕
 skin 截图分别以 `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` 为基线；morph
 截图以 `tests/golden/hbn_render_morph_d3d11.png`、`_vulkan.png` 为基线，两后端因
 浮点舍入存在少量像素差异。`RenderFrameStats` 暴露 `gpuDeformation` 与
-`deformationDispatches`。尚未接入 Light cookie/IES 数据与 Camera clear
-color/culling mask。GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，再
-`RenderDevice::shutdown` 释放 `ResourceManager`。
+`deformationDispatches`。cookie/IES 截图以 `hbn_render_cookie_d3d11.png`、
+`_vulkan.png` 为基线。尚未接入 Camera clear color/culling mask。GPU 模式下必须先
+清除 draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
+`ResourceManager`。
 
 ## 2. 接入点
 
@@ -83,6 +89,7 @@ color/culling mask。GPU 模式下必须先清除 draw source 并 `EcsBridge::sh
 | 帧渲染 | `hbg::render::ForwardRenderer::render(scene, w, h, time)` | `RenderSubmitSystem` |
 | 阴影开关 | `hbg::render::ForwardRenderer::setShadowsEnabled` | `RenderDevice::setShadowsEnabled` |
 | GPU deformation | `ForwardRenderer::setSkinComputeEnabled` + `EcsDrawSource` deformation | `RenderDeviceConfig::gpuDeformation` / `setGpuDeformationEnabled` |
+| Light cookie/IES | `RenderAssetRegistry::lightCookie/lightIes` + `LightSyncSystem::setAssetRegistry` | `hbn::Light.cookie/ies` -> baked `hbg::render::Light` samples |
 | ECS 绘制源 | `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource` | `hbn::render::EcsBridge` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
 | 截图/回读 | `bgfx::requestScreenShot`/`bgfx::readTexture` | `RenderDevice::requestScreenshot` |

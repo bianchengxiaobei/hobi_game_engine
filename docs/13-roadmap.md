@@ -193,15 +193,20 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   GPU dense1/dense2/dense4/sparse skinning 与 morph compute pass，并保留上一帧
   deformed positions 供运动矢量。`RenderFrameStats` 新增 `gpuDeformation`、
   `deformationDispatches`。新增 `hbn.render.morph_d3d11/_vulkan`：morph-only cube
-  通过 `BlendShapeWeights` 位移并由 compute shader 输出，D3D11/Vulkan 分后端基线；
+  通过   `BlendShapeWeights` 位移并由 compute shader 输出，D3D11/Vulkan 分后端基线；
   skin 测试也校验 GPU deformation 已激活。
+- 新增 Light cookie/IES：`RenderAssetRegistry` 增加 `AssetKind::IesProfile`、
+  cookie 像素视图与 IES profile 缓存；`LightSyncSystem::setAssetRegistry` 从 ECS
+  `Light` 的 cookie/IES GUID 采样出 legacy/native cookie 与 8 段 IES cutoff，缺失
+  资产关闭效果并计入 `missingAssets`。新增 `hbn.render.cookie_d3d11/_vulkan`
+  检查斑点 cookie 截图与 GPU cookie atlas 绑定。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
-  相机/灯同步、Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/culling
-  截图与 ecs-graphics reference 0-diff；全量 93/93、常规 61/61。
+  相机/灯同步、cookie/IES 资产采样、Capability 默认状态、1M 静态基准、正向渲染提交、
+  skin/morph/cookie/culling 截图与 ecs-graphics reference 0-diff；全量 96/96、常规
+  61/61。
 
-待完成：Light cookie/IES、Camera clear color/culling mask；动态动画驱动的 skin/morph
-权重进入 M5。
+待完成：Camera clear color/culling mask；动态动画驱动的 skin/morph 权重进入 M5。
 
 ## M5 动画（4 - 5 月）
 
