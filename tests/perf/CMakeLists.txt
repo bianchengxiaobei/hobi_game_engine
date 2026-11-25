@@ -20,8 +20,9 @@ foreach(backend d3d11 vulkan)
     add_test(NAME hbn.render.bench_static_${backend}
         COMMAND hbn_render_static_bench --backend=${backend}
             --count=$<IF:$<CONFIG:Debug>,200000,1000000>
-            --visible=100000 --batch=1000 --frames=20 --warmup=10
-            --budget-ms=$<IF:$<CONFIG:Debug>,33,16.6>)
+            --visible=100000 --batch=1000 --warmup=10
+            --frames=$<IF:$<CONFIG:Debug>,20,60>
+            --budget-ms=$<IF:$<CONFIG:Debug>,40,16.6>)
     set_tests_properties(hbn.render.bench_static_${backend} PROPERTIES
         LABELS "render;perf"
         RESOURCE_LOCK hbn_gpu

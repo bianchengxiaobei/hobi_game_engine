@@ -83,6 +83,10 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added a static scene benchmark: 1M ECS entities with 100k visible instances in
   Release, reporting import, bridge build, culling, draw calls, and frame time for
   D3D11 and Vulkan.
+- The static benchmark now uses the `ecs-graphics --ecs-bench` lit scene, camera,
+  and sun (shadows off), reports CPU-submit/GPU-timer and p95 frame time, and
+  brings D3D11 forward frame time in line with the reference while keeping both
+  backends within budget.
 - Render smoke screenshots are now compared byte-for-byte against a checked-in
   golden image shared by the D3D11 and Vulkan paths.
 - Added an ECS reference scene test that reproduces the `ecs-graphics`

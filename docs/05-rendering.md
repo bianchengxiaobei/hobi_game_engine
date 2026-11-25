@@ -46,8 +46,10 @@ draw source 绑定、resize 与 `bgfx::frame`/`ResourceManager::endFrame`；`Ren
 readback、最大纹理/Draw 数与 shader profile；`--screenshot` 会在最后一帧提交前请求
 bgfx 截图，冒烟随后校验 PNG 签名与 640x360 尺寸，并与内置
 `tests/golden/hbn_render_smoke.png` 逐字节比较。`hbn.render.bench_static_*` 在
-Release 测量 1M 实体/100k 可见、1000 批的首次提取/构建/上传与静态稳定帧，
-D3D11/Vulkan 中位帧均低于 16.6ms。`--scene=reference` 复现 `ecs-graphics`
+Release 60 帧测量 1M 实体/100k 可见、1000 批的首次提取/构建/上传与静态稳定帧；
+场景与 `ecs-graphics --ecs-bench` 对齐（lit、太阳光、同相机、逐实例 world bounds），
+D3D11 中位约 2.03–2.27ms、Vulkan 约 1.95–3.71ms，对齐同场景 forward reference 的
+2.80/2.89ms，均低于 16.6ms 预算。`--scene=reference` 复现 `ecs-graphics`
 `ecs_render_smoke --mode=reference` 的 3-cube lit 场景，D3D11/Vulkan 输出与原工具
 reference 截图逐字节一致；`RenderDevice::setShadowsEnabled(false)` 用于对齐 reference
 关闭阴影。尚未接入 skin/GPU compaction draw source、Light cookie/IES 数据与 Camera

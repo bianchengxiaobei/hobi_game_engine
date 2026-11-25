@@ -88,10 +88,15 @@ tests/
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
 - 1M 静态基准：`hbn.render.bench_static_d3d11` / `hbn.render.bench_static_vulkan`
-  在 Release 创建 1M 实体、前 100k 组成可见网格，Debug 降为 200k；实体统一使用
+  在 Release 跑 60 帧、Debug 跑 20 帧；Release 创建 1M 实体、前 100k 组成可见网格，
+  Debug 降为 200k。场景与 `ecs_render_smoke --ecs-bench` 对齐：lit default 材质、
+  太阳光、相机 `(0,1.5,6)`、400x250 网格、关闭阴影；实体统一
   `motionMode=Camera`，首次全量 extraction/batch/upload 后，静态稳定帧直接复用 draw
-  source。校验可见实例不少于 100k 且未全量提交，输出 1000 批中实际剔除批数、227 draws
-  与中位 CPU 帧时，并执行预算（Release 16.6ms、Debug 33ms）。
+  source。校验可见实例不少于目标的 99% 且未全量提交，输出 1000 批中实际剔除批数、
+  225 draws、CPU submit、GPU timer 与中位/p95 帧时，并执行预算（Release 16.6ms、
+  Debug 40ms）。本机 Release 60 帧中位：D3D11 2.029–2.272ms、Vulkan 1.95–3.71ms
+  （宿主负载敏感）；同场景 forward reference 中位 2.803/2.888ms。D3D11 仍有偶发
+  p95 尖峰（约 14.5–16.3ms），不计入中位门禁。
 - 相机/灯同步：`hbn.asset.camera sync writes prioritized ECS cameras into the render
   scene` 校验 priority 排序、变换/投影字段和缺失 `LocalToWorld` 跳过；
   `hbn.asset.light sync writes ECS lights into the render scene` 校验类型、区域/

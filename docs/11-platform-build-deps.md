@@ -216,7 +216,8 @@ ctest --test-dir build/win-debug -C Debug -R hbn.render
 `hbn.render.reference_d3d11`/`hbn.render.reference_vulkan` 复现 `ecs-graphics`
 3-cube lit reference 场景并逐字节匹配原工具截图；无窗口/GPU 时返回 77，CTest 记为
 skipped。`hbn.render.bench_static_*` 在 Release 跑 1M 实体/100k 可见、Debug 跑
-200k/100k，校验剔除与中位帧预算（Release 16.6ms、Debug 33ms）。
+200k/100k，场景/相机/灯对齐 `ecs_render_smoke --ecs-bench`，校验剔除与中位帧预算
+（Release 16.6ms、Debug 40ms，含宿主余量）。
 
 ### 7.2 兄弟模块
 

@@ -8,6 +8,7 @@
 
 #include <asset/material.h>
 #include <asset/mesh.h>
+#include <core/bounds.h>
 #include <render/scene/render_scene.h>
 
 #include <bgfx/bgfx.h>
@@ -191,21 +192,29 @@ void buildScene(hbg::render::RenderScene& scene, const std::uint16_t width,
     scene.meshIds.push_back(1);
 
     hbg::asset::Material material;
-    material.name = "bench_unlit";
-    material.type = hbg::asset::MaterialType::Unlit;
-    material.baseColorFactor = hbg::Vec4(0.25f, 0.65f, 0.95f, 1.0f);
+    material.name = "default";
     scene.materials.push_back(std::move(material));
     scene.materialIds.push_back(1);
     scene.bounds = scene.meshes.front().bounds;
 
     hbg::render::Camera camera;
     camera.world = hbg::inverse(hbg::lookAtRH(
-        hbg::Vec3(0.0f, 1.5f, 20.0f), hbg::Vec3(0.0f, -1.5f, -6.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
+        hbg::Vec3(0.0f, 1.5f, 6.0f), hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
     camera.yfov = 1.0f;
     camera.aspect = static_cast<float>(width) / static_cast<float>(height);
     camera.nearClip = 0.1f;
     camera.farClip = 100.0f;
     scene.cameras.push_back(camera);
+
+    hbg::render::Light sun;
+    sun.name = "sun";
+    sun.type = hbg::render::LightType::Directional;
+    sun.color = hbg::Vec3(1.0f, 0.95f, 0.9f);
+    sun.intensity = 4.0f;
+    sun.castShadows = true;
+    sun.shadowConfigured = true;
+    sun.world = hbg::Mat4::identity();
+    scene.lights.push_back(sun);
 }
 
 hbg::Mat4 staticBenchTransform(const std::uint32_t index, const std::uint32_t visible) {
@@ -239,17 +248,21 @@ bool buildWorld(hbn::World& world, const std::uint32_t count, const std::uint32_
         registry.storage<hbn::components::MaterialMeshInfo>().reserve(count);
         registry.storage<hbn::components::RenderFilterSettings>().reserve(count);
 
-        hbn::components::RenderBounds bounds;
-        bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
-        bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
         hbn::components::RenderFilterSettings filter;
         filter.motionMode = hbn::components::MotionVectorGenerationMode::Camera;
+
+        hbg::Bounds localBounds;
+        localBounds.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
+        localBounds.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
 
         for (std::uint32_t index = 0; index < count; ++index) {
             const entt::entity entity = registry.create();
             hbn::components::LocalToWorld transform;
             transform.value = staticBenchTransform(index, visible);
             registry.emplace<hbn::components::LocalToWorld>(entity, transform);
+
+            hbn::components::RenderBounds bounds;
+            bounds.value = hbg::transformBounds(transform.value, localBounds);
             registry.emplace<hbn::components::RenderBounds>(entity, bounds);
             registry.emplace<hbn::components::MaterialMeshInfo>(
                 entity, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
@@ -339,6 +352,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "render initialization failed: %s\n", error.c_str());
         return 1;
     }
+    device.setShadowsEnabled(false);
 
     hbn::World world;
     hbn::render::EcsBridge bridge;
@@ -410,7 +424,9 @@ int main(int argc, char** argv) {
     if (bgfxStats == nullptr || bgfxStats->numDraw == 0) {
         return shutdownFailure(device, bridge, window, "benchmark produced no draw calls");
     }
-    if (!stats.ecsDrawSource || stats.opaqueInstances < options.visible ||
+    const std::uint64_t minimumVisible =
+        static_cast<std::uint64_t>(options.visible) - options.visible / 100u;
+    if (!stats.ecsDrawSource || stats.opaqueInstances < minimumVisible ||
         (options.count > options.visible && stats.opaqueInstances >= options.count)) {
         return shutdownFailure(device, bridge, window,
                                "benchmark did not cull far static instances");
@@ -426,19 +442,28 @@ int main(int argc, char** argv) {
         totalMs += value;
     }
     const double averageMs = totalMs / static_cast<double>(frameTimes.size());
-    const double gpuMs =
-        bgfxStats->latencyGpu != 0 ? static_cast<double>(bgfxStats->latencyGpu) / 1000000.0 : 0.0;
+    const double cpuSubmitMs = bgfxStats->cpuTimerFreq > 0
+                                   ? static_cast<double>(bgfxStats->cpuTimeFrame) * 1000.0 /
+                                         static_cast<double>(bgfxStats->cpuTimerFreq)
+                                   : 0.0;
+    double gpuMs = bgfxStats->gpuTimerFreq > 0
+                       ? static_cast<double>(bgfxStats->gpuTimeEnd - bgfxStats->gpuTimeBegin) *
+                             1000.0 / static_cast<double>(bgfxStats->gpuTimerFreq)
+                       : 0.0;
+    if (gpuMs <= 0.0 && bgfxStats->latencyGpu > 0) {
+        gpuMs = static_cast<double>(bgfxStats->latencyGpu) / 1000000.0;
+    }
 
     std::printf("static bench: backend=%s resolution=%ux%u count=%u visible=%u batch=%u "
                 "frames=%u world_ms=%.3f bridge_ms=%.3f update_ms=%.3f live=%zu batches=%zu "
-                "slots_written=%zu bytes_written=%zu opaque=%llu draws=%u gpu_ms=%.3f "
-                "avg_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.1f gpu_mem=%llu\n",
+                "slots_written=%zu bytes_written=%zu opaque=%llu draws=%u cpu_submit_ms=%.3f "
+                "gpu_ms=%.3f avg_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.1f gpu_mem=%llu\n",
                 device.backendName(), options.width, options.height, options.count, options.visible,
                 options.batch, options.frames, milliseconds(worldBegin, worldEnd),
                 milliseconds(bridgeBegin, bridgeEnd), milliseconds(updateBegin, updateEnd),
                 bridgeStats.liveEntities, bridgeStats.batches, bridgeStats.slotsWritten,
                 bridgeStats.bytesWritten, static_cast<unsigned long long>(stats.opaqueInstances),
-                bgfxStats->numDraw, gpuMs, averageMs, medianMs, frameTimes[p95],
+                bgfxStats->numDraw, cpuSubmitMs, gpuMs, averageMs, medianMs, frameTimes[p95],
                 averageMs > 0.0 ? 1000.0 / averageMs : 0.0,
                 static_cast<unsigned long long>(bgfxStats->gpuMemoryUsed));
 

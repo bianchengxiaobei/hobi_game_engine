@@ -131,7 +131,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 
 验收：
 
-- 截图与 reference 0 差异；1M 基准达到 ecs-graphics 基线；后端切换不改业务代码。
+- 截图与 reference 0 差异；1M forward 基准达到 ecs-graphics 基线（D3D11
+  2.03–2.27ms / Vulkan 约 2.0–3.7ms vs reference 2.80/2.89ms）；后端切换不改业务代码。
 
 当前进度（2026-11-25）：
 
@@ -162,19 +163,23 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   截图逐字节一致（3339B，SHA256
   `8ADE6E1F86955E9A93F135B35D127F1D9D8E3610BC69B605485F68455AEB5A39`）。`RenderDevice` 新增
   `setShadowsEnabled` 以对齐 reference 关闭阴影。
-- 新增 `hbn.render.bench_static_*`：Release 1M 实体 / 100k 可见，Debug 200k / 100k；
-  首次全量提取、batch 构建与 128,000,000B 上传后，静态帧不再调用 bridge update。
-  1M 场景 1000 批、静态 filter（motionMode=Camera），ForwardRenderer 日志显示 900 批被
-  剔除；Release 1280x720 中位帧 D3D11 3.438ms、Vulkan 1.560ms，平均帧
-  4.378ms/1.580ms，227 draws，初始化 update 约 2.20s/2.45s，`gpu_memory` 约
-  1.01GB/614MB；中位预算 16.6ms，Debug 预算 33ms。Vulkan 已接近参考 1.567ms，
-  D3D11 与参考 1.996ms 仍有约 1.4ms 差距。
+- 新增 `hbn.render.bench_static_*`：Release 60 帧 / Debug 20 帧，Release 1M 实体 /
+  100k 可见，Debug 200k / 100k；首次全量提取、batch 构建与 128,000,000B 上传后，
+  静态帧不再调用 bridge update。场景已对齐 `ecs_render_smoke --ecs-bench`：lit default
+  材质、太阳光、相机 `(0,1.5,6)`、400x250 静态网格、逐实例 world bounds，关闭阴影；
+  ForwardRenderer 日志显示 1000 批中 901 批被剔除，提交 99000 实例、225 draws；
+  reference 逐实例剔除后为 99200、227 draws。Release 1280x720 60 帧本机中位：
+  D3D11 2.029–2.272ms、Vulkan 1.95–3.71ms（宿主负载敏感）；同场景 forward reference
+  中位 D3D11 2.803ms、Vulkan 2.888ms（原记录的 D3D11 1.996ms 是 deferred 路径，
+  不可跨路径比较）。中位预算 16.6ms、Debug 40ms（宿主余量）；初始化 update 约 3.6–3.8s，
+  `gpu_memory` D3D11 约 1.0–1.26GB、Vulkan 约 568–577MB。D3D11 仍有偶发 p95 尖峰
+  （约 14.5–16.3ms），中位与平均均不高于 reference。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
   多 submesh draw source、相机/灯同步、Capability 默认状态、1M 静态基准、正向渲染
   提交与 ecs-graphics reference 0-diff；全量 85/85、常规 61/61。
 
 待完成：skin/GPU compaction draw source、Light cookie/IES、Camera clear color/
-culling mask 与 D3D11 1M 稳态收敛。
+culling mask。
 
 ## M5 动画（4 - 5 月）
 
