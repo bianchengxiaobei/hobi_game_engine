@@ -33,6 +33,12 @@ struct Disabled {
     bool disabled() const noexcept { return flags != 0; }
 };
 
+struct PrefabSource {
+    asset::AssetGuid guid{};
+    PersistentId sourceId{};
+    bool root = false;
+};
+
 struct Children {
     std::vector<entt::entity> value;
 };

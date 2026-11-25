@@ -48,6 +48,9 @@ Keep a Changelog, and the project uses semantic versioning.
   raw Parcel scene bytes.
 - `registerSceneMigration` adds a byte-level migration chain for older scene
   envelope versions; unsupported or missing migrations fail before decoding.
+- `Prefab` instantiates a scene subtree from an independent staging World,
+  remaps persistent IDs and hierarchy, copies all scene components and skin
+  joints, applies a root transform, and records `PrefabSource` provenance.
 - `SceneData` keeps Parcel behind a pimpl; `SceneLoader::decode` accepts Parcel
   scene bytes and `SceneLoader::load` accepts `AssetKind::Scene` handles from
   `AssetService`.

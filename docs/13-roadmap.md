@@ -105,11 +105,14 @@
 - 新增场景迁移框架：`registerSceneMigration(from, to, fn)` 注册字节迁移链；
   `kSceneFormatVersion` 当前为 1，旧版本封装在 Parcel 解码前逐级迁移，缺失迁移或
   版本过高会报错。
+- 新增 `Prefab`：从 `SceneData` 提取根实体子树到独立 staging `World`，实例化时克隆
+  全部实体/组件、重新分配 `PersistentId`、重映射 Skin 关节与层级，并写入
+  `PrefabSource{guid, sourceId, root}`；支持指定目标父节点与根局部变换。
 - 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节、Parcel
-  打包 SceneAsset 的异步加载、5 类场景设置资产加载与映射，以及 World 往返保存/
-  重新加载和 0→1 迁移；全量 70/70、常规 61/61。
+  打包 SceneAsset 的异步加载、5 类场景设置资产加载与映射、World 往返保存/重新加载、
+  0→1 迁移，以及 100 个 Prefab 实例的实体/ID/来源稳定性；全量 72/72、常规 61/61。
 
-待完成：Prefab 基础实例化；文件级原子替换 save 尚未接入。
+待完成：文件级临时文件 + rename 原子 save；Prefab 属性覆盖/嵌套后置。
 
 验收：
 

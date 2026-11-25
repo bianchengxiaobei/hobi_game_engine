@@ -11,6 +11,7 @@
 | `hbn::Parent` | `entt::entity value` | 父实体；根为空 |
 | `hbn::Children` | `std::vector<entt::entity>` | 子实体列表；由层级系统维护 |
 | `hbn::Disabled` | tag | 不参与更新与渲染 |
+| `hbn::PrefabSource` | `AssetGuid guid; PersistentId sourceId; bool root` | Prefab 实例来源与模板实体 ID；不参与序列化 |
 | `hbn::Layer` | `uint32_t value` | 逻辑层，用于过滤/编辑器 |
 | `hbn::LocalTransform` | `Vec3 position; Quat rotation; Vec3 scale` | 局部 TRS |
 | `hbn::DirtyTransform` | tag | 层级传播标记 |

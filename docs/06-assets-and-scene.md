@@ -106,7 +106,7 @@ hbn::scene::SceneLoader::instantiate(const parcel::scene::SceneData&, World&)
 子节点、名称、变换、层与 Disabled 标志均已验证。`SceneData` 使用 pimpl 隔离 Parcel；
 `SceneLoader::decode` 接收 Parcel 场景二进制，`SceneLoader::load` 接收
 `AssetService::AssetKind::Scene` 句柄，均不向公共头泄漏 Parcel。损坏组件解码、
-缺失父节点、重复 ID、层级环均触发整体回滚。场景设置资产已由 `SceneSettingsLoader` 接入；存档写回已由 `SceneWriter` 接入；Prefab 尚未接入。
+缺失父节点、重复 ID、层级环均触发整体回滚。场景设置资产已由 `SceneSettingsLoader` 接入；存档写回已由 `SceneWriter` 接入；基础 Prefab 已接入。
 
 ## 5. Parcel 组件 -> 引擎组件映射
 
@@ -195,6 +195,14 @@ profile；引用存在但资产缺失、类型不匹配或映射校验失败时�
 - `PrefabAsset` 后置为新资产类型；beta 先用「场景子集 + 模板实体」实现。
 - 实例化在独立加载窗口进行：克隆组件 -> 重新分配 `PersistentId` -> 记录 `PrefabSource`。
 - 整体替换；属性覆盖与嵌套 Prefab 后置。
+
+实现状态（2026-11-24）：`Prefab::create` 从 `SceneData` 提取指定根及全部后代（跳过
+根的外父级，Transform 组件值合入实体记录），在独立 staging `World` 中实例化校验；
+`Prefab::instantiate` 将实体图克隆到目标 World，重新分配 `PersistentId`、重映射
+`Parent`/`Children`/Skin 关节，保留名称/变换/全部场景组件，并写入
+`PrefabSource{guid, sourceId, root}`。目标父节点与根局部变换由调用方指定；100 个实例
+的稳定性和 ID 唯一性已测试。属性覆盖、嵌套 Prefab、Prefab 编辑与 `PrefabSource`
+序列化后置。
 
 ## 9. 错误处理
 

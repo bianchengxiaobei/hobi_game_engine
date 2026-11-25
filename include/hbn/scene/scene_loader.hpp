@@ -48,6 +48,7 @@ class SceneData {
 
     friend class SceneLoader;
     friend class SceneWriter;
+    friend class Prefab;
 
     void* nativeScene() noexcept;
     const void* nativeScene() const noexcept;

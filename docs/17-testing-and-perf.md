@@ -91,6 +91,10 @@ tests/
 - 场景写回：`hbn.scene.scene writer round trips a world` 验证 World→SceneData→编码→
   解码→World 后实体数、名称、层级、变换和组件值一致；`hbn.scene.scene envelope
   migrates older format versions` 验证 0→1 迁移链及未来版本拒绝。
+- Prefab：`hbn.scene.prefab instantiates a template world repeatedly` 连续实例化 100 个
+  三实体 Prefab，校验 300 个实体、100 个根、ID 唯一、层级/变换/Skin 重映射和
+  `PrefabSource`；`hbn.scene.prefab extracts a subtree and rejects invalid parents`
+  校验子树提取、目标父节点和非法父节点零残留。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续

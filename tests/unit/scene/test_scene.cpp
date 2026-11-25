@@ -9,6 +9,7 @@
 
 #include <hbn/core/ids.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/prefab.hpp>
 #include <hbn/scene/scene_loader.hpp>
 #include <hbn/scene/scene_writer.hpp>
 #include <hbn/world/persistent_id_index.hpp>
@@ -391,6 +392,118 @@ TEST_CASE("scene envelope migrates older format versions") {
     envelope[5] = std::byte{0};
     CHECK_FALSE(hbn::scene::SceneLoader::decode(envelope, migrated, &error));
     CHECK_FALSE(error.empty());
+}
+TEST_CASE("prefab instantiates a template world repeatedly") {
+    const parcel::scene::SceneData source = completeScene();
+    const auto encoded =
+        parcel::scene::EncodeScene(source, parcel::scene::StandardComponentRegistry());
+    REQUIRE(encoded);
+
+    hbn::scene::SceneData document;
+    REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document));
+
+    hbn::asset::AssetGuid guid;
+    guid.bytes[0] = 0x51;
+    hbn::scene::Prefab prefab;
+    std::string error;
+    REQUIRE(hbn::scene::Prefab::create(document, hbn::PersistentId(10), guid, prefab, &error));
+    CHECK(prefab.valid());
+    CHECK(prefab.entityCount() == 3);
+    CHECK(prefab.rootSourceId() == hbn::PersistentId(10));
+    CHECK(prefab.sourceGuid() == guid);
+
+    hbn::World target;
+    hbn::LocalTransform rootTransform;
+    rootTransform.position = {7.0f, 8.0f, 9.0f};
+    hbn::scene::PrefabInstanceStats stats;
+    REQUIRE(prefab.instantiate(target, {}, rootTransform, &error, &stats));
+    CHECK(stats.entities == 3);
+    CHECK(stats.components >= 14);
+    CHECK(target.registry().view<hbn::Name>().size() == 3);
+    CHECK(target.registry().view<hbn::PrefabSource>().size() == 3);
+
+    entt::entity rootEntity = entt::null;
+    int rootCount = 0;
+    for (const auto [entity, prefabSource] :
+         target.registry().view<const hbn::PrefabSource>().each()) {
+        if (prefabSource.root) {
+            ++rootCount;
+            rootEntity = entity;
+        }
+    }
+    REQUIRE(rootCount == 1);
+    REQUIRE_FALSE(isNull(rootEntity));
+    CHECK(target.registry().get<hbn::Name>(rootEntity).value == "Root");
+    CHECK(target.registry().get<hbn::LocalTransform>(rootEntity).position ==
+          (hbn::Vec3{7.0f, 8.0f, 9.0f}));
+    CHECK(target.registry().get<hbn::PrefabSource>(rootEntity).sourceId == hbn::PersistentId(10));
+
+    entt::entity childEntity = entt::null;
+    for (const auto [entity, name] : target.registry().view<const hbn::Name>().each()) {
+        if (name.value == "Child") {
+            childEntity = entity;
+        }
+    }
+    REQUIRE_FALSE(isNull(childEntity));
+    CHECK(target.registry().get<hbn::Parent>(childEntity).value == rootEntity);
+    CHECK(target.registry().get<hbn::LocalTransform>(childEntity).position ==
+          (hbn::Vec3{4.0f, 5.0f, 6.0f}));
+    CHECK(target.registry().get<hbn::Children>(rootEntity).value.front() == childEntity);
+    const auto& skin = target.registry().get<hbn::SkinBinding>(childEntity);
+    REQUIRE(skin.joints.size() == 2);
+    CHECK(skin.joints[0] != hbn::PersistentId(20));
+    CHECK_FALSE(isNull(target.lookup(skin.joints[0])));
+    CHECK_FALSE(isNull(target.lookup(skin.joints[1])));
+    CHECK(target.registry().get<hbn::PrefabSource>(childEntity).guid == guid);
+
+    for (int index = 1; index < 100; ++index) {
+        rootTransform.position = {static_cast<float>(index), 0.0f, 0.0f};
+        REQUIRE(prefab.instantiate(target, {}, rootTransform, &error));
+    }
+    CHECK(target.registry().view<hbn::Name>().size() == 300);
+    CHECK(target.registry().view<hbn::PrefabSource>().size() == 300);
+    rootCount = 0;
+    for (const auto [entity, prefabSource] :
+         target.registry().view<const hbn::PrefabSource>().each()) {
+        (void)entity;
+        if (prefabSource.root) {
+            ++rootCount;
+        }
+    }
+    CHECK(rootCount == 100);
+    CHECK(target.allocateId() == hbn::PersistentId(301));
+}
+
+TEST_CASE("prefab extracts a subtree and rejects invalid parents") {
+    const parcel::scene::SceneData source = completeScene();
+    const auto encoded =
+        parcel::scene::EncodeScene(source, parcel::scene::StandardComponentRegistry());
+    REQUIRE(encoded);
+
+    hbn::scene::SceneData document;
+    REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document));
+
+    hbn::scene::Prefab prefab;
+    std::string error;
+    REQUIRE(hbn::scene::Prefab::create(document, hbn::PersistentId(20), {}, prefab, &error));
+    CHECK(prefab.entityCount() == 2);
+
+    hbn::World target;
+    REQUIRE_FALSE(prefab.instantiate(target, hbn::PersistentId(999), {}, &error));
+    CHECK_FALSE(error.empty());
+    CHECK(target.registry().view<hbn::Name>().size() == 0);
+
+    hbn::World parentWorld;
+    const hbn::PersistentId parent = parentWorld.commands().create();
+    parentWorld.endFrame();
+    REQUIRE(prefab.instantiate(parentWorld, parent, {}, &error));
+    CHECK(parentWorld.registry().view<hbn::Name>().size() == 2);
+    const auto& children = parentWorld.registry().get<hbn::Children>(parentWorld.lookup(parent));
+    CHECK(children.value.size() == 1);
+    const entt::entity instanceRoot = children.value.front();
+    CHECK(parentWorld.registry().get<hbn::Name>(instanceRoot).value == "Child");
+    CHECK(parentWorld.registry().get<hbn::Parent>(instanceRoot).value ==
+          parentWorld.lookup(parent));
 }
 TEST_CASE("scene loader rolls back partially created entities") {
     parcel::scene::SceneData scene;
