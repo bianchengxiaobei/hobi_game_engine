@@ -47,6 +47,10 @@ class RenderAssetRegistry {
     std::optional<std::uint32_t> meshIndex(AssetGuid guid) const noexcept;
     std::optional<std::uint32_t> materialIndex(AssetGuid guid) const noexcept;
     std::optional<std::uint32_t> imageIndex(AssetGuid guid) const noexcept;
+    std::optional<std::uint32_t> resolveMeshView(std::uint32_t meshIndex,
+                                                 std::uint32_t materialIndex,
+                                                 std::int32_t submeshIndex,
+                                                 std::string* error = nullptr);
     std::uint64_t revision() const noexcept;
 
     hbg::render::RenderScene* scene() noexcept;

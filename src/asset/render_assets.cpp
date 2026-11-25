@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -406,6 +408,7 @@ struct RenderAssetRegistry::Impl {
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> meshIds;
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> materialIds;
     std::unordered_map<AssetGuid, std::uint64_t, GuidHash> imageIds;
+    std::map<std::tuple<std::uint32_t, std::uint32_t, std::int32_t>, std::uint32_t> meshViews;
     std::vector<PendingMaterial> pendingMaterials;
     std::uint64_t nextMeshId = 1;
     std::uint64_t nextMaterialId = 1;
@@ -679,6 +682,7 @@ void RenderAssetRegistry::clear() {
     impl_->meshIds.clear();
     impl_->materialIds.clear();
     impl_->imageIds.clear();
+    impl_->meshViews.clear();
     impl_->nextMeshId = 1;
     impl_->nextMaterialId = 1;
     impl_->nextImageId = 1;
@@ -737,6 +741,70 @@ std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid guid) con
     return found->second;
 }
 
+std::optional<std::uint32_t> RenderAssetRegistry::resolveMeshView(const std::uint32_t meshIndex,
+                                                                  const std::uint32_t materialIndex,
+                                                                  const std::int32_t submeshIndex,
+                                                                  std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (meshIndex >= impl_->scene.meshes.size()) {
+        fail(error, "mesh view references an unknown mesh");
+        return std::nullopt;
+    }
+    if (materialIndex >= impl_->scene.materials.size()) {
+        fail(error, "mesh view references an unknown material");
+        return std::nullopt;
+    }
+    if (submeshIndex < 0) {
+        fail(error, "mesh view submesh index is negative");
+        return std::nullopt;
+    }
+
+    const hbg::asset::Mesh& source = impl_->scene.meshes[meshIndex];
+    const std::uint32_t submesh = static_cast<std::uint32_t>(submeshIndex);
+    if (!source.submeshes.empty() && submesh >= source.submeshes.size()) {
+        fail(error, "mesh view submesh index is out of range");
+        return std::nullopt;
+    }
+    if (source.indices.empty()) {
+        fail(error, "mesh view source has no indices");
+        return std::nullopt;
+    }
+    if (submesh == 0 && !source.submeshes.empty() &&
+        source.submeshes.front().materialIndex == static_cast<std::int32_t>(materialIndex)) {
+        return meshIndex;
+    }
+
+    const auto key = std::make_tuple(meshIndex, materialIndex, submeshIndex);
+    const auto existing = impl_->meshViews.find(key);
+    if (existing != impl_->meshViews.end()) {
+        return existing->second;
+    }
+
+    hbg::asset::Mesh view = source;
+    view.name = source.name + ".view";
+    view.submeshes.clear();
+    if (source.submeshes.empty()) {
+        hbg::asset::SubMesh selected;
+        selected.indexCount = static_cast<std::uint32_t>(source.indices.size());
+        selected.materialIndex = static_cast<std::int32_t>(materialIndex);
+        selected.bounds = source.bounds;
+        view.submeshes.push_back(selected);
+    } else {
+        hbg::asset::SubMesh selected = source.submeshes[submesh];
+        selected.materialIndex = static_cast<std::int32_t>(materialIndex);
+        view.submeshes.push_back(selected);
+    }
+
+    const std::uint32_t viewIndex = static_cast<std::uint32_t>(impl_->scene.meshes.size());
+    impl_->scene.meshes.push_back(std::move(view));
+    impl_->scene.meshIds.push_back(impl_->nextMeshId++);
+    impl_->meshViews.emplace(key, viewIndex);
+    impl_->scene.assetRevision = ++impl_->revision;
+    return viewIndex;
+}
+
 std::uint64_t RenderAssetRegistry::revision() const noexcept { return impl_->revision; }
 
 hbg::render::RenderScene* RenderAssetRegistry::scene() noexcept { return &impl_->scene; }
@@ -787,6 +855,10 @@ std::optional<std::uint32_t> RenderAssetRegistry::materialIndex(AssetGuid) const
     return std::nullopt;
 }
 std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid) const noexcept {
+    return std::nullopt;
+}
+std::optional<std::uint32_t> RenderAssetRegistry::resolveMeshView(std::uint32_t, std::uint32_t,
+                                                                  std::int32_t, std::string*) {
     return std::nullopt;
 }
 std::uint64_t RenderAssetRegistry::revision() const noexcept { return 0; }

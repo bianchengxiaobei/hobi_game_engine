@@ -5,6 +5,11 @@
 #include <memory>
 #include <string>
 
+namespace hbg::render {
+struct RenderScene;
+class EcsDrawSource;
+} // namespace hbg::render
+
 namespace hbn {
 
 class World;
@@ -41,6 +46,8 @@ class EcsBridge {
 
     bool initialized() const noexcept;
     bool update(World& world, std::string* error = nullptr);
+    void setRenderScene(const hbg::render::RenderScene* scene) noexcept;
+    const hbg::render::EcsDrawSource* drawSource() const noexcept;
     EcsBridgeStats stats() const noexcept;
 
   private:

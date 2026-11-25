@@ -54,8 +54,9 @@
 约束：桥组件只存资产引用与配置，不存运行时指针；解析由系统完成并可重入（热重载/重新导入）。
 
 M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索引查询写入
-`MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`，资产未就绪时跳过。当前每个
-`MeshRenderer` 解析首个 submesh，多 submesh 拆分待 `EcsDrawSource` 前补齐。
+`MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`，资产未就绪时跳过；
+材质覆盖经 `resolveMeshView` 缓存为单 submesh 视图。当前每个 `MeshRenderer` 解析首个
+submesh，多 submesh 拆分待后续补齐。
 
 ## 2. 系统表
 

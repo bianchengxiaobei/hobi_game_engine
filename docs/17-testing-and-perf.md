@@ -97,7 +97,9 @@ tests/
 - 渲染 ECS 基础：`hbn.render.transform composes hierarchy translation, rotation, and scale`
   校验根到叶 TRS；`hbn.render.transform rejects a cyclic hierarchy` 校验失败不写入；
   `hbn.render.ECS bridge extracts renderables and rebuilds batches` 校验 RenderWorld
-  提取、batch 分配和实体移除后的重建。
+  提取、batch 分配和实体移除后的重建；
+  `hbn.render.ECS bridge draw source exposes batched draw items` 校验 opaque batch 的
+  DrawItem、共享实例缓冲和 transparent 逐实例展开。
 - 场景解析：`hbn.asset.render asset registry materializes a packaged scene` 同时验证
   `SceneResolveSystem` 写入 `MaterialMeshInfo`/`RenderBounds`/`RenderFilterSettings`、
   未注册材质跳过，以及移除 `MeshRenderer` 后组件清理。

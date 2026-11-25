@@ -3,12 +3,15 @@
 
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include <hbn/components/render.hpp>
 #include <hbn/render/ecs_bridge.hpp>
 #include <hbn/render/transform.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/world.hpp>
+#include <render/culling/draw_source.h>
+#include <render/scene/render_scene.h>
 
 namespace {
 
@@ -82,6 +85,70 @@ TEST_CASE("transform rejects a cyclic hierarchy") {
     CHECK_FALSE(error.empty());
     CHECK_FALSE(world.registry().all_of<hbn::components::LocalToWorld>(first));
     CHECK_FALSE(world.registry().all_of<hbn::components::LocalToWorld>(second));
+}
+
+TEST_CASE("ECS bridge draw source exposes batched draw items") {
+    hbg::render::RenderScene scene;
+    hbg::asset::Mesh mesh;
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = 3;
+    submesh.bounds.min = hbn::Vec3{-1.0f, -1.0f, -1.0f};
+    submesh.bounds.max = hbn::Vec3{1.0f, 1.0f, 1.0f};
+    mesh.submeshes.push_back(submesh);
+    mesh.indices = {0, 1, 2};
+    mesh.bounds = submesh.bounds;
+    scene.meshes.push_back(std::move(mesh));
+    scene.meshIds.push_back(1);
+    hbg::asset::Material material;
+    scene.materials.push_back(material);
+    scene.materialIds.push_back(1);
+
+    hbn::World world;
+    const entt::entity entity = world.registry().create();
+    addRenderable(world, entity);
+    world.registry().get<hbn::components::RenderBounds>(entity).value = submesh.bounds;
+
+    hbn::render::EcsBridgeConfig config;
+    config.maxEntitiesPerBatch = 64;
+    config.allocatorBytes = 1u << 20;
+    config.initialInstanceBytes = 16u << 10;
+    config.maxInstanceBytes = 1u << 20;
+    config.copyChunkBytes = 4u << 10;
+    hbn::render::EcsBridge bridge;
+    bridge.setRenderScene(&scene);
+    std::string error;
+    REQUIRE(bridge.initialize(config, &error));
+    REQUIRE(bridge.update(world, &error));
+
+    const hbg::render::EcsDrawSource* source = bridge.drawSource();
+    REQUIRE(source != nullptr);
+    const auto items = source->items();
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].meshIndex == 0);
+    CHECK(items[0].materialIndex == 0);
+    CHECK(items[0].indexOffset == 0);
+    CHECK(items[0].indexCount == 3);
+    CHECK(items[0].firstInstance == 0);
+    CHECK(items[0].instanceCount == 1);
+    CHECK(items[0].persistentInstances);
+    CHECK_FALSE(items[0].transparent);
+    CHECK(items[0].queueType == hbg::render::RenderQueueType::Opaque);
+    CHECK(items[0].worldBounds.valid());
+    CHECK(source->instanceStride() > 0);
+    CHECK_FALSE(source->commandPathActive());
+    CHECK_FALSE(source->gpuCompactionActive());
+    CHECK(source->compactedInstanceCount() == 0);
+
+    scene.materials[0].renderQueue = hbg::render::kRenderQueueTransparent;
+    bridge.setRenderScene(&scene);
+    const auto transparentItems = source->items();
+    REQUIRE(transparentItems.size() == 1);
+    CHECK(transparentItems[0].transparent);
+    CHECK(transparentItems[0].queueType == hbg::render::RenderQueueType::Transparent);
+    CHECK(transparentItems[0].instanceCount == 1);
+
+    bridge.shutdown();
+    CHECK(bridge.drawSource() == nullptr);
 }
 
 TEST_CASE("ECS bridge extracts renderables and rebuilds batches") {

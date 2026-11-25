@@ -47,7 +47,7 @@ SceneResolveSystem::SceneResolveSystem() : impl_(std::make_unique<Impl>()) {}
 
 SceneResolveSystem::~SceneResolveSystem() = default;
 
-bool SceneResolveSystem::update(World& world, const asset::RenderAssetRegistry& assets,
+bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets,
                                 std::string* error) {
 #if !defined(HBN_HAS_HBG)
     (void)world;
@@ -80,6 +80,7 @@ bool SceneResolveSystem::update(World& world, const asset::RenderAssetRegistry& 
         }
 
         const hbg::asset::Mesh& mesh = scene->meshes[*meshIndex];
+        const hbg::Bounds meshBounds = mesh.bounds;
         const std::size_t submeshCount = mesh.submeshes.empty() ? 1 : mesh.submeshes.size();
         if (submeshCount > 1) {
             impl_->stats.submeshesSkipped += submeshCount - 1;
@@ -108,10 +109,16 @@ bool SceneResolveSystem::update(World& world, const asset::RenderAssetRegistry& 
             continue;
         }
 
+        const std::optional<std::uint32_t> viewIndex =
+            assets.resolveMeshView(*meshIndex, *materialIndex, 0);
+        if (!viewIndex) {
+            continue;
+        }
+
         DesiredRenderable renderable;
         renderable.info = components::MaterialMeshInfo::fromArrayIndices(
-            static_cast<std::int32_t>(*materialIndex), static_cast<std::int32_t>(*meshIndex), 0);
-        renderable.bounds.value = mesh.bounds;
+            static_cast<std::int32_t>(*materialIndex), static_cast<std::int32_t>(*viewIndex), 0);
+        renderable.bounds.value = meshBounds;
         renderable.filter.motionMode = components::MotionVectorGenerationMode::Object;
         renderable.filter.shadowCastingMode = renderer.castShadows
                                                   ? components::ShadowCastingMode::On

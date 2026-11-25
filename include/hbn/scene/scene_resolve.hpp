@@ -31,8 +31,7 @@ class SceneResolveSystem {
     SceneResolveSystem(SceneResolveSystem&&) = delete;
     SceneResolveSystem& operator=(SceneResolveSystem&&) = delete;
 
-    bool update(World& world, const asset::RenderAssetRegistry& assets,
-                std::string* error = nullptr);
+    bool update(World& world, asset::RenderAssetRegistry& assets, std::string* error = nullptr);
 
     const SceneResolveStats& stats() const noexcept;
     void reset() noexcept;

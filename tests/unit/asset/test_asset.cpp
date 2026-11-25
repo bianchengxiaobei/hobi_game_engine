@@ -803,6 +803,19 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     REQUIRE(scene->meshes.size() == 2);
     CHECK(scene->meshes[1].submeshes[0].materialIndex == 1);
 
+    REQUIRE(renderAssets.resolveMeshView(0, 0, 0, &error));
+    CHECK(*renderAssets.resolveMeshView(0, 0, 0, &error) == 0);
+    const std::size_t baseMeshCount = scene->meshes.size();
+    const auto meshView = renderAssets.resolveMeshView(0, 1, 0, &error);
+    REQUIRE(meshView);
+    CHECK(*meshView == baseMeshCount);
+    CHECK(scene->meshes.size() == baseMeshCount + 1);
+    REQUIRE(scene->meshes[*meshView].submeshes.size() == 1);
+    CHECK(scene->meshes[*meshView].submeshes[0].materialIndex == 1);
+    const auto repeatedView = renderAssets.resolveMeshView(0, 1, 0, &error);
+    REQUIRE(repeatedView);
+    CHECK(*repeatedView == *meshView);
+
     renderAssets.clear();
     CHECK(renderAssets.imageCount() == 0);
     CHECK(renderAssets.materialCount() == 0);
