@@ -2,12 +2,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <doctest/doctest.h>
 
 #include <hbn/core/ids.hpp>
+#include <hbn/platform/platform.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/prefab.hpp>
 #include <hbn/scene/scene_loader.hpp>
@@ -21,6 +24,33 @@
 namespace {
 
 bool isNull(entt::entity entity) { return entity == entt::null; }
+
+class ReplaceFailingFileSystem final : public hbn::platform::IFileSystem {
+  public:
+    explicit ReplaceFailingFileSystem(hbn::platform::IFileSystem& inner) : inner_(inner) {}
+
+    bool exists(std::string_view path) const override { return inner_.exists(path); }
+    hbn::Result<std::vector<std::byte>> readFile(std::string_view path) const override {
+        return inner_.readFile(path);
+    }
+    hbn::Result<void> writeFile(std::string_view path, hbn::ByteSpan data) override {
+        return inner_.writeFile(path, data);
+    }
+    hbn::Result<void> replaceFile(std::string_view, std::string_view) override {
+        return hbn::Result<void>::failure("replace denied");
+    }
+    hbn::Result<void> removeFile(std::string_view path) override { return inner_.removeFile(path); }
+    hbn::Result<void> createDirectories(std::string_view path) override {
+        return inner_.createDirectories(path);
+    }
+    hbn::Result<std::vector<hbn::platform::FileEntry>>
+    list(std::string_view directory) const override {
+        return inner_.list(directory);
+    }
+
+  private:
+    hbn::platform::IFileSystem& inner_;
+};
 
 parcel::scene::SceneEntityId entityId(std::uint64_t value) { return {value}; }
 
@@ -348,6 +378,90 @@ TEST_CASE("scene writer round trips a world") {
     CHECK(skin.joints[0] == hbn::PersistentId(20));
     CHECK(registry.get<hbn::MorphWeights>(firstChild).weights[1] == doctest::Approx(0.5f));
     CHECK(second.allocateId() == hbn::PersistentId(31));
+}
+
+TEST_CASE("scene writer saves atomically and preserves the previous file") {
+    const parcel::scene::SceneData source = completeScene();
+    const auto encoded =
+        parcel::scene::EncodeScene(source, parcel::scene::StandardComponentRegistry());
+    REQUIRE(encoded);
+
+    hbn::scene::SceneData document;
+    REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document));
+    hbn::World world;
+    hbn::scene::SceneLoader loader;
+    REQUIRE(loader.instantiate(document, world));
+
+    const auto files = hbn::platform::createFileSystem();
+    REQUIRE(files != nullptr);
+    std::error_code fsError;
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path(fsError) / "hbn_scene_save_test";
+    REQUIRE_FALSE(fsError);
+    std::filesystem::remove_all(directory, fsError);
+    fsError.clear();
+    REQUIRE(files->createDirectories(directory.string()).hasValue());
+    const std::string path = (directory / "scene.hbns").string();
+
+    std::string error;
+    hbn::scene::SceneSaveStats stats;
+    REQUIRE(
+        hbn::scene::SceneWriter::save(world, document.settings(), path, *files, &error, &stats));
+    CHECK(stats.entities == 3);
+    CHECK(stats.components == 14);
+    const auto firstBytes = files->readFile(path);
+    REQUIRE(firstBytes.hasValue());
+    REQUIRE(firstBytes.value().size() > 128);
+
+    hbn::scene::SceneData firstReloaded;
+    REQUIRE(hbn::scene::SceneLoader::decode(firstBytes.value(), firstReloaded, &error));
+    hbn::World firstWorld;
+    REQUIRE(loader.instantiate(firstReloaded, firstWorld, &error));
+    const entt::entity firstRoot = firstWorld.lookup(hbn::PersistentId(10));
+    REQUIRE_FALSE(isNull(firstRoot));
+    CHECK(firstWorld.registry().get<hbn::Name>(firstRoot).value == "Root");
+
+    const auto entries = files->list(directory.string());
+    REQUIRE(entries.hasValue());
+    REQUIRE(entries.value().size() == 1);
+    CHECK(entries.value()[0].name == "scene.hbns");
+
+    world.registry().get<hbn::Name>(world.lookup(hbn::PersistentId(10))).value = "Renamed";
+    REQUIRE(hbn::scene::SceneWriter::save(world, document.settings(), path, *files, &error));
+    const auto secondBytes = files->readFile(path);
+    REQUIRE(secondBytes.hasValue());
+    CHECK(secondBytes.value() != firstBytes.value());
+
+    hbn::scene::SceneData secondReloaded;
+    REQUIRE(hbn::scene::SceneLoader::decode(secondBytes.value(), secondReloaded, &error));
+    hbn::World secondWorld;
+    REQUIRE(loader.instantiate(secondReloaded, secondWorld, &error));
+    CHECK(secondWorld.registry().get<hbn::Name>(secondWorld.lookup(hbn::PersistentId(10))).value ==
+          "Renamed");
+
+    ReplaceFailingFileSystem replaceFailing(*files);
+    CHECK_FALSE(
+        hbn::scene::SceneWriter::save(world, document.settings(), path, replaceFailing, &error));
+    CHECK_FALSE(error.empty());
+    const auto afterReplaceFailure = files->readFile(path);
+    REQUIRE(afterReplaceFailure.hasValue());
+    CHECK(afterReplaceFailure.value() == secondBytes.value());
+    const auto entriesAfterReplaceFailure = files->list(directory.string());
+    REQUIRE(entriesAfterReplaceFailure.hasValue());
+    CHECK(entriesAfterReplaceFailure.value().size() == 1);
+
+    hbn::World broken;
+    (void)broken.registry().create();
+    CHECK_FALSE(hbn::scene::SceneWriter::save(broken, document.settings(), path, *files, &error));
+    CHECK_FALSE(error.empty());
+    const auto unchanged = files->readFile(path);
+    REQUIRE(unchanged.hasValue());
+    CHECK(unchanged.value() == secondBytes.value());
+    const auto entriesAfterFailure = files->list(directory.string());
+    REQUIRE(entriesAfterFailure.hasValue());
+    CHECK(entriesAfterFailure.value().size() == 1);
+
+    std::filesystem::remove_all(directory, fsError);
 }
 
 namespace {

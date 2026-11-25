@@ -59,6 +59,18 @@ TEST_CASE("file system reads, writes, lists, and creates directories") {
     CHECK_FALSE(entries.value()[0].directory);
     CHECK(entries.value()[0].size == data.size());
 
+    const std::filesystem::path replacement = directory / "replacement.bin";
+    const std::array<std::byte, 2> replacementData{std::byte{4}, std::byte{5}};
+    REQUIRE(files->writeFile(replacement.string(), replacementData).hasValue());
+    REQUIRE(files->replaceFile(replacement.string(), file.string()).hasValue());
+    CHECK_FALSE(files->exists(replacement.string()));
+    const hbn::Result<std::vector<std::byte>> replaced = files->readFile(file.string());
+    REQUIRE(replaced.hasValue());
+    REQUIRE(replaced.value().size() == replacementData.size());
+    CHECK(replaced.value()[0] == std::byte{4});
+    REQUIRE(files->removeFile(file.string()).hasValue());
+    CHECK_FALSE(files->exists(file.string()));
+
     std::filesystem::remove_all(directory, error);
 }
 

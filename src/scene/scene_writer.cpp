@@ -2,6 +2,7 @@
 
 #include "scene_format.hpp"
 
+#include <hbn/platform/file_system.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/world.hpp>
 
@@ -662,6 +663,64 @@ bool SceneWriter::encode(const SceneData& scene, std::vector<std::byte>& out, st
     out = detail::wrapScenePayload(encoded.Value());
     if (out.empty()) {
         return fail(error, "scene payload is too large");
+    }
+    return true;
+#endif
+}
+
+bool SceneWriter::save(const World& world, const SceneSettingsReferences& settings,
+                       std::string_view path, platform::IFileSystem& files, std::string* error,
+                       SceneSaveStats* stats) {
+#if !defined(HBN_HAS_PARCEL)
+    (void)world;
+    (void)settings;
+    (void)path;
+    (void)files;
+    (void)stats;
+    return fail(error, "Parcel scene runtime is unavailable");
+#else
+    if (stats != nullptr) {
+        *stats = {};
+    }
+    if (path.empty()) {
+        return fail(error, "scene file path is empty");
+    }
+
+    SceneData document;
+    SceneSaveStats saveStats;
+    if (!write(world, settings, document, error, &saveStats)) {
+        return false;
+    }
+
+    std::vector<std::byte> bytes;
+    if (!encode(document, bytes, error)) {
+        return false;
+    }
+
+    std::string temporary(path);
+    temporary += ".tmp";
+    const auto written = files.writeFile(temporary, bytes);
+    if (!written) {
+        std::string message = "failed to write scene temporary file: " + written.error();
+        const auto removed = files.removeFile(temporary);
+        if (!removed) {
+            message += "; " + removed.error();
+        }
+        return fail(error, std::move(message));
+    }
+
+    const auto replaced = files.replaceFile(temporary, path);
+    if (!replaced) {
+        std::string message = "failed to replace scene file: " + replaced.error();
+        const auto removed = files.removeFile(temporary);
+        if (!removed) {
+            message += "; " + removed.error();
+        }
+        return fail(error, std::move(message));
+    }
+
+    if (stats != nullptr) {
+        *stats = saveStats;
     }
     return true;
 #endif

@@ -51,6 +51,9 @@ Keep a Changelog, and the project uses semantic versioning.
 - `Prefab` instantiates a scene subtree from an independent staging World,
   remaps persistent IDs and hierarchy, copies all scene components and skin
   joints, applies a root transform, and records `PrefabSource` provenance.
+- `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target
+  through `IFileSystem::replaceFile`; failures preserve the previous file and
+  remove the temporary file. `IFileSystem` also exposes `removeFile`.
 - `SceneData` keeps Parcel behind a pimpl; `SceneLoader::decode` accepts Parcel
   scene bytes and `SceneLoader::load` accepts `AssetKind::Scene` handles from
   `AssetService`.

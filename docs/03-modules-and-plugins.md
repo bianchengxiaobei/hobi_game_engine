@@ -101,7 +101,7 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | input | `hbn_input` | core, platform | `InputService`（insys） | InputSystem |
 | asset | `hbn_asset` | core, platform | `AssetService`（Parcel） | Streaming |
 | render | `hbn_render` | core, platform, world | `RenderService` | Extraction/RenderSubmit |
-| scene | `hbn_scene` | world, asset | 场景/设置/存档/Prefab | SceneLoader/SceneSettingsLoader/SceneWriter/Prefab |
+| scene | `hbn_scene` | world, asset, platform | 场景/设置/存档/Prefab | SceneLoader/SceneSettingsLoader/SceneWriter/Prefab |
 | anim | `hbn_anim` | world, asset | 动画运行时桥 | AnimatorSystem |
 | camera | `hbn_camera` | world | `CameraService` | CameraRigSystem |
 | timeline | `hbn_timeline` | world, anim, camera | `TimelineService` | TimelineSystem |

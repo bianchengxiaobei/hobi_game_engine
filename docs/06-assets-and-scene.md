@@ -187,8 +187,9 @@ profile；引用存在但资产缺失、类型不匹配或映射校验失败时�
 `SceneEntityRecord` 与组件 chunk，转换 14 类引擎组件（Transform 写入实体记录）并
 保留 layer/flags/层级/资产 GUID；`SceneWriter::encode` 用 Parcel `EncodeScene` 编码后
 包上 `HBNS` 版本头。`SceneLoader::decode` 同时接受原始 Parcel 场景和 `HBNS` 封装。
-当前版本为 1，`registerSceneMigration` 提供逐级字节迁移链；文件级临时文件 + rename
-的原子写尚未接入。
+当前版本为 1，`registerSceneMigration` 提供逐级字节迁移链。`SceneWriter::save` 先写
+`<path>.tmp`，成功后经 `IFileSystem::replaceFile` 原子替换目标；写入或替换失败时清理
+临时文件并保留旧档。`IFileSystem` 同时提供 `removeFile` 供保存失败清理。
 
 ## 8. Prefab
 

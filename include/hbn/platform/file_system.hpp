@@ -23,6 +23,8 @@ class IFileSystem {
     virtual bool exists(std::string_view path) const = 0;
     virtual Result<std::vector<std::byte>> readFile(std::string_view path) const = 0;
     virtual Result<void> writeFile(std::string_view path, ByteSpan data) = 0;
+    virtual Result<void> replaceFile(std::string_view source, std::string_view destination) = 0;
+    virtual Result<void> removeFile(std::string_view path) = 0;
     virtual Result<void> createDirectories(std::string_view path) = 0;
     virtual Result<std::vector<FileEntry>> list(std::string_view directory) const = 0;
 };

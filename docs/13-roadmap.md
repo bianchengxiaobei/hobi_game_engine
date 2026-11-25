@@ -102,6 +102,8 @@
 - 新增 `SceneWriter`：按 `PersistentId` 遍历 World，写回实体记录、名称/层级/变换/
   layer/flags 和 14 类场景组件；`SceneWriter::encode` 生成带 `HBNS` 版本头的引擎场景
   封装，`SceneLoader::decode` 同时兼容原始 Parcel 场景字节。
+- 新增 `SceneWriter::save` 原子写：先写 `<path>.tmp`，成功后经
+  `IFileSystem::replaceFile` 原子替换目标；写入/替换失败清理临时文件并保留旧档。
 - 新增场景迁移框架：`registerSceneMigration(from, to, fn)` 注册字节迁移链；
   `kSceneFormatVersion` 当前为 1，旧版本封装在 Parcel 解码前逐级迁移，缺失迁移或
   版本过高会报错。
@@ -110,9 +112,10 @@
   `PrefabSource{guid, sourceId, root}`；支持指定目标父节点与根局部变换。
 - 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节、Parcel
   打包 SceneAsset 的异步加载、5 类场景设置资产加载与映射、World 往返保存/重新加载、
-  0→1 迁移，以及 100 个 Prefab 实例的实体/ID/来源稳定性；全量 72/72、常规 61/61。
+  0→1 迁移、原子 save 的写入/替换失败保留旧档，以及 100 个 Prefab 实例的实体/ID/来源
+  稳定性；全量 73/73、常规 61/61。
 
-待完成：文件级临时文件 + rename 原子 save；Prefab 属性覆盖/嵌套后置。
+M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 
 验收：
 

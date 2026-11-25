@@ -69,6 +69,26 @@ class FileSystem final : public IFileSystem {
         return Result<void>::success();
     }
 
+    Result<void> replaceFile(std::string_view source, std::string_view destination) override {
+        std::error_code error;
+        std::filesystem::rename(toPath(source), toPath(destination), error);
+        if (error) {
+            return Result<void>::failure("failed to replace file " + std::string(destination) +
+                                         ": " + error.message());
+        }
+        return Result<void>::success();
+    }
+
+    Result<void> removeFile(std::string_view path) override {
+        std::error_code error;
+        std::filesystem::remove(toPath(path), error);
+        if (error) {
+            return Result<void>::failure("failed to remove file " + std::string(path) + ": " +
+                                         error.message());
+        }
+        return Result<void>::success();
+    }
+
     Result<void> createDirectories(std::string_view path) override {
         std::error_code error;
         std::filesystem::create_directories(toPath(path), error);
