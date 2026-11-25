@@ -1,0 +1,68 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <hbn/core/math.hpp>
+
+namespace hbn::animation {
+
+struct Bone {
+    std::string name;
+    std::int32_t parent = -1;
+    Vec3 translation{};
+    Quat rotation{};
+    Vec3 scale{1.0f, 1.0f, 1.0f};
+    Mat4 inverseBind = Mat4::identity();
+};
+
+struct Skeleton {
+    std::vector<Bone> bones;
+
+    bool validate(std::string* error = nullptr) const;
+};
+
+struct Pose {
+    struct Local {
+        Vec3 translation{};
+        Quat rotation{};
+        Vec3 scale{1.0f, 1.0f, 1.0f};
+    };
+
+    std::vector<Local> locals;
+
+    bool matches(const Skeleton& skeleton) const noexcept;
+};
+
+class AnimationClip {
+  public:
+    AnimationClip();
+    ~AnimationClip();
+
+    AnimationClip(const AnimationClip&) = delete;
+    AnimationClip& operator=(const AnimationClip&) = delete;
+    AnimationClip(AnimationClip&&) noexcept;
+    AnimationClip& operator=(AnimationClip&&) noexcept;
+
+    static std::unique_ptr<AnimationClip> decode(std::span<const std::byte> bytes,
+                                                 std::string* error = nullptr);
+
+    bool valid() const noexcept;
+    float duration() const noexcept;
+    bool looping() const noexcept;
+
+    bool sample(const Skeleton& skeleton, float time, Pose& pose,
+                std::string* error = nullptr) const;
+
+  private:
+    struct Impl;
+    explicit AnimationClip(std::unique_ptr<Impl> impl);
+
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace hbn::animation

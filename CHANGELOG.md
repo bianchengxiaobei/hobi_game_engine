@@ -7,6 +7,10 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Added
 
+- Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
+  AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
+  sampling. The module degrades to a clear error when AnimancerCpp is unavailable
+  and is covered by a unit test built against the sibling `anim` target.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

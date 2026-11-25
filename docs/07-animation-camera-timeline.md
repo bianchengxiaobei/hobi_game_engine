@@ -25,8 +25,9 @@ class AnimatorRuntime {
 };
 ```
 
-`glm` 只允许出现在 `hbn_anim` 内部；写入动态 skin 前转换为 `hbn::Mat4`（行主序），
-公共头与组件中不得出现 glm 类型。
+`glm` 只允许出现在 `hbn_animation` 内部；写入动态 skin 前转换为 `hbn::Mat4`，
+公共头与组件中不得出现 glm 类型。当前 `hbn_animation` 已提供 Clip 解码与
+BoneLocal `Skeleton`/`Pose` 采样，Animator 池与动态 skin 仍待接入。
 
 - 每个实体一个 `AnimatorRuntime`（池化，按 slot 索引），不把重状态放进组件。
 - 动画资产（`.ab`）由 Parcel 作为 `AnimationClipAsset` 打包；加载后解码为 `anim::Clip` 缓存。
