@@ -10,6 +10,7 @@
 #include <hbn/core/ids.hpp>
 #include <hbn/core/math.hpp>
 #include <hbn/world/components.hpp>
+#include <hbn/world/skin.hpp>
 
 namespace hbn {
 
@@ -240,11 +241,6 @@ struct Script {
 
 struct AnimationPlayer {
     std::vector<asset::AssetGuid> clips;
-};
-
-struct SkinBinding {
-    std::vector<PersistentId> joints;
-    std::vector<Mat4> inverseBindMatrices;
 };
 
 struct MorphWeights {

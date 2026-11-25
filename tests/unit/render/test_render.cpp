@@ -10,6 +10,7 @@
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/transform.hpp>
 #include <hbn/world/components.hpp>
+#include <hbn/world/skin.hpp>
 #include <hbn/world/world.hpp>
 #include <render/culling/draw_source.h>
 #include <render/scene/render_scene.h>
@@ -276,4 +277,83 @@ TEST_CASE("ECS bridge extracts renderables and rebuilds batches") {
 
     bridge.shutdown();
     CHECK_FALSE(bridge.initialized());
+}
+
+TEST_CASE("ECS bridge emits skinned draw items with a resolved palette") {
+    hbg::render::RenderScene scene;
+    hbg::asset::Mesh mesh;
+    mesh.hasSkin = true;
+    hbg::asset::MeshVertex vertex;
+    vertex.position = hbn::Vec3(0.0f, 0.0f, 0.0f);
+    vertex.skinWeights = hbn::Vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    vertex.skinJoints = hbn::Vec4(0.0f, 0.0f, 0.0f, 0.0f);
+    mesh.vertices.push_back(vertex);
+    vertex.position = hbn::Vec3(1.0f, 0.0f, 0.0f);
+    mesh.vertices.push_back(vertex);
+    vertex.position = hbn::Vec3(0.0f, 1.0f, 0.0f);
+    mesh.vertices.push_back(vertex);
+    mesh.indices = {0, 1, 2};
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = 3;
+    submesh.bounds.min = hbn::Vec3{-1.0f, -1.0f, -1.0f};
+    submesh.bounds.max = hbn::Vec3{1.0f, 1.0f, 1.0f};
+    mesh.submeshes.push_back(submesh);
+    mesh.bounds = submesh.bounds;
+    scene.meshes.push_back(std::move(mesh));
+    scene.meshIds.push_back(1);
+    scene.materials.emplace_back();
+    scene.materialIds.push_back(1);
+
+    hbn::World world;
+    const hbn::PersistentId firstJointId =
+        world.commands().create({}, [&](const entt::entity entity) {
+            hbn::components::LocalToWorld transform;
+            transform.value = hbn::Mat4::identity();
+            transform.value.values[13] = 1.0f;
+            world.registry().emplace<hbn::components::LocalToWorld>(entity, transform);
+        });
+    const hbn::PersistentId secondJointId =
+        world.commands().create({}, [&](const entt::entity entity) {
+            world.registry().emplace<hbn::components::LocalToWorld>(entity);
+        });
+    const hbn::PersistentId renderableId =
+        world.commands().create({}, [&](const entt::entity entity) {
+            addRenderable(world, entity);
+            world.registry().get<hbn::components::RenderBounds>(entity).value = submesh.bounds;
+            hbn::SkinBinding binding;
+            binding.joints = {firstJointId, secondJointId};
+            binding.inverseBindMatrices = {hbn::Mat4::identity(), hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+        });
+    CHECK(renderableId.valid());
+    world.commands().flush(world.registry());
+
+    hbn::render::EcsBridgeConfig config;
+    config.maxEntitiesPerBatch = 64;
+    config.allocatorBytes = 1u << 20;
+    config.initialInstanceBytes = 16u << 10;
+    config.maxInstanceBytes = 1u << 20;
+    config.copyChunkBytes = 4u << 10;
+    hbn::render::EcsBridge bridge;
+    bridge.setRenderScene(&scene);
+    std::string error;
+    REQUIRE(bridge.initialize(config, &error));
+    REQUIRE(bridge.update(world, &error));
+
+    const hbg::render::EcsDrawSource* source = bridge.drawSource();
+    REQUIRE(source != nullptr);
+    const auto items = source->items();
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].skin != nullptr);
+    REQUIRE(items[0].skin != nullptr);
+    CHECK(items[0].skin->valid());
+    CHECK(items[0].skin->boneCount == 2);
+    CHECK(items[0].skin->matrices[0].values[13] == doctest::Approx(1.0f));
+    CHECK(items[0].skin->matrices[1].values[13] == doctest::Approx(0.0f));
+    CHECK_FALSE(items[0].persistentInstances);
+    CHECK(items[0].forceSeparateBatch);
+    CHECK(items[0].instanceCount == 1);
+    CHECK(items[0].batchKey != 0);
+
+    bridge.shutdown();
 }

@@ -39,6 +39,7 @@ struct Options {
     int frames = 1;
     bool requireDevice = false;
     bool referenceScene = false;
+    bool skinScene = false;
     std::string screenshotPath;
     std::string goldenPath;
 };
@@ -77,8 +78,13 @@ bool parseOptions(int argc, char** argv, Options& options) {
             const std::string_view sceneName(argv[i] + 8);
             if (sceneName == "smoke") {
                 options.referenceScene = false;
+                options.skinScene = false;
             } else if (sceneName == "reference") {
                 options.referenceScene = true;
+                options.skinScene = false;
+            } else if (sceneName == "skin") {
+                options.referenceScene = false;
+                options.skinScene = true;
             } else {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
@@ -288,6 +294,32 @@ void buildScene(hbg::render::RenderScene& scene) {
     scene.bounds = scene.meshes.front().bounds;
 }
 
+hbg::asset::Mesh makeSkinnedCubeMesh() {
+    hbg::asset::Mesh mesh = makeCubeMesh();
+    mesh.name = "smoke_skinned_cube";
+    mesh.hasSkin = true;
+    for (hbg::asset::MeshVertex& vertex : mesh.vertices) {
+        vertex.skinWeights = hbg::Vec4(1.0f, 0.0f, 0.0f, 0.0f);
+        vertex.skinJoints = hbg::Vec4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    mesh.skinInfluences.push_back(hbg::asset::SkinInfluence{1.0f, 0});
+    mesh.skinInfluenceRanges.assign(mesh.vertices.size(), hbg::asset::SkinInfluenceRange{0, 1});
+    return mesh;
+}
+
+void buildSkinScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "skin";
+    scene.meshes.push_back(makeSkinnedCubeMesh());
+
+    hbg::asset::Material material;
+    material.name = "default";
+    scene.materials.push_back(std::move(material));
+    scene.materials.front().baseColorFactor = hbg::Vec4(0.8f, 0.8f, 0.8f, 1.0f);
+
+    scene.bounds.min = hbg::Vec3(-1.0f, 0.0f, -1.0f);
+    scene.bounds.max = hbg::Vec3(1.0f, 2.0f, 1.0f);
+}
+
 void buildReferenceScene(hbg::render::RenderScene& scene) {
     scene.sourcePath = "reference";
     scene.meshes.push_back(makeCubeMesh());
@@ -357,6 +389,8 @@ int main(int argc, char** argv) {
     hbg::render::RenderScene scene;
     if (options.referenceScene) {
         buildReferenceScene(scene);
+    } else if (options.skinScene) {
+        buildSkinScene(scene);
     } else {
         buildScene(scene);
     }
@@ -365,18 +399,44 @@ int main(int argc, char** argv) {
     std::string error;
 
     const std::size_t renderableCount = options.referenceScene ? kReferencePositions.size() : 1;
-    for (std::size_t index = 0; index < renderableCount; ++index) {
-        const float x = options.referenceScene ? kReferencePositions[index] : 0.0f;
-        const entt::entity renderable = world.registry().create();
-        hbn::components::LocalToWorld transform;
-        transform.value = translationMatrix(x, 0.0f, 0.0f);
-        world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
-        hbn::components::RenderBounds bounds;
-        bounds.value.min = hbg::Vec3(x - 0.5f, -0.5f, -0.5f);
-        bounds.value.max = hbg::Vec3(x + 0.5f, 0.5f, 0.5f);
-        world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
-        world.registry().emplace<hbn::components::MaterialMeshInfo>(
-            renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+    if (options.skinScene) {
+        const hbn::PersistentId jointId =
+            world.commands().create({}, [&world](const entt::entity entity) {
+                hbn::components::LocalToWorld transform;
+                transform.value = hbn::Mat4::identity();
+                transform.value.values[13] = 1.0f;
+                world.registry().emplace<hbn::components::LocalToWorld>(entity, transform);
+            });
+        world.commands().create({}, [&world, jointId](const entt::entity renderable) {
+            hbn::components::LocalToWorld transform;
+            transform.value = hbn::Mat4::identity();
+            world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
+            hbn::components::RenderBounds bounds;
+            bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
+            bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
+            world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
+            world.registry().emplace<hbn::components::MaterialMeshInfo>(
+                renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+            hbn::SkinBinding skin;
+            skin.joints = {jointId};
+            skin.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(renderable, std::move(skin));
+        });
+        world.commands().flush(world.registry());
+    } else {
+        for (std::size_t index = 0; index < renderableCount; ++index) {
+            const float x = options.referenceScene ? kReferencePositions[index] : 0.0f;
+            const entt::entity renderable = world.registry().create();
+            hbn::components::LocalToWorld transform;
+            transform.value = translationMatrix(x, 0.0f, 0.0f);
+            world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
+            hbn::components::RenderBounds bounds;
+            bounds.value.min = hbg::Vec3(x - 0.5f, -0.5f, -0.5f);
+            bounds.value.max = hbg::Vec3(x + 0.5f, 0.5f, 0.5f);
+            world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
+            world.registry().emplace<hbn::components::MaterialMeshInfo>(
+                renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+        }
     }
 
     const entt::entity cameraEntity = world.registry().create();
@@ -388,20 +448,23 @@ int main(int argc, char** argv) {
     world.registry().emplace<hbn::Camera>(cameraEntity, camera);
     world.registry().emplace<hbn::Name>(cameraEntity, hbn::Name{"main"});
     hbn::components::LocalToWorld cameraTransform;
-    const hbg::Vec3 cameraPosition =
-        options.referenceScene ? hbg::Vec3(0.0f, 1.5f, 6.0f) : hbg::Vec3(0.0f, 0.0f, 3.0f);
-    cameraTransform.value = hbg::inverse(
-        hbg::lookAtRH(cameraPosition, hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
+    const hbg::Vec3 cameraPosition = options.skinScene        ? hbg::Vec3(0.0f, 1.3f, 4.0f)
+                                     : options.referenceScene ? hbg::Vec3(0.0f, 1.5f, 6.0f)
+                                                              : hbg::Vec3(0.0f, 0.0f, 3.0f);
+    const hbg::Vec3 cameraTarget =
+        options.skinScene ? hbg::Vec3(0.0f, 0.9f, 0.0f) : hbg::Vec3(0.0f, 0.0f, 0.0f);
+    cameraTransform.value =
+        hbg::inverse(hbg::lookAtRH(cameraPosition, cameraTarget, hbg::Vec3(0.0f, 1.0f, 0.0f)));
     world.registry().emplace<hbn::components::LocalToWorld>(cameraEntity, cameraTransform);
 
     const entt::entity lightEntity = world.registry().create();
     hbn::Light light;
     light.type = hbn::LightType::Directional;
-    light.color =
-        options.referenceScene ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
-    light.intensity = options.referenceScene ? 4.0f : 2.0f;
-    light.castShadows = options.referenceScene;
-    light.shadowConfigured = options.referenceScene;
+    const bool litReference = options.referenceScene || options.skinScene;
+    light.color = litReference ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
+    light.intensity = litReference ? 4.0f : 2.0f;
+    light.castShadows = litReference;
+    light.shadowConfigured = litReference;
     world.registry().emplace<hbn::Light>(lightEntity, light);
     world.registry().emplace<hbn::Name>(lightEntity, hbn::Name{"sun"});
     hbn::components::LocalToWorld lightTransform;
@@ -508,8 +571,10 @@ int main(int argc, char** argv) {
     const hbn::render::RenderFrameStats& stats = submit.stats();
     std::printf("render smoke: scene=%s backend=%s frames=%llu opaqueInstances=%llu "
                 "ecsDrawSource=%d\n",
-                options.referenceScene ? "reference" : "smoke", device.backendName(),
-                static_cast<unsigned long long>(stats.frameIndex),
+                options.referenceScene ? "reference"
+                : options.skinScene    ? "skin"
+                                       : "smoke",
+                device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances),
                 stats.ecsDrawSource ? 1 : 0);
     if (stats.frameIndex != static_cast<std::uint64_t>(options.frames) || !stats.ecsDrawSource ||

@@ -129,4 +129,29 @@ if(WIN32)
         RESOURCE_LOCK hbn_gpu
         SKIP_RETURN_CODE 77
         TIMEOUT 30)
+
+    set(hbn_skin_golden_d3d11
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_skin_d3d11.png")
+    set(hbn_skin_golden_vulkan
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_skin_vulkan.png")
+
+    add_test(NAME hbn.render.skin_d3d11
+        COMMAND hbn_render_smoke --scene=skin --backend=d3d11 --frames=5
+            --screenshot=hbn_render_skin_d3d11.png
+            "--golden=${hbn_skin_golden_d3d11}")
+    set_tests_properties(hbn.render.skin_d3d11 PROPERTIES
+        LABELS "render;skin"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.skin_vulkan
+        COMMAND hbn_render_smoke --scene=skin --backend=vulkan --frames=5
+            --screenshot=hbn_render_skin_vulkan.png
+            "--golden=${hbn_skin_golden_vulkan}")
+    set_tests_properties(hbn.render.skin_vulkan PROPERTIES
+        LABELS "render;skin"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
 endif()

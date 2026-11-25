@@ -52,9 +52,16 @@ D3D11 中位约 2.03–2.27ms、Vulkan 约 1.95–3.71ms，对齐同场景 forwa
 2.80/2.89ms，均低于 16.6ms 预算。`--scene=reference` 复现 `ecs-graphics`
 `ecs_render_smoke --mode=reference` 的 3-cube lit 场景，D3D11/Vulkan 输出与原工具
 reference 截图逐字节一致；`RenderDevice::setShadowsEnabled(false)` 用于对齐 reference
-关闭阴影。尚未接入 skin/GPU compaction draw source、Light cookie/IES 数据与 Camera
-clear color/culling mask。GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，
-再 `RenderDevice::shutdown` 释放 `ResourceManager`。
+关闭阴影。`SkinBinding`（joints + inverseBindMatrices）在 `EcsBridge` 内按实体解析
+joint 的 `LocalToWorld`，生成 mesh-local palette；skinned mesh 以 per-entity/per-submesh
+`DrawItem` 提交并走 ForwardRenderer 默认 vertex LBS（最多 64 骨），保留上一帧 palette
+供运动矢量使用；缺失 joint 实体或 `LocalToWorld` 的绑定跳过该实体。D3D11/Vulkan 的
+skin 截图分别以
+`tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` 为基线；受 LBS 浮点舍入影响，
+两后端存在少量像素差异。尚未接入 GPU deformation/compute skinning、GPU compaction
+draw source、Light cookie/IES 数据与 Camera clear color/culling mask。GPU 模式下必须
+先清除 draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
+`ResourceManager`。
 
 ## 2. 接入点
 

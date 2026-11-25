@@ -84,6 +84,11 @@ tests/
   `--scene=reference --frames=5` 复现原 `ecs-graphics` reference 的 3-cube lit 场景，
   校验 `opaqueInstances=3`、`liveEntities=3`，并与原工具生成的 640x360 截图逐字节
   比较；`RenderDevice::setShadowsEnabled(false)` 与 reference 的阴影关闭一致。
+- Skin：`hbn.render.skin_d3d11` / `hbn.render.skin_vulkan` 以 `--scene=skin --frames=5`
+  渲染一具 1-bone 蒙皮 cube，校验 `opaqueInstances=1`、`liveEntities=1` 与 640x360
+  截图；`EcsBridge` 单测校验 `SkinBinding` 解析后的 palette、per-instance draw 和
+  `forceSeparateBatch`。两后端因 vertex LBS 浮点舍入有约 6 个像素差异，分别使用
+  `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` 逐字节基线。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。

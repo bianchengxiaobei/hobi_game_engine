@@ -174,12 +174,20 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   不可跨路径比较）。中位预算 16.6ms、Debug 40ms（宿主余量）；初始化 update 约 3.6–3.8s，
   `gpu_memory` D3D11 约 1.0–1.26GB、Vulkan 约 568–577MB。D3D11 仍有偶发 p95 尖峰
   （约 14.5–16.3ms），中位与平均均不高于 reference。
+- 新增 skin draw source：`hbn::SkinBinding` 移到 `hbn/world/skin.hpp`，`EcsBridge`
+  按 joint `PersistentId` 查 `LocalToWorld`，用
+  `inverse(meshWorld) * jointWorld * inverseBind` 生成 mesh-local palette；skinned
+  mesh 展开为 per-entity/per-submesh `DrawItem`，设置 `skin`、`forceSeparateBatch`，
+  走 ForwardRenderer 默认 vertex LBS（最多 64 骨）。D3D11/Vulkan skin 截图分别以
+  `hbn_render_skin_d3d11.png`（2026B）、`_vulkan.png`（2025B）为基线；单测校验
+  2-bone palette 的平移与逐实例 draw。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
-  多 submesh draw source、相机/灯同步、Capability 默认状态、1M 静态基准、正向渲染
-  提交与 ecs-graphics reference 0-diff；全量 85/85、常规 61/61。
+  多 submesh draw source、skin palette、相机/灯同步、Capability 默认状态、1M 静态
+  基准、正向渲染提交、skin 截图与 ecs-graphics reference 0-diff；全量 88/88、
+  常规 61/61。
 
-待完成：skin/GPU compaction draw source、Light cookie/IES、Camera clear color/
-culling mask。
+待完成：GPU compaction draw source、GPU deformation/compute skinning、morph、
+Light cookie/IES、Camera clear color/culling mask。
 
 ## M5 动画（4 - 5 月）
 

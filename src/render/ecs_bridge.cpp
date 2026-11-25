@@ -1,11 +1,15 @@
 #include <hbn/render/ecs_bridge.hpp>
 
+#include <hbn/world/skin.hpp>
 #include <hbn/world/world.hpp>
 
+#include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #if defined(HBN_HAS_HBG)
+#include <asset/skin.h>
 #include <bgfx/bgfx.h>
 #include <ecs_render/batch_builder.h>
 #include <ecs_render/batch_table.h>
@@ -15,6 +19,7 @@
 #include <ecs_render/instance_store.h>
 #include <ecs_render/render_world.h>
 #include <gfx/buffer.h>
+#include <hbn/components/render.hpp>
 #include <render/culling/draw_source.h>
 #include <render/material/render_queue.h>
 #include <render/material/shader_pass.h>
@@ -88,7 +93,10 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
         rebuild();
     }
 
-    void rebuild() {
+    void rebuild(const World* world = nullptr) {
+        if (world != nullptr) {
+            world_ = world;
+        }
         items_.clear();
         if (scene_ == nullptr || table_ == nullptr || store_ == nullptr ||
             renderWorld_ == nullptr) {
@@ -106,7 +114,14 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             }
 
             const hbg::asset::Mesh& mesh = scene_->meshes[batch->key.meshId];
-            if (mesh.submeshes.empty() || mesh.hasSkin || mesh.hasMorphTargets()) {
+            if (mesh.submeshes.empty()) {
+                continue;
+            }
+            if (mesh.hasSkin) {
+                appendSkinnedItems(id, mesh);
+                continue;
+            }
+            if (mesh.hasMorphTargets()) {
                 continue;
             }
             const std::uint64_t firstInstance = batch->gpuAllocation.begin / batch->gpuStride;
@@ -236,6 +251,126 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
         }
     }
 
+    void appendSkinnedItems(const std::uint32_t batchId, const hbg::asset::Mesh& mesh) {
+        if (world_ == nullptr) {
+            return;
+        }
+        const hbg::ecs_render::RenderBatch* batch = table_->batch(batchId);
+        if (batch == nullptr) {
+            return;
+        }
+        const hbg::ecs_render::BatchFilterSettings* filter = table_->filter(batch->key.filterIndex);
+        const auto slotInBatch = renderWorld_->slotInBatch();
+        for (const std::uint32_t slot : renderWorld_->slotsForBatch(batchId)) {
+            if (!renderWorld_->validSlot(slot)) {
+                continue;
+            }
+            const std::uint32_t localSlot = slotInBatch[slot];
+            if (localSlot == hbg::ecs_render::kInvalidBatchSlot || localSlot >= batch->capacity ||
+                localSlot >= batch->used.size() || batch->used[localSlot] == 0) {
+                continue;
+            }
+            const hbg::asset::Skin* skin = skinForSlot(slot);
+            if (skin == nullptr) {
+                continue;
+            }
+
+            for (std::uint32_t submeshIndex = 0;
+                 submeshIndex < mesh.submeshes.size() && submeshIndex < kMaxDrawSubmeshes;
+                 ++submeshIndex) {
+                const hbg::asset::SubMesh& submesh = mesh.submeshes[submeshIndex];
+                if (submesh.indexCount == 0 || submesh.materialIndex >= scene_->materials.size()) {
+                    continue;
+                }
+                const hbg::asset::Material& material = scene_->materials[submesh.materialIndex];
+                const hbg::render::RenderQueueType queueType =
+                    hbg::render::renderQueueType(material.renderQueue);
+
+                hbg::render::DrawItem item;
+                item.objectIndex = slot;
+                item.meshIndex = batch->key.meshId;
+                item.subMeshIndex = submeshIndex;
+                item.materialIndex = submesh.materialIndex;
+                item.indexOffset = submesh.indexOffset;
+                item.indexCount = submesh.indexCount;
+                item.world = renderWorld_->localToWorld()[slot];
+                item.prevWorld = renderWorld_->previousLocalToWorld()[slot];
+                item.localBounds = submesh.bounds;
+                item.worldBounds = renderWorld_->worldBounds()[slot];
+                item.queueType = queueType;
+                item.passMask = hbg::render::defaultShaderPassMask(material);
+                if (store_->previousTransformOffset() == 0 || batch->instancePropertyMask != 0) {
+                    item.passMask &= ~hbg::render::kMotionVectorsPassMask;
+                }
+                item.transparent = hbg::render::isTransparentQueue(queueType);
+                item.persistentInstances = false;
+                item.skin = skin;
+                item.forceSeparateBatch = true;
+                item.instancePropertyMask = batch->instancePropertyMask;
+                item.instancePropertyTexture = batch->instancePropertyTexture;
+                item.instancePropertyParams =
+                    hbg::Vec4(static_cast<float>(batch->instancePropertyTextureWidth),
+                              static_cast<float>(batch->instancePropertyTextureTexels),
+                              static_cast<float>(batch->instancePropertyTextureHeight),
+                              static_cast<float>(batch->instancePropertyMask));
+                item.firstInstance = 0;
+                item.instanceCount = 1;
+                item.batchKey = drawBatchKey(batchId, submeshIndex);
+                item.sortKey.renderQueue = material.renderQueue;
+                item.sortKey.stateKey = item.batchKey;
+                applyFilter(item, filter);
+                applyFrozenMotion(item, renderWorld_->flags()[slot]);
+                items_.push_back(item);
+            }
+        }
+    }
+
+    const hbg::asset::Skin* skinForSlot(const std::uint32_t slot) {
+        const entt::entity entity = renderWorld_->entity(slot);
+        if (entity == entt::null) {
+            return nullptr;
+        }
+        const entt::registry& registry = world_->registry();
+        const SkinBinding* binding = registry.try_get<SkinBinding>(entity);
+        if (binding == nullptr || binding->joints.empty() ||
+            binding->joints.size() != binding->inverseBindMatrices.size()) {
+            return nullptr;
+        }
+
+        const auto* meshTransform = registry.try_get<components::LocalToWorld>(entity);
+        const Mat4 meshInverse =
+            hbg::inverse(meshTransform != nullptr ? meshTransform->value : Mat4::identity());
+
+        auto& entry = skins_[slot];
+        if (!entry) {
+            entry = std::make_unique<hbg::asset::Skin>();
+        }
+        hbg::asset::Skin& skin = *entry;
+        const std::size_t boneCount = binding->joints.size();
+        if (skin.matrices.size() == boneCount) {
+            skin.previousMatrices = skin.matrices;
+        } else {
+            skin.previousMatrices.clear();
+        }
+        skin.boneCount = static_cast<std::uint32_t>(boneCount);
+        skin.jointWorld.resize(boneCount);
+        skin.inverseBindMatrices.resize(boneCount);
+        skin.matrices.resize(boneCount);
+
+        for (std::size_t index = 0; index < boneCount; ++index) {
+            const entt::entity jointEntity = world_->lookup(binding->joints[index]);
+            const auto* jointTransform = registry.try_get<components::LocalToWorld>(jointEntity);
+            if (jointEntity == entt::null || jointTransform == nullptr) {
+                return nullptr;
+            }
+            const Mat4 jointWorld = meshInverse * jointTransform->value;
+            skin.jointWorld[index] = jointWorld;
+            skin.inverseBindMatrices[index] = binding->inverseBindMatrices[index];
+            skin.matrices[index] = jointWorld * binding->inverseBindMatrices[index];
+        }
+        return &skin;
+    }
+
     std::span<const hbg::render::DrawItem> items() const override { return items_; }
 
     hbg::gfx::BufferHandle instanceBuffer() const override {
@@ -268,6 +403,8 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
     const hbg::ecs_render::RenderWorld* renderWorld_ = nullptr;
     const hbg::ecs_render::EcsBatchBuilder* builder_ = nullptr;
     const hbg::render::RenderScene* scene_ = nullptr;
+    const World* world_ = nullptr;
+    std::unordered_map<std::uint32_t, std::unique_ptr<hbg::asset::Skin>> skins_;
     std::vector<hbg::render::DrawItem> items_;
 };
 
@@ -384,7 +521,7 @@ bool EcsBridge::update(World& world, std::string* error) {
     }
     impl_->builder->endFrame();
     if (impl_->drawSource) {
-        impl_->drawSource->rebuild();
+        impl_->drawSource->rebuild(&world);
     }
 
     const hbg::ecs_render::BatchTableStats tableStats = impl_->table->stats();

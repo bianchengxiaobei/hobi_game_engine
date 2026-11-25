@@ -94,6 +94,10 @@ Keep a Changelog, and the project uses semantic versioning.
   matches the original tool's checked-in screenshots byte-for-byte.
 - Added `RenderDevice::setShadowsEnabled` so render settings can follow the
   reference scene configuration.
+- Added skinned ECS draw support: `SkinBinding` now lives in
+  `hbn/world/skin.hpp`, and `EcsBridge` resolves joint `LocalToWorld` matrices
+  into per-entity vertex-LBS palettes with per-instance draw items. Added
+  D3D11/Vulkan skin screenshot baselines and palette unit coverage.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target
