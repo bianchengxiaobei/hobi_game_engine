@@ -15,6 +15,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -31,11 +32,13 @@
 namespace {
 
 constexpr int kDeviceUnavailable = 77;
+constexpr std::array<float, 3> kReferencePositions{-1.5f, 0.0f, 1.5f};
 
 struct Options {
     bgfx::RendererType::Enum backend = bgfx::RendererType::Count;
     int frames = 1;
     bool requireDevice = false;
+    bool referenceScene = false;
     std::string screenshotPath;
     std::string goldenPath;
 };
@@ -69,6 +72,16 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.frames = std::atoi(argv[i] + 9);
             if (options.frames < 1) {
                 options.frames = 1;
+            }
+        } else if (std::strncmp(argv[i], "--scene=", 8) == 0) {
+            const std::string_view sceneName(argv[i] + 8);
+            if (sceneName == "smoke") {
+                options.referenceScene = false;
+            } else if (sceneName == "reference") {
+                options.referenceScene = true;
+            } else {
+                std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
+                return false;
             }
         } else if (std::strncmp(argv[i], "--screenshot=", 13) == 0) {
             options.screenshotPath = argv[i] + 13;
@@ -275,6 +288,26 @@ void buildScene(hbg::render::RenderScene& scene) {
     scene.bounds = scene.meshes.front().bounds;
 }
 
+void buildReferenceScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "reference";
+    scene.meshes.push_back(makeCubeMesh());
+
+    hbg::asset::Material material;
+    material.name = "default";
+    scene.materials.push_back(std::move(material));
+
+    scene.bounds.min = hbg::Vec3(-2.0f, -0.5f, -0.5f);
+    scene.bounds.max = hbg::Vec3(2.0f, 0.5f, 0.5f);
+}
+
+hbg::Mat4 translationMatrix(const float x, const float y, const float z) {
+    hbg::Mat4 matrix = hbg::Mat4::identity();
+    matrix.values[12] = x;
+    matrix.values[13] = y;
+    matrix.values[14] = z;
+    return matrix;
+}
+
 int shutdownFailure(hbn::render::RenderDevice& device, hbn::render::EcsBridge& bridge,
                     hbg::Window& window, const char* message) {
     std::fprintf(stderr, "%s\n", message);
@@ -322,19 +355,29 @@ int main(int argc, char** argv) {
     const auto width = static_cast<std::uint16_t>(window.width());
     const auto height = static_cast<std::uint16_t>(window.height());
     hbg::render::RenderScene scene;
-    buildScene(scene);
+    if (options.referenceScene) {
+        buildReferenceScene(scene);
+    } else {
+        buildScene(scene);
+    }
 
     hbn::World world;
     std::string error;
 
-    const entt::entity renderable = world.registry().create();
-    world.registry().emplace<hbn::components::LocalToWorld>(renderable);
-    hbn::components::RenderBounds bounds;
-    bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
-    bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
-    world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
-    world.registry().emplace<hbn::components::MaterialMeshInfo>(
-        renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+    const std::size_t renderableCount = options.referenceScene ? kReferencePositions.size() : 1;
+    for (std::size_t index = 0; index < renderableCount; ++index) {
+        const float x = options.referenceScene ? kReferencePositions[index] : 0.0f;
+        const entt::entity renderable = world.registry().create();
+        hbn::components::LocalToWorld transform;
+        transform.value = translationMatrix(x, 0.0f, 0.0f);
+        world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
+        hbn::components::RenderBounds bounds;
+        bounds.value.min = hbg::Vec3(x - 0.5f, -0.5f, -0.5f);
+        bounds.value.max = hbg::Vec3(x + 0.5f, 0.5f, 0.5f);
+        world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
+        world.registry().emplace<hbn::components::MaterialMeshInfo>(
+            renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+    }
 
     const entt::entity cameraEntity = world.registry().create();
     hbn::Camera camera;
@@ -345,15 +388,20 @@ int main(int argc, char** argv) {
     world.registry().emplace<hbn::Camera>(cameraEntity, camera);
     world.registry().emplace<hbn::Name>(cameraEntity, hbn::Name{"main"});
     hbn::components::LocalToWorld cameraTransform;
-    cameraTransform.value = hbg::inverse(hbg::lookAtRH(
-        hbg::Vec3(0.0f, 0.0f, 3.0f), hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
+    const hbg::Vec3 cameraPosition =
+        options.referenceScene ? hbg::Vec3(0.0f, 1.5f, 6.0f) : hbg::Vec3(0.0f, 0.0f, 3.0f);
+    cameraTransform.value = hbg::inverse(
+        hbg::lookAtRH(cameraPosition, hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
     world.registry().emplace<hbn::components::LocalToWorld>(cameraEntity, cameraTransform);
 
     const entt::entity lightEntity = world.registry().create();
     hbn::Light light;
     light.type = hbn::LightType::Directional;
-    light.color = hbg::Vec3(1.0f, 0.9f, 0.8f);
-    light.intensity = 2.0f;
+    light.color =
+        options.referenceScene ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
+    light.intensity = options.referenceScene ? 4.0f : 2.0f;
+    light.castShadows = options.referenceScene;
+    light.shadowConfigured = options.referenceScene;
     world.registry().emplace<hbn::Light>(lightEntity, light);
     world.registry().emplace<hbn::Name>(lightEntity, hbn::Name{"sun"});
     hbn::components::LocalToWorld lightTransform;
@@ -400,6 +448,9 @@ int main(int argc, char** argv) {
         window.shutdown();
         hbg::log::shutdown();
         return 1;
+    }
+    if (options.referenceScene) {
+        device.setShadowsEnabled(false);
     }
 
     const hbn::render::RenderCapabilities& capabilities = device.capabilities();
@@ -455,13 +506,15 @@ int main(int argc, char** argv) {
     }
 
     const hbn::render::RenderFrameStats& stats = submit.stats();
-    std::printf("render smoke: backend=%s frames=%llu opaqueInstances=%llu "
+    std::printf("render smoke: scene=%s backend=%s frames=%llu opaqueInstances=%llu "
                 "ecsDrawSource=%d\n",
-                device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
+                options.referenceScene ? "reference" : "smoke", device.backendName(),
+                static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances),
                 stats.ecsDrawSource ? 1 : 0);
     if (stats.frameIndex != static_cast<std::uint64_t>(options.frames) || !stats.ecsDrawSource ||
-        stats.opaqueInstances != 1 || bridge.stats().liveEntities != 1) {
+        stats.opaqueInstances != renderableCount ||
+        bridge.stats().liveEntities != renderableCount) {
         return shutdownFailure(device, bridge, window,
                                "forward render did not submit ECS geometry");
     }

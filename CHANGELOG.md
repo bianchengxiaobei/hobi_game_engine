@@ -85,6 +85,11 @@ Keep a Changelog, and the project uses semantic versioning.
   D3D11 and Vulkan.
 - Render smoke screenshots are now compared byte-for-byte against a checked-in
   golden image shared by the D3D11 and Vulkan paths.
+- Added an ECS reference scene test that reproduces the `ecs-graphics`
+  `ecs_render_smoke --mode=reference` 3-cube lit scene; D3D11 and Vulkan output
+  matches the original tool's checked-in screenshots byte-for-byte.
+- Added `RenderDevice::setShadowsEnabled` so render settings can follow the
+  reference scene configuration.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

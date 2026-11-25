@@ -47,10 +47,12 @@ readback、最大纹理/Draw 数与 shader profile；`--screenshot` 会在最后
 bgfx 截图，冒烟随后校验 PNG 签名与 640x360 尺寸，并与内置
 `tests/golden/hbn_render_smoke.png` 逐字节比较。`hbn.render.bench_static_*` 在
 Release 测量 1M 实体/100k 可见、1000 批的首次提取/构建/上传与静态稳定帧，
-D3D11/Vulkan 中位帧均低于 16.6ms。尚未接入 skin/GPU compaction draw source、
-Light cookie/IES 数据、Camera clear color/culling mask 与 ecs-graphics reference
-跨项目对比。GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，再
-`RenderDevice::shutdown` 释放 `ResourceManager`。
+D3D11/Vulkan 中位帧均低于 16.6ms。`--scene=reference` 复现 `ecs-graphics`
+`ecs_render_smoke --mode=reference` 的 3-cube lit 场景，D3D11/Vulkan 输出与原工具
+reference 截图逐字节一致；`RenderDevice::setShadowsEnabled(false)` 用于对齐 reference
+关闭阴影。尚未接入 skin/GPU compaction draw source、Light cookie/IES 数据与 Camera
+clear color/culling mask。GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，
+再 `RenderDevice::shutdown` 释放 `ResourceManager`。
 
 ## 2. 接入点
 
@@ -60,6 +62,7 @@ Light cookie/IES 数据、Camera clear color/culling mask 与 ecs-graphics refer
 | 窗口 | `hbg::Window`（补 `glfwWindow()`） | `hbn::platform::IWindow` |
 | 场景描述 | `hbg::render::RenderScene`（网格/材质/纹理/灯/相机/decal/probe/fog） | `RenderService::scene()` |
 | 帧渲染 | `hbg::render::ForwardRenderer::render(scene, w, h, time)` | `RenderSubmitSystem` |
+| 阴影开关 | `hbg::render::ForwardRenderer::setShadowsEnabled` | `RenderDevice::setShadowsEnabled` |
 | ECS 绘制源 | `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource` | `hbn::render::EcsBridge` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
 | 截图/回读 | `bgfx::requestScreenShot`/`bgfx::readTexture` | `RenderDevice::requestScreenshot` |
@@ -182,13 +185,19 @@ VFX 后置插入在不透明之后、透明之前。
 - 截图：`--backend=d3d11|vulkan --screenshot=<path> --frames N`；`RenderDevice` 在
   最后一帧提交前调用 `bgfx::requestScreenShot`，冒烟校验 PNG 签名、尺寸与非空输出。
 - 冒烟 golden：D3D11/Vulkan 输出与 checked-in `tests/golden/hbn_render_smoke.png`
-  逐字节比较；失败时实际图保留在构建目录，便于查看。当前是自生成基线，跨驱动容差
-  runner 与 `ecs-graphics` reference 对比仍后置。
+  逐字节比较；失败时实际图保留在构建目录，便于查看。
+- ECS reference：`--scene=reference --backend=d3d11|vulkan --frames=5
+  --screenshot=<path> --golden=<path>` 使用与 `ecs-graphics` reference 相同的 3-cube
+  lit 场景、相机和灯，640x360 输出与
+  `tests/golden/ecs_graphics_reference_d3d11.png`、
+  `tests/golden/ecs_graphics_reference_vulkan.png` 0 字节差异；基线由原
+  `ecs_render_smoke --mode=reference` 生成。
+  跨驱动容差 runner 仍后置，当前同机同驱动要求逐字节一致。
 - 性能：Tracy zone `render/*`；每帧统计 draw call、批次数、实例数、剔除数。
 
 ## 10. 验收
 
-1. D3D11 与 Vulkan 在同一场景下截图与 reference 一致。
+1. D3D11 与 Vulkan 在同一场景下截图与 reference 一致（reference 3-cube lit 场景已逐字节达成）。
 2. 1M 静态实体基准达到 `ecs-graphics` 基线。
 3. 灯/相机从 ECS 同步后，编辑器中移动灯/相机即时生效。
 4. 关闭 SSGI/SSR 等能力后仍可渲染（Capability 降级路径）。

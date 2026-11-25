@@ -205,6 +205,16 @@ void RenderDevice::setDrawSource(const hbg::render::EcsDrawSource* source) noexc
 #endif
 }
 
+void RenderDevice::setShadowsEnabled(const bool enabled) noexcept {
+#if defined(HBN_HAS_HBG)
+    if (impl_->initialized) {
+        impl_->renderer.setShadowsEnabled(enabled);
+    }
+#else
+    (void)enabled;
+#endif
+}
+
 bool RenderDevice::requestScreenshot(const std::string& path, std::string* error) {
 #if !defined(HBN_HAS_HBG)
     (void)path;

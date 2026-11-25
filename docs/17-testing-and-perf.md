@@ -32,8 +32,18 @@ tests/
 - 跨平台/跨驱动允许容差（默认 0.1% 像素、单通道差 <= 2），但必须在报告中说明。
 - 固定：分辨率、相机、时间、随机种子、shader 版本、驱动版本。
 - 失败产物保存实际图、diff 图、场景与参数，便于复现。
-- 当前 Windows render smoke 已接入自生成基线 `tests/golden/hbn_render_smoke.png`，
-  D3D11/Vulkan 共用并逐字节比较；`ecs-graphics` reference 与跨驱动容差 runner 仍后置。
+- Windows 有两类已接入基线：
+  - `tests/golden/hbn_render_smoke.png`：HBN 自生成 ECS cube 冒烟，D3D11/Vulkan 共用。
+  - `tests/golden/ecs_graphics_reference_d3d11.png` 与 `_vulkan.png`：用原工具生成
+    3-cube lit reference：
+    ```powershell
+    E:\Learn\ecs-graphics\build\vs2022\tools\RelWithDebInfo\ecs_render_smoke.exe `
+      --mode=reference --width=640 --height=360 --frames=5 --backend=d3d11 `
+      --screenshot=ecs_graphics_reference_d3d11.png
+    ```
+    当前两后端均为 3339B，SHA256
+    `8ADE6E1F86955E9A93F135B35D127F1D9D8E3610BC69B605485F68455AEB5A39`。
+  - `hbn.render.reference_*` 复现同场景并逐字节比较；跨驱动容差 runner 仍后置。
 
 ## 4. 性能门禁
 
@@ -70,6 +80,10 @@ tests/
   `ecsDrawSource=true` 与 `RenderCapabilities` 字段；最后一帧写出 640x360 PNG，校验
   PNG 签名、尺寸、非空，并与 `tests/golden/hbn_render_smoke.png` 逐字节比较；无
   GPU/窗口时以 77 退出并标记 skipped。
+- ECS reference：`hbn.render.reference_d3d11` / `hbn.render.reference_vulkan` 以
+  `--scene=reference --frames=5` 复现原 `ecs-graphics` reference 的 3-cube lit 场景，
+  校验 `opaqueInstances=3`、`liveEntities=3`，并与原工具生成的 640x360 截图逐字节
+  比较；`RenderDevice::setShadowsEnabled(false)` 与 reference 的阴影关闭一致。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
@@ -150,7 +164,7 @@ tests/
 | windows-full（fetch 模块 + ctest） | ≤120min | 是 |
 | linux-headless（`hbn_min` + ctest） | ≤60min | 是 |
 | macos-headless（arm64 `hbn_min` + ctest） | ≤60min | 是 |
-| golden（Windows D3D11/Vulkan） | 15min | 冒烟基线已接入；每日 runner 后置 |
+| golden（Windows D3D11/Vulkan） | 15min | 冒烟与 reference 基线已接入；每日 runner 后置 |
 | perf | 30min | 每日（后置） |
 | fuzz | 2h | 每周（后置） |
 

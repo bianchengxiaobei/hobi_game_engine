@@ -85,6 +85,10 @@ endif()
 
 if(WIN32)
     set(hbn_render_golden "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_smoke.png")
+    set(hbn_reference_golden_d3d11
+        "${PROJECT_SOURCE_DIR}/tests/golden/ecs_graphics_reference_d3d11.png")
+    set(hbn_reference_golden_vulkan
+        "${PROJECT_SOURCE_DIR}/tests/golden/ecs_graphics_reference_vulkan.png")
 
     add_test(NAME hbn.render.smoke_d3d11
         COMMAND hbn_render_smoke --backend=d3d11 --frames=1
@@ -102,6 +106,26 @@ if(WIN32)
             "--golden=${hbn_render_golden}")
     set_tests_properties(hbn.render.smoke_vulkan PROPERTIES
         LABELS "render;smoke"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.reference_d3d11
+        COMMAND hbn_render_smoke --scene=reference --backend=d3d11 --frames=5
+            --screenshot=hbn_ecs_reference_d3d11.png
+            "--golden=${hbn_reference_golden_d3d11}")
+    set_tests_properties(hbn.render.reference_d3d11 PROPERTIES
+        LABELS "render;reference"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.reference_vulkan
+        COMMAND hbn_render_smoke --scene=reference --backend=vulkan --frames=5
+            --screenshot=hbn_ecs_reference_vulkan.png
+            "--golden=${hbn_reference_golden_vulkan}")
+    set_tests_properties(hbn.render.reference_vulkan PROPERTIES
+        LABELS "render;reference"
         RESOURCE_LOCK hbn_gpu
         SKIP_RETURN_CODE 77
         TIMEOUT 30)

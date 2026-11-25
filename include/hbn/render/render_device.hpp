@@ -89,6 +89,7 @@ class RenderDevice {
     bool resize(std::uint16_t width, std::uint16_t height);
 
     void setDrawSource(const hbg::render::EcsDrawSource* source) noexcept;
+    void setShadowsEnabled(bool enabled) noexcept;
     bool requestScreenshot(const std::string& path, std::string* error = nullptr);
     bool render(const hbg::render::RenderScene& scene, std::uint16_t width, std::uint16_t height,
                 float time, std::string* error = nullptr);
