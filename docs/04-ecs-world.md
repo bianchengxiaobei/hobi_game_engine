@@ -78,8 +78,8 @@ M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索�
 | PostTransform | `BoundsSystem` | `LocalToWorld`、`RenderBounds` | `WorldRenderBounds` | 包装 `hbg::ecs` |
 | PostTransform | `LODSystem` | LOD 组件、相机位置 | `LODRange` 等 | 包装 `hbg::ecs` |
 | PostTransform | `FreezeStaticSystem` | `StaticTag` | 冻结批次 | 按需调用 |
-| PostTransform | `LightSyncSystem` | `Light`、`LocalToWorld`、脏标记 | `RenderScene` | 增量同步 |
-| PostTransform | `CameraSyncSystem` | `Camera`、`LocalToWorld` | `ViewRequest` | 主相机/多相机 |
+| PostTransform | `LightSyncSystem` | `Light`、`LocalToWorld` | `RenderScene::lights` | M4 全量重建 |
+| PostTransform | `CameraSyncSystem` | `Camera`、`LocalToWorld` | `RenderScene::cameras` | 按 priority 排序 |
 | LateUpdate | `ScriptLateUpdateSystem` | `Script` | 经脚本 API | 跟随/相机目标 |
 | LateUpdate | `CameraRigSystem` | `CameraRig`、`LocalToWorld` | `ViewState`、相机服务 | CineRig 求解 |
 | LateUpdate | `UiLayoutSystem` | `UiDocument` | UI 树 | 布局 |
@@ -136,12 +136,14 @@ public:
 
 ## 5. 灯与相机同步
 
-ecs-graphics 的灯/相机在 `render::RenderScene`，不在 ECS。因此：
+ecs-graphics 的灯/相机在 `render::RenderScene`，不在 ECS。M4 先做可验证的全量同步：
 
-- `LightSyncSystem` 维护 `RenderScene` 灯光列表：按 `PersistentId` 建索引，脏标记增量更新，
-  删除实体时同步移除。
-- `CameraSyncSystem` 把主相机/附加相机转换为 `ViewRequest`；beta 只提交一个主视图 + 阴影视图。
-- `RenderScene` 的环境/天空/后处理配置由 `render` 服务在场景加载时写入，不逐帧重建。
+- `LightSyncSystem` 遍历 `Light` + `LocalToWorld`，重建 `RenderScene::lights`；缺少
+  `LocalToWorld` 的实体跳过并计入统计。cookie/IES 数据尚未映射。
+- `CameraSyncSystem` 遍历 `Camera` + `LocalToWorld`，按 `priority` 降序重建
+  `RenderScene::cameras`；缺少 `LocalToWorld` 的实体跳过并计入统计。
+- 后续再按 `PersistentId` 建索引、脏标记增量更新；环境/天空/后处理配置仍由
+  `render` 服务在场景加载时写入，不逐帧重建。
 
 ## 6. 存档与 Prefab
 

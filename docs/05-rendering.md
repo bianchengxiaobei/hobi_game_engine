@@ -14,8 +14,9 @@ ECS 改动）。相对上游的关键差异：
 
 M0-12 已接入冒烟：`cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时引入
 `hbg_app`/`ecs_core`/`ecs_gpu`。`tests/integration/render_smoke.cpp` 现通过
-`RenderDevice` + `RenderSubmitSystem` 在 D3D11/Vulkan 正向渲染一个 ECS cube，并校验
-`opaqueInstances=1` 与 `ecsDrawSource=true`。
+`RenderDevice` + `RenderSubmitSystem` 在 D3D11/Vulkan 正向渲染一个 ECS cube，相机与
+灯光经 `CameraSyncSystem`/`LightSyncSystem` 写入场景，并校验 `opaqueInstances=1` 与
+`ecsDrawSource=true`。
 
 M2 已加入 `hbn::asset::RenderAssetRegistry`：Parcel Mesh/Texture/Material 可解析为
 `hbg::asset::*` 并写入 `hbg::render::RenderScene`（含 stable id、材质纹理索引重映射、
@@ -37,10 +38,13 @@ transparent 逐实例 DrawItem，实例缓冲来自共享 `InstanceStore`；GPU 
 `RenderDevice` 封装 `hbg::gfx::Device` 生命周期、`ForwardRenderer::init/shutdown`、
 draw source 绑定、resize 与 `bgfx::frame`/`ResourceManager::endFrame`；`RenderSubmitSystem`
 按帧执行 `EcsBridge::update -> setDrawSource -> ForwardRenderer`，并暴露 pass、opaque
-实例和 ECS draw source 统计。D3D11 与 Vulkan 冒烟均已走通实际正向渲染。尚未接入
-skin/GPU compaction draw source、Capability 查询、灯/相机同步与截图回归。GPU 模式下
-必须先清除 draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
-`ResourceManager`。
+实例和 ECS draw source 统计。`CameraSyncSystem` 按 `priority` 降序把 `Camera` +
+`LocalToWorld` 写入 `RenderScene::cameras`；`LightSyncSystem` 把 `Light` +
+`LocalToWorld` 的基础、区域和阴影参数写入 `RenderScene::lights`。两者跳过缺少
+`LocalToWorld` 的实体，并重建对应列表。D3D11 与 Vulkan 冒烟均已走通实际正向渲染。
+尚未接入 skin/GPU compaction draw source、Capability 查询、Light cookie/IES 数据、
+Camera clear color/culling mask 与截图回归。GPU 模式下必须先清除 draw source 并
+`EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放 `ResourceManager`。
 
 ## 2. 接入点
 
@@ -73,7 +77,8 @@ SceneAsset -> 组件桥 -> registry
 ```
 
 - `RenderWorld` 是派生缓存，不是第二份真相；退役批次在 EndFrame 回收。
-- 灯/相机/环境由 `RenderScene` 持有，`LightSync/CameraSync` 增量写入。
+- 灯/相机/环境由 `RenderScene` 持有；M4 由 `LightSync/CameraSync` 全量重建列表，
+  后续再按 `PersistentId` 脏标记做增量更新。
 - 材质与纹理通过 `hbg_asset` 注册，`SceneResolveSystem` 按 GUID 查询索引后写入
   `MaterialMeshInfo`；未注册资产跳过并等待后续帧重试。
 

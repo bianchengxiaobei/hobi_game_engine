@@ -72,6 +72,9 @@ Keep a Changelog, and the project uses semantic versioning.
   ECS-update -> draw-source -> forward-render frame path.
 - The D3D11/Vulkan render smoke now forward-renders an ECS cube and verifies GPU
   instance submission instead of only clearing a frame.
+- Added `CameraSyncSystem` and `LightSyncSystem` to rebuild `RenderScene` cameras
+  and lights from ECS components and world transforms; the render smoke now
+  obtains its camera and light from these systems.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

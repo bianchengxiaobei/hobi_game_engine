@@ -63,8 +63,13 @@ tests/
 - 热重载脚本 50 次：无 ALC 泄漏、无实体丢失。
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
 - Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 经
-  `RenderDevice`/`RenderSubmitSystem` 正向渲染一个 ECS cube，校验 GPU 实例缓冲、
-  `opaqueInstances=1` 与 `ecsDrawSource=true`；无 GPU/窗口时以 77 退出并标记 skipped。
+  `RenderDevice`/`RenderSubmitSystem` 正向渲染一个 ECS cube，相机与灯光由
+  `CameraSyncSystem`/`LightSyncSystem` 写入，校验 GPU 实例缓冲、`opaqueInstances=1`
+  与 `ecsDrawSource=true`；无 GPU/窗口时以 77 退出并标记 skipped。
+- 相机/灯同步：`hbn.asset.camera sync writes prioritized ECS cameras into the render
+  scene` 校验 priority 排序、变换/投影字段和缺失 `LocalToWorld` 跳过；
+  `hbn.asset.light sync writes ECS lights into the render scene` 校验类型、区域/
+  阴影参数、名称、世界矩阵与缺失变换跳过，并验证空 World 清空场景列表。
 - 全量链接冒烟：`hbn.integration.game_loop` 启动 `hobi_new_game --headless --frames=3`，
   链接 Parcel/insys/anim/timeline/cinerig 后运行空场景循环。
 - 帧循环冒烟：`hbn.integration.frame_loop` 验证 3 帧、BeginFrame..EndFrame 顺序与

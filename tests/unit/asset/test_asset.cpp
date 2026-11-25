@@ -34,6 +34,7 @@
 
 #if defined(HBN_HAS_HBG)
 #include <hbn/components/render.hpp>
+#include <hbn/scene/render_sync.hpp>
 #include <render/scene/render_scene.h>
 #endif
 
@@ -886,3 +887,171 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     std::filesystem::remove_all(root, fsError);
 #endif
 }
+
+#if defined(HBN_HAS_HBG)
+TEST_CASE("camera sync writes prioritized ECS cameras into the render scene") {
+    hbn::World world;
+    entt::registry& registry = world.registry();
+
+    const auto addCamera = [&](const char* name, const std::int32_t priority,
+                               const hbn::CameraProjection projection, const hbn::Vec3& position) {
+        const entt::entity entity = registry.create();
+        hbn::Camera camera;
+        camera.projection = projection;
+        camera.priority = priority;
+        camera.yfov = 0.9f + static_cast<float>(priority) * 0.01f;
+        camera.aspect = 1.5f;
+        camera.nearClip = 0.2f;
+        camera.farClip = 250.0f;
+        camera.xmag = projection == hbn::CameraProjection::Orthographic ? 2.0f : 0.9f;
+        camera.ymag = projection == hbn::CameraProjection::Orthographic ? 3.0f : 0.9f;
+        registry.emplace<hbn::Camera>(entity, camera);
+        registry.emplace<hbn::Name>(entity, hbn::Name{name});
+        hbn::components::LocalToWorld transform;
+        transform.value = hbn::Mat4::identity();
+        transform.value.values[12] = position.x;
+        transform.value.values[13] = position.y;
+        transform.value.values[14] = position.z;
+        registry.emplace<hbn::components::LocalToWorld>(entity, transform);
+        return entity;
+    };
+
+    addCamera("secondary", 0, hbn::CameraProjection::Perspective, hbn::Vec3{1.0f, 2.0f, 3.0f});
+    addCamera("main", 10, hbn::CameraProjection::Orthographic, hbn::Vec3{4.0f, 5.0f, 6.0f});
+    const entt::entity untransformed = registry.create();
+    registry.emplace<hbn::Camera>(untransformed);
+
+    hbg::render::RenderScene scene;
+    scene.cameras.emplace_back();
+    hbn::scene::CameraSyncSystem sync;
+    std::string error = "stale";
+    REQUIRE(sync.update(world, scene, &error));
+    CHECK(error.empty());
+    CHECK(sync.stats().cameras == 3);
+    CHECK(sync.stats().synced == 2);
+    CHECK(sync.stats().skipped == 1);
+    REQUIRE(scene.cameras.size() == 2);
+    CHECK(scene.cameras[0].name == "main");
+    CHECK(scene.cameras[0].projection == hbg::render::Camera::Projection::Orthographic);
+    CHECK(scene.cameras[0].xmag == doctest::Approx(2.0f));
+    CHECK(scene.cameras[0].ymag == doctest::Approx(3.0f));
+    CHECK(scene.cameras[0].world.values[12] == doctest::Approx(4.0f));
+    CHECK(scene.cameras[0].world.values[13] == doctest::Approx(5.0f));
+    CHECK(scene.cameras[0].world.values[14] == doctest::Approx(6.0f));
+    CHECK(scene.cameras[1].name == "secondary");
+    CHECK(scene.cameras[1].projection == hbg::render::Camera::Projection::Perspective);
+    CHECK(scene.cameras[1].world.values[14] == doctest::Approx(3.0f));
+
+    hbn::World empty;
+    REQUIRE(sync.update(empty, scene, &error));
+    CHECK(sync.stats().cameras == 0);
+    CHECK(sync.stats().synced == 0);
+    CHECK(scene.cameras.empty());
+}
+
+TEST_CASE("light sync writes ECS lights into the render scene") {
+    hbn::World world;
+    entt::registry& registry = world.registry();
+
+    const auto addLight = [&](const char* name, const hbn::Light& source,
+                              const hbn::Vec3& position) {
+        const entt::entity entity = registry.create();
+        registry.emplace<hbn::Light>(entity, source);
+        registry.emplace<hbn::Name>(entity, hbn::Name{name});
+        hbn::components::LocalToWorld transform;
+        transform.value = hbn::Mat4::identity();
+        transform.value.values[12] = position.x;
+        transform.value.values[13] = position.y;
+        transform.value.values[14] = position.z;
+        registry.emplace<hbn::components::LocalToWorld>(entity, transform);
+        return entity;
+    };
+
+    hbn::Light sun;
+    sun.type = hbn::LightType::Directional;
+    sun.color = hbn::Vec3{1.0f, 0.8f, 0.7f};
+    sun.intensity = 4.0f;
+    sun.castShadows = true;
+    sun.shadowConfigured = true;
+    sun.lightLayerMask = 0xff00U;
+    sun.shadow.dimmer = 0.75f;
+    sun.shadow.fadeDistance = 200.0f;
+    sun.shadow.nearPlane = 0.25f;
+    sun.shadow.resolution = 1024;
+    sun.shadow.updateMode = hbn::ShadowUpdateMode::OnDemand;
+    sun.shadow.contactShadows = false;
+    sun.shadow.softness = 0.8f;
+    sun.shadow.blockerSamples = 8;
+    sun.shadow.filterSamples = 12;
+    addLight("sun", sun, hbn::Vec3{1.0f, 2.0f, 3.0f});
+
+    hbn::Light spot;
+    spot.type = hbn::LightType::Spot;
+    spot.color = hbn::Vec3{0.2f, 0.4f, 0.9f};
+    spot.intensity = 12.0f;
+    spot.range = 30.0f;
+    spot.innerConeAngle = 0.1f;
+    spot.outerConeAngle = 0.5f;
+    spot.areaShape = hbn::LightAreaShape::Disc;
+    spot.areaWidth = 2.0f;
+    spot.areaHeight = 3.0f;
+    spot.areaShadowCone = 90.0f;
+    addLight("spot", spot, hbn::Vec3{7.0f, 8.0f, 9.0f});
+
+    const entt::entity untransformed = registry.create();
+    registry.emplace<hbn::Light>(untransformed);
+
+    hbg::render::RenderScene scene;
+    scene.lights.emplace_back();
+    hbn::scene::LightSyncSystem sync;
+    std::string error = "stale";
+    REQUIRE(sync.update(world, scene, &error));
+    CHECK(error.empty());
+    CHECK(sync.stats().lights == 3);
+    CHECK(sync.stats().synced == 2);
+    CHECK(sync.stats().skipped == 1);
+    REQUIRE(scene.lights.size() == 2);
+
+    const hbg::render::Light* syncedSun = nullptr;
+    const hbg::render::Light* syncedSpot = nullptr;
+    for (const hbg::render::Light& light : scene.lights) {
+        if (light.name == "sun") {
+            syncedSun = &light;
+        } else if (light.name == "spot") {
+            syncedSpot = &light;
+        }
+    }
+    REQUIRE(syncedSun != nullptr);
+    REQUIRE(syncedSpot != nullptr);
+    CHECK(syncedSun->type == hbg::render::LightType::Directional);
+    CHECK(syncedSun->color.x == doctest::Approx(1.0f));
+    CHECK(syncedSun->color.y == doctest::Approx(0.8f));
+    CHECK(syncedSun->intensity == doctest::Approx(4.0f));
+    CHECK(syncedSun->castShadows);
+    CHECK(syncedSun->lightLayerMask == 0xff00U);
+    CHECK(syncedSun->world.values[12] == doctest::Approx(1.0f));
+    CHECK(syncedSun->shadow.dimmer == doctest::Approx(0.75f));
+    CHECK(syncedSun->shadow.fadeDistance == doctest::Approx(200.0f));
+    CHECK(syncedSun->shadow.nearPlane == doctest::Approx(0.25f));
+    CHECK(syncedSun->shadow.resolution == 1024);
+    CHECK(syncedSun->shadow.updateMode == hbg::render::ShadowUpdateMode::OnDemand);
+    CHECK_FALSE(syncedSun->shadow.contactShadows);
+    CHECK(syncedSun->shadow.softness == doctest::Approx(0.8f));
+    CHECK(syncedSun->shadow.blockerSamples == 8);
+    CHECK(syncedSun->shadow.filterSamples == 12);
+    CHECK(syncedSpot->type == hbg::render::LightType::Spot);
+    CHECK(syncedSpot->range == doctest::Approx(30.0f));
+    CHECK(syncedSpot->innerConeAngle == doctest::Approx(0.1f));
+    CHECK(syncedSpot->outerConeAngle == doctest::Approx(0.5f));
+    CHECK(syncedSpot->areaShape == hbg::render::LightAreaShape::Disc);
+    CHECK(syncedSpot->areaWidth == doctest::Approx(2.0f));
+    CHECK(syncedSpot->areaHeight == doctest::Approx(3.0f));
+    CHECK(syncedSpot->areaShadowCone == doctest::Approx(90.0f));
+    CHECK(syncedSpot->world.values[14] == doctest::Approx(9.0f));
+
+    hbn::World empty;
+    REQUIRE(sync.update(empty, scene, &error));
+    CHECK(sync.stats().lights == 0);
+    CHECK(scene.lights.empty());
+}
+#endif

@@ -65,12 +65,13 @@ if(WIN32 AND TARGET hbn_sample_pack AND TARGET hobi_new_game AND TARGET hbg_asse
         TIMEOUT 30)
 endif()
 
-if(NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu OR NOT TARGET hbn_render)
+if(NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu OR NOT TARGET hbn_render OR
+   NOT TARGET hbn_scene)
     return()
 endif()
 
 add_executable(hbn_render_smoke render_smoke.cpp)
-target_link_libraries(hbn_render_smoke PRIVATE hbn_render hbg_app ecs_core ecs_gpu)
+target_link_libraries(hbn_render_smoke PRIVATE hbn_render hbn_scene hbg_app ecs_core ecs_gpu)
 hbn_set_engine_warnings(hbn_render_smoke)
 hbn_set_runtime_library(hbn_render_smoke)
 set_target_properties(hbn_render_smoke PROPERTIES FOLDER "tests")

@@ -5,6 +5,8 @@
 #include <hbn/render/ecs_bridge.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/render_submit.hpp>
+#include <hbn/scene/components.hpp>
+#include <hbn/scene/render_sync.hpp>
 #include <hbn/world/world.hpp>
 
 #include <asset/material.h>
@@ -114,7 +116,7 @@ hbg::asset::Mesh makeCubeMesh() {
     return mesh;
 }
 
-void buildScene(hbg::render::RenderScene& scene, std::uint16_t width, std::uint16_t height) {
+void buildScene(hbg::render::RenderScene& scene) {
     scene.meshes.push_back(makeCubeMesh());
     scene.meshIds.push_back(1);
 
@@ -124,15 +126,6 @@ void buildScene(hbg::render::RenderScene& scene, std::uint16_t width, std::uint1
     material.baseColorFactor = hbg::Vec4(0.20f, 0.65f, 0.95f, 1.0f);
     scene.materials.push_back(std::move(material));
     scene.materialIds.push_back(1);
-
-    hbg::render::Camera camera;
-    camera.world = hbg::inverse(hbg::lookAtRH(
-        hbg::Vec3(0.0f, 0.0f, 3.0f), hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
-    camera.yfov = 1.0f;
-    camera.aspect = static_cast<float>(width) / static_cast<float>(height);
-    camera.nearClip = 0.1f;
-    camera.farClip = 100.0f;
-    scene.cameras.push_back(camera);
     scene.bounds = scene.meshes.front().bounds;
 }
 
@@ -183,7 +176,54 @@ int main(int argc, char** argv) {
     const auto width = static_cast<std::uint16_t>(window.width());
     const auto height = static_cast<std::uint16_t>(window.height());
     hbg::render::RenderScene scene;
-    buildScene(scene, width, height);
+    buildScene(scene);
+
+    hbn::World world;
+    std::string error;
+
+    const entt::entity renderable = world.registry().create();
+    world.registry().emplace<hbn::components::LocalToWorld>(renderable);
+    hbn::components::RenderBounds bounds;
+    bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
+    bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
+    world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
+    world.registry().emplace<hbn::components::MaterialMeshInfo>(
+        renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+
+    const entt::entity cameraEntity = world.registry().create();
+    hbn::Camera camera;
+    camera.aspect = static_cast<float>(width) / static_cast<float>(height);
+    camera.yfov = 1.0f;
+    camera.nearClip = 0.1f;
+    camera.farClip = 100.0f;
+    world.registry().emplace<hbn::Camera>(cameraEntity, camera);
+    world.registry().emplace<hbn::Name>(cameraEntity, hbn::Name{"main"});
+    hbn::components::LocalToWorld cameraTransform;
+    cameraTransform.value = hbg::inverse(hbg::lookAtRH(
+        hbg::Vec3(0.0f, 0.0f, 3.0f), hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
+    world.registry().emplace<hbn::components::LocalToWorld>(cameraEntity, cameraTransform);
+
+    const entt::entity lightEntity = world.registry().create();
+    hbn::Light light;
+    light.type = hbn::LightType::Directional;
+    light.color = hbg::Vec3(1.0f, 0.9f, 0.8f);
+    light.intensity = 2.0f;
+    world.registry().emplace<hbn::Light>(lightEntity, light);
+    world.registry().emplace<hbn::Name>(lightEntity, hbn::Name{"sun"});
+    hbn::components::LocalToWorld lightTransform;
+    lightTransform.value = hbn::Mat4::identity();
+    world.registry().emplace<hbn::components::LocalToWorld>(lightEntity, lightTransform);
+
+    hbn::scene::CameraSyncSystem cameraSync;
+    hbn::scene::LightSyncSystem lightSync;
+    if (!cameraSync.update(world, scene, &error) || !lightSync.update(world, scene, &error) ||
+        cameraSync.stats().synced != 1 || lightSync.stats().synced != 1 || scene.cameras.empty() ||
+        scene.lights.empty()) {
+        std::fprintf(stderr, "ECS camera/light sync failed: %s\n", error.c_str());
+        window.shutdown();
+        hbg::log::shutdown();
+        return 1;
+    }
 
     hbn::render::RenderDeviceConfig deviceConfig;
     deviceConfig.nativeWindow = window.nativeHandle();
@@ -193,7 +233,6 @@ int main(int argc, char** argv) {
     deviceConfig.vsync = false;
 
     hbn::render::RenderDevice device;
-    std::string error;
     if (!device.initialize(deviceConfig, scene, &error)) {
         const hbn::render::RenderInitStage stage = device.initializationStage();
         device.shutdown();
@@ -228,16 +267,6 @@ int main(int argc, char** argv) {
     if (!bridge.initializeWithResources(device.resources(), bridgeConfig, &error)) {
         return shutdownFailure(device, bridge, window, error.c_str());
     }
-
-    hbn::World world;
-    const entt::entity entity = world.registry().create();
-    world.registry().emplace<hbn::components::LocalToWorld>(entity);
-    hbn::components::RenderBounds bounds;
-    bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
-    bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
-    world.registry().emplace<hbn::components::RenderBounds>(entity, bounds);
-    world.registry().emplace<hbn::components::MaterialMeshInfo>(
-        entity, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
 
     hbn::render::RenderSubmitSystem submit(device, bridge);
 
