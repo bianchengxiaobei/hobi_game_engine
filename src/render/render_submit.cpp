@@ -18,6 +18,12 @@ bool fail(std::string* error, const char* message) {
 RenderSubmitSystem::RenderSubmitSystem(RenderDevice& device, EcsBridge& bridge) noexcept
     : device_(&device), bridge_(&bridge) {}
 
+void RenderSubmitSystem::setCameraCullingMask(const std::uint32_t mask) noexcept {
+    if (bridge_ != nullptr) {
+        bridge_->setCameraCullingMask(mask);
+    }
+}
+
 bool RenderSubmitSystem::submit(World& world, const hbg::render::RenderScene& scene,
                                 const std::uint16_t width, const std::uint16_t height,
                                 const float time, std::string* error) {

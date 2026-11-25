@@ -472,16 +472,18 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
 #if !defined(HBN_HAS_HBG)
     (void)world;
     (void)scene;
+    cameraStates_.clear();
     stats_ = {};
     return fail(error, "hbg renderer is unavailable");
 #else
     if (error != nullptr) {
         error->clear();
     }
+    cameraStates_.clear();
     stats_ = {};
 
     struct SyncedCamera {
-        std::int32_t priority = 0;
+        CameraViewState view;
         hbg::render::Camera camera;
     };
 
@@ -500,7 +502,9 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
 
         const Camera& source = registry.get<Camera>(entity);
         SyncedCamera synced;
-        synced.priority = source.priority;
+        synced.view.clearColor = source.clearColor;
+        synced.view.cullingMask = source.cullingMask;
+        synced.view.priority = source.priority;
         synced.camera.projection = toRenderProjection(source.projection);
         synced.camera.yfov = source.yfov;
         synced.camera.aspect = source.aspect;
@@ -517,12 +521,15 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
 
     std::stable_sort(cameras.begin(), cameras.end(),
                      [](const SyncedCamera& lhs, const SyncedCamera& rhs) {
-                         return lhs.priority > rhs.priority;
+                         return lhs.view.priority > rhs.view.priority;
                      });
 
     scene.cameras.clear();
     scene.cameras.reserve(cameras.size());
+    cameraStates_.clear();
+    cameraStates_.reserve(cameras.size());
     for (SyncedCamera& synced : cameras) {
+        cameraStates_.push_back(synced.view);
         scene.cameras.push_back(std::move(synced.camera));
     }
     stats_.synced = scene.cameras.size();
@@ -530,9 +537,20 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
 #endif
 }
 
+const std::vector<CameraViewState>& CameraSyncSystem::cameraStates() const noexcept {
+    return cameraStates_;
+}
+
+const CameraViewState* CameraSyncSystem::activeCamera() const noexcept {
+    return cameraStates_.empty() ? nullptr : &cameraStates_.front();
+}
+
 const CameraSyncStats& CameraSyncSystem::stats() const noexcept { return stats_; }
 
-void CameraSyncSystem::reset() noexcept { stats_ = {}; }
+void CameraSyncSystem::reset() noexcept {
+    cameraStates_.clear();
+    stats_ = {};
+}
 
 void LightSyncSystem::setAssetRegistry(const asset::RenderAssetRegistry* assets) noexcept {
     assets_ = assets;

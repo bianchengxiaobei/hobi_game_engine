@@ -1,7 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <vector>
+
+#include <hbn/core/math.hpp>
 
 namespace hbg::render {
 struct RenderScene;
@@ -16,6 +20,12 @@ class RenderAssetRegistry;
 }
 
 namespace scene {
+
+struct CameraViewState {
+    Vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
+    std::uint32_t cullingMask = 0xffffffffU;
+    std::int32_t priority = 0;
+};
 
 struct CameraSyncStats {
     std::size_t cameras = 0;
@@ -35,10 +45,13 @@ class CameraSyncSystem {
 
     bool update(World& world, hbg::render::RenderScene& scene, std::string* error = nullptr);
 
+    const std::vector<CameraViewState>& cameraStates() const noexcept;
+    const CameraViewState* activeCamera() const noexcept;
     const CameraSyncStats& stats() const noexcept;
     void reset() noexcept;
 
   private:
+    std::vector<CameraViewState> cameraStates_;
     CameraSyncStats stats_;
 };
 

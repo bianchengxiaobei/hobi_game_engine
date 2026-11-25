@@ -44,6 +44,7 @@ struct Options {
     bool morphScene = false;
     bool cullingScene = false;
     bool cookieScene = false;
+    bool layerScene = false;
     std::string screenshotPath;
     std::string goldenPath;
 };
@@ -86,36 +87,49 @@ bool parseOptions(int argc, char** argv, Options& options) {
                 options.morphScene = false;
                 options.cullingScene = false;
                 options.cookieScene = false;
+                options.layerScene = false;
             } else if (sceneName == "reference") {
                 options.referenceScene = true;
                 options.skinScene = false;
                 options.morphScene = false;
                 options.cullingScene = false;
                 options.cookieScene = false;
+                options.layerScene = false;
             } else if (sceneName == "skin") {
                 options.referenceScene = false;
                 options.skinScene = true;
                 options.morphScene = false;
                 options.cullingScene = false;
                 options.cookieScene = false;
+                options.layerScene = false;
             } else if (sceneName == "morph") {
                 options.referenceScene = false;
                 options.skinScene = false;
                 options.morphScene = true;
                 options.cullingScene = false;
                 options.cookieScene = false;
+                options.layerScene = false;
             } else if (sceneName == "culling") {
                 options.referenceScene = false;
                 options.skinScene = false;
                 options.morphScene = false;
                 options.cullingScene = true;
                 options.cookieScene = false;
+                options.layerScene = false;
             } else if (sceneName == "cookie") {
                 options.referenceScene = false;
                 options.skinScene = false;
                 options.morphScene = false;
                 options.cullingScene = false;
                 options.cookieScene = true;
+                options.layerScene = false;
+            } else if (sceneName == "layers") {
+                options.referenceScene = false;
+                options.skinScene = false;
+                options.morphScene = false;
+                options.cullingScene = false;
+                options.cookieScene = false;
+                options.layerScene = true;
             } else {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
@@ -499,9 +513,10 @@ int main(int argc, char** argv) {
     std::string error;
 
     const std::size_t renderableCount = options.referenceScene ? kReferencePositions.size()
-                                        : options.cullingScene ? 2
-                                                               : 1;
-    const std::size_t visibleCount = options.cullingScene ? 1 : renderableCount;
+                                        : (options.cullingScene || options.layerScene) ? 2
+                                                                                       : 1;
+    const std::size_t visibleCount =
+        (options.cullingScene || options.layerScene) ? 1 : renderableCount;
     if (options.skinScene) {
         const hbn::PersistentId jointId =
             world.commands().create({}, [&world](const entt::entity entity) {
@@ -529,8 +544,9 @@ int main(int argc, char** argv) {
     } else {
         for (std::size_t index = 0; index < renderableCount; ++index) {
             const float x = options.referenceScene ? kReferencePositions[index]
-                            : options.cullingScene ? (index == 0 ? -1.2f : 4.0f)
-                                                   : 0.0f;
+                            : (options.cullingScene || options.layerScene)
+                                ? (index == 0 ? -1.2f : (options.cullingScene ? 4.0f : 1.2f))
+                                : 0.0f;
             const entt::entity renderable = world.registry().create();
             hbn::components::LocalToWorld transform;
             transform.value = translationMatrix(x, 0.0f, 0.0f);
@@ -541,6 +557,11 @@ int main(int argc, char** argv) {
             world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
             world.registry().emplace<hbn::components::MaterialMeshInfo>(
                 renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+            if (options.layerScene) {
+                hbn::components::RenderFilterSettings filter;
+                filter.layer = static_cast<std::int32_t>(index);
+                world.registry().emplace<hbn::components::RenderFilterSettings>(renderable, filter);
+            }
             if (options.morphScene) {
                 hbn::components::BlendShapeWeights weights;
                 weights.count = 1;
@@ -556,6 +577,7 @@ int main(int argc, char** argv) {
     camera.yfov = 1.0f;
     camera.nearClip = 0.1f;
     camera.farClip = 100.0f;
+    camera.cullingMask = options.layerScene ? 0x00000001U : 0xffffffffU;
     world.registry().emplace<hbn::Camera>(cameraEntity, camera);
     world.registry().emplace<hbn::Name>(cameraEntity, hbn::Name{"main"});
     hbn::components::LocalToWorld cameraTransform;
@@ -595,7 +617,7 @@ int main(int argc, char** argv) {
     hbn::scene::LightSyncSystem lightSync;
     if (!cameraSync.update(world, scene, &error) || !lightSync.update(world, scene, &error) ||
         cameraSync.stats().synced != 1 || lightSync.stats().synced != 1 || scene.cameras.empty() ||
-        scene.lights.empty()) {
+        scene.lights.empty() || cameraSync.activeCamera() == nullptr) {
         std::fprintf(stderr, "ECS camera/light sync failed: %s\n", error.c_str());
         window.shutdown();
         hbg::log::shutdown();
@@ -687,6 +709,7 @@ int main(int argc, char** argv) {
     }
 
     hbn::render::RenderSubmitSystem submit(device, bridge);
+    submit.setCameraCullingMask(cameraSync.activeCamera()->cullingMask);
 
     if (!options.screenshotPath.empty()) {
         std::error_code removeError;
@@ -715,6 +738,7 @@ int main(int argc, char** argv) {
                 : options.morphScene   ? "morph"
                 : options.cullingScene ? "culling"
                 : options.cookieScene  ? "cookie"
+                : options.layerScene   ? "layers"
                                        : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,

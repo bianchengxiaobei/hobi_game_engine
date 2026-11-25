@@ -7,6 +7,12 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Added
 
+- `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
+  culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
+  active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and
+  deformable draw items by `RenderFilterSettings.layer`; added D3D11/Vulkan layer
+  culling coverage. The pinned `ForwardRenderer` still hardcodes its scene clear
+  color, so clear-color rendering remains pending a renderer API.
 - Light cookies and IES profiles now flow from `RenderAssetRegistry` through
   `LightSyncSystem`: cookie textures bake legacy/native luminance samples,
   IES profiles bake angular cutoff samples, and missing assets disable the

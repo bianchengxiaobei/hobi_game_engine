@@ -53,6 +53,7 @@ class EcsBridge {
     bool initialized() const noexcept;
     bool update(World& world, std::string* error = nullptr);
     void setRenderScene(const hbg::render::RenderScene* scene) noexcept;
+    void setCameraCullingMask(std::uint32_t mask) noexcept;
     const hbg::render::EcsDrawSource* drawSource() const noexcept;
     EcsBridgeStats stats() const noexcept;
 

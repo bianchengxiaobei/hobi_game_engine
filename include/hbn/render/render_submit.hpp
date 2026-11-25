@@ -23,6 +23,7 @@ class RenderSubmitSystem {
     RenderSubmitSystem(RenderSubmitSystem&&) = delete;
     RenderSubmitSystem& operator=(RenderSubmitSystem&&) = delete;
 
+    void setCameraCullingMask(std::uint32_t mask) noexcept;
     bool submit(World& world, const hbg::render::RenderScene& scene, std::uint16_t width,
                 std::uint16_t height, float time, std::string* error = nullptr);
     const RenderFrameStats& stats() const noexcept;

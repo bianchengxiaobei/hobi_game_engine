@@ -144,7 +144,10 @@ ecs-graphics 的灯/相机在 `render::RenderScene`，不在 ECS。M4 先做可�
   cookieSamples/cookieNative/iesSamples；资产缺失时关闭对应效果并计入
   `missingAssets`。
 - `CameraSyncSystem` 遍历 `Camera` + `LocalToWorld`，按 `priority` 降序重建
-  `RenderScene::cameras`；缺少 `LocalToWorld` 的实体跳过并计入统计。
+  `RenderScene::cameras`，并以相同顺序保存 `CameraViewState`（clearColor、
+  cullingMask、priority）；缺少 `LocalToWorld` 的实体跳过并计入统计。
+  `activeCamera()` 即优先级最高的 view state，供 `RenderSubmitSystem` 设置层剔除
+  mask。
 - 后续再按 `PersistentId` 建索引、脏标记增量更新；环境/天空/后处理配置仍由
   `render` 服务在场景加载时写入，不逐帧重建。
 

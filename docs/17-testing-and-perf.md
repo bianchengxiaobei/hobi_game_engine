@@ -105,6 +105,12 @@ tests/
   `--scene=culling --frames=5` 放两个同 batch cube，一个在视锥内、一个完全在外；
   校验 `opaqueInstances=1`、`liveEntities=2`、`ecsDrawCommands=1`、
   `ecsCompactedInstances=1`，并匹配共享的 `tests/golden/hbn_render_culling.png`。
+- Layer mask：`hbn.render.layers_d3d11` / `hbn.render.layers_vulkan` 以
+  `--scene=layers --frames=5` 放两个都在视锥内的同 batch cube，分别位于 layer 0/1；
+  相机 `cullingMask=1` 只保留 layer 0。校验 `opaqueInstances=1`、`liveEntities=2`，
+  并匹配共享 `hbn_render_culling.png`；`EcsBridge` 单测覆盖 mask 1/全开/全关三态。
+- Camera view state：相机同步单测校验排序后的 `CameraViewState` clear color、
+  culling mask、priority，以及空 World 清空 active camera。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。

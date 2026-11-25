@@ -172,6 +172,68 @@ TEST_CASE("ECS bridge draw source exposes batched draw items") {
     CHECK(bridge.drawSource() == nullptr);
 }
 
+TEST_CASE("ECS bridge applies a camera layer culling mask") {
+    hbg::render::RenderScene scene;
+    hbg::asset::Mesh mesh;
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = 3;
+    submesh.bounds.min = hbn::Vec3{-1.0f, -1.0f, -1.0f};
+    submesh.bounds.max = hbn::Vec3{1.0f, 1.0f, 1.0f};
+    mesh.submeshes.push_back(submesh);
+    mesh.indices = {0, 1, 2};
+    mesh.bounds = submesh.bounds;
+    scene.meshes.push_back(std::move(mesh));
+    scene.meshIds.push_back(1);
+    scene.materials.emplace_back();
+    scene.materialIds.push_back(1);
+
+    hbn::World world;
+    const entt::entity first = world.registry().create();
+    const entt::entity second = world.registry().create();
+    addRenderable(world, first);
+    addRenderable(world, second);
+    world.registry().get<hbn::components::RenderBounds>(first).value = submesh.bounds;
+    world.registry().get<hbn::components::RenderBounds>(second).value = submesh.bounds;
+    hbn::components::RenderFilterSettings firstFilter;
+    firstFilter.layer = 0;
+    hbn::components::RenderFilterSettings secondFilter;
+    secondFilter.layer = 1;
+    world.registry().emplace<hbn::components::RenderFilterSettings>(first, firstFilter);
+    world.registry().emplace<hbn::components::RenderFilterSettings>(second, secondFilter);
+
+    hbn::render::EcsBridgeConfig config;
+    config.maxEntitiesPerBatch = 64;
+    config.allocatorBytes = 1u << 20;
+    config.initialInstanceBytes = 16u << 10;
+    config.maxInstanceBytes = 1u << 20;
+    config.copyChunkBytes = 4u << 10;
+    hbn::render::EcsBridge bridge;
+    bridge.setRenderScene(&scene);
+    std::string error;
+    REQUIRE(bridge.initialize(config, &error));
+    REQUIRE(bridge.update(world, &error));
+
+    const hbg::render::EcsDrawSource* source = bridge.drawSource();
+    REQUIRE(source != nullptr);
+    CHECK(source->items().size() == 2);
+
+    bridge.setCameraCullingMask(1u << 1);
+    REQUIRE(bridge.update(world, &error));
+    REQUIRE(source->items().size() == 1);
+    CHECK(source->items()[0].instanceCount == 1);
+
+    bridge.setCameraCullingMask(0xffffffffU);
+    REQUIRE(bridge.update(world, &error));
+    CHECK(source->items().size() == 2);
+
+    bridge.setCameraCullingMask(0);
+    REQUIRE(bridge.update(world, &error));
+    CHECK(source->items().empty());
+    CHECK(bridge.stats().liveEntities == 2);
+
+    bridge.shutdown();
+}
+
 TEST_CASE("ECS bridge draw source emits every mesh submesh") {
     hbg::render::RenderScene scene;
     hbg::asset::Mesh mesh;

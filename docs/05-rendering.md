@@ -75,8 +75,14 @@ skin 截图分别以 `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` �
 截图以 `tests/golden/hbn_render_morph_d3d11.png`、`_vulkan.png` 为基线，两后端因
 浮点舍入存在少量像素差异。`RenderFrameStats` 暴露 `gpuDeformation` 与
 `deformationDispatches`。cookie/IES 截图以 `hbn_render_cookie_d3d11.png`、
-`_vulkan.png` 为基线。尚未接入 Camera clear color/culling mask。GPU 模式下必须先
-清除 draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
+`_vulkan.png` 为基线。`CameraSyncSystem` 同时按排序保存 `CameraViewState`
+（clear color/culling mask/priority）；`RenderSubmitSystem::setCameraCullingMask`
+把 active camera mask 交给 `EcsBridge`，后者在生成 opaque/transparent/deform
+DrawItem 前按 `RenderFilterSettings.layer` 过滤，默认全 1 mask 走快速路径，部分
+mask 下 layer >=32 视为不可见。Camera clear color 仅完成 ECS 到 view state 的同步；
+当前固定 commit 的 `ForwardRenderer` 场景 clear 仍硬编码为 `0x101018ff`，实际换色
+需要 renderer 提供 clear API，HBN 不以假数据标记为已完成。GPU 模式下必须先清除
+draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
 `ResourceManager`。
 
 ## 2. 接入点
@@ -90,6 +96,7 @@ skin 截图分别以 `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` �
 | 阴影开关 | `hbg::render::ForwardRenderer::setShadowsEnabled` | `RenderDevice::setShadowsEnabled` |
 | GPU deformation | `ForwardRenderer::setSkinComputeEnabled` + `EcsDrawSource` deformation | `RenderDeviceConfig::gpuDeformation` / `setGpuDeformationEnabled` |
 | Light cookie/IES | `RenderAssetRegistry::lightCookie/lightIes` + `LightSyncSystem::setAssetRegistry` | `hbn::Light.cookie/ies` -> baked `hbg::render::Light` samples |
+| Camera layer culling | `CameraSyncSystem::activeCamera` + `RenderSubmitSystem::setCameraCullingMask` | `EcsBridge` filters `RenderFilterSettings.layer` into DrawItems |
 | ECS 绘制源 | `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource` | `hbn::render::EcsBridge` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
 | 截图/回读 | `bgfx::requestScreenShot`/`bgfx::readTexture` | `RenderDevice::requestScreenshot` |

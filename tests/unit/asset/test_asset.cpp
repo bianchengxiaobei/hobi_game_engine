@@ -906,6 +906,9 @@ TEST_CASE("camera sync writes prioritized ECS cameras into the render scene") {
         camera.farClip = 250.0f;
         camera.xmag = projection == hbn::CameraProjection::Orthographic ? 2.0f : 0.9f;
         camera.ymag = projection == hbn::CameraProjection::Orthographic ? 3.0f : 0.9f;
+        camera.clearColor =
+            hbn::Vec4{0.1f + static_cast<float>(priority) * 0.01f, 0.2f, 0.3f, 1.0f};
+        camera.cullingMask = priority == 10 ? 0x00000005U : 0x00000003U;
         registry.emplace<hbn::Camera>(entity, camera);
         registry.emplace<hbn::Name>(entity, hbn::Name{name});
         hbn::components::LocalToWorld transform;
@@ -943,11 +946,24 @@ TEST_CASE("camera sync writes prioritized ECS cameras into the render scene") {
     CHECK(scene.cameras[1].projection == hbg::render::Camera::Projection::Perspective);
     CHECK(scene.cameras[1].world.values[14] == doctest::Approx(3.0f));
 
+    REQUIRE(sync.cameraStates().size() == 2);
+    CHECK(sync.cameraStates()[0].priority == 10);
+    CHECK(sync.cameraStates()[1].priority == 0);
+    const hbn::scene::CameraViewState* active = sync.activeCamera();
+    REQUIRE(active != nullptr);
+    CHECK(active->clearColor.x == doctest::Approx(0.2f));
+    CHECK(active->clearColor.y == doctest::Approx(0.2f));
+    CHECK(active->clearColor.z == doctest::Approx(0.3f));
+    CHECK(active->cullingMask == 0x00000005U);
+    CHECK(active->priority == 10);
+
     hbn::World empty;
     REQUIRE(sync.update(empty, scene, &error));
     CHECK(sync.stats().cameras == 0);
     CHECK(sync.stats().synced == 0);
     CHECK(scene.cameras.empty());
+    CHECK(sync.cameraStates().empty());
+    CHECK(sync.activeCamera() == nullptr);
 }
 
 TEST_CASE("light sync writes ECS lights into the render scene") {

@@ -153,6 +153,11 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `ForwardRenderer::render`。
 - `CameraSyncSystem`/`LightSyncSystem` 从 ECS `Camera`/`Light` + `LocalToWorld`
   重建 `RenderScene` 相机与灯光；相机按 priority 降序，缺少变换的实体跳过。
+  `CameraSyncSystem` 同步保存 `CameraViewState`（clearColor/cullingMask/priority），
+  `RenderSubmitSystem::setCameraCullingMask` 将 active mask 传给 `EcsBridge`；
+  `EcsBridge` 在 opaque/transparent/deform DrawItem 生成前按
+  `RenderFilterSettings.layer` 过滤。新增 `hbn.render.layers_d3d11/_vulkan` 验证
+  两个同 batch cube 中仅 layer 0 可见。
 - `RenderDevice::capabilities()` 暴露 compute、间接绘制、遮挡查询、3D 纹理、readback、
   纹理/Draw 上限与 D3D11/Vulkan shader profile；未初始化时保持 Unknown/零。
 - D3D11/Vulkan 冒烟实际正向渲染一个 ECS cube，相机与灯光来自 ECS 同步，校验
@@ -202,11 +207,12 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   检查斑点 cookie 截图与 GPU cookie atlas 绑定。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
-  相机/灯同步、cookie/IES 资产采样、Capability 默认状态、1M 静态基准、正向渲染提交、
-  skin/morph/cookie/culling 截图与 ecs-graphics reference 0-diff；全量 96/96、常规
-  61/61。
+  相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
+  Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
+  截图与 ecs-graphics reference 0-diff；全量 99/99、常规 61/61。
 
-待完成：Camera clear color/culling mask；动态动画驱动的 skin/morph 权重进入 M5。
+待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
+硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重进入 M5。
 
 ## M5 动画（4 - 5 月）
 

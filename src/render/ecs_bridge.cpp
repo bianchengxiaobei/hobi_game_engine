@@ -119,6 +119,8 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
         rebuild();
     }
 
+    void setCameraCullingMask(const std::uint32_t mask) noexcept { cameraCullingMask_ = mask; }
+
     void rebuild(const World* world = nullptr) {
         if (world != nullptr) {
             world_ = world;
@@ -137,6 +139,11 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 batch->highWater == 0 || batch->gpuAllocation.empty() ||
                 batch->gpuStride != store_->stride() ||
                 batch->key.meshId >= scene_->meshes.size()) {
+                continue;
+            }
+            const hbg::ecs_render::BatchFilterSettings* filter =
+                table_->filter(batch->key.filterIndex);
+            if (!layerVisible(filter)) {
                 continue;
             }
 
@@ -193,7 +200,7 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 item.batchKey = drawBatchKey(id, submeshIndex);
                 item.sortKey.renderQueue = material.renderQueue;
                 item.sortKey.stateKey = item.batchKey;
-                applyFilter(item, table_->filter(batch->key.filterIndex));
+                applyFilter(item, filter);
                 items_.push_back(item);
             }
         }
@@ -207,6 +214,11 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             if (batch == nullptr || !batch->alive || batch->gpuAllocation.empty() ||
                 batch->gpuStride != store_->stride() ||
                 batch->key.meshId >= scene_->meshes.size()) {
+                continue;
+            }
+            const hbg::ecs_render::BatchFilterSettings* filter =
+                table_->filter(batch->key.filterIndex);
+            if (!layerVisible(filter)) {
                 continue;
             }
             const hbg::asset::Mesh& mesh = scene_->meshes[batch->key.meshId];
@@ -268,7 +280,7 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 item.batchKey = drawBatchKey(batchId, submeshIndex);
                 item.sortKey.renderQueue = material.renderQueue;
                 item.sortKey.stateKey = item.batchKey;
-                applyFilter(item, table_->filter(batch->key.filterIndex));
+                applyFilter(item, filter);
                 applyFrozenMotion(item, renderWorld_->flags()[slot]);
                 items_.push_back(item);
             }
@@ -284,6 +296,9 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             return;
         }
         const hbg::ecs_render::BatchFilterSettings* filter = table_->filter(batch->key.filterIndex);
+        if (!layerVisible(filter)) {
+            return;
+        }
         const auto slotInBatch = renderWorld_->slotInBatch();
         for (const std::uint32_t slot : renderWorld_->slotsForBatch(batchId)) {
             if (!renderWorld_->validSlot(slot)) {
@@ -834,6 +849,17 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
     }
 
   private:
+    [[nodiscard]] bool
+    layerVisible(const hbg::ecs_render::BatchFilterSettings* filter) const noexcept {
+        if (filter == nullptr || cameraCullingMask_ == 0xffffffffU) {
+            return true;
+        }
+        if (filter->layer >= 32) {
+            return false;
+        }
+        return (cameraCullingMask_ & (1u << filter->layer)) != 0;
+    }
+
     void releaseCompactionIndexBuffers() const {
         hbg::gfx::ResourceManager* resources =
             store_ != nullptr ? store_->resourceManager() : nullptr;
@@ -957,6 +983,7 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
     mutable bool compactedStoresReady_ = false;
     mutable bool gpuCompactionEnabled_ = false;
     mutable bool commandPathActive_ = false;
+    std::uint32_t cameraCullingMask_ = 0xffffffffU;
     bool hasDeformation_ = false;
 };
 
@@ -975,6 +1002,7 @@ struct EcsBridge::Impl {
     std::unique_ptr<EcsBatchDrawSourceAdapter> drawSource;
     const hbg::render::RenderScene* scene = nullptr;
     std::uint32_t archetype = 0;
+    std::uint32_t cameraCullingMask = 0xffffffffU;
     EcsBridgeStats stats;
     bool initialized = false;
 #endif
@@ -1025,6 +1053,7 @@ bool EcsBridge::initializeWithResources(hbg::gfx::ResourceManager* resources,
         *impl_->table, impl_->store, impl_->archetype, maxEntitiesPerBatch);
     impl_->drawSource = std::make_unique<EcsBatchDrawSourceAdapter>(
         *impl_->table, impl_->store, impl_->renderWorld, *impl_->builder);
+    impl_->drawSource->setCameraCullingMask(impl_->cameraCullingMask);
     impl_->drawSource->setScene(impl_->scene);
     impl_->initialized = true;
     impl_->stats = {};
@@ -1045,6 +1074,7 @@ void EcsBridge::shutdown() {
     impl_->archetypes.clear();
     impl_->renderWorld.clear();
     impl_->scene = nullptr;
+    impl_->cameraCullingMask = 0xffffffffU;
     impl_->stats = {};
     impl_->initialized = false;
 #endif
@@ -1093,6 +1123,17 @@ void EcsBridge::setRenderScene(const hbg::render::RenderScene* scene) noexcept {
     }
 #else
     (void)scene;
+#endif
+}
+
+void EcsBridge::setCameraCullingMask(const std::uint32_t mask) noexcept {
+#if defined(HBN_HAS_HBG)
+    impl_->cameraCullingMask = mask;
+    if (impl_->drawSource) {
+        impl_->drawSource->setCameraCullingMask(mask);
+    }
+#else
+    (void)mask;
 #endif
 }
 
