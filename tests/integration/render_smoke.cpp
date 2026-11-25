@@ -40,6 +40,7 @@ struct Options {
     bool requireDevice = false;
     bool referenceScene = false;
     bool skinScene = false;
+    bool cullingScene = false;
     std::string screenshotPath;
     std::string goldenPath;
 };
@@ -79,12 +80,19 @@ bool parseOptions(int argc, char** argv, Options& options) {
             if (sceneName == "smoke") {
                 options.referenceScene = false;
                 options.skinScene = false;
+                options.cullingScene = false;
             } else if (sceneName == "reference") {
                 options.referenceScene = true;
                 options.skinScene = false;
+                options.cullingScene = false;
             } else if (sceneName == "skin") {
                 options.referenceScene = false;
                 options.skinScene = true;
+                options.cullingScene = false;
+            } else if (sceneName == "culling") {
+                options.referenceScene = false;
+                options.skinScene = false;
+                options.cullingScene = true;
             } else {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
@@ -398,7 +406,10 @@ int main(int argc, char** argv) {
     hbn::World world;
     std::string error;
 
-    const std::size_t renderableCount = options.referenceScene ? kReferencePositions.size() : 1;
+    const std::size_t renderableCount = options.referenceScene ? kReferencePositions.size()
+                                        : options.cullingScene ? 2
+                                                               : 1;
+    const std::size_t visibleCount = options.cullingScene ? 1 : renderableCount;
     if (options.skinScene) {
         const hbn::PersistentId jointId =
             world.commands().create({}, [&world](const entt::entity entity) {
@@ -425,7 +436,9 @@ int main(int argc, char** argv) {
         world.commands().flush(world.registry());
     } else {
         for (std::size_t index = 0; index < renderableCount; ++index) {
-            const float x = options.referenceScene ? kReferencePositions[index] : 0.0f;
+            const float x = options.referenceScene ? kReferencePositions[index]
+                            : options.cullingScene ? (index == 0 ? -1.2f : 4.0f)
+                                                   : 0.0f;
             const entt::entity renderable = world.registry().create();
             hbn::components::LocalToWorld transform;
             transform.value = translationMatrix(x, 0.0f, 0.0f);
@@ -570,16 +583,19 @@ int main(int argc, char** argv) {
 
     const hbn::render::RenderFrameStats& stats = submit.stats();
     std::printf("render smoke: scene=%s backend=%s frames=%llu opaqueInstances=%llu "
-                "ecsDrawSource=%d\n",
+                "ecsDrawSource=%d commands=%u ranges=%u compacted=%u gpuCompaction=%d\n",
                 options.referenceScene ? "reference"
                 : options.skinScene    ? "skin"
+                : options.cullingScene ? "culling"
                                        : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
-                static_cast<unsigned long long>(stats.opaqueInstances),
-                stats.ecsDrawSource ? 1 : 0);
+                static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,
+                stats.ecsDrawCommands, stats.ecsDrawRanges, stats.ecsCompactedInstances,
+                stats.ecsGpuCompaction ? 1 : 0);
     if (stats.frameIndex != static_cast<std::uint64_t>(options.frames) || !stats.ecsDrawSource ||
-        stats.opaqueInstances != renderableCount ||
-        bridge.stats().liveEntities != renderableCount) {
+        stats.opaqueInstances != visibleCount || bridge.stats().liveEntities != renderableCount ||
+        (options.cullingScene &&
+         (stats.ecsDrawCommands == 0 || stats.ecsCompactedInstances == 0))) {
         return shutdownFailure(device, bridge, window,
                                "forward render did not submit ECS geometry");
     }

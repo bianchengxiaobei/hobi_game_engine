@@ -98,6 +98,10 @@ Keep a Changelog, and the project uses semantic versioning.
   `hbn/world/skin.hpp`, and `EcsBridge` resolves joint `LocalToWorld` matrices
   into per-entity vertex-LBS palettes with per-instance draw items. Added
   D3D11/Vulkan skin screenshot baselines and palette unit coverage.
+- Added the ECS command path with frustum batch/instance culling, compacted
+  instance ranges, automatic GPU-compaction dispatch when supported, and a CPU
+  copy fallback. The 1M benchmark now verifies commands and compaction; added a
+  culling screenshot baseline that culls one of two instances.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

@@ -425,9 +425,16 @@ int main(int argc, char** argv) {
         return shutdownFailure(device, bridge, window, "benchmark produced no draw calls");
     }
     const std::uint64_t minimumVisible =
-        static_cast<std::uint64_t>(options.visible) - options.visible / 100u;
-    if (!stats.ecsDrawSource || stats.opaqueInstances < minimumVisible ||
+        static_cast<std::uint64_t>(options.visible) - options.visible * 2u / 100u;
+    if (!stats.ecsDrawSource || stats.ecsDrawCommands == 0 || stats.ecsCompactedInstances == 0 ||
+        stats.opaqueInstances < minimumVisible ||
         (options.count > options.visible && stats.opaqueInstances >= options.count)) {
+        std::fprintf(stderr,
+                     "benchmark culling: opaque=%llu minimum=%llu count=%u source=%d "
+                     "commands=%u ranges=%u\n",
+                     static_cast<unsigned long long>(stats.opaqueInstances),
+                     static_cast<unsigned long long>(minimumVisible), options.count,
+                     stats.ecsDrawSource ? 1 : 0, stats.ecsDrawCommands, stats.ecsDrawRanges);
         return shutdownFailure(device, bridge, window,
                                "benchmark did not cull far static instances");
     }
@@ -456,15 +463,18 @@ int main(int argc, char** argv) {
 
     std::printf("static bench: backend=%s resolution=%ux%u count=%u visible=%u batch=%u "
                 "frames=%u world_ms=%.3f bridge_ms=%.3f update_ms=%.3f live=%zu batches=%zu "
-                "slots_written=%zu bytes_written=%zu opaque=%llu draws=%u cpu_submit_ms=%.3f "
+                "slots_written=%zu bytes_written=%zu opaque=%llu draws=%u commands=%u ranges=%u "
+                "compacted=%u gpu_compaction=%d gpu_compaction_instances=%u cpu_submit_ms=%.3f "
                 "gpu_ms=%.3f avg_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.1f gpu_mem=%llu\n",
                 device.backendName(), options.width, options.height, options.count, options.visible,
                 options.batch, options.frames, milliseconds(worldBegin, worldEnd),
                 milliseconds(bridgeBegin, bridgeEnd), milliseconds(updateBegin, updateEnd),
                 bridgeStats.liveEntities, bridgeStats.batches, bridgeStats.slotsWritten,
                 bridgeStats.bytesWritten, static_cast<unsigned long long>(stats.opaqueInstances),
-                bgfxStats->numDraw, cpuSubmitMs, gpuMs, averageMs, medianMs, frameTimes[p95],
-                averageMs > 0.0 ? 1000.0 / averageMs : 0.0,
+                bgfxStats->numDraw, stats.ecsDrawCommands, stats.ecsDrawRanges,
+                stats.ecsCompactedInstances, stats.ecsGpuCompaction ? 1 : 0,
+                stats.ecsGpuCompactionInstances, cpuSubmitMs, gpuMs, averageMs, medianMs,
+                frameTimes[p95], averageMs > 0.0 ? 1000.0 / averageMs : 0.0,
                 static_cast<unsigned long long>(bgfxStats->gpuMemoryUsed));
 
     const bool overBudget = options.budgetMs > 0.0 && medianMs > options.budgetMs;

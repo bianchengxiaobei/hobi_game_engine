@@ -154,4 +154,27 @@ if(WIN32)
         RESOURCE_LOCK hbn_gpu
         SKIP_RETURN_CODE 77
         TIMEOUT 30)
+
+    set(hbn_culling_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_culling.png")
+
+    add_test(NAME hbn.render.culling_d3d11
+        COMMAND hbn_render_smoke --scene=culling --backend=d3d11 --frames=5
+            --screenshot=hbn_render_culling_d3d11.png
+            "--golden=${hbn_culling_golden}")
+    set_tests_properties(hbn.render.culling_d3d11 PROPERTIES
+        LABELS "render;culling"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.culling_vulkan
+        COMMAND hbn_render_smoke --scene=culling --backend=vulkan --frames=5
+            --screenshot=hbn_render_culling_vulkan.png
+            "--golden=${hbn_culling_golden}")
+    set_tests_properties(hbn.render.culling_vulkan PROPERTIES
+        LABELS "render;culling"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
 endif()

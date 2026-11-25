@@ -272,6 +272,9 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     impl_->stats.opaqueInstances = diagnostics.opaqueInstances;
     impl_->stats.ecsDrawCommands = diagnostics.ecsDrawCommands;
     impl_->stats.ecsDrawRanges = diagnostics.ecsDrawRanges;
+    impl_->stats.ecsCompactedInstances = diagnostics.ecsCompactedInstances;
+    impl_->stats.ecsGpuCompaction = diagnostics.ecsGpuCompaction;
+    impl_->stats.ecsGpuCompactionInstances = diagnostics.ecsGpuCompactionInstances;
     impl_->stats.ecsTransparentItems = diagnostics.ecsTransparentItems;
     impl_->stats.ecsDrawSource = diagnostics.ecsDrawSource;
     impl_->stats.deferred = diagnostics.deferred;

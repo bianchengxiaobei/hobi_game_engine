@@ -166,14 +166,15 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 新增 `hbn.render.bench_static_*`：Release 60 帧 / Debug 20 帧，Release 1M 实体 /
   100k 可见，Debug 200k / 100k；首次全量提取、batch 构建与 128,000,000B 上传后，
   静态帧不再调用 bridge update。场景已对齐 `ecs_render_smoke --ecs-bench`：lit default
-  材质、太阳光、相机 `(0,1.5,6)`、400x250 静态网格、逐实例 world bounds，关闭阴影；
-  ForwardRenderer 日志显示 1000 批中 901 批被剔除，提交 99000 实例、225 draws；
-  reference 逐实例剔除后为 99200、227 draws。Release 1280x720 60 帧本机中位：
-  D3D11 2.029–2.272ms、Vulkan 1.95–3.71ms（宿主负载敏感）；同场景 forward reference
-  中位 D3D11 2.803ms、Vulkan 2.888ms（原记录的 D3D11 1.996ms 是 deferred 路径，
-  不可跨路径比较）。中位预算 16.6ms、Debug 40ms（宿主余量）；初始化 update 约 3.6–3.8s，
-  `gpu_memory` D3D11 约 1.0–1.26GB、Vulkan 约 568–577MB。D3D11 仍有偶发 p95 尖峰
-  （约 14.5–16.3ms），中位与平均均不高于 reference。
+  材质、太阳光、相机 `(0,1.5,6)`、400x250 静态网格、逐实例 world bounds，关闭阴影。
+  命令路径按视锥输出 99 条 `EcsDrawCommand`，partial/live 不足的 batch 走 GPU
+  compaction；HBN 提交 98400 实例、225 draws、400 compacted，reference 逐实例剔除后
+  为 99200、227 draws。Release 1280x720 60 帧本机中位：D3D11 1.57–2.31ms、Vulkan
+  2.32–2.45ms（宿主负载敏感）；同场景 forward reference 中位 D3D11 2.803ms、Vulkan
+  2.888ms（原记录的 D3D11 1.996ms 是 deferred 路径，不可跨路径比较）。中位预算
+  16.6ms、Debug 40ms（宿主余量）；初始化 update 约 2.2–2.7s，`gpu_memory` D3D11 约
+  1.09GB、Vulkan 约 572MB。D3D11 仍有偶发 p95 尖峰（约 13–33ms，宿主相关），中位
+  与平均均不高于 reference。
 - 新增 skin draw source：`hbn::SkinBinding` 移到 `hbn/world/skin.hpp`，`EcsBridge`
   按 joint `PersistentId` 查 `LocalToWorld`，用
   `inverse(meshWorld) * jointWorld * inverseBind` 生成 mesh-local palette；skinned
@@ -181,13 +182,18 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   走 ForwardRenderer 默认 vertex LBS（最多 64 骨）。D3D11/Vulkan skin 截图分别以
   `hbn_render_skin_d3d11.png`（2026B）、`_vulkan.png`（2025B）为基线；单测校验
   2-bone palette 的平移与逐实例 draw。
+- `EcsDrawSource::prepare` 接入命令路径：视锥 batch/instance 剔除、透明实例命令展开、
+  compacted instance ranges；Renderer 在 compute shader 可用时自动启用 GPU
+  compaction，否则 CPU 拷贝 fallback；存在 skin item 时关闭命令路径。新增
+  `hbn.render.culling_*`：两个同 batch cube 一个在视锥内、一个完全在外，校验
+  `opaqueInstances=1`、`commands=1`、`compacted=1` 与截图（共享 D3D11/Vulkan 基线）。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
-  多 submesh draw source、skin palette、相机/灯同步、Capability 默认状态、1M 静态
-  基准、正向渲染提交、skin 截图与 ecs-graphics reference 0-diff；全量 88/88、
-  常规 61/61。
+  多 submesh draw source、skin palette、视锥/compaction、相机/灯同步、Capability
+  默认状态、1M 静态基准、正向渲染提交、skin/culling 截图与 ecs-graphics reference
+  0-diff；全量 90/90、常规 61/61。
 
-待完成：GPU compaction draw source、GPU deformation/compute skinning、morph、
-Light cookie/IES、Camera clear color/culling mask。
+待完成：GPU deformation/compute skinning、morph、Light cookie/IES、Camera clear
+color/culling mask。
 
 ## M5 动画（4 - 5 月）
 

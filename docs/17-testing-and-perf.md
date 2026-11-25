@@ -89,6 +89,10 @@ tests/
   截图；`EcsBridge` 单测校验 `SkinBinding` 解析后的 palette、per-instance draw 和
   `forceSeparateBatch`。两后端因 vertex LBS 浮点舍入有约 6 个像素差异，分别使用
   `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` 逐字节基线。
+- Culling/compaction：`hbn.render.culling_d3d11` / `hbn.render.culling_vulkan` 以
+  `--scene=culling --frames=5` 放两个同 batch cube，一个在视锥内、一个完全在外；
+  校验 `opaqueInstances=1`、`liveEntities=2`、`ecsDrawCommands=1`、
+  `ecsCompactedInstances=1`，并匹配共享的 `tests/golden/hbn_render_culling.png`。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
@@ -97,11 +101,13 @@ tests/
   Debug 降为 200k。场景与 `ecs_render_smoke --ecs-bench` 对齐：lit default 材质、
   太阳光、相机 `(0,1.5,6)`、400x250 网格、关闭阴影；实体统一
   `motionMode=Camera`，首次全量 extraction/batch/upload 后，静态稳定帧直接复用 draw
-  source。校验可见实例不少于目标的 99% 且未全量提交，输出 1000 批中实际剔除批数、
-  225 draws、CPU submit、GPU timer 与中位/p95 帧时，并执行预算（Release 16.6ms、
-  Debug 40ms）。本机 Release 60 帧中位：D3D11 2.029–2.272ms、Vulkan 1.95–3.71ms
-  （宿主负载敏感）；同场景 forward reference 中位 2.803/2.888ms。D3D11 仍有偶发
-  p95 尖峰（约 14.5–16.3ms），不计入中位门禁。
+  source。命令路径做视锥 batch/instance 剔除并输出 99 条 `EcsDrawCommand`，partial
+  或 live 数不足的 batch 走 GPU compaction；校验可见实例不少于目标的 98%、未全量
+  提交且 compaction 生效，输出 98400 实例、225 draws、400 compacted、CPU submit、
+  GPU timer 与中位/p95 帧时，并执行预算（Release 16.6ms、Debug 40ms）。本机
+  Release 60 帧中位：D3D11 1.57–2.31ms、Vulkan 2.32–2.45ms（宿主负载敏感）；同场景
+  forward reference 中位 2.803/2.888ms。D3D11 仍有偶发 p95 尖峰（约 13–33ms，宿主
+  相关），不计入中位门禁。
 - 相机/灯同步：`hbn.asset.camera sync writes prioritized ECS cameras into the render
   scene` 校验 priority 排序、变换/投影字段和缺失 `LocalToWorld` 跳过；
   `hbn.asset.light sync writes ECS lights into the render scene` 校验类型、区域/

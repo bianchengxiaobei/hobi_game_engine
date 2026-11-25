@@ -66,7 +66,10 @@ struct RenderFrameStats {
     std::uint64_t opaqueInstances = 0;
     std::uint32_t ecsDrawCommands = 0;
     std::uint32_t ecsDrawRanges = 0;
+    std::uint32_t ecsCompactedInstances = 0;
+    std::uint32_t ecsGpuCompactionInstances = 0;
     std::uint32_t ecsTransparentItems = 0;
+    bool ecsGpuCompaction = false;
     bool ecsDrawSource = false;
     bool deferred = false;
 };

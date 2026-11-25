@@ -3,6 +3,8 @@
 #include <hbn/world/skin.hpp>
 #include <hbn/world/world.hpp>
 
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -12,13 +14,16 @@
 #include <asset/skin.h>
 #include <bgfx/bgfx.h>
 #include <ecs_render/batch_builder.h>
+#include <ecs_render/batch_key.h>
 #include <ecs_render/batch_table.h>
+#include <ecs_render/culling_splits.h>
 #include <ecs_render/extraction.h>
 #include <ecs_render/graphics_archetype.h>
 #include <ecs_render/instance_batch_allocator.h>
 #include <ecs_render/instance_store.h>
 #include <ecs_render/render_world.h>
 #include <gfx/buffer.h>
+#include <gfx/resource_manager.h>
 #include <hbn/components/render.hpp>
 #include <render/culling/draw_source.h>
 #include <render/material/render_queue.h>
@@ -393,11 +398,387 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             static_cast<hbg::ecs_render::BatchId>(encodedBatch));
     }
 
-    bool commandPathActive() const override { return false; }
-    bool gpuCompactionActive() const override { return false; }
-    std::uint32_t compactedInstanceCount() const override { return 0; }
+    void setGpuCompactionEnabled(const bool enabled) const override {
+        if (compactedStoresInitialized_) {
+            return;
+        }
+        gpuCompactionEnabled_ = enabled && store_ != nullptr && store_->gpuBacked();
+    }
+
+    void prepare(const hbg::render::ViewState& viewState) const override {
+        commands_.clear();
+        compactedData_.clear();
+        compactedSourceIndices_.clear();
+        gpuCompactionCount_ = 0;
+        drawRangeCount_ = 0;
+        commandPathActive_ = false;
+        if (items_.empty() || table_ == nullptr || renderWorld_ == nullptr || store_ == nullptr) {
+            return;
+        }
+        for (const hbg::render::DrawItem& item : items_) {
+            if (item.skin != nullptr) {
+                return;
+            }
+        }
+
+        const hbg::Vec3 cameraPosition = viewState.cameraPosition();
+        hbg::ecs_render::CullingSplit split;
+        const auto& frustumPlanes = viewState.constants().frustumPlanes;
+        split.cullingPlanes.assign(frustumPlanes.begin(), frustumPlanes.end());
+        split.mask = 1;
+        hbg::ecs_render::CullingView view;
+        view.type = hbg::ecs_render::CullingViewType::Camera;
+        view.splits.push_back(std::move(split));
+        view.cameraPosition = cameraPosition;
+        const hbg::ecs_render::CullingSplits splits(view);
+
+        struct ItemPlan {
+            std::uint32_t itemIndex = 0;
+            hbg::ecs_render::BatchId batch = hbg::ecs_render::kInvalidBatch;
+            bool compact = false;
+            bool batchInside = false;
+        };
+
+        std::vector<ItemPlan> plans;
+        std::vector<std::uint32_t> transparentItems;
+        bool hasCompacted = false;
+        for (std::size_t itemIndex = 0; itemIndex < items_.size(); ++itemIndex) {
+            const hbg::render::DrawItem& item = items_[itemIndex];
+            if (item.batchKey == 0 || item.skin != nullptr) {
+                continue;
+            }
+            if (item.transparent) {
+                if (!item.worldBounds.valid() || item.instanceCount == 0) {
+                    continue;
+                }
+                if (splits.intersectInstance(0, item.worldBounds) ==
+                    hbg::ecs_render::IntersectResult::Out) {
+                    continue;
+                }
+                transparentItems.push_back(static_cast<std::uint32_t>(itemIndex));
+                continue;
+            }
+
+            const std::uint64_t encodedBatch = (item.batchKey >> 8u) - 1u;
+            if (encodedBatch > static_cast<std::uint64_t>(UINT32_MAX)) {
+                return;
+            }
+            const hbg::ecs_render::BatchId batchId =
+                static_cast<hbg::ecs_render::BatchId>(encodedBatch);
+            const hbg::ecs_render::RenderBatch* batch = table_->batch(batchId);
+            if (batch == nullptr || !item.worldBounds.valid()) {
+                return;
+            }
+
+            const hbg::ecs_render::IntersectResult result =
+                splits.intersectBatch(0, item.worldBounds);
+            if (result == hbg::ecs_render::IntersectResult::Out) {
+                continue;
+            }
+
+            ItemPlan plan;
+            plan.itemIndex = static_cast<std::uint32_t>(itemIndex);
+            plan.batch = batchId;
+            plan.batchInside = result == hbg::ecs_render::IntersectResult::In;
+            plan.compact = result == hbg::ecs_render::IntersectResult::Partial ||
+                           batch->liveCount != item.instanceCount;
+            hasCompacted = hasCompacted || plan.compact;
+            plans.push_back(plan);
+        }
+        if (plans.empty() && transparentItems.empty()) {
+            commandPathActive_ = true;
+            return;
+        }
+        drawRangeCount_ = static_cast<std::uint32_t>(plans.size() + transparentItems.size());
+
+        std::vector<std::uint32_t> compactBegin(plans.size(), UINT32_MAX);
+        std::vector<std::uint32_t> compactCount(plans.size(), 0u);
+        if (hasCompacted) {
+            if (!ensureCompactedStore()) {
+                return;
+            }
+
+            const auto slotInBatch = renderWorld_->slotInBatch();
+            const auto worldBounds = renderWorld_->worldBounds();
+            for (std::size_t planIndex = 0; planIndex < plans.size(); ++planIndex) {
+                const ItemPlan& plan = plans[planIndex];
+                if (!plan.compact) {
+                    continue;
+                }
+                const hbg::ecs_render::RenderBatch* batch = table_->batch(plan.batch);
+                if (batch == nullptr) {
+                    return;
+                }
+                const std::uint32_t begin =
+                    static_cast<std::uint32_t>(compactedSourceIndices_.size());
+                for (const std::uint32_t slot : renderWorld_->slotsForBatch(plan.batch)) {
+                    if (!renderWorld_->validSlot(slot)) {
+                        continue;
+                    }
+                    const std::uint32_t batchSlot = slotInBatch[slot];
+                    if (batchSlot == hbg::ecs_render::kInvalidBatchSlot ||
+                        batchSlot >= batch->highWater || batchSlot >= batch->used.size() ||
+                        batch->used[batchSlot] == 0) {
+                        continue;
+                    }
+                    if (!plan.batchInside && splits.intersectInstance(0, worldBounds[slot]) ==
+                                                 hbg::ecs_render::IntersectResult::Out) {
+                        continue;
+                    }
+                    const std::uint64_t gpuInstance =
+                        table_->gpuInstanceIndex(hbg::ecs_render::BatchSlot{plan.batch, batchSlot});
+                    if (gpuInstance > UINT32_MAX || compactedSourceIndices_.size() >= UINT32_MAX) {
+                        return;
+                    }
+                    compactedSourceIndices_.push_back(static_cast<std::uint32_t>(gpuInstance));
+                }
+                compactBegin[planIndex] = begin;
+                compactCount[planIndex] =
+                    static_cast<std::uint32_t>(compactedSourceIndices_.size()) - begin;
+            }
+        }
+
+        const std::uint32_t stride = store_->stride();
+        const std::span<const std::byte> sourceData = store_->cpuData();
+        const bool gpuCompaction = gpuCompactionEnabled_;
+        std::vector<hbg::render::EcsDrawCommand> commands;
+        commands.reserve(plans.size());
+
+        for (std::size_t planIndex = 0; planIndex < plans.size(); ++planIndex) {
+            const ItemPlan& plan = plans[planIndex];
+            const hbg::render::DrawItem& item = items_[plan.itemIndex];
+            if (!plan.compact) {
+                std::uint32_t remaining = item.instanceCount;
+                std::uint32_t firstInstance = item.firstInstance;
+                while (remaining != 0) {
+                    const std::uint32_t count =
+                        std::min(remaining, hbg::ecs_render::kMaxInstancesPerDrawCommand);
+                    commands.push_back(
+                        hbg::render::EcsDrawCommand{plan.itemIndex, firstInstance, count, false});
+                    firstInstance += count;
+                    remaining -= count;
+                }
+                continue;
+            }
+
+            const std::uint32_t begin = compactBegin[planIndex];
+            const std::uint32_t compacted = compactCount[planIndex];
+            std::uint32_t processed = 0;
+            while (processed < compacted) {
+                const std::uint32_t count = std::min<std::uint32_t>(
+                    compacted - processed, hbg::ecs_render::kMaxInstancesPerDrawCommand);
+                const std::uint64_t compactVertex =
+                    gpuCompaction ? static_cast<std::uint64_t>(begin) + processed
+                                  : compactedData_.size() / stride;
+                if (compactVertex > UINT32_MAX) {
+                    compactedData_.clear();
+                    compactedSourceIndices_.clear();
+                    return;
+                }
+                if (!gpuCompaction) {
+                    for (std::uint32_t index = 0; index < count; ++index) {
+                        const std::uint32_t sourceIndex =
+                            compactedSourceIndices_[begin + processed + index];
+                        const std::uint64_t sourceOffset =
+                            static_cast<std::uint64_t>(sourceIndex) * stride;
+                        if (sourceOffset > sourceData.size() ||
+                            stride > sourceData.size() - sourceOffset) {
+                            compactedData_.clear();
+                            compactedSourceIndices_.clear();
+                            return;
+                        }
+                        const std::byte* source = sourceData.data() + sourceOffset;
+                        compactedData_.insert(compactedData_.end(), source, source + stride);
+                    }
+                }
+                commands.push_back(hbg::render::EcsDrawCommand{
+                    plan.itemIndex, static_cast<std::uint32_t>(compactVertex), count, true});
+                processed += count;
+            }
+        }
+
+        for (const std::uint32_t itemIndex : transparentItems) {
+            const hbg::render::DrawItem& item = items_[itemIndex];
+            for (std::uint32_t offset = 0; offset < item.instanceCount; ++offset) {
+                if (item.firstInstance > UINT32_MAX - offset) {
+                    compactedData_.clear();
+                    compactedSourceIndices_.clear();
+                    return;
+                }
+                commands.push_back(
+                    hbg::render::EcsDrawCommand{itemIndex, item.firstInstance + offset, 1, false});
+            }
+        }
+
+        if (commands.empty()) {
+            compactedData_.clear();
+            compactedSourceIndices_.clear();
+            commandPathActive_ = true;
+            return;
+        }
+        if (gpuCompaction && !compactedSourceIndices_.empty()) {
+            const std::uint32_t writeIndex =
+                (compactedStoreIndex_ + 1u) % static_cast<std::uint32_t>(compactedStores_.size());
+            hbg::ecs_render::InstanceStore& store = compactedStores_[writeIndex];
+            const std::uint64_t compactBytes =
+                static_cast<std::uint64_t>(compactedSourceIndices_.size()) * stride;
+            const std::uint32_t count = static_cast<std::uint32_t>(compactedSourceIndices_.size());
+            if (compactBytes > UINT32_MAX || !store.ensureCapacity(compactBytes) ||
+                !ensureCompactionIndexBuffer(count)) {
+                compactedData_.clear();
+                compactedSourceIndices_.clear();
+                return;
+            }
+            compactedStoreIndex_ = writeIndex;
+        } else if (!compactedData_.empty()) {
+            const std::uint32_t writeIndex =
+                (compactedStoreIndex_ + 1u) % static_cast<std::uint32_t>(compactedStores_.size());
+            hbg::ecs_render::InstanceStore& store = compactedStores_[writeIndex];
+            if (compactedData_.size() > UINT32_MAX ||
+                !store.ensureCapacity(compactedData_.size()) ||
+                !store.writeGpu(0, compactedData_.data(), compactedData_.size())) {
+                compactedData_.clear();
+                compactedSourceIndices_.clear();
+                return;
+            }
+            compactedStoreIndex_ = writeIndex;
+        }
+
+        commands_ = std::move(commands);
+        commandPathActive_ = true;
+    }
+
+    std::span<const hbg::render::EcsDrawCommand> commands() const override { return commands_; }
+
+    std::uint32_t drawRangeCount() const override { return drawRangeCount_; }
+
+    bool commandPathActive() const override { return commandPathActive_; }
+
+    bool gpuCompactionActive() const override {
+        return gpuCompactionEnabled_ && gpuCompactionCount_ != 0 &&
+               compactionIndexBuffers_[compactionBufferIndex_].valid() &&
+               commandInstanceBuffer().valid();
+    }
+
+    std::uint32_t compactedInstanceCount() const override {
+        return static_cast<std::uint32_t>(compactedSourceIndices_.size());
+    }
+
+    hbg::gfx::BufferHandle commandInstanceBuffer() const override {
+        return compactedStores_[compactedStoreIndex_].buffer();
+    }
+
+    hbg::gfx::BufferHandle compactionIndexBuffer() const override {
+        return compactionIndexBuffers_[compactionBufferIndex_];
+    }
+
+  public:
+    ~EcsBatchDrawSourceAdapter() override {
+        releaseCompactionIndexBuffers();
+        for (hbg::ecs_render::InstanceStore& store : compactedStores_) {
+            store.shutdown();
+        }
+    }
 
   private:
+    void releaseCompactionIndexBuffers() const {
+        hbg::gfx::ResourceManager* resources =
+            store_ != nullptr ? store_->resourceManager() : nullptr;
+        if (resources != nullptr) {
+            for (hbg::gfx::BufferHandle& buffer : compactionIndexBuffers_) {
+                if (buffer.valid()) {
+                    resources->destroyBuffer(buffer);
+                }
+            }
+        }
+        compactionIndexBuffers_ = {};
+        compactionIndexCapacities_ = {};
+        compactionBufferIndex_ = 0;
+        gpuCompactionCount_ = 0;
+    }
+
+    bool ensureCompactionIndexBuffer(const std::uint32_t count) const {
+        if (count == 0 || store_ == nullptr) {
+            return false;
+        }
+        hbg::gfx::ResourceManager* resources = store_->resourceManager();
+        const std::uint32_t stride = store_->stride();
+        if (resources == nullptr || stride == 0 || stride % 16 != 0 || count > UINT32_MAX - 2u) {
+            return false;
+        }
+
+        const std::uint32_t required = count + 2u;
+        if (required > UINT32_MAX / sizeof(std::uint32_t)) {
+            return false;
+        }
+        const std::uint32_t writeIndex = (compactionBufferIndex_ + 1u) %
+                                         static_cast<std::uint32_t>(compactionIndexBuffers_.size());
+        hbg::gfx::BufferHandle& buffer = compactionIndexBuffers_[writeIndex];
+        if (!buffer.valid() || compactionIndexCapacities_[writeIndex] < required) {
+            if (buffer.valid()) {
+                resources->destroyBuffer(buffer);
+            }
+            hbg::gfx::BufferDesc desc;
+            desc.type = hbg::gfx::BufferType::Storage;
+            desc.count = required;
+            desc.flags = BGFX_BUFFER_COMPUTE_READ;
+            desc.name = "hbn.ecsBridge.compactionIndices";
+            buffer = resources->createBuffer(desc);
+            compactionIndexCapacities_[writeIndex] = buffer.valid() ? required : 0u;
+            if (!buffer.valid()) {
+                return false;
+            }
+        }
+
+        compactionUploadData_.resize(required);
+        compactionUploadData_[0] = count;
+        compactionUploadData_[1] = stride / 16u;
+        std::copy(compactedSourceIndices_.begin(), compactedSourceIndices_.end(),
+                  compactionUploadData_.begin() + 2);
+        if (!resources->updateBuffer(
+                buffer, compactionUploadData_.data(),
+                static_cast<std::uint32_t>(compactionUploadData_.size() * sizeof(std::uint32_t)))) {
+            return false;
+        }
+        compactionBufferIndex_ = writeIndex;
+        gpuCompactionCount_ = count;
+        return true;
+    }
+
+    bool ensureCompactedStore() const {
+        if (compactedStoresInitialized_) {
+            return compactedStoresReady_;
+        }
+        compactedStoresInitialized_ = true;
+        compactedStoresReady_ = false;
+        if (store_ == nullptr) {
+            return false;
+        }
+
+        for (hbg::ecs_render::InstanceStore& store : compactedStores_) {
+            hbg::ecs_render::InstanceStoreConfig config;
+            config.allocatorBytes = 1ull << 30;
+            config.initialBufferBytes = 1ull << 20;
+            config.maxBufferBytes = 1ull << 30;
+            config.copyChunkBytes = 4ull << 20;
+            config.bufferFlags =
+                gpuCompactionEnabled_ ? BGFX_BUFFER_COMPUTE_READ_WRITE : BGFX_BUFFER_NONE;
+            config.name = "hbn.ecsBridge.compacted";
+            if (!store.initialize(store_->resourceManager(), store_->layout(), config)) {
+                return false;
+            }
+        }
+        if (store_->gpuBacked()) {
+            for (const hbg::ecs_render::InstanceStore& store : compactedStores_) {
+                if (!store.buffer().valid()) {
+                    return false;
+                }
+            }
+        }
+        compactedStoresReady_ = true;
+        return true;
+    }
+
     const hbg::ecs_render::BatchTable* table_ = nullptr;
     const hbg::ecs_render::InstanceStore* store_ = nullptr;
     const hbg::ecs_render::RenderWorld* renderWorld_ = nullptr;
@@ -406,6 +787,21 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
     const World* world_ = nullptr;
     std::unordered_map<std::uint32_t, std::unique_ptr<hbg::asset::Skin>> skins_;
     std::vector<hbg::render::DrawItem> items_;
+    mutable std::vector<hbg::render::EcsDrawCommand> commands_;
+    mutable std::vector<std::byte> compactedData_;
+    mutable std::vector<std::uint32_t> compactedSourceIndices_;
+    mutable std::vector<std::uint32_t> compactionUploadData_;
+    mutable std::array<hbg::ecs_render::InstanceStore, 3> compactedStores_;
+    mutable std::array<hbg::gfx::BufferHandle, 3> compactionIndexBuffers_;
+    mutable std::array<std::uint32_t, 3> compactionIndexCapacities_{};
+    mutable std::uint32_t compactedStoreIndex_ = 0;
+    mutable std::uint32_t compactionBufferIndex_ = 0;
+    mutable std::uint32_t drawRangeCount_ = 0;
+    mutable std::uint32_t gpuCompactionCount_ = 0;
+    mutable bool compactedStoresInitialized_ = false;
+    mutable bool compactedStoresReady_ = false;
+    mutable bool gpuCompactionEnabled_ = false;
+    mutable bool commandPathActive_ = false;
 };
 
 #endif
