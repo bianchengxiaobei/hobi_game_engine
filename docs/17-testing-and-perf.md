@@ -94,6 +94,10 @@ tests/
 - 原子保存：`hbn.scene.scene writer saves atomically and preserves the previous file`
   验证临时文件写入/替换、二次覆盖、替换失败时旧文件与目录内容不变；平台测试覆盖
   `IFileSystem::replaceFile/removeFile`。
+- 渲染 ECS 基础：`hbn.render.transform composes hierarchy translation, rotation, and scale`
+  校验根到叶 TRS；`hbn.render.transform rejects a cyclic hierarchy` 校验失败不写入；
+  `hbn.render.ECS bridge extracts renderables and rebuilds batches` 校验 RenderWorld
+  提取、batch 分配和实体移除后的重建。
 - Prefab：`hbn.scene.prefab instantiates a template world repeatedly` 连续实例化 100 个
   三实体 Prefab，校验 300 个实体、100 个根、ID 唯一、层级/变换/Skin 重映射和
   `PrefabSource`；`hbn.scene.prefab extracts a subtree and rejects invalid parents`

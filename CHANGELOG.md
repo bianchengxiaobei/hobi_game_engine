@@ -51,6 +51,11 @@ Keep a Changelog, and the project uses semantic versioning.
 - `Prefab` instantiates a scene subtree from an independent staging World,
   remaps persistent IDs and hierarchy, copies all scene components and skin
   joints, applies a root transform, and records `PrefabSource` provenance.
+- Added the `hbn_render` module with `hbn::components` aliases, a hierarchy
+  `updateLocalToWorld` transform pass, and an `EcsBridge` that extracts a
+  `RenderWorld` and rebuilds batches through `EcsBatchBuilder`.
+- Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
+  render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target
   through `IFileSystem::replaceFile`; failures preserve the previous file and
   remove the temporary file. `IFileSystem` also exposes `removeFile`.

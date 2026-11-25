@@ -113,7 +113,7 @@
 - 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节、Parcel
   打包 SceneAsset 的异步加载、5 类场景设置资产加载与映射、World 往返保存/重新加载、
   0→1 迁移、原子 save 的写入/替换失败保留旧档，以及 100 个 Prefab 实例的实体/ID/来源
-  稳定性；全量 73/73、常规 61/61。
+  稳定性；M3 阶段验收时全量 73/73、常规 61/61。
 
 M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 
@@ -132,6 +132,19 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 验收：
 
 - 截图与 reference 0 差异；1M 基准达到 ecs-graphics 基线；后端切换不改业务代码。
+
+当前进度（2026-11-25）：
+
+- 新增 `hbn_render` 模块与 `hbn::components` 别名层（只 `using` 导出 `hbg::ecs` 渲染组件）。
+- `updateLocalToWorld` 按 `Parent` 根到叶组合 `LocalTransform` 的 TRS，输出
+  `hbn::components::LocalToWorld`；检测层级环并拒绝部分写入。
+- `EcsBridge` 持有独立 `RenderWorld`、`InstanceStore`、`BatchTable` 与
+  `EcsBatchBuilder`，通过 `extractAll` 提取可渲染实体并重建 batch；CPU 模式可测试。
+- 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取与 batch 重建；全量
+  76/76、常规 61/61。
+
+待完成：`SceneResolve` 资产到 `MaterialMeshInfo`、`EcsDrawSource`、`ForwardRenderer`
+提交、Capability 查询、灯/相机同步、D3D11/Vulkan 截图回归与 1M 基准。
 
 ## M5 动画（4 - 5 月）
 

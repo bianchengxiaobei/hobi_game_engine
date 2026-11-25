@@ -12,9 +12,9 @@ headless 测试常绿，编辑器内嵌（ImGui），玩法脚本以 C# 为主�
 | 规划文档 | 完成（v1.0，2026-11-23） |
 | 依赖锁定 | `deps.lock.json`：6 个模块全部锁定（timeline `92a68e2`） |
 | 构建依赖 | M0 完成：vcpkg baseline `3cd21e48`、CMake presets、Windows 全量链接 |
-| 代码 | M3 完成：SceneLoader、场景设置、原子存档/迁移、Prefab 基础实例化；M1 1 小时墙钟 soak 延后 |
-| 当前版本 | `v0.0.1-m0`（M0 tag；M2/M3 完成） |
-| 下一步 | M4 渲染闭环 |
+| 代码 | M3 完成；M4 进行中：TransformSystem、RenderWorld 提取与 EcsBatchBuilder 已接入；M1 1 小时墙钟 soak 延后 |
+| 当前版本 | `v0.0.1-m0`（M0 tag；M2/M3 完成，M4 进行中） |
+| 下一步 | M4：SceneResolve、EcsDrawSource、ForwardRenderer 提交 |
 
 ## 快速开始
 

@@ -17,12 +17,6 @@ struct Name {
     std::string value;
 };
 
-struct LocalTransform {
-    Vec3 position{};
-    Quat rotation{};
-    Vec3 scale{1.0f, 1.0f, 1.0f};
-};
-
 struct Layer {
     std::uint32_t value = 0;
 };

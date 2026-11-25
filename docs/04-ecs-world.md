@@ -29,7 +29,8 @@
 | `BlendShapeWeights` / `BlendWeightBufferIndex` | `hbg::ecs` | BlendShape |
 | `StaticTag` / `DepthSortedTag` / `DisableRendering` 等 | `hbg::ecs` | 行为标签 |
 
-别名规则：`include/hbn/components/render.hpp` 只做 `using` 导出，禁止二次定义；
+别名规则：`include/hbn/components/render.hpp` 只做 `using` 导出，禁止二次定义；该头允许
+直接 include `<ecs/components.h>`（layering 白名单），不新增引擎组件定义。
 渲染器升级时只改这一层。
 
 ### 1.3 场景桥组件（文件 DTO -> 运行时）

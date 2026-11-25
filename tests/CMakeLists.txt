@@ -1,6 +1,7 @@
 add_subdirectory(unit/core)
 add_subdirectory(unit/platform)
 add_subdirectory(unit/world)
+add_subdirectory(unit/render)
 add_subdirectory(unit/asset)
 add_subdirectory(unit/scene)
 add_subdirectory(unit/diagnostics)

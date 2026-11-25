@@ -20,6 +20,13 @@ M2 已加入 `hbn::asset::RenderAssetRegistry`：Parcel Mesh/Texture/Material �
 `hbg::asset::*` 并写入 `hbg::render::RenderScene`（含 stable id、材质纹理索引重映射、
 submesh 材质、skin weights/morph、占位资源）；尚未接入 ECS 绘制源与 `hbn_render`。
 
+M4 当前进度（2026-11-25）：`hbn_render` 已落地基础 ECS 链路。`updateLocalToWorld`
+按 `Parent` 根到叶组合 `LocalTransform` 的 TRS，写入 `hbn::components::LocalToWorld`；
+`EcsBridge` 持有 `RenderWorld`、`InstanceStore`、`BatchTable` 与 `EcsBatchBuilder`，
+通过 `hbg::ecs_render::extractAll` 提取后重建 batch。`hbn::components` 只做
+`using hbg::ecs::*` 别名导出。尚未接入 `SceneResolve`（Parcel 材质到
+`MaterialMeshInfo`）、`EcsDrawSource`、`ForwardRenderer`、Capability 查询与截图回归。
+
 ## 2. 接入点
 
 | 能力 | 接口 | 引擎侧封装 |

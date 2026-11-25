@@ -150,7 +150,7 @@ STDLIB_INCLUDES = {
     "wctype.h",
 }
 
-ALLOWED_PUBLIC_THIRD_PARTY_PREFIXES = ("entt/",)
+ALLOWED_PUBLIC_THIRD_PARTY_PREFIXES = ("entt/", "ecs/")
 ALLOWED_PUBLIC_INCLUDES = {"core/math.h"}
 
 
