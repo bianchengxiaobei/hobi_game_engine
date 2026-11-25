@@ -7,6 +7,10 @@
 #include <hbn/world/persistent_id_index.hpp>
 #include <hbn/world/world.hpp>
 
+#if defined(HBN_HAS_HBG)
+#include <hbn/components/render.hpp>
+#endif
+
 #if defined(HBN_HAS_PARCEL)
 
 #include <parcel/assets/scene_asset.hpp>
@@ -495,6 +499,13 @@ bool decode(const parcel::scene::ComponentChunk& chunk, std::size_t index, entt:
         registry.emplace_or_replace<SkinBinding>(ownerEntity, makeSkinBinding(value));
     } else if constexpr (std::is_same_v<T, parcel::scene::MorphComponent>) {
         registry.emplace_or_replace<MorphWeights>(ownerEntity, MorphWeights{value.weights});
+#if defined(HBN_HAS_HBG)
+        hbn::components::BlendShapeWeights blend;
+        blend.count =
+            static_cast<std::uint32_t>(std::min(value.weights.size(), blend.values.size()));
+        std::copy_n(value.weights.begin(), blend.count, blend.values.begin());
+        registry.emplace_or_replace<hbn::components::BlendShapeWeights>(ownerEntity, blend);
+#endif
     }
 
     ++stats.components;

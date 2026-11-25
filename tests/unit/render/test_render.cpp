@@ -355,5 +355,112 @@ TEST_CASE("ECS bridge emits skinned draw items with a resolved palette") {
     CHECK(items[0].instanceCount == 1);
     CHECK(items[0].batchKey != 0);
 
+    source->updateDeformation();
+    const auto deformedItems = source->items();
+    REQUIRE(deformedItems.size() == 1);
+    CHECK(deformedItems[0].deformedVertexOffset != UINT32_MAX);
+    CHECK(deformedItems[0].deformedVertexCount == 3);
+    CHECK(deformedItems[0].skinInfluenceCount == 1);
+    CHECK(deformedItems[0].skinBoneCount == 2);
+    CHECK_FALSE(deformedItems[0].cpuSkinned);
+    const std::uint32_t firstDeformedOffset = deformedItems[0].deformedVertexOffset;
+
+    hbg::render::DeformationFrameView frame;
+    REQUIRE(source->deformationFrame(frame));
+    CHECK(frame.activeIndex < 2);
+    CHECK_FALSE(frame.sourceVertices.empty());
+    CHECK_FALSE(frame.skinMatrices.empty());
+    CHECK(frame.cpuSkinning == false);
+
+    source->updateDeformation();
+    CHECK(source->items()[0].previousDeformedVertexOffset == firstDeformedOffset);
+    CHECK(source->items()[0].previousDeformedVertexCount == 3);
+    source->resetDeformationHistory();
+    CHECK(source->items()[0].previousDeformedVertexOffset == UINT32_MAX);
+    CHECK(source->items()[0].previousDeformedVertexCount == 0);
+
+    bridge.shutdown();
+}
+
+TEST_CASE("ECS bridge emits morph-only draw items and uploads blend weights") {
+    hbg::render::RenderScene scene;
+    hbg::asset::Mesh mesh;
+    hbg::asset::MeshVertex vertex;
+    vertex.position = hbn::Vec3(0.0f, 0.0f, 0.0f);
+    mesh.vertices.push_back(vertex);
+    vertex.position = hbn::Vec3(1.0f, 0.0f, 0.0f);
+    mesh.vertices.push_back(vertex);
+    vertex.position = hbn::Vec3(0.0f, 1.0f, 0.0f);
+    mesh.vertices.push_back(vertex);
+    mesh.indices = {0, 1, 2};
+    hbg::asset::MorphTarget target;
+    target.positionDeltas.assign(3, hbn::Vec3(0.5f, 0.0f, 0.0f));
+    mesh.morphTargets.push_back(std::move(target));
+    mesh.morphWeights = {1.0f};
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = 3;
+    submesh.bounds.min = hbn::Vec3{-1.0f, -1.0f, -1.0f};
+    submesh.bounds.max = hbn::Vec3{1.0f, 1.0f, 1.0f};
+    mesh.submeshes.push_back(submesh);
+    mesh.bounds = submesh.bounds;
+    scene.meshes.push_back(std::move(mesh));
+    scene.meshIds.push_back(1);
+    scene.materials.emplace_back();
+    scene.materialIds.push_back(1);
+
+    hbn::World world;
+    const entt::entity entity = world.registry().create();
+    addRenderable(world, entity);
+    world.registry().get<hbn::components::RenderBounds>(entity).value = submesh.bounds;
+    hbn::components::BlendShapeWeights weights;
+    weights.count = 1;
+    weights.values[0] = 0.25f;
+    world.registry().emplace<hbn::components::BlendShapeWeights>(entity, weights);
+
+    hbn::render::EcsBridgeConfig config;
+    config.maxEntitiesPerBatch = 64;
+    config.allocatorBytes = 1u << 20;
+    config.initialInstanceBytes = 16u << 10;
+    config.maxInstanceBytes = 1u << 20;
+    config.copyChunkBytes = 4u << 10;
+    hbn::render::EcsBridge bridge;
+    bridge.setRenderScene(&scene);
+    std::string error;
+    REQUIRE(bridge.initialize(config, &error));
+    REQUIRE(bridge.update(world, &error));
+
+    const hbg::render::EcsDrawSource* source = bridge.drawSource();
+    REQUIRE(source != nullptr);
+    const auto items = source->items();
+    REQUIRE(items.size() == 1);
+    CHECK(items[0].skin == nullptr);
+    CHECK(items[0].forceSeparateBatch);
+    CHECK_FALSE(items[0].persistentInstances);
+    CHECK(items[0].instanceCount == 1);
+
+    source->updateDeformation();
+    const auto deformedItems = source->items();
+    REQUIRE(deformedItems.size() == 1);
+    CHECK(deformedItems[0].deformedVertexOffset != UINT32_MAX);
+    CHECK(deformedItems[0].deformedVertexCount == 3);
+    CHECK(deformedItems[0].morphTargetCount == 1);
+    CHECK(deformedItems[0].morphRangeOffset != UINT32_MAX);
+    CHECK(deformedItems[0].morphWeightOffset != UINT32_MAX);
+
+    hbg::render::DeformationFrameView frame;
+    REQUIRE(source->deformationFrame(frame));
+    REQUIRE(frame.morphWeights.size() >= 1);
+    CHECK(frame.morphWeights[0] == doctest::Approx(0.25f));
+    CHECK_FALSE(frame.morphDeltas.empty());
+
+    hbg::render::Camera camera;
+    camera.world = hbg::inverse(hbg::lookAtRH(
+        hbn::Vec3(0.0f, 0.0f, 5.0f), hbn::Vec3(0.0f, 0.0f, 0.0f), hbn::Vec3(0.0f, 1.0f, 0.0f)));
+    hbg::render::ViewState viewState;
+    viewState.update(camera, 640, 360, 1.0f, false, false);
+    source->prepare(viewState);
+    CHECK_FALSE(source->commandPathActive());
+    CHECK(source->commands().empty());
+
     bridge.shutdown();
 }

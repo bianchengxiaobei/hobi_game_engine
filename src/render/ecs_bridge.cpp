@@ -11,8 +11,10 @@
 #include <vector>
 
 #if defined(HBN_HAS_HBG)
+#include <asset/mesh.h>
 #include <asset/skin.h>
 #include <bgfx/bgfx.h>
+#include <ecs_deform/buffers.h>
 #include <ecs_render/batch_builder.h>
 #include <ecs_render/batch_key.h>
 #include <ecs_render/batch_table.h>
@@ -78,6 +80,18 @@ void applyFrozenMotion(hbg::render::DrawItem& item, const std::uint32_t flags) {
     }
 }
 
+const hbg::asset::Skin& morphOnlySkin() {
+    static const hbg::asset::Skin skin = [] {
+        hbg::asset::Skin result;
+        result.boneCount = 1;
+        result.jointWorld = {Mat4::identity()};
+        result.inverseBindMatrices = {Mat4::identity()};
+        result.matrices = {Mat4::identity()};
+        return result;
+    }();
+    return skin;
+}
+
 constexpr std::uint32_t kMaxDrawSubmeshes = 255;
 
 std::uint64_t drawBatchKey(const std::uint32_t batchId, const std::uint32_t submesh) {
@@ -86,6 +100,13 @@ std::uint64_t drawBatchKey(const std::uint32_t batchId, const std::uint32_t subm
 }
 
 class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
+    struct PreviousDeformation {
+        std::uint32_t deformedVertexOffset = UINT32_MAX;
+        std::uint32_t vertexCount = 0;
+        std::uint32_t meshIndex = UINT32_MAX;
+        entt::entity owner = entt::null;
+    };
+
   public:
     EcsBatchDrawSourceAdapter(const hbg::ecs_render::BatchTable& table,
                               const hbg::ecs_render::InstanceStore& store,
@@ -103,6 +124,7 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             world_ = world;
         }
         items_.clear();
+        hasDeformation_ = false;
         if (scene_ == nullptr || table_ == nullptr || store_ == nullptr ||
             renderWorld_ == nullptr) {
             return;
@@ -122,11 +144,8 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             if (mesh.submeshes.empty()) {
                 continue;
             }
-            if (mesh.hasSkin) {
-                appendSkinnedItems(id, mesh);
-                continue;
-            }
-            if (mesh.hasMorphTargets()) {
+            if (mesh.hasSkin || mesh.hasMorphTargets()) {
+                appendDeformableItems(id, mesh);
                 continue;
             }
             const std::uint64_t firstInstance = batch->gpuAllocation.begin / batch->gpuStride;
@@ -256,7 +275,7 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
         }
     }
 
-    void appendSkinnedItems(const std::uint32_t batchId, const hbg::asset::Mesh& mesh) {
+    void appendDeformableItems(const std::uint32_t batchId, const hbg::asset::Mesh& mesh) {
         if (world_ == nullptr) {
             return;
         }
@@ -275,9 +294,12 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 localSlot >= batch->used.size() || batch->used[localSlot] == 0) {
                 continue;
             }
-            const hbg::asset::Skin* skin = skinForSlot(slot);
-            if (skin == nullptr) {
-                continue;
+            const hbg::asset::Skin* skin = nullptr;
+            if (mesh.hasSkin) {
+                skin = skinForSlot(slot);
+                if (skin == nullptr) {
+                    continue;
+                }
             }
 
             for (std::uint32_t submeshIndex = 0;
@@ -326,6 +348,7 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 applyFilter(item, filter);
                 applyFrozenMotion(item, renderWorld_->flags()[slot]);
                 items_.push_back(item);
+                hasDeformation_ = true;
             }
         }
     }
@@ -376,6 +399,138 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
         return &skin;
     }
 
+    void updateDeformation() const override {
+        if (!hasDeformation_) {
+            deformation_.beginFrame();
+            previousDeformations_.clear();
+            return;
+        }
+        deformation_.beginFrame();
+        std::vector<PreviousDeformation> next;
+        if (renderWorld_ != nullptr) {
+            next.resize(renderWorld_->slotCount());
+        }
+        if (scene_ == nullptr) {
+            previousDeformations_.clear();
+            return;
+        }
+
+        std::unordered_map<std::uint32_t, hbg::ecs_deform::DeformationAllocation> allocations;
+        for (hbg::render::DrawItem& item : items_) {
+            item.deformedVertexOffset = UINT32_MAX;
+            item.sourceVertexOffset = UINT32_MAX;
+            item.deformedVertexCount = 0;
+            item.previousDeformedVertexOffset = UINT32_MAX;
+            item.previousDeformedVertexCount = 0;
+            item.skinInfluenceCount = 0;
+            item.skinMatrixOffset = UINT32_MAX;
+            item.skinBoneCount = 0;
+            item.sparseRangeOffset = UINT32_MAX;
+            item.morphRangeOffset = UINT32_MAX;
+            item.morphWeightOffset = UINT32_MAX;
+            item.morphTargetCount = 0;
+            item.cpuSkinned = false;
+            if (item.meshIndex >= scene_->meshes.size() || item.objectIndex == UINT32_MAX) {
+                continue;
+            }
+            const hbg::asset::Mesh& mesh = scene_->meshes[item.meshIndex];
+            const bool hasSkin = mesh.hasSkin && item.skin != nullptr && item.skin->valid();
+            if (!hasSkin && !mesh.hasMorphTargets()) {
+                continue;
+            }
+            if (item.subMeshIndex < mesh.submeshes.size()) {
+                item.localBounds = mesh.submeshes[item.subMeshIndex].bounds;
+            }
+            if (renderWorld_ != nullptr && item.objectIndex < renderWorld_->slotCount()) {
+                item.worldBounds = renderWorld_->worldBounds()[item.objectIndex];
+            }
+
+            const std::uint32_t slot = item.objectIndex;
+            const entt::entity owner = renderWorld_ != nullptr && slot < renderWorld_->slotCount()
+                                           ? renderWorld_->entity(slot)
+                                           : entt::null;
+            if (slot < previousDeformations_.size()) {
+                const PreviousDeformation& previous = previousDeformations_[slot];
+                if (previous.owner == owner && previous.meshIndex == item.meshIndex &&
+                    previous.vertexCount == static_cast<std::uint32_t>(mesh.vertices.size())) {
+                    item.previousDeformedVertexOffset = previous.deformedVertexOffset;
+                    item.previousDeformedVertexCount = previous.vertexCount;
+                }
+            }
+
+            std::span<const float> morphWeights(mesh.morphWeights);
+            const std::uint32_t morphTargetCount = static_cast<std::uint32_t>(
+                std::min<std::size_t>(mesh.morphTargets.size(), hbg::asset::kMaxMorphTargets));
+            if (renderWorld_ != nullptr && slot < renderWorld_->slotCount() &&
+                morphTargetCount != 0) {
+                const hbg::ecs::BlendShapeWeights& weights =
+                    renderWorld_->blendShapeWeights()[slot];
+                if (weights.count == morphTargetCount && weights.count != 0) {
+                    morphWeights = std::span<const float>(weights.values.data(), weights.count);
+                }
+            }
+
+            hbg::ecs_deform::DeformationAllocation allocation;
+            const auto found = allocations.find(slot);
+            if (found != allocations.end()) {
+                allocation = found->second;
+            } else {
+                const hbg::asset::Skin& skin = hasSkin ? *item.skin : morphOnlySkin();
+                allocation =
+                    deformation_.push(mesh, skin, static_cast<std::uint64_t>(item.meshIndex) + 1u,
+                                      morphWeights, false, false);
+                if (!allocation.valid()) {
+                    continue;
+                }
+                allocations.emplace(slot, allocation);
+                if (slot < next.size()) {
+                    next[slot] = PreviousDeformation{allocation.deformedVertexOffset,
+                                                     allocation.vertexCount, item.meshIndex, owner};
+                }
+            }
+            item.deformedVertexOffset = allocation.deformedVertexOffset;
+            item.sourceVertexOffset = allocation.sourceVertexOffset;
+            item.deformedVertexCount = allocation.vertexCount;
+            item.skinInfluenceCount = allocation.influenceCount;
+            item.skinMatrixOffset = allocation.skinMatrixOffset;
+            item.skinBoneCount = allocation.boneCount;
+            item.sparseRangeOffset = allocation.sparseRangeOffset;
+            item.morphRangeOffset = allocation.morphRangeOffset;
+            item.morphWeightOffset = allocation.morphWeightOffset;
+            item.morphTargetCount = allocation.morphTargetCount;
+            item.cpuSkinned = allocation.cpuSkinning;
+        }
+        previousDeformations_ = std::move(next);
+    }
+
+    void resetDeformationHistory() const override {
+        previousDeformations_.clear();
+        for (hbg::render::DrawItem& item : items_) {
+            item.previousDeformedVertexOffset = UINT32_MAX;
+            item.previousDeformedVertexCount = 0;
+        }
+    }
+
+    bool deformationFrame(hbg::render::DeformationFrameView& frame) const override {
+        const auto vertices = deformation_.sourceVertices();
+        const auto matrices = deformation_.skinMatrices();
+        if (vertices.empty() || matrices.empty()) {
+            return false;
+        }
+        frame.sourceVertices = vertices;
+        frame.skinMatrices = matrices;
+        frame.morphRanges = deformation_.morphRanges();
+        frame.morphDeltas = deformation_.morphDeltas();
+        frame.morphWeights = deformation_.morphWeights();
+        frame.sparseSkin = deformation_.sparseSkin();
+        frame.cpuDeformedVertices = deformation_.cpuDeformedVertices();
+        frame.cpuDeformedPositions = deformation_.cpuDeformedPositions();
+        frame.cpuSkinning = false;
+        frame.deformedVertexCount = deformation_.activeLayout().deformedVertexCount();
+        frame.activeIndex = deformation_.activeIndex();
+        return frame.valid();
+    }
+
     std::span<const hbg::render::DrawItem> items() const override { return items_; }
 
     hbg::gfx::BufferHandle instanceBuffer() const override {
@@ -415,10 +570,8 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
         if (items_.empty() || table_ == nullptr || renderWorld_ == nullptr || store_ == nullptr) {
             return;
         }
-        for (const hbg::render::DrawItem& item : items_) {
-            if (item.skin != nullptr) {
-                return;
-            }
+        if (hasDeformation_) {
+            return;
         }
 
         const hbg::Vec3 cameraPosition = viewState.cameraPosition();
@@ -786,7 +939,9 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
     const hbg::render::RenderScene* scene_ = nullptr;
     const World* world_ = nullptr;
     std::unordered_map<std::uint32_t, std::unique_ptr<hbg::asset::Skin>> skins_;
-    std::vector<hbg::render::DrawItem> items_;
+    mutable std::vector<hbg::render::DrawItem> items_;
+    mutable std::vector<PreviousDeformation> previousDeformations_;
+    mutable hbg::ecs_deform::DeformationFrame deformation_;
     mutable std::vector<hbg::render::EcsDrawCommand> commands_;
     mutable std::vector<std::byte> compactedData_;
     mutable std::vector<std::uint32_t> compactedSourceIndices_;
@@ -802,6 +957,7 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
     mutable bool compactedStoresReady_ = false;
     mutable bool gpuCompactionEnabled_ = false;
     mutable bool commandPathActive_ = false;
+    bool hasDeformation_ = false;
 };
 
 #endif

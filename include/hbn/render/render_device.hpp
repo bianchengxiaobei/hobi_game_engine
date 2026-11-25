@@ -58,6 +58,7 @@ struct RenderDeviceConfig {
     bool vsync = true;
     bool debug = false;
     bool profile = true;
+    bool gpuDeformation = true;
 };
 
 struct RenderFrameStats {
@@ -69,6 +70,8 @@ struct RenderFrameStats {
     std::uint32_t ecsCompactedInstances = 0;
     std::uint32_t ecsGpuCompactionInstances = 0;
     std::uint32_t ecsTransparentItems = 0;
+    std::uint32_t deformationDispatches = 0;
+    bool gpuDeformation = false;
     bool ecsGpuCompaction = false;
     bool ecsDrawSource = false;
     bool deferred = false;
@@ -93,6 +96,7 @@ class RenderDevice {
 
     void setDrawSource(const hbg::render::EcsDrawSource* source) noexcept;
     void setShadowsEnabled(bool enabled) noexcept;
+    void setGpuDeformationEnabled(bool enabled) noexcept;
     bool requestScreenshot(const std::string& path, std::string* error = nullptr);
     bool render(const hbg::render::RenderScene& scene, std::uint16_t width, std::uint16_t height,
                 float time, std::string* error = nullptr);

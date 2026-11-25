@@ -85,10 +85,16 @@ tests/
   校验 `opaqueInstances=3`、`liveEntities=3`，并与原工具生成的 640x360 截图逐字节
   比较；`RenderDevice::setShadowsEnabled(false)` 与 reference 的阴影关闭一致。
 - Skin：`hbn.render.skin_d3d11` / `hbn.render.skin_vulkan` 以 `--scene=skin --frames=5`
-  渲染一具 1-bone 蒙皮 cube，校验 `opaqueInstances=1`、`liveEntities=1` 与 640x360
-  截图；`EcsBridge` 单测校验 `SkinBinding` 解析后的 palette、per-instance draw 和
-  `forceSeparateBatch`。两后端因 vertex LBS 浮点舍入有约 6 个像素差异，分别使用
+  渲染一具 1-bone 蒙皮 cube，校验 `opaqueInstances=1`、`liveEntities=1`、
+  `gpuDeformation=true`、`deformationDispatches>0` 与 640x360 截图；`EcsBridge`
+  单测校验 `SkinBinding` 解析后的 palette、per-instance draw、`forceSeparateBatch`、
+  deformation 分配与跨帧 previous offset。两后端因浮点舍入有约 6 个像素差异，分别使用
   `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` 逐字节基线。
+- Morph：`hbn.render.morph_d3d11` / `hbn.render.morph_vulkan` 以
+  `--scene=morph --frames=5` 渲染 morph-only cube，`BlendShapeWeights` 经
+  `EcsBridge::updateDeformation` 打包，compute shader 应用 position delta；校验
+  `gpuDeformation=true`、`deformationDispatches>0`，并使用分后端
+  `tests/golden/hbn_render_morph_d3d11.png`（2629B）、`_vulkan.png`（2615B）基线。
 - Culling/compaction：`hbn.render.culling_d3d11` / `hbn.render.culling_vulkan` 以
   `--scene=culling --frames=5` 放两个同 batch cube，一个在视锥内、一个完全在外；
   校验 `opaqueInstances=1`、`liveEntities=2`、`ecsDrawCommands=1`、

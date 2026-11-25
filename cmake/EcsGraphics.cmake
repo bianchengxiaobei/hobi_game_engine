@@ -27,7 +27,7 @@ endif()
 
 add_subdirectory("${HBN_ECS_ROOT}" "${CMAKE_BINARY_DIR}/modules/ecs_graphics" EXCLUDE_FROM_ALL)
 
-foreach(required hbg_app ecs_core ecs_gpu)
+foreach(required hbg_app ecs_core ecs_gpu ecs_deform)
     if(NOT TARGET ${required})
         message(FATAL_ERROR "ecs-graphics did not define required target '${required}'")
     endif()

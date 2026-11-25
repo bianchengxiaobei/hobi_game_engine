@@ -7,6 +7,13 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Added
 
+- GPU ECS deformation now drives skinning and morph targets through
+  `hbg::ecs_deform::DeformationFrame`: `EcsBridge` packs source vertices,
+  palettes, morph ranges/deltas/weights, and the renderer dispatches
+  dense1/dense2/dense4/sparse skinning plus morph in compute. `RenderDeviceConfig`
+  enables it by default when compute is available, `RenderFrameStats` reports
+  `gpuDeformation`/`deformationDispatches`, and D3D11/Vulkan morph screenshot
+  baselines cover the new path.
 - `hbn_input` wraps insys GLFW keyboard/mouse backends and exposes a typed
   Move/Jump/Fire `Snapshot`.
 - `hbn_app::FrameLoop` drives window polling, TimeService, input updates,

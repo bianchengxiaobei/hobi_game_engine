@@ -40,6 +40,7 @@ struct Options {
     bool requireDevice = false;
     bool referenceScene = false;
     bool skinScene = false;
+    bool morphScene = false;
     bool cullingScene = false;
     std::string screenshotPath;
     std::string goldenPath;
@@ -80,18 +81,27 @@ bool parseOptions(int argc, char** argv, Options& options) {
             if (sceneName == "smoke") {
                 options.referenceScene = false;
                 options.skinScene = false;
+                options.morphScene = false;
                 options.cullingScene = false;
             } else if (sceneName == "reference") {
                 options.referenceScene = true;
                 options.skinScene = false;
+                options.morphScene = false;
                 options.cullingScene = false;
             } else if (sceneName == "skin") {
                 options.referenceScene = false;
                 options.skinScene = true;
+                options.morphScene = false;
+                options.cullingScene = false;
+            } else if (sceneName == "morph") {
+                options.referenceScene = false;
+                options.skinScene = false;
+                options.morphScene = true;
                 options.cullingScene = false;
             } else if (sceneName == "culling") {
                 options.referenceScene = false;
                 options.skinScene = false;
+                options.morphScene = false;
                 options.cullingScene = true;
             } else {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
@@ -328,6 +338,30 @@ void buildSkinScene(hbg::render::RenderScene& scene) {
     scene.bounds.max = hbg::Vec3(1.0f, 2.0f, 1.0f);
 }
 
+hbg::asset::Mesh makeMorphCubeMesh() {
+    hbg::asset::Mesh mesh = makeCubeMesh();
+    mesh.name = "smoke_morph_cube";
+    hbg::asset::MorphTarget target;
+    target.name = "shift";
+    target.positionDeltas.assign(mesh.vertices.size(), hbg::Vec3(0.35f, 0.15f, 0.0f));
+    mesh.morphTargets.push_back(std::move(target));
+    mesh.morphWeights = {1.0f};
+    return mesh;
+}
+
+void buildMorphScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "morph";
+    scene.meshes.push_back(makeMorphCubeMesh());
+
+    hbg::asset::Material material;
+    material.name = "default";
+    scene.materials.push_back(std::move(material));
+    scene.materials.front().baseColorFactor = hbg::Vec4(0.8f, 0.8f, 0.8f, 1.0f);
+
+    scene.bounds.min = hbg::Vec3(-1.0f, -1.0f, -1.0f);
+    scene.bounds.max = hbg::Vec3(1.0f, 1.0f, 1.0f);
+}
+
 void buildReferenceScene(hbg::render::RenderScene& scene) {
     scene.sourcePath = "reference";
     scene.meshes.push_back(makeCubeMesh());
@@ -399,6 +433,8 @@ int main(int argc, char** argv) {
         buildReferenceScene(scene);
     } else if (options.skinScene) {
         buildSkinScene(scene);
+    } else if (options.morphScene) {
+        buildMorphScene(scene);
     } else {
         buildScene(scene);
     }
@@ -449,6 +485,12 @@ int main(int argc, char** argv) {
             world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
             world.registry().emplace<hbn::components::MaterialMeshInfo>(
                 renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+            if (options.morphScene) {
+                hbn::components::BlendShapeWeights weights;
+                weights.count = 1;
+                weights.values[0] = 1.0f;
+                world.registry().emplace<hbn::components::BlendShapeWeights>(renderable, weights);
+            }
         }
     }
 
@@ -473,7 +515,7 @@ int main(int argc, char** argv) {
     const entt::entity lightEntity = world.registry().create();
     hbn::Light light;
     light.type = hbn::LightType::Directional;
-    const bool litReference = options.referenceScene || options.skinScene;
+    const bool litReference = options.referenceScene || options.skinScene || options.morphScene;
     light.color = litReference ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
     light.intensity = litReference ? 4.0f : 2.0f;
     light.castShadows = litReference;
@@ -583,17 +625,22 @@ int main(int argc, char** argv) {
 
     const hbn::render::RenderFrameStats& stats = submit.stats();
     std::printf("render smoke: scene=%s backend=%s frames=%llu opaqueInstances=%llu "
-                "ecsDrawSource=%d commands=%u ranges=%u compacted=%u gpuCompaction=%d\n",
+                "ecsDrawSource=%d commands=%u ranges=%u compacted=%u gpuCompaction=%d "
+                "gpuDeformation=%d deformationDispatches=%u\n",
                 options.referenceScene ? "reference"
                 : options.skinScene    ? "skin"
+                : options.morphScene   ? "morph"
                 : options.cullingScene ? "culling"
                                        : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,
                 stats.ecsDrawCommands, stats.ecsDrawRanges, stats.ecsCompactedInstances,
-                stats.ecsGpuCompaction ? 1 : 0);
+                stats.ecsGpuCompaction ? 1 : 0, stats.gpuDeformation ? 1 : 0,
+                stats.deformationDispatches);
     if (stats.frameIndex != static_cast<std::uint64_t>(options.frames) || !stats.ecsDrawSource ||
         stats.opaqueInstances != visibleCount || bridge.stats().liveEntities != renderableCount ||
+        ((options.skinScene || options.morphScene) &&
+         (!stats.gpuDeformation || stats.deformationDispatches == 0)) ||
         (options.cullingScene &&
          (stats.ecsDrawCommands == 0 || stats.ecsCompactedInstances == 0))) {
         return shutdownFailure(device, bridge, window,

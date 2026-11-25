@@ -178,8 +178,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 新增 skin draw source：`hbn::SkinBinding` 移到 `hbn/world/skin.hpp`，`EcsBridge`
   按 joint `PersistentId` 查 `LocalToWorld`，用
   `inverse(meshWorld) * jointWorld * inverseBind` 生成 mesh-local palette；skinned
-  mesh 展开为 per-entity/per-submesh `DrawItem`，设置 `skin`、`forceSeparateBatch`，
-  走 ForwardRenderer 默认 vertex LBS（最多 64 骨）。D3D11/Vulkan skin 截图分别以
+  mesh 展开为 per-entity/per-submesh `DrawItem`，设置 `skin`、`forceSeparateBatch`。
+  D3D11/Vulkan skin 截图分别以
   `hbn_render_skin_d3d11.png`（2026B）、`_vulkan.png`（2025B）为基线；单测校验
   2-bone palette 的平移与逐实例 draw。
 - `EcsDrawSource::prepare` 接入命令路径：视锥 batch/instance 剔除、透明实例命令展开、
@@ -187,13 +187,21 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   compaction，否则 CPU 拷贝 fallback；存在 skin item 时关闭命令路径。新增
   `hbn.render.culling_*`：两个同 batch cube 一个在视锥内、一个完全在外，校验
   `opaqueInstances=1`、`commands=1`、`compacted=1` 与截图（共享 D3D11/Vulkan 基线）。
+- 新增 GPU deformation 通路：`hbn_render` 链接 `ecs_deform`，`EcsBridge` 为 skin/morph
+  实体维护 `DeformationFrame`，实现 `updateDeformation/deformationFrame/resetDeformationHistory`；
+  `RenderDeviceConfig::gpuDeformation` 默认开启，compute 可用时启用 renderer 的
+  GPU dense1/dense2/dense4/sparse skinning 与 morph compute pass，并保留上一帧
+  deformed positions 供运动矢量。`RenderFrameStats` 新增 `gpuDeformation`、
+  `deformationDispatches`。新增 `hbn.render.morph_d3d11/_vulkan`：morph-only cube
+  通过 `BlendShapeWeights` 位移并由 compute shader 输出，D3D11/Vulkan 分后端基线；
+  skin 测试也校验 GPU deformation 已激活。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
-  多 submesh draw source、skin palette、视锥/compaction、相机/灯同步、Capability
-  默认状态、1M 静态基准、正向渲染提交、skin/culling 截图与 ecs-graphics reference
-  0-diff；全量 90/90、常规 61/61。
+  多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
+  相机/灯同步、Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/culling
+  截图与 ecs-graphics reference 0-diff；全量 93/93、常规 61/61。
 
-待完成：GPU deformation/compute skinning、morph、Light cookie/IES、Camera clear
-color/culling mask。
+待完成：Light cookie/IES、Camera clear color/culling mask；动态动画驱动的 skin/morph
+权重进入 M5。
 
 ## M5 动画（4 - 5 月）
 

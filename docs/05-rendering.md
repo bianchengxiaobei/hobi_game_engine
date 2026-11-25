@@ -13,7 +13,7 @@ ECS 改动）。相对上游的关键差异：
 引擎只链接这些库，不复制渲染器源码。
 
 M0-12 已接入冒烟：`cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时引入
-`hbg_app`/`ecs_core`/`ecs_gpu`。`tests/integration/render_smoke.cpp` 现通过
+`hbg_app`/`ecs_core`/`ecs_gpu`/`ecs_deform`。`tests/integration/render_smoke.cpp` 现通过
 `RenderDevice` + `RenderSubmitSystem` 在 D3D11/Vulkan 正向渲染一个 ECS cube，相机与
 灯光经 `CameraSyncSystem`/`LightSyncSystem` 写入场景，并校验 `opaqueInstances=1` 与
 `ecsDrawSource=true`。
@@ -56,14 +56,22 @@ Release 60 帧测量 1M 实体/100k 可见、1000 批的首次提取/构建/上�
 `ecs_render_smoke --mode=reference` 的 3-cube lit 场景，D3D11/Vulkan 输出与原工具
 reference 截图逐字节一致；`RenderDevice::setShadowsEnabled(false)` 用于对齐 reference
 关闭阴影。`SkinBinding`（joints + inverseBindMatrices）在 `EcsBridge` 内按实体解析
-joint 的 `LocalToWorld`，生成 mesh-local palette；skinned mesh 以 per-entity/per-submesh
-`DrawItem` 提交并走 ForwardRenderer 默认 vertex LBS（最多 64 骨），保留上一帧 palette
-供运动矢量使用；缺失 joint 实体或 `LocalToWorld` 的绑定跳过该实体。存在 skin item
-时关闭命令路径，避免逐实例骨骼数据被 batch compaction 绕过。D3D11/Vulkan 的 skin
-截图分别以 `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` 为基线；受 LBS
-浮点舍入影响，两后端存在少量像素差异。尚未接入 GPU deformation/compute skinning、
-Light cookie/IES 数据与 Camera clear color/culling mask。GPU 模式下必须先清除 draw
-source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放 `ResourceManager`。
+joint 的 `LocalToWorld`，生成 mesh-local palette。skinned 与 morph mesh 以
+per-entity/per-submesh `DrawItem` 提交；`EcsBridge` 复用 `hbg::ecs_deform::DeformationFrame`
+打包源顶点、palette、morph ranges/deltas/weights，并实现
+`updateDeformation/deformationFrame/resetDeformationHistory`。`RenderDeviceConfig::gpuDeformation`
+默认开启：compute 可用时 `ForwardRenderer` 走 GPU dense1/dense2/dense4/sparse skinning
+与 morph compute pass，并把 deformed vertex 直接绑定到前向、阴影与运动矢量 pass；
+compute 不可用时 skin 保留 vertex LBS fallback；morph-only 需要 compute。上一帧
+deformed positions 与 palette 保留
+给运动矢量；缺失 joint 实体或 `LocalToWorld` 的绑定跳过该实体。存在 deformation
+item 时关闭命令路径，避免逐实例骨骼数据被 batch compaction 绕过。D3D11/Vulkan 的
+skin 截图分别以 `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` 为基线；morph
+截图以 `tests/golden/hbn_render_morph_d3d11.png`、`_vulkan.png` 为基线，两后端因
+浮点舍入存在少量像素差异。`RenderFrameStats` 暴露 `gpuDeformation` 与
+`deformationDispatches`。尚未接入 Light cookie/IES 数据与 Camera clear
+color/culling mask。GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，再
+`RenderDevice::shutdown` 释放 `ResourceManager`。
 
 ## 2. 接入点
 
@@ -74,6 +82,7 @@ source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放 `Resource
 | 场景描述 | `hbg::render::RenderScene`（网格/材质/纹理/灯/相机/decal/probe/fog） | `RenderService::scene()` |
 | 帧渲染 | `hbg::render::ForwardRenderer::render(scene, w, h, time)` | `RenderSubmitSystem` |
 | 阴影开关 | `hbg::render::ForwardRenderer::setShadowsEnabled` | `RenderDevice::setShadowsEnabled` |
+| GPU deformation | `ForwardRenderer::setSkinComputeEnabled` + `EcsDrawSource` deformation | `RenderDeviceConfig::gpuDeformation` / `setGpuDeformationEnabled` |
 | ECS 绘制源 | `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource` | `hbn::render::EcsBridge` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
 | 截图/回读 | `bgfx::requestScreenShot`/`bgfx::readTexture` | `RenderDevice::requestScreenshot` |

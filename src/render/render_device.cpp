@@ -90,6 +90,7 @@ struct RenderDevice::Impl {
     std::uint16_t width = 0;
     std::uint16_t height = 0;
     std::uint64_t frameIndex = 0;
+    bool gpuDeformationEnabled = true;
     bool initialized = false;
 };
 
@@ -145,6 +146,9 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
     impl_->frameIndex = 0;
     impl_->stats = {};
     impl_->capabilities = makeCapabilities(*impl_->device.caps());
+    impl_->gpuDeformationEnabled = config.gpuDeformation;
+    impl_->renderer.setSkinComputeEnabled(impl_->gpuDeformationEnabled &&
+                                          impl_->capabilities.compute);
     impl_->pendingScreenshot.clear();
     impl_->initialized = true;
     impl_->initStage = RenderInitStage::None;
@@ -172,6 +176,7 @@ void RenderDevice::shutdown() {
     impl_->width = 0;
     impl_->height = 0;
     impl_->frameIndex = 0;
+    impl_->gpuDeformationEnabled = true;
     impl_->initialized = false;
     impl_->initStage = RenderInitStage::None;
 }
@@ -209,6 +214,17 @@ void RenderDevice::setShadowsEnabled(const bool enabled) noexcept {
 #if defined(HBN_HAS_HBG)
     if (impl_->initialized) {
         impl_->renderer.setShadowsEnabled(enabled);
+    }
+#else
+    (void)enabled;
+#endif
+}
+
+void RenderDevice::setGpuDeformationEnabled(const bool enabled) noexcept {
+#if defined(HBN_HAS_HBG)
+    impl_->gpuDeformationEnabled = enabled;
+    if (impl_->initialized) {
+        impl_->renderer.setSkinComputeEnabled(enabled && impl_->capabilities.compute);
     }
 #else
     (void)enabled;
@@ -276,6 +292,8 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     impl_->stats.ecsGpuCompaction = diagnostics.ecsGpuCompaction;
     impl_->stats.ecsGpuCompactionInstances = diagnostics.ecsGpuCompactionInstances;
     impl_->stats.ecsTransparentItems = diagnostics.ecsTransparentItems;
+    impl_->stats.deformationDispatches = diagnostics.skinComputeDispatches;
+    impl_->stats.gpuDeformation = diagnostics.skinComputeActive;
     impl_->stats.ecsDrawSource = diagnostics.ecsDrawSource;
     impl_->stats.deferred = diagnostics.deferred;
     if (error != nullptr) {

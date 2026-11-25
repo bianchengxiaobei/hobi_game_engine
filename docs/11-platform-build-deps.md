@@ -194,7 +194,7 @@ cmake --preset win-debug -DHBN_USE_LOCAL_DEPS=OFF -DHBN_DEPS=timeline
 ### 7.1 渲染器子依赖
 
 `HBN_ECS_ROOT` 非空时，`cmake/EcsGraphics.cmake` 以 `EXCLUDE_FROM_ALL` 引入
-`hbg_app`/`ecs_core`/`ecs_gpu`。宿主 EnTT target 通过空 shim 复用，不重复拉取 EnTT；
+`hbg_app`/`ecs_core`/`ecs_gpu`/`ecs_deform`。宿主 EnTT target 通过空 shim 复用，不重复拉取 EnTT；
 renderer/ecs 的 test、shader tool、IDL 生成默认关闭。
 
 hbg 自己的 bgfx/cgltf/MikkTSpace/nlohmann_json 依赖默认走 FetchContent。离线开发可指向
@@ -289,9 +289,9 @@ ctest --test-dir "build/full-debug" -C Debug
 ```
 
 hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7.1 节传入缓存路径。
-`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 90/90；常规
+`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 93/93；常规
 `win-debug`/`win-release` 为 61/61（`hbn.input.smoke` 与 `hbn.integration.app_window`
-在无 insys/窗口时 skipped；skin/culling 截图测试只进入全量链）。
+在无 insys/窗口时 skipped；skin/morph/culling 截图测试只进入全量链）。
 
 - headless 模式：`--headless --smoke`，不创建窗口，跑 ECS/资产/脚本冒烟。
 - shader：Windows 产 dxbc + spirv；Linux 用 spirv；macOS 后置产 metal。
