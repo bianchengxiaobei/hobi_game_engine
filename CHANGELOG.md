@@ -83,6 +83,8 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added a static scene benchmark: 1M ECS entities with 100k visible instances in
   Release, reporting import, bridge build, culling, draw calls, and frame time for
   D3D11 and Vulkan.
+- Render smoke screenshots are now compared byte-for-byte against a checked-in
+  golden image shared by the D3D11 and Vulkan paths.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

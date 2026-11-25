@@ -84,9 +84,12 @@ if(EXISTS "${HBN_ECS_ROOT}/renderer/src/app/window.h")
 endif()
 
 if(WIN32)
+    set(hbn_render_golden "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_smoke.png")
+
     add_test(NAME hbn.render.smoke_d3d11
         COMMAND hbn_render_smoke --backend=d3d11 --frames=1
-            --screenshot=hbn_render_smoke_d3d11.png)
+            --screenshot=hbn_render_smoke_d3d11.png
+            "--golden=${hbn_render_golden}")
     set_tests_properties(hbn.render.smoke_d3d11 PROPERTIES
         LABELS "render;smoke"
         RESOURCE_LOCK hbn_gpu
@@ -95,7 +98,8 @@ if(WIN32)
 
     add_test(NAME hbn.render.smoke_vulkan
         COMMAND hbn_render_smoke --backend=vulkan --frames=1
-            --screenshot=hbn_render_smoke_vulkan.png)
+            --screenshot=hbn_render_smoke_vulkan.png
+            "--golden=${hbn_render_golden}")
     set_tests_properties(hbn.render.smoke_vulkan PROPERTIES
         LABELS "render;smoke"
         RESOURCE_LOCK hbn_gpu

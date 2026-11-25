@@ -26,6 +26,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -36,6 +37,7 @@ struct Options {
     int frames = 1;
     bool requireDevice = false;
     std::string screenshotPath;
+    std::string goldenPath;
 };
 
 bool parseBackend(std::string_view name, bgfx::RendererType::Enum& backend) {
@@ -74,10 +76,20 @@ bool parseOptions(int argc, char** argv, Options& options) {
                 std::fprintf(stderr, "--screenshot requires a path\n");
                 return false;
             }
+        } else if (std::strncmp(argv[i], "--golden=", 9) == 0) {
+            options.goldenPath = argv[i] + 9;
+            if (options.goldenPath.empty()) {
+                std::fprintf(stderr, "--golden requires a path\n");
+                return false;
+            }
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return false;
         }
+    }
+    if (!options.goldenPath.empty() && options.screenshotPath.empty()) {
+        std::fprintf(stderr, "--golden requires --screenshot\n");
+        return false;
     }
     return true;
 }
@@ -158,6 +170,64 @@ bool waitForScreenshot(const std::string& path, const std::uint16_t width,
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+}
+
+bool readFileBytes(const std::string& path, std::vector<unsigned char>& bytes, std::string* error) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        if (error != nullptr) {
+            *error = "could not open file: " + path;
+        }
+        return false;
+    }
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg();
+    if (size < 0) {
+        if (error != nullptr) {
+            *error = "could not determine file size: " + path;
+        }
+        return false;
+    }
+    file.seekg(0, std::ios::beg);
+    bytes.resize(static_cast<std::size_t>(size));
+    if (size > 0) {
+        file.read(reinterpret_cast<char*>(bytes.data()), size);
+        if (!file) {
+            if (error != nullptr) {
+                *error = "could not read file: " + path;
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+bool compareScreenshot(const std::string& actualPath, const std::string& goldenPath,
+                       std::string* error) {
+    std::vector<unsigned char> actual;
+    std::vector<unsigned char> golden;
+    if (!readFileBytes(actualPath, actual, error) || !readFileBytes(goldenPath, golden, error)) {
+        return false;
+    }
+    if (actual.size() != golden.size()) {
+        if (error != nullptr) {
+            *error = "screenshot size mismatch: actual=" + std::to_string(actual.size()) +
+                     " golden=" + std::to_string(golden.size());
+        }
+        return false;
+    }
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+        if (actual[index] != golden[index]) {
+            if (error != nullptr) {
+                *error = "screenshot byte mismatch at offset " + std::to_string(index);
+            }
+            return false;
+        }
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
 }
 
 hbg::asset::Mesh makeCubeMesh() {
@@ -407,6 +477,12 @@ int main(int argc, char** argv) {
                     options.screenshotPath.c_str(),
                     sizeError ? 0ull : static_cast<unsigned long long>(screenshotBytes), width,
                     height);
+        if (!options.goldenPath.empty()) {
+            if (!compareScreenshot(options.screenshotPath, options.goldenPath, &error)) {
+                return shutdownFailure(device, bridge, window, error.c_str());
+            }
+            std::printf("render screenshot golden: match path=%s\n", options.goldenPath.c_str());
+        }
     }
 
     device.setDrawSource(nullptr);

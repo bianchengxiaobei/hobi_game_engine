@@ -212,9 +212,9 @@ ctest --test-dir build/win-debug -C Debug -R hbn.render
 ```
 
 `hbn.render.smoke_d3d11`/`hbn.render.smoke_vulkan` 正向渲染一个 ECS cube，相机/灯光
-经 ECS 同步并校验 GPU 实例提交、渲染能力与 PNG 截图；无窗口/GPU 时返回 77，CTest
-记为 skipped。`hbn.render.bench_static_*` 在 Release 跑 1M 实体/100k 可见、Debug 跑
-200k/100k，校验剔除与中位帧预算（Release 16.6ms、Debug 33ms）。
+经 ECS 同步并校验 GPU 实例提交、渲染能力、PNG 截图与 golden 逐字节匹配；无窗口/GPU
+时返回 77，CTest 记为 skipped。`hbn.render.bench_static_*` 在 Release 跑 1M 实体/
+100k 可见、Debug 跑 200k/100k，校验剔除与中位帧预算（Release 16.6ms、Debug 33ms）。
 
 ### 7.2 兄弟模块
 
@@ -304,7 +304,7 @@ hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7
 | `windows-full` | push / PR | `ci` preset fetch 全部模块，构建 + 全量 ctest |
 | `linux-headless` | push / PR | `linux-debug`，`hbn_min` + headless ctest |
 | `macos-headless` | push / PR | `macos-debug`，`hbn_min` + arm64 headless ctest |
-| golden | 每日/手动 | D3D11/Vulkan 截图对比（后置） |
+| golden | 每日/手动 | D3D11/Vulkan 冒烟 golden 已接入；跨项目 reference runner 后置 |
 | perf | 每日/全量 | 1M 基准、帧预算 |
 | fuzz | 每周 | Parcel 格式 fuzz（后置） |
 

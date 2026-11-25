@@ -44,12 +44,13 @@ draw source 绑定、resize 与 `bgfx::frame`/`ResourceManager::endFrame`；`Ren
 `LocalToWorld` 的实体，并重建对应列表。D3D11 与 Vulkan 冒烟均已走通实际正向渲染。
 `RenderDevice::capabilities()` 从 bgfx caps 暴露 compute、间接绘制、遮挡查询、3D 纹理、
 readback、最大纹理/Draw 数与 shader profile；`--screenshot` 会在最后一帧提交前请求
-bgfx 截图，冒烟随后校验 PNG 签名与 640x360 尺寸。`hbn.render.bench_static_*` 在
+bgfx 截图，冒烟随后校验 PNG 签名与 640x360 尺寸，并与内置
+`tests/golden/hbn_render_smoke.png` 逐字节比较。`hbn.render.bench_static_*` 在
 Release 测量 1M 实体/100k 可见、1000 批的首次提取/构建/上传与静态稳定帧，
 D3D11/Vulkan 中位帧均低于 16.6ms。尚未接入 skin/GPU compaction draw source、
-Light cookie/IES 数据、Camera clear color/culling mask 与 golden reference 对比。
-GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown`
-释放 `ResourceManager`。
+Light cookie/IES 数据、Camera clear color/culling mask 与 ecs-graphics reference
+跨项目对比。GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，再
+`RenderDevice::shutdown` 释放 `ResourceManager`。
 
 ## 2. 接入点
 
@@ -180,8 +181,9 @@ VFX 后置插入在不透明之后、透明之前。
 - 内置 DebugUI 视图：light cluster、shadow atlas、GBuffer、depth、motion vectors、Hi-Z、pick。
 - 截图：`--backend=d3d11|vulkan --screenshot=<path> --frames N`；`RenderDevice` 在
   最后一帧提交前调用 `bgfx::requestScreenShot`，冒烟校验 PNG 签名、尺寸与非空输出。
-- golden 对比：与 `ecs-graphics` 的 reference 截图对比，阈值 0 差异（同后端）；
-  runner 与 reference 尚未接入，当前只记录实际截图。
+- 冒烟 golden：D3D11/Vulkan 输出与 checked-in `tests/golden/hbn_render_smoke.png`
+  逐字节比较；失败时实际图保留在构建目录，便于查看。当前是自生成基线，跨驱动容差
+  runner 与 `ecs-graphics` reference 对比仍后置。
 - 性能：Tracy zone `render/*`；每帧统计 draw call、批次数、实例数、剔除数。
 
 ## 10. 验收

@@ -32,6 +32,8 @@ tests/
 - 跨平台/跨驱动允许容差（默认 0.1% 像素、单通道差 <= 2），但必须在报告中说明。
 - 固定：分辨率、相机、时间、随机种子、shader 版本、驱动版本。
 - 失败产物保存实际图、diff 图、场景与参数，便于复现。
+- 当前 Windows render smoke 已接入自生成基线 `tests/golden/hbn_render_smoke.png`，
+  D3D11/Vulkan 共用并逐字节比较；`ecs-graphics` reference 与跨驱动容差 runner 仍后置。
 
 ## 4. 性能门禁
 
@@ -65,8 +67,9 @@ tests/
 - Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 经
   `RenderDevice`/`RenderSubmitSystem` 正向渲染一个 ECS cube，相机与灯光由
   `CameraSyncSystem`/`LightSyncSystem` 写入，校验 GPU 实例缓冲、`opaqueInstances=1`、
-  `ecsDrawSource=true` 与 `RenderCapabilities` 字段；最后一帧写出 640x360 PNG，并校验
-  PNG 签名、尺寸和非空；无 GPU/窗口时以 77 退出并标记 skipped。
+  `ecsDrawSource=true` 与 `RenderCapabilities` 字段；最后一帧写出 640x360 PNG，校验
+  PNG 签名、尺寸、非空，并与 `tests/golden/hbn_render_smoke.png` 逐字节比较；无
+  GPU/窗口时以 77 退出并标记 skipped。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
@@ -147,7 +150,7 @@ tests/
 | windows-full（fetch 模块 + ctest） | ≤120min | 是 |
 | linux-headless（`hbn_min` + ctest） | ≤60min | 是 |
 | macos-headless（arm64 `hbn_min` + ctest） | ≤60min | 是 |
-| golden（Windows D3D11/Vulkan） | 15min | 每日（后置） |
+| golden（Windows D3D11/Vulkan） | 15min | 冒烟基线已接入；每日 runner 后置 |
 | perf | 30min | 每日（后置） |
 | fuzz | 2h | 每周（后置） |
 

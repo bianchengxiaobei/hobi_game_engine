@@ -155,7 +155,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - `RenderDevice::capabilities()` 暴露 compute、间接绘制、遮挡查询、3D 纹理、readback、
   纹理/Draw 上限与 D3D11/Vulkan shader profile；未初始化时保持 Unknown/零。
 - D3D11/Vulkan 冒烟实际正向渲染一个 ECS cube，相机与灯光来自 ECS 同步，校验
-  `opaqueInstances=1`、`ecsDrawSource=true`、能力字段与 PNG 截图（640x360）。
+  `opaqueInstances=1`、`ecsDrawSource=true`、能力字段与 PNG 截图（640x360）；截图
+  与 `tests/golden/hbn_render_smoke.png` 逐字节一致，两后端共用同一基线。
 - 新增 `hbn.render.bench_static_*`：Release 1M 实体 / 100k 可见，Debug 200k / 100k；
   首次全量提取、batch 构建与 128,000,000B 上传后，静态帧不再调用 bridge update。
   1M 场景 1000 批、静态 filter（motionMode=Camera），ForwardRenderer 日志显示 900 批被
