@@ -211,7 +211,8 @@ cmake --preset win-debug `
 ctest --test-dir build/win-debug -C Debug -R hbn.render
 ```
 
-`hbn.render.smoke_d3d11`/`hbn.render.smoke_vulkan` 在无窗口/GPU 时返回 77，CTest 记为 skipped。
+`hbn.render.smoke_d3d11`/`hbn.render.smoke_vulkan` 正向渲染一个 ECS cube 并校验
+GPU 实例提交；无窗口/GPU 时返回 77，CTest 记为 skipped。
 
 ### 7.2 兄弟模块
 

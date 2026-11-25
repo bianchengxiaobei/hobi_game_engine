@@ -296,11 +296,20 @@ EcsBridge::EcsBridge() : impl_(std::make_unique<Impl>()) {}
 EcsBridge::~EcsBridge() { shutdown(); }
 
 bool EcsBridge::initialize(const EcsBridgeConfig& config, std::string* error) {
+    return initializeWithResources(nullptr, config, error);
+}
+
+bool EcsBridge::initializeWithResources(hbg::gfx::ResourceManager* resources,
+                                        const EcsBridgeConfig& config, std::string* error) {
 #if !defined(HBN_HAS_HBG)
+    (void)resources;
     (void)config;
     return fail(error, "hbg renderer is unavailable");
 #else
     if (impl_->initialized) {
+        if ((resources != nullptr) != impl_->store.gpuBacked()) {
+            return fail(error, "EcsBridge is already initialized with different storage");
+        }
         return true;
     }
 
@@ -310,7 +319,7 @@ bool EcsBridge::initialize(const EcsBridgeConfig& config, std::string* error) {
     storeConfig.maxBufferBytes = config.maxInstanceBytes;
     storeConfig.copyChunkBytes = config.copyChunkBytes;
     storeConfig.name = "hbn.ecsBridge";
-    if (!impl_->store.initialize(nullptr, instanceLayout(), storeConfig)) {
+    if (!impl_->store.initialize(resources, instanceLayout(), storeConfig)) {
         return fail(error, "failed to initialize the instance store");
     }
 

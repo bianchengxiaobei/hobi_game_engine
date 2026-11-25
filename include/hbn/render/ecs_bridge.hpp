@@ -5,6 +5,10 @@
 #include <memory>
 #include <string>
 
+namespace hbg::gfx {
+class ResourceManager;
+}
+
 namespace hbg::render {
 struct RenderScene;
 class EcsDrawSource;
@@ -42,6 +46,8 @@ class EcsBridge {
     EcsBridge& operator=(EcsBridge&&) = delete;
 
     bool initialize(const EcsBridgeConfig& config = {}, std::string* error = nullptr);
+    bool initializeWithResources(hbg::gfx::ResourceManager* resources,
+                                 const EcsBridgeConfig& config = {}, std::string* error = nullptr);
     void shutdown();
 
     bool initialized() const noexcept;

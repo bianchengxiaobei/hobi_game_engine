@@ -65,6 +65,13 @@ Keep a Changelog, and the project uses semantic versioning.
   `InstanceStore`: opaque batches emit one persistent draw item per opaque
   submesh, transparent submeshes expand to per-instance items, and filters/motion
   passes are applied.
+- `EcsBridge::initializeWithResources` binds the instance store to GPU resources
+  while preserving the existing CPU test path.
+- Added `RenderDevice` for bgfx/`ForwardRenderer` lifetime, draw-source binding,
+  resize, and frame presentation, plus `RenderSubmitSystem` for the
+  ECS-update -> draw-source -> forward-render frame path.
+- The D3D11/Vulkan render smoke now forward-renders an ECS cube and verifies GPU
+  instance submission instead of only clearing a frame.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

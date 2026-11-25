@@ -146,11 +146,17 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `RenderAssetRegistry` 解析为 `MaterialMeshInfo`、`RenderBounds` 与
   `RenderFilterSettings`；全部 submesh 独立解析材质，opaque/transparent 绘制项按
   submesh 拆分。
+- `EcsBridge::initializeWithResources` 将 `InstanceStore` 绑定到 GPU
+  `ResourceManager`；`RenderDevice` 封装 bgfx 设备与 `ForwardRenderer` 生命周期、
+  draw source、resize 和帧提交，`RenderSubmitSystem` 串联 ECS 更新与
+  `ForwardRenderer::render`。
+- D3D11/Vulkan 冒烟实际正向渲染一个 ECS cube，校验 `opaqueInstances=1` 与
+  `ecsDrawSource=true`。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
-  多 submesh draw source；全量 78/78、常规 61/61。
+  多 submesh draw source 与正向渲染提交；全量 78/78、常规 61/61。
 
-待完成：skin/GPU compaction draw source、`ForwardRenderer` 提交、Capability 查询、
-灯/相机同步、D3D11/Vulkan 截图回归与 1M 基准。
+待完成：skin/GPU compaction draw source、Capability 查询、灯/相机同步、
+D3D11/Vulkan 截图回归与 1M 基准。
 
 ## M5 动画（4 - 5 月）
 

@@ -84,7 +84,7 @@ M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索�
 | LateUpdate | `CameraRigSystem` | `CameraRig`、`LocalToWorld` | `ViewState`、相机服务 | CineRig 求解 |
 | LateUpdate | `UiLayoutSystem` | `UiDocument` | UI 树 | 布局 |
 | Extraction | `ExtractionSystem` | 全部渲染组件 | `RenderWorld` | `extractDirty` |
-| Render | `RenderSubmitSystem` | `RenderWorld`、`ViewState` | bgfx 提交 | 调用 ForwardRenderer |
+| Render | `RenderSubmitSystem` | `EcsBridge`、`RenderDevice` | bgfx 提交 | 更新 ECS 并调用 ForwardRenderer |
 | EndFrame | `CommandFlushSystem` | 命令队列 | registry | 结构变更唯一入口 |
 
 ## 3. CommandBuffer

@@ -1,13 +1,25 @@
 #include "app/window.h"
 #include "core/log.h"
-#include "gfx/device.h"
+
+#include <hbn/components/render.hpp>
+#include <hbn/render/ecs_bridge.hpp>
+#include <hbn/render/render_device.hpp>
+#include <hbn/render/render_submit.hpp>
+#include <hbn/world/world.hpp>
+
+#include <asset/material.h>
+#include <asset/mesh.h>
+#include <render/scene/render_scene.h>
 
 #include <bgfx/bgfx.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -57,10 +69,82 @@ bool parseOptions(int argc, char** argv, Options& options) {
     return true;
 }
 
-int deviceUnavailable(const char* reason) {
-    std::fprintf(stderr, "render device unavailable: %s\n", reason);
+hbn::render::RenderBackend renderBackend(bgfx::RendererType::Enum backend) {
+    switch (backend) {
+    case bgfx::RendererType::Direct3D11:
+        return hbn::render::RenderBackend::Direct3D11;
+    case bgfx::RendererType::Vulkan:
+        return hbn::render::RenderBackend::Vulkan;
+    case bgfx::RendererType::Count:
+        return hbn::render::RenderBackend::Auto;
+    default:
+        return hbn::render::RenderBackend::Unknown;
+    }
+}
+
+hbg::asset::Mesh makeCubeMesh() {
+    hbg::asset::Mesh mesh;
+    mesh.name = "smoke_cube";
+    mesh.vertices.resize(8);
+    mesh.vertices[0].position = hbg::Vec3(-0.5f, -0.5f, -0.5f);
+    mesh.vertices[1].position = hbg::Vec3(0.5f, -0.5f, -0.5f);
+    mesh.vertices[2].position = hbg::Vec3(0.5f, 0.5f, -0.5f);
+    mesh.vertices[3].position = hbg::Vec3(-0.5f, 0.5f, -0.5f);
+    mesh.vertices[4].position = hbg::Vec3(-0.5f, -0.5f, 0.5f);
+    mesh.vertices[5].position = hbg::Vec3(0.5f, -0.5f, 0.5f);
+    mesh.vertices[6].position = hbg::Vec3(0.5f, 0.5f, 0.5f);
+    mesh.vertices[7].position = hbg::Vec3(-0.5f, 0.5f, 0.5f);
+    mesh.indices = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                    3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+    for (hbg::asset::MeshVertex& vertex : mesh.vertices) {
+        vertex.tangent = hbg::Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        vertex.texcoord0 = hbg::Vec2(0.5f, 0.5f);
+        vertex.texcoord1 = hbg::Vec2(vertex.position.x + 0.5f, vertex.position.y + 0.5f);
+    }
+    mesh.hasTangents = true;
+    mesh.hasUv0 = true;
+    mesh.hasUv1 = true;
+    mesh.bounds.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
+    mesh.bounds.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
+
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = static_cast<std::uint32_t>(mesh.indices.size());
+    submesh.bounds = mesh.bounds;
+    mesh.submeshes.push_back(submesh);
+    return mesh;
+}
+
+void buildScene(hbg::render::RenderScene& scene, std::uint16_t width, std::uint16_t height) {
+    scene.meshes.push_back(makeCubeMesh());
+    scene.meshIds.push_back(1);
+
+    hbg::asset::Material material;
+    material.name = "smoke_unlit";
+    material.type = hbg::asset::MaterialType::Unlit;
+    material.baseColorFactor = hbg::Vec4(0.20f, 0.65f, 0.95f, 1.0f);
+    scene.materials.push_back(std::move(material));
+    scene.materialIds.push_back(1);
+
+    hbg::render::Camera camera;
+    camera.world = hbg::inverse(hbg::lookAtRH(
+        hbg::Vec3(0.0f, 0.0f, 3.0f), hbg::Vec3(0.0f, 0.0f, 0.0f), hbg::Vec3(0.0f, 1.0f, 0.0f)));
+    camera.yfov = 1.0f;
+    camera.aspect = static_cast<float>(width) / static_cast<float>(height);
+    camera.nearClip = 0.1f;
+    camera.farClip = 100.0f;
+    scene.cameras.push_back(camera);
+    scene.bounds = scene.meshes.front().bounds;
+}
+
+int shutdownFailure(hbn::render::RenderDevice& device, hbn::render::EcsBridge& bridge,
+                    hbg::Window& window, const char* message) {
+    std::fprintf(stderr, "%s\n", message);
+    device.setDrawSource(nullptr);
+    bridge.shutdown();
+    device.shutdown();
+    window.shutdown();
     hbg::log::shutdown();
-    return kDeviceUnavailable;
+    return 1;
 }
 
 } // namespace
@@ -82,63 +166,103 @@ int main(int argc, char** argv) {
 
     hbg::Window window;
     if (!window.init(windowDesc)) {
-        return deviceUnavailable("window initialization failed");
+        hbg::log::shutdown();
+        std::fprintf(stderr, "window initialization failed\n");
+        return kDeviceUnavailable;
     }
 
 #if defined(HBN_ECS_HAS_WINDOW_GLFW_HANDLE)
     if (window.glfwWindow() == nullptr) {
         window.shutdown();
+        hbg::log::shutdown();
         std::fprintf(stderr, "window GLFW handle is unavailable\n");
         return 1;
     }
 #endif
 
-    hbg::gfx::DeviceDesc deviceDesc;
-    deviceDesc.backend = options.backend;
-    deviceDesc.nativeWindow = window.nativeHandle();
-    deviceDesc.width = static_cast<uint16_t>(window.width());
-    deviceDesc.height = static_cast<uint16_t>(window.height());
-    deviceDesc.vsync = false;
+    const auto width = static_cast<std::uint16_t>(window.width());
+    const auto height = static_cast<std::uint16_t>(window.height());
+    hbg::render::RenderScene scene;
+    buildScene(scene, width, height);
 
-    hbg::gfx::Device device;
-    if (!device.init(deviceDesc)) {
+    hbn::render::RenderDeviceConfig deviceConfig;
+    deviceConfig.nativeWindow = window.nativeHandle();
+    deviceConfig.width = width;
+    deviceConfig.height = height;
+    deviceConfig.backend = renderBackend(options.backend);
+    deviceConfig.vsync = false;
+
+    hbn::render::RenderDevice device;
+    std::string error;
+    if (!device.initialize(deviceConfig, scene, &error)) {
+        const hbn::render::RenderInitStage stage = device.initializationStage();
+        device.shutdown();
         window.shutdown();
-        if (options.requireDevice) {
-            std::fprintf(stderr, "render device initialization failed\n");
-            return 1;
+        hbg::log::shutdown();
+        if (stage == hbn::render::RenderInitStage::Device && !options.requireDevice) {
+            std::fprintf(stderr, "render device unavailable: %s\n", error.c_str());
+            return kDeviceUnavailable;
         }
-        return deviceUnavailable("device initialization failed");
-    }
-
-    const bgfx::Caps* caps = device.caps();
-    if (caps == nullptr) {
-        device.shutdown();
-        window.shutdown();
-        std::fprintf(stderr, "render device returned no capabilities\n");
+        std::fprintf(stderr, "render initialization failed: %s\n", error.c_str());
         return 1;
     }
 
-    if (options.backend != bgfx::RendererType::Count && caps->rendererType != options.backend) {
-        device.shutdown();
-        window.shutdown();
+    if (options.backend != bgfx::RendererType::Count &&
+        device.backend() != renderBackend(options.backend)) {
         std::fprintf(stderr, "backend mismatch: requested %s, got %s\n",
-                     bgfx::getRendererName(options.backend),
-                     bgfx::getRendererName(caps->rendererType));
+                     bgfx::getRendererName(options.backend), device.backendName());
+        device.shutdown();
+        window.shutdown();
+        hbg::log::shutdown();
         return 1;
     }
 
-    std::printf("render smoke: backend=%s %ux%u\n", bgfx::getRendererName(caps->rendererType),
-                static_cast<unsigned>(window.width()), static_cast<unsigned>(window.height()));
+    hbn::render::EcsBridgeConfig bridgeConfig;
+    bridgeConfig.maxEntitiesPerBatch = 64;
+    bridgeConfig.allocatorBytes = 1u << 20;
+    bridgeConfig.initialInstanceBytes = 16u << 10;
+    bridgeConfig.maxInstanceBytes = 1u << 20;
+    bridgeConfig.copyChunkBytes = 4u << 10;
+
+    hbn::render::EcsBridge bridge;
+    if (!bridge.initializeWithResources(device.resources(), bridgeConfig, &error)) {
+        return shutdownFailure(device, bridge, window, error.c_str());
+    }
+
+    hbn::World world;
+    const entt::entity entity = world.registry().create();
+    world.registry().emplace<hbn::components::LocalToWorld>(entity);
+    hbn::components::RenderBounds bounds;
+    bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
+    bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
+    world.registry().emplace<hbn::components::RenderBounds>(entity, bounds);
+    world.registry().emplace<hbn::components::MaterialMeshInfo>(
+        entity, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+
+    hbn::render::RenderSubmitSystem submit(device, bridge);
 
     for (int frame = 0; frame < options.frames; ++frame) {
-        bgfx::setViewRect(0, 0, 0, static_cast<uint16_t>(window.width()),
-                          static_cast<uint16_t>(window.height()));
-        bgfx::setViewClear(0, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x2a6f97ff, 1.0f, 0);
-        bgfx::touch(0);
-        bgfx::frame();
+        if (!submit.submit(world, scene, width, height, static_cast<float>(frame) / 60.0f,
+                           &error)) {
+            return shutdownFailure(device, bridge, window, error.c_str());
+        }
         window.pollEvents();
     }
 
+    const hbn::render::RenderFrameStats& stats = submit.stats();
+    std::printf("render smoke: backend=%s frames=%llu opaqueInstances=%llu "
+                "ecsDrawSource=%d\n",
+                device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
+                static_cast<unsigned long long>(stats.opaqueInstances),
+                stats.ecsDrawSource ? 1 : 0);
+    if (stats.frameIndex != static_cast<std::uint64_t>(options.frames) || !stats.ecsDrawSource ||
+        stats.opaqueInstances != 1 || bridge.stats().liveEntities != 1) {
+        return shutdownFailure(device, bridge, window,
+                               "forward render did not submit ECS geometry");
+    }
+
+    device.setDrawSource(nullptr);
+    bridge.shutdown();
     device.shutdown();
     window.shutdown();
     hbg::log::shutdown();

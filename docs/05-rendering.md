@@ -13,8 +13,9 @@ ECS 改动）。相对上游的关键差异：
 引擎只链接这些库，不复制渲染器源码。
 
 M0-12 已接入冒烟：`cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时引入
-`hbg_app`/`ecs_core`/`ecs_gpu`，`tests/integration/render_smoke.cpp` 在 D3D11/Vulkan
-创建窗口与设备并清屏一帧。完整 `hbn_render` 服务与 ECS 提交路径在 M4 落地。
+`hbg_app`/`ecs_core`/`ecs_gpu`。`tests/integration/render_smoke.cpp` 现通过
+`RenderDevice` + `RenderSubmitSystem` 在 D3D11/Vulkan 正向渲染一个 ECS cube，并校验
+`opaqueInstances=1` 与 `ecsDrawSource=true`。
 
 M2 已加入 `hbn::asset::RenderAssetRegistry`：Parcel Mesh/Texture/Material 可解析为
 `hbg::asset::*` 并写入 `hbg::render::RenderScene`（含 stable id、材质纹理索引重映射、
@@ -26,12 +27,20 @@ M4 当前进度（2026-11-25）：`hbn_render` 已落地基础 ECS 链路。`upd
 `EcsBridge` 持有 `RenderWorld`、`InstanceStore`、`BatchTable` 与 `EcsBatchBuilder`，
 通过 `hbg::ecs_render::extractAll` 提取后重建 batch，并通过 `setRenderScene` 后暴露
 `hbg::render::EcsDrawSource`。绘制源按 submesh 输出 opaque persistent DrawItem 与
-transparent 逐实例 DrawItem，实例缓冲来自共享 `InstanceStore`。`hbn::components` 只做
-`using hbg::ecs::*` 别名导出。`hbn_scene::SceneResolveSystem` 已通过
-`RenderAssetRegistry` 的 GUID→索引查询把 `MeshRenderer` 解析为
+transparent 逐实例 DrawItem，实例缓冲来自共享 `InstanceStore`；GPU 路径通过
+`EcsBridge::initializeWithResources` 将实例缓冲绑定到 `hbg::gfx::ResourceManager`。
+`hbn::components` 只做 `using hbg::ecs::*` 别名导出。`hbn_scene::SceneResolveSystem`
+已通过 `RenderAssetRegistry` 的 GUID→索引查询把 `MeshRenderer` 解析为
 `MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`；每个 submesh 独立解析
 材质，draw source 为多 submesh 网格逐项输出 DrawItem，opaque/transparent 可混合。
-尚未接入 `ForwardRenderer` 提交、skin/GPU compaction、Capability 查询与截图回归。
+
+`RenderDevice` 封装 `hbg::gfx::Device` 生命周期、`ForwardRenderer::init/shutdown`、
+draw source 绑定、resize 与 `bgfx::frame`/`ResourceManager::endFrame`；`RenderSubmitSystem`
+按帧执行 `EcsBridge::update -> setDrawSource -> ForwardRenderer`，并暴露 pass、opaque
+实例和 ECS draw source 统计。D3D11 与 Vulkan 冒烟均已走通实际正向渲染。尚未接入
+skin/GPU compaction draw source、Capability 查询、灯/相机同步与截图回归。GPU 模式下
+必须先清除 draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
+`ResourceManager`。
 
 ## 2. 接入点
 

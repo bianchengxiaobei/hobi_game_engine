@@ -62,8 +62,9 @@ tests/
 - 窗口 resize/最小化/焦点切换 100 次：无崩溃、无渲染错误。
 - 热重载脚本 50 次：无 ALC 泄漏、无实体丢失。
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
-- Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 创建设备并清屏；
-  无 GPU/窗口时以 77 退出并标记 skipped。
+- Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 经
+  `RenderDevice`/`RenderSubmitSystem` 正向渲染一个 ECS cube，校验 GPU 实例缓冲、
+  `opaqueInstances=1` 与 `ecsDrawSource=true`；无 GPU/窗口时以 77 退出并标记 skipped。
 - 全量链接冒烟：`hbn.integration.game_loop` 启动 `hobi_new_game --headless --frames=3`，
   链接 Parcel/insys/anim/timeline/cinerig 后运行空场景循环。
 - 帧循环冒烟：`hbn.integration.frame_loop` 验证 3 帧、BeginFrame..EndFrame 顺序与
