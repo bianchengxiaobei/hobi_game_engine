@@ -737,6 +737,7 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     REQUIRE(renderMesh.morphTargets.size() == 1);
     CHECK(renderMesh.morphWeights.size() == 1);
     CHECK(renderMesh.morphTargets[0].positionDeltas.size() == 3);
+    scene->meshes[0].submeshes.push_back(scene->meshes[0].submeshes.front());
 
     hbn::World resolveWorld;
     entt::registry& resolveRegistry = resolveWorld.registry();
@@ -762,6 +763,7 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(resolver.stats().renderers == 2);
     CHECK(resolver.stats().resolved == 1);
     CHECK(resolver.stats().skipped == 1);
+    CHECK(resolver.stats().submeshesResolved == 2);
     resolveWorld.endFrame();
 
     REQUIRE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo, hbn::components::RenderBounds,
@@ -815,6 +817,24 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     const auto repeatedView = renderAssets.resolveMeshView(0, 1, 0, &error);
     REQUIRE(repeatedView);
     CHECK(*repeatedView == *meshView);
+
+    const std::array<std::uint32_t, 2> matchingMaterials{0, 0};
+    const auto matchingView = renderAssets.resolveMeshView(0, matchingMaterials, &error);
+    REQUIRE(matchingView);
+    CHECK(*matchingView == 0);
+
+    const std::array<std::uint32_t, 2> overriddenMaterials{1, 1};
+    const std::size_t countBeforeSubmeshView = scene->meshes.size();
+    const auto submeshView = renderAssets.resolveMeshView(0, overriddenMaterials, &error);
+    REQUIRE(submeshView);
+    CHECK(*submeshView == countBeforeSubmeshView);
+    CHECK(scene->meshes.size() == countBeforeSubmeshView + 1);
+    REQUIRE(scene->meshes[*submeshView].submeshes.size() == 2);
+    CHECK(scene->meshes[*submeshView].submeshes[0].materialIndex == 1);
+    CHECK(scene->meshes[*submeshView].submeshes[1].materialIndex == 1);
+    const auto repeatedSubmeshView = renderAssets.resolveMeshView(0, overriddenMaterials, &error);
+    REQUIRE(repeatedSubmeshView);
+    CHECK(*repeatedSubmeshView == *submeshView);
 
     renderAssets.clear();
     CHECK(renderAssets.imageCount() == 0);

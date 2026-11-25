@@ -151,6 +151,78 @@ TEST_CASE("ECS bridge draw source exposes batched draw items") {
     CHECK(bridge.drawSource() == nullptr);
 }
 
+TEST_CASE("ECS bridge draw source emits every mesh submesh") {
+    hbg::render::RenderScene scene;
+    hbg::asset::Mesh mesh;
+    hbg::asset::SubMesh firstSubmesh;
+    firstSubmesh.indexOffset = 0;
+    firstSubmesh.indexCount = 3;
+    firstSubmesh.bounds.min = hbn::Vec3{-1.0f, -1.0f, -1.0f};
+    firstSubmesh.bounds.max = hbn::Vec3{1.0f, 1.0f, 1.0f};
+    firstSubmesh.materialIndex = 0;
+    hbg::asset::SubMesh secondSubmesh = firstSubmesh;
+    secondSubmesh.indexOffset = 3;
+    secondSubmesh.materialIndex = 1;
+    mesh.submeshes.push_back(firstSubmesh);
+    mesh.submeshes.push_back(secondSubmesh);
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    mesh.bounds = firstSubmesh.bounds;
+    scene.meshes.push_back(std::move(mesh));
+    scene.meshIds.push_back(1);
+    scene.materials.emplace_back();
+    scene.materials.emplace_back();
+    scene.materialIds.push_back(1);
+    scene.materialIds.push_back(2);
+
+    hbn::World world;
+    const entt::entity entity = world.registry().create();
+    addRenderable(world, entity);
+    world.registry().get<hbn::components::RenderBounds>(entity).value = firstSubmesh.bounds;
+
+    hbn::render::EcsBridgeConfig config;
+    config.maxEntitiesPerBatch = 64;
+    config.allocatorBytes = 1u << 20;
+    config.initialInstanceBytes = 16u << 10;
+    config.maxInstanceBytes = 1u << 20;
+    config.copyChunkBytes = 4u << 10;
+    hbn::render::EcsBridge bridge;
+    bridge.setRenderScene(&scene);
+    std::string error;
+    REQUIRE(bridge.initialize(config, &error));
+    REQUIRE(bridge.update(world, &error));
+
+    const hbg::render::EcsDrawSource* source = bridge.drawSource();
+    REQUIRE(source != nullptr);
+    const auto items = source->items();
+    REQUIRE(items.size() == 2);
+    CHECK(items[0].subMeshIndex == 0);
+    CHECK(items[0].materialIndex == 0);
+    CHECK(items[0].indexOffset == 0);
+    CHECK(items[0].indexCount == 3);
+    CHECK_FALSE(items[0].transparent);
+    CHECK(items[1].subMeshIndex == 1);
+    CHECK(items[1].materialIndex == 1);
+    CHECK(items[1].indexOffset == 3);
+    CHECK(items[1].indexCount == 3);
+    CHECK_FALSE(items[1].transparent);
+    CHECK(items[0].batchKey != items[1].batchKey);
+    CHECK(items[0].firstInstance == items[1].firstInstance);
+    CHECK(items[0].instanceCount == 1);
+    CHECK(items[1].instanceCount == 1);
+
+    scene.materials[1].renderQueue = hbg::render::kRenderQueueTransparent;
+    bridge.setRenderScene(&scene);
+    const auto splitItems = source->items();
+    REQUIRE(splitItems.size() == 2);
+    CHECK_FALSE(splitItems[0].transparent);
+    CHECK(splitItems[0].queueType == hbg::render::RenderQueueType::Opaque);
+    CHECK(splitItems[1].transparent);
+    CHECK(splitItems[1].queueType == hbg::render::RenderQueueType::Transparent);
+    CHECK(splitItems[1].instanceCount == 1);
+
+    bridge.shutdown();
+}
+
 TEST_CASE("ECS bridge extracts renderables and rebuilds batches") {
     hbn::World world;
     const entt::entity first = world.registry().create();

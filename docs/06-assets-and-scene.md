@@ -101,8 +101,8 @@ hbn::scene::SceneLoader::instantiate(const parcel::scene::SceneData&, World&)
 - 失败回滚：记录已创建实体并在失败时全部销毁。
 - M4 已落地 `SceneResolveSystem`：Mesh/Material GUID 经 `RenderAssetRegistry` 解析为
   `MaterialMeshInfo`，并写入 `RenderBounds`/`RenderFilterSettings`；未注册资产跳过。
-  `resolveMeshView` 为每个 entity 材质覆盖缓存单 submesh mesh view，opaque/transparent
-  draw source 直接按 view 索引取网格。
+  `resolveMeshView` 按 entity 的 submesh 材质列表缓存多 submesh mesh view，
+  opaque/transparent draw source 直接按 view 的每个 submesh 输出绘制项。
 
 实现状态（2026-11-24）：`hbn::scene::SceneLoader` 已落地，15 类标准组件全部映射到
 `hbn_scene/components.hpp` 的引擎组件。场景实体使用 Parcel `SceneEntityId` 作为

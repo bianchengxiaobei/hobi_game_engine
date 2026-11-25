@@ -18,6 +18,7 @@ struct SceneResolveStats {
     std::size_t renderers = 0;
     std::size_t resolved = 0;
     std::size_t skipped = 0;
+    std::size_t submeshesResolved = 0;
     std::size_t submeshesSkipped = 0;
 };
 

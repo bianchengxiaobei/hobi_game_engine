@@ -68,6 +68,13 @@ void applyFrozenMotion(hbg::render::DrawItem& item, const std::uint32_t flags) {
     }
 }
 
+constexpr std::uint32_t kMaxDrawSubmeshes = 255;
+
+std::uint64_t drawBatchKey(const std::uint32_t batchId, const std::uint32_t submesh) {
+    return (static_cast<std::uint64_t>(batchId) + 1u) << 8u |
+           (static_cast<std::uint64_t>(submesh) + 1u);
+}
+
 class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
   public:
     EcsBatchDrawSourceAdapter(const hbg::ecs_render::BatchTable& table,
@@ -87,64 +94,69 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             renderWorld_ == nullptr) {
             return;
         }
-        items_.reserve(table_->batchCount());
+        items_.reserve(table_->batchCount() + renderWorld_->slotCount());
 
         for (std::uint32_t id = 0; id < table_->batchCount(); ++id) {
             const hbg::ecs_render::RenderBatch* batch = table_->batch(id);
             if (batch == nullptr || !batch->alive || batch->liveCount == 0 ||
                 batch->highWater == 0 || batch->gpuAllocation.empty() ||
                 batch->gpuStride != store_->stride() ||
-                batch->key.meshId >= scene_->meshes.size() ||
-                batch->key.materialId >= scene_->materials.size()) {
-                continue;
-            }
-
-            const hbg::asset::Material& material = scene_->materials[batch->key.materialId];
-            const hbg::render::RenderQueueType queueType =
-                hbg::render::renderQueueType(material.renderQueue);
-            if (hbg::render::isTransparentQueue(queueType)) {
+                batch->key.meshId >= scene_->meshes.size()) {
                 continue;
             }
 
             const hbg::asset::Mesh& mesh = scene_->meshes[batch->key.meshId];
-            if (mesh.submeshes.empty() || mesh.submeshes.front().indexCount == 0 || mesh.hasSkin ||
-                mesh.hasMorphTargets()) {
+            if (mesh.submeshes.empty() || mesh.hasSkin || mesh.hasMorphTargets()) {
                 continue;
             }
-            const hbg::asset::SubMesh& submesh = mesh.submeshes.front();
             const std::uint64_t firstInstance = batch->gpuAllocation.begin / batch->gpuStride;
             if (firstInstance > UINT32_MAX) {
                 continue;
             }
 
-            hbg::render::DrawItem item;
-            item.meshIndex = batch->key.meshId;
-            item.subMeshIndex = 0;
-            item.materialIndex = batch->key.materialId;
-            item.indexOffset = submesh.indexOffset;
-            item.indexCount = submesh.indexCount;
-            item.localBounds = submesh.bounds;
-            item.worldBounds = batch->bounds;
-            item.queueType = queueType;
-            item.passMask = hbg::render::defaultShaderPassMask(material);
-            if (store_->previousTransformOffset() == 0 || batch->instancePropertyMask != 0) {
-                item.passMask &= ~hbg::render::kMotionVectorsPassMask;
+            for (std::uint32_t submeshIndex = 0;
+                 submeshIndex < mesh.submeshes.size() && submeshIndex < kMaxDrawSubmeshes;
+                 ++submeshIndex) {
+                const hbg::asset::SubMesh& submesh = mesh.submeshes[submeshIndex];
+                if (submesh.indexCount == 0 || submesh.materialIndex >= scene_->materials.size()) {
+                    continue;
+                }
+                const hbg::asset::Material& material = scene_->materials[submesh.materialIndex];
+                const hbg::render::RenderQueueType queueType =
+                    hbg::render::renderQueueType(material.renderQueue);
+                if (hbg::render::isTransparentQueue(queueType)) {
+                    continue;
+                }
+
+                hbg::render::DrawItem item;
+                item.meshIndex = batch->key.meshId;
+                item.subMeshIndex = submeshIndex;
+                item.materialIndex = submesh.materialIndex;
+                item.indexOffset = submesh.indexOffset;
+                item.indexCount = submesh.indexCount;
+                item.localBounds = submesh.bounds;
+                item.worldBounds = batch->bounds;
+                item.queueType = queueType;
+                item.passMask = hbg::render::defaultShaderPassMask(material);
+                if (store_->previousTransformOffset() == 0 || batch->instancePropertyMask != 0) {
+                    item.passMask &= ~hbg::render::kMotionVectorsPassMask;
+                }
+                item.persistentInstances = true;
+                item.instancePropertyMask = batch->instancePropertyMask;
+                item.instancePropertyTexture = batch->instancePropertyTexture;
+                item.instancePropertyParams =
+                    hbg::Vec4(static_cast<float>(batch->instancePropertyTextureWidth),
+                              static_cast<float>(batch->instancePropertyTextureTexels),
+                              static_cast<float>(batch->instancePropertyTextureHeight),
+                              static_cast<float>(batch->instancePropertyMask));
+                item.firstInstance = static_cast<std::uint32_t>(firstInstance);
+                item.instanceCount = batch->highWater;
+                item.batchKey = drawBatchKey(id, submeshIndex);
+                item.sortKey.renderQueue = material.renderQueue;
+                item.sortKey.stateKey = item.batchKey;
+                applyFilter(item, table_->filter(batch->key.filterIndex));
+                items_.push_back(item);
             }
-            item.persistentInstances = true;
-            item.instancePropertyMask = batch->instancePropertyMask;
-            item.instancePropertyTexture = batch->instancePropertyTexture;
-            item.instancePropertyParams =
-                hbg::Vec4(static_cast<float>(batch->instancePropertyTextureWidth),
-                          static_cast<float>(batch->instancePropertyTextureTexels),
-                          static_cast<float>(batch->instancePropertyTextureHeight),
-                          static_cast<float>(batch->instancePropertyMask));
-            item.firstInstance = static_cast<std::uint32_t>(firstInstance);
-            item.instanceCount = batch->highWater;
-            item.batchKey = static_cast<std::uint64_t>(id) + 1u;
-            item.sortKey.renderQueue = material.renderQueue;
-            item.sortKey.stateKey = item.batchKey;
-            applyFilter(item, table_->filter(batch->key.filterIndex));
-            items_.push_back(item);
         }
 
         for (std::uint32_t slot = 0; slot < renderWorld_->slotCount(); ++slot) {
@@ -155,19 +167,11 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             const hbg::ecs_render::RenderBatch* batch = table_->batch(batchId);
             if (batch == nullptr || !batch->alive || batch->gpuAllocation.empty() ||
                 batch->gpuStride != store_->stride() ||
-                batch->key.meshId >= scene_->meshes.size() ||
-                batch->key.materialId >= scene_->materials.size()) {
-                continue;
-            }
-            const hbg::asset::Material& material = scene_->materials[batch->key.materialId];
-            const hbg::render::RenderQueueType queueType =
-                hbg::render::renderQueueType(material.renderQueue);
-            if (!hbg::render::isTransparentQueue(queueType)) {
+                batch->key.meshId >= scene_->meshes.size()) {
                 continue;
             }
             const hbg::asset::Mesh& mesh = scene_->meshes[batch->key.meshId];
-            if (mesh.submeshes.empty() || mesh.submeshes.front().indexCount == 0 || mesh.hasSkin ||
-                mesh.hasMorphTargets()) {
+            if (mesh.submeshes.empty() || mesh.hasSkin || mesh.hasMorphTargets()) {
                 continue;
             }
             const std::uint32_t slotInBatch = renderWorld_->slotInBatch(slot);
@@ -180,41 +184,55 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
             if (firstInstance > UINT32_MAX) {
                 continue;
             }
-            const hbg::asset::SubMesh& submesh = mesh.submeshes.front();
 
-            hbg::render::DrawItem item;
-            item.objectIndex = slot;
-            item.meshIndex = batch->key.meshId;
-            item.subMeshIndex = 0;
-            item.materialIndex = batch->key.materialId;
-            item.indexOffset = submesh.indexOffset;
-            item.indexCount = submesh.indexCount;
-            item.world = renderWorld_->localToWorld()[slot];
-            item.prevWorld = renderWorld_->previousLocalToWorld()[slot];
-            item.localBounds = submesh.bounds;
-            item.worldBounds = renderWorld_->worldBounds()[slot];
-            item.queueType = queueType;
-            item.passMask = hbg::render::defaultShaderPassMask(material);
-            if (store_->previousTransformOffset() == 0 || batch->instancePropertyMask != 0) {
-                item.passMask &= ~hbg::render::kMotionVectorsPassMask;
+            for (std::uint32_t submeshIndex = 0;
+                 submeshIndex < mesh.submeshes.size() && submeshIndex < kMaxDrawSubmeshes;
+                 ++submeshIndex) {
+                const hbg::asset::SubMesh& submesh = mesh.submeshes[submeshIndex];
+                if (submesh.indexCount == 0 || submesh.materialIndex >= scene_->materials.size()) {
+                    continue;
+                }
+                const hbg::asset::Material& material = scene_->materials[submesh.materialIndex];
+                const hbg::render::RenderQueueType queueType =
+                    hbg::render::renderQueueType(material.renderQueue);
+                if (!hbg::render::isTransparentQueue(queueType)) {
+                    continue;
+                }
+
+                hbg::render::DrawItem item;
+                item.objectIndex = slot;
+                item.meshIndex = batch->key.meshId;
+                item.subMeshIndex = submeshIndex;
+                item.materialIndex = submesh.materialIndex;
+                item.indexOffset = submesh.indexOffset;
+                item.indexCount = submesh.indexCount;
+                item.world = renderWorld_->localToWorld()[slot];
+                item.prevWorld = renderWorld_->previousLocalToWorld()[slot];
+                item.localBounds = submesh.bounds;
+                item.worldBounds = renderWorld_->worldBounds()[slot];
+                item.queueType = queueType;
+                item.passMask = hbg::render::defaultShaderPassMask(material);
+                if (store_->previousTransformOffset() == 0 || batch->instancePropertyMask != 0) {
+                    item.passMask &= ~hbg::render::kMotionVectorsPassMask;
+                }
+                item.transparent = true;
+                item.persistentInstances = true;
+                item.instancePropertyMask = batch->instancePropertyMask;
+                item.instancePropertyTexture = batch->instancePropertyTexture;
+                item.instancePropertyParams =
+                    hbg::Vec4(static_cast<float>(batch->instancePropertyTextureWidth),
+                              static_cast<float>(batch->instancePropertyTextureTexels),
+                              static_cast<float>(batch->instancePropertyTextureHeight),
+                              static_cast<float>(batch->instancePropertyMask));
+                item.firstInstance = static_cast<std::uint32_t>(firstInstance);
+                item.instanceCount = 1;
+                item.batchKey = drawBatchKey(batchId, submeshIndex);
+                item.sortKey.renderQueue = material.renderQueue;
+                item.sortKey.stateKey = item.batchKey;
+                applyFilter(item, table_->filter(batch->key.filterIndex));
+                applyFrozenMotion(item, renderWorld_->flags()[slot]);
+                items_.push_back(item);
             }
-            item.transparent = true;
-            item.persistentInstances = true;
-            item.instancePropertyMask = batch->instancePropertyMask;
-            item.instancePropertyTexture = batch->instancePropertyTexture;
-            item.instancePropertyParams =
-                hbg::Vec4(static_cast<float>(batch->instancePropertyTextureWidth),
-                          static_cast<float>(batch->instancePropertyTextureTexels),
-                          static_cast<float>(batch->instancePropertyTextureHeight),
-                          static_cast<float>(batch->instancePropertyMask));
-            item.firstInstance = static_cast<std::uint32_t>(firstInstance);
-            item.instanceCount = 1;
-            item.batchKey = static_cast<std::uint64_t>(batchId) + 1u;
-            item.sortKey.renderQueue = material.renderQueue;
-            item.sortKey.stateKey = item.batchKey;
-            applyFilter(item, table_->filter(batch->key.filterIndex));
-            applyFrozenMotion(item, renderWorld_->flags()[slot]);
-            items_.push_back(item);
         }
     }
 
@@ -229,12 +247,15 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
     }
 
     hbg::gfx::TextureHandle instancePropertyTexture(const std::uint64_t batchKey) const override {
-        if (builder_ == nullptr || batchKey == 0 ||
-            batchKey > static_cast<std::uint64_t>(UINT32_MAX)) {
+        if (builder_ == nullptr || batchKey < (1ull << 8u)) {
+            return {};
+        }
+        const std::uint64_t encodedBatch = (batchKey >> 8u) - 1u;
+        if (encodedBatch > static_cast<std::uint64_t>(UINT32_MAX)) {
             return {};
         }
         return builder_->instancePropertyTexture(
-            static_cast<hbg::ecs_render::BatchId>(batchKey - 1u));
+            static_cast<hbg::ecs_render::BatchId>(encodedBatch));
     }
 
     bool commandPathActive() const override { return false; }

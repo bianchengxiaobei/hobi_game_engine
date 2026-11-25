@@ -19,19 +19,19 @@ M0-12 已接入冒烟：`cmake/EcsGraphics.cmake` 在 `HBN_ECS_ROOT` 非空时�
 M2 已加入 `hbn::asset::RenderAssetRegistry`：Parcel Mesh/Texture/Material 可解析为
 `hbg::asset::*` 并写入 `hbg::render::RenderScene`（含 stable id、材质纹理索引重映射、
 submesh 材质、skin weights/morph、占位资源），并提供 GUID→Mesh/Material/Image
-索引与单 submesh mesh view 查询；M4 已在其上接入 ECS 绘制源。
+索引与单/多 submesh mesh view 查询；M4 已在其上接入 ECS 绘制源。
 
 M4 当前进度（2026-11-25）：`hbn_render` 已落地基础 ECS 链路。`updateLocalToWorld`
 按 `Parent` 根到叶组合 `LocalTransform` 的 TRS，写入 `hbn::components::LocalToWorld`；
 `EcsBridge` 持有 `RenderWorld`、`InstanceStore`、`BatchTable` 与 `EcsBatchBuilder`，
 通过 `hbg::ecs_render::extractAll` 提取后重建 batch，并通过 `setRenderScene` 后暴露
-`hbg::render::EcsDrawSource`。绘制源当前输出 opaque persistent batch 与 transparent
-逐实例 DrawItem，实例缓冲来自共享 `InstanceStore`。`hbn::components` 只做
+`hbg::render::EcsDrawSource`。绘制源按 submesh 输出 opaque persistent DrawItem 与
+transparent 逐实例 DrawItem，实例缓冲来自共享 `InstanceStore`。`hbn::components` 只做
 `using hbg::ecs::*` 别名导出。`hbn_scene::SceneResolveSystem` 已通过
 `RenderAssetRegistry` 的 GUID→索引查询把 `MeshRenderer` 解析为
-`MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`；当前取首个 submesh，
-多 submesh 拆分待后续。尚未接入 `ForwardRenderer` 提交、skin/GPU compaction、
-Capability 查询与截图回归。
+`MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`；每个 submesh 独立解析
+材质，draw source 为多 submesh 网格逐项输出 DrawItem，opaque/transparent 可混合。
+尚未接入 `ForwardRenderer` 提交、skin/GPU compaction、Capability 查询与截图回归。
 
 ## 2. 接入点
 

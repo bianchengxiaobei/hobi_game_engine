@@ -35,6 +35,45 @@ struct DesiredRenderable {
     components::RenderFilterSettings filter;
 };
 
+std::optional<std::vector<std::uint32_t>>
+resolveSubmeshMaterials(const asset::RenderAssetRegistry& assets,
+                        const hbg::render::RenderScene& scene, const MeshRenderer& renderer,
+                        const hbg::asset::Mesh& mesh) {
+    const std::size_t submeshCount = mesh.submeshes.empty() ? 1 : mesh.submeshes.size();
+    std::vector<std::uint32_t> materialIndices;
+    materialIndices.reserve(submeshCount);
+    for (std::size_t index = 0; index < submeshCount; ++index) {
+        std::optional<std::uint32_t> materialIndex;
+        if (!renderer.materials.empty()) {
+            std::size_t slot = 0;
+            if (index < renderer.submeshMaterials.size()) {
+                const std::int32_t selected = renderer.submeshMaterials[index];
+                if (selected < 0 ||
+                    static_cast<std::size_t>(selected) >= renderer.materials.size()) {
+                    return std::nullopt;
+                }
+                slot = static_cast<std::size_t>(selected);
+            } else if (index < renderer.materials.size()) {
+                slot = index;
+            } else if (renderer.materials.size() != 1) {
+                return std::nullopt;
+            }
+            materialIndex = assets.materialIndex(renderer.materials[slot]);
+        } else if (!mesh.submeshes.empty()) {
+            const std::int32_t baked = mesh.submeshes[index].materialIndex;
+            if (baked >= 0 && static_cast<std::size_t>(baked) < scene.materials.size()) {
+                materialIndex = static_cast<std::uint32_t>(baked);
+            }
+        }
+
+        if (!materialIndex || *materialIndex >= scene.materials.size()) {
+            return std::nullopt;
+        }
+        materialIndices.push_back(*materialIndex);
+    }
+    return materialIndices;
+}
+
 #endif
 
 } // namespace
@@ -82,42 +121,25 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
         const hbg::asset::Mesh& mesh = scene->meshes[*meshIndex];
         const hbg::Bounds meshBounds = mesh.bounds;
         const std::size_t submeshCount = mesh.submeshes.empty() ? 1 : mesh.submeshes.size();
-        if (submeshCount > 1) {
-            impl_->stats.submeshesSkipped += submeshCount - 1;
-        }
-
-        std::optional<std::uint32_t> materialIndex;
-        if (!renderer.materials.empty()) {
-            std::size_t slot = 0;
-            if (!renderer.submeshMaterials.empty()) {
-                const std::int32_t selected = renderer.submeshMaterials.front();
-                if (selected < 0 ||
-                    static_cast<std::size_t>(selected) >= renderer.materials.size()) {
-                    continue;
-                }
-                slot = static_cast<std::size_t>(selected);
-            }
-            materialIndex = assets.materialIndex(renderer.materials[slot]);
-        } else if (!mesh.submeshes.empty()) {
-            const std::int32_t baked = mesh.submeshes.front().materialIndex;
-            if (baked >= 0 && static_cast<std::size_t>(baked) < assets.materialCount()) {
-                materialIndex = static_cast<std::uint32_t>(baked);
-            }
-        }
-
-        if (!materialIndex || *materialIndex >= scene->materials.size()) {
+        const std::optional<std::vector<std::uint32_t>> materialIndices =
+            resolveSubmeshMaterials(assets, *scene, renderer, mesh);
+        if (!materialIndices) {
+            impl_->stats.submeshesSkipped += submeshCount;
             continue;
         }
 
         const std::optional<std::uint32_t> viewIndex =
-            assets.resolveMeshView(*meshIndex, *materialIndex, 0);
+            assets.resolveMeshView(*meshIndex, std::span<const std::uint32_t>(*materialIndices));
         if (!viewIndex) {
+            impl_->stats.submeshesSkipped += submeshCount;
             continue;
         }
+        impl_->stats.submeshesResolved += materialIndices->size();
 
         DesiredRenderable renderable;
         renderable.info = components::MaterialMeshInfo::fromArrayIndices(
-            static_cast<std::int32_t>(*materialIndex), static_cast<std::int32_t>(*viewIndex), 0);
+            static_cast<std::int32_t>(materialIndices->front()),
+            static_cast<std::int32_t>(*viewIndex), 0);
         renderable.bounds.value = meshBounds;
         renderable.filter.motionMode = components::MotionVectorGenerationMode::Object;
         renderable.filter.shadowCastingMode = renderer.castShadows

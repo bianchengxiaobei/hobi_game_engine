@@ -56,14 +56,15 @@ Keep a Changelog, and the project uses semantic versioning.
   `RenderWorld` and rebuilds batches through `EcsBatchBuilder`.
 - `SceneResolveSystem` resolves `MeshRenderer` mesh/material GUIDs through
   `RenderAssetRegistry` into `MaterialMeshInfo`, `RenderBounds`, and
-  `RenderFilterSettings`; unresolved assets are skipped. Each renderer currently
-  resolves its first submesh.
+  `RenderFilterSettings`; unresolved assets are skipped. Every mesh submesh is
+  resolved with its own material index.
 - `RenderAssetRegistry` exposes scene indices for registered mesh, material, and
   image GUIDs in addition to stable asset IDs, and resolves per-entity material
-  overrides into cached single-submesh mesh views.
+  overrides into cached single- or multi-submesh mesh views.
 - `EcsBridge::setRenderScene` exposes an `EcsDrawSource` backed by the shared
-  `InstanceStore`: opaque batches become persistent draw items, transparent
-  batches expand to per-instance items, and filters/motion passes are applied.
+  `InstanceStore`: opaque batches emit one persistent draw item per opaque
+  submesh, transparent submeshes expand to per-instance items, and filters/motion
+  passes are applied.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

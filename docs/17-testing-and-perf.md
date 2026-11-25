@@ -99,10 +99,12 @@ tests/
   `hbn.render.ECS bridge extracts renderables and rebuilds batches` 校验 RenderWorld
   提取、batch 分配和实体移除后的重建；
   `hbn.render.ECS bridge draw source exposes batched draw items` 校验 opaque batch 的
-  DrawItem、共享实例缓冲和 transparent 逐实例展开。
+  DrawItem、共享实例缓冲和 transparent 逐实例展开；
+  `hbn.render.ECS bridge draw source emits every mesh submesh` 校验多 submesh 独立
+  material/index range 与 opaque/transparent 混合拆分。
 - 场景解析：`hbn.asset.render asset registry materializes a packaged scene` 同时验证
   `SceneResolveSystem` 写入 `MaterialMeshInfo`/`RenderBounds`/`RenderFilterSettings`、
-  未注册材质跳过，以及移除 `MeshRenderer` 后组件清理。
+  全部 submesh 材质解析、未注册材质跳过，以及移除 `MeshRenderer` 后组件清理。
 - Prefab：`hbn.scene.prefab instantiates a template world repeatedly` 连续实例化 100 个
   三实体 Prefab，校验 300 个实体、100 个根、ID 唯一、层级/变换/Skin 重映射和
   `PrefabSource`；`hbn.scene.prefab extracts a subtree and rejects invalid parents`

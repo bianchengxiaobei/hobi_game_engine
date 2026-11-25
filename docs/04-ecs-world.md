@@ -55,8 +55,9 @@
 
 M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索引查询写入
 `MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`，资产未就绪时跳过；
-材质覆盖经 `resolveMeshView` 缓存为单 submesh 视图。当前每个 `MeshRenderer` 解析首个
-submesh，多 submesh 拆分待后续补齐。
+每个 `MeshRenderer` 的全部 submesh 均解析材质并由 `resolveMeshView` 缓存为多 submesh
+视图，draw source 再按 submesh 输出 DrawItem。`MaterialMeshInfo` 仍记录首个材质与
+视图索引，供批处理键使用。
 
 ## 2. 系统表
 
