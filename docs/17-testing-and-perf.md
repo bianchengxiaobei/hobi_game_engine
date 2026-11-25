@@ -64,8 +64,12 @@ tests/
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
 - Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 经
   `RenderDevice`/`RenderSubmitSystem` 正向渲染一个 ECS cube，相机与灯光由
-  `CameraSyncSystem`/`LightSyncSystem` 写入，校验 GPU 实例缓冲、`opaqueInstances=1`
-  与 `ecsDrawSource=true`；无 GPU/窗口时以 77 退出并标记 skipped。
+  `CameraSyncSystem`/`LightSyncSystem` 写入，校验 GPU 实例缓冲、`opaqueInstances=1`、
+  `ecsDrawSource=true` 与 `RenderCapabilities` 字段；最后一帧写出 640x360 PNG，并校验
+  PNG 签名、尺寸和非空；无 GPU/窗口时以 77 退出并标记 skipped。
+- Capability：`hbn.render.render device reports no capabilities before initialization`
+  校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
+  明确错误。
 - 相机/灯同步：`hbn.asset.camera sync writes prioritized ECS cameras into the render
   scene` 校验 priority 排序、变换/投影字段和缺失 `LocalToWorld` 跳过；
   `hbn.asset.light sync writes ECS lights into the render scene` 校验类型、区域/

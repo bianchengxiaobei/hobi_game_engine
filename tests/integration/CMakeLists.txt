@@ -85,14 +85,18 @@ endif()
 
 if(WIN32)
     add_test(NAME hbn.render.smoke_d3d11
-        COMMAND hbn_render_smoke --backend=d3d11 --frames=1)
+        COMMAND hbn_render_smoke --backend=d3d11 --frames=1
+            --screenshot=hbn_render_smoke_d3d11.png)
     set_tests_properties(hbn.render.smoke_d3d11 PROPERTIES
         LABELS "render;smoke"
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
 
     add_test(NAME hbn.render.smoke_vulkan
-        COMMAND hbn_render_smoke --backend=vulkan --frames=1)
+        COMMAND hbn_render_smoke --backend=vulkan --frames=1
+            --screenshot=hbn_render_smoke_vulkan.png)
     set_tests_properties(hbn.render.smoke_vulkan PROPERTIES
         LABELS "render;smoke"
-        SKIP_RETURN_CODE 77)
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
 endif()

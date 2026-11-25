@@ -15,12 +15,16 @@
 
 #include <bgfx/bgfx.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -31,6 +35,7 @@ struct Options {
     bgfx::RendererType::Enum backend = bgfx::RendererType::Count;
     int frames = 1;
     bool requireDevice = false;
+    std::string screenshotPath;
 };
 
 bool parseBackend(std::string_view name, bgfx::RendererType::Enum& backend) {
@@ -63,6 +68,12 @@ bool parseOptions(int argc, char** argv, Options& options) {
             if (options.frames < 1) {
                 options.frames = 1;
             }
+        } else if (std::strncmp(argv[i], "--screenshot=", 13) == 0) {
+            options.screenshotPath = argv[i] + 13;
+            if (options.screenshotPath.empty()) {
+                std::fprintf(stderr, "--screenshot requires a path\n");
+                return false;
+            }
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return false;
@@ -81,6 +92,71 @@ hbn::render::RenderBackend renderBackend(bgfx::RendererType::Enum backend) {
         return hbn::render::RenderBackend::Auto;
     default:
         return hbn::render::RenderBackend::Unknown;
+    }
+}
+
+const char* shaderProfileName(const hbn::render::ShaderProfile profile) {
+    switch (profile) {
+    case hbn::render::ShaderProfile::Dxbc:
+        return "dxbc";
+    case hbn::render::ShaderProfile::Spirv:
+        return "spirv";
+    case hbn::render::ShaderProfile::Metal:
+        return "metal";
+    case hbn::render::ShaderProfile::Unknown:
+        break;
+    }
+    return "unknown";
+}
+
+std::uint32_t readBigEndian32(const unsigned char* bytes) {
+    return (static_cast<std::uint32_t>(bytes[0]) << 24) |
+           (static_cast<std::uint32_t>(bytes[1]) << 16) |
+           (static_cast<std::uint32_t>(bytes[2]) << 8) | static_cast<std::uint32_t>(bytes[3]);
+}
+
+bool waitForScreenshot(const std::string& path, const std::uint16_t width,
+                       const std::uint16_t height, std::string* error) {
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (;;) {
+        std::error_code sizeError;
+        const std::uintmax_t size = std::filesystem::file_size(path, sizeError);
+        if (!sizeError && size >= 24) {
+            std::ifstream file(path, std::ios::binary);
+            unsigned char header[24]{};
+            if (file.read(reinterpret_cast<char*>(header), sizeof(header))) {
+                static const unsigned char kPngSignature[8] = {0x89, 'P',  'N',  'G',
+                                                               0x0d, 0x0a, 0x1a, 0x0a};
+                const bool signature = std::memcmp(header, kPngSignature, 8) == 0;
+                const bool ihdr = std::memcmp(header + 12, "IHDR", 4) == 0;
+                const std::uint32_t actualWidth = readBigEndian32(header + 16);
+                const std::uint32_t actualHeight = readBigEndian32(header + 20);
+                if (!signature || !ihdr) {
+                    if (error != nullptr) {
+                        *error = "screenshot is not a valid PNG: " + path;
+                    }
+                    return false;
+                }
+                if (actualWidth != width || actualHeight != height) {
+                    if (error != nullptr) {
+                        *error = "screenshot has unexpected dimensions: " + path;
+                    }
+                    return false;
+                }
+                if (error != nullptr) {
+                    error->clear();
+                }
+                return true;
+            }
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            if (error != nullptr) {
+                *error = "screenshot was not written: " + path;
+            }
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 }
 
@@ -256,6 +332,26 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    const hbn::render::RenderCapabilities& capabilities = device.capabilities();
+    if (capabilities.backend != device.backend() ||
+        capabilities.profile == hbn::render::ShaderProfile::Unknown || !capabilities.readback ||
+        capabilities.maxTextureSize == 0 || capabilities.maxDrawCalls == 0) {
+        std::fprintf(stderr, "render capabilities are incomplete\n");
+        device.shutdown();
+        window.shutdown();
+        hbg::log::shutdown();
+        return 1;
+    }
+    std::printf("render capabilities: backend=%s profile=%s maxTextureSize=%u maxDrawCalls=%u "
+                "compute=%d storage=%d indirect=%d indirectCount=%d occlusion=%d texture3D=%d "
+                "readback=%d\n",
+                device.backendName(), shaderProfileName(capabilities.profile),
+                capabilities.maxTextureSize, capabilities.maxDrawCalls,
+                capabilities.compute ? 1 : 0, capabilities.storageBuffer ? 1 : 0,
+                capabilities.indirectDraw ? 1 : 0, capabilities.indirectDrawCount ? 1 : 0,
+                capabilities.occlusionQueries ? 1 : 0, capabilities.texture3D ? 1 : 0,
+                capabilities.readback ? 1 : 0);
+
     hbn::render::EcsBridgeConfig bridgeConfig;
     bridgeConfig.maxEntitiesPerBatch = 64;
     bridgeConfig.allocatorBytes = 1u << 20;
@@ -270,7 +366,17 @@ int main(int argc, char** argv) {
 
     hbn::render::RenderSubmitSystem submit(device, bridge);
 
+    if (!options.screenshotPath.empty()) {
+        std::error_code removeError;
+        std::filesystem::remove(options.screenshotPath, removeError);
+    }
+
     for (int frame = 0; frame < options.frames; ++frame) {
+        if (frame + 1 == options.frames && !options.screenshotPath.empty()) {
+            if (!device.requestScreenshot(options.screenshotPath, &error)) {
+                return shutdownFailure(device, bridge, window, error.c_str());
+            }
+        }
         if (!submit.submit(world, scene, width, height, static_cast<float>(frame) / 60.0f,
                            &error)) {
             return shutdownFailure(device, bridge, window, error.c_str());
@@ -288,6 +394,19 @@ int main(int argc, char** argv) {
         stats.opaqueInstances != 1 || bridge.stats().liveEntities != 1) {
         return shutdownFailure(device, bridge, window,
                                "forward render did not submit ECS geometry");
+    }
+
+    if (!options.screenshotPath.empty()) {
+        if (!waitForScreenshot(options.screenshotPath, width, height, &error)) {
+            return shutdownFailure(device, bridge, window, error.c_str());
+        }
+        std::error_code sizeError;
+        const std::uintmax_t screenshotBytes =
+            std::filesystem::file_size(options.screenshotPath, sizeError);
+        std::printf("render screenshot: path=%s bytes=%llu width=%u height=%u\n",
+                    options.screenshotPath.c_str(),
+                    sizeError ? 0ull : static_cast<unsigned long long>(screenshotBytes), width,
+                    height);
     }
 
     device.setDrawSource(nullptr);

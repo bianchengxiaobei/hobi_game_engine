@@ -29,6 +29,27 @@ enum class RenderInitStage : std::uint8_t {
     Renderer,
 };
 
+enum class ShaderProfile : std::uint8_t {
+    Unknown,
+    Dxbc,
+    Spirv,
+    Metal,
+};
+
+struct RenderCapabilities {
+    bool compute = false;
+    bool storageBuffer = false;
+    bool indirectDraw = false;
+    bool indirectDrawCount = false;
+    bool occlusionQueries = false;
+    bool texture3D = false;
+    bool readback = false;
+    std::uint32_t maxTextureSize = 0;
+    std::uint32_t maxDrawCalls = 0;
+    RenderBackend backend = RenderBackend::Unknown;
+    ShaderProfile profile = ShaderProfile::Unknown;
+};
+
 struct RenderDeviceConfig {
     void* nativeWindow = nullptr;
     std::uint16_t width = 1280;
@@ -68,12 +89,14 @@ class RenderDevice {
     bool resize(std::uint16_t width, std::uint16_t height);
 
     void setDrawSource(const hbg::render::EcsDrawSource* source) noexcept;
+    bool requestScreenshot(const std::string& path, std::string* error = nullptr);
     bool render(const hbg::render::RenderScene& scene, std::uint16_t width, std::uint16_t height,
                 float time, std::string* error = nullptr);
 
     hbg::gfx::ResourceManager* resources() noexcept;
     RenderBackend backend() const noexcept;
     const char* backendName() const noexcept;
+    const RenderCapabilities& capabilities() const noexcept;
     RenderInitStage initializationStage() const noexcept;
     const RenderFrameStats& lastFrameStats() const noexcept;
 

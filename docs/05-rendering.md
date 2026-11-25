@@ -42,9 +42,12 @@ draw source 绑定、resize 与 `bgfx::frame`/`ResourceManager::endFrame`；`Ren
 `LocalToWorld` 写入 `RenderScene::cameras`；`LightSyncSystem` 把 `Light` +
 `LocalToWorld` 的基础、区域和阴影参数写入 `RenderScene::lights`。两者跳过缺少
 `LocalToWorld` 的实体，并重建对应列表。D3D11 与 Vulkan 冒烟均已走通实际正向渲染。
-尚未接入 skin/GPU compaction draw source、Capability 查询、Light cookie/IES 数据、
-Camera clear color/culling mask 与截图回归。GPU 模式下必须先清除 draw source 并
-`EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放 `ResourceManager`。
+`RenderDevice::capabilities()` 从 bgfx caps 暴露 compute、间接绘制、遮挡查询、3D 纹理、
+readback、最大纹理/Draw 数与 shader profile；`--screenshot` 会在最后一帧提交前请求
+bgfx 截图，冒烟随后校验 PNG 签名与 640x360 尺寸。尚未接入 skin/GPU compaction draw
+source、Light cookie/IES 数据、Camera clear color/culling mask、golden reference 对比与
+1M 基准。GPU 模式下必须先清除 draw source 并 `EcsBridge::shutdown`，再
+`RenderDevice::shutdown` 释放 `ResourceManager`。
 
 ## 2. 接入点
 
@@ -56,6 +59,7 @@ Camera clear color/culling mask 与截图回归。GPU 模式下必须先清除 d
 | 帧渲染 | `hbg::render::ForwardRenderer::render(scene, w, h, time)` | `RenderSubmitSystem` |
 | ECS 绘制源 | `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource` | `hbn::render::EcsBridge` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
+| 截图/回读 | `bgfx::requestScreenShot`/`bgfx::readTexture` | `RenderDevice::requestScreenshot` |
 | Shader | `hbg::shader::ShaderLibrary` + manifest | `hbn::render::ShaderPacks` |
 
 ## 3. 数据流
@@ -88,25 +92,39 @@ SceneAsset -> 组件桥 -> registry
 `material_system.cpp` 10 处）。引擎侧新增：
 
 ```cpp
+enum class ShaderProfile : std::uint8_t { Unknown, Dxbc, Spirv, Metal };
+
 struct RenderCapabilities {
     bool compute = false;
     bool storageBuffer = false;
     bool indirectDraw = false;
+    bool indirectDrawCount = false;
     bool occlusionQueries = false;
     bool texture3D = false;
     bool readback = false;
-    uint32_t maxTextureSize = 0;
-    uint32_t maxDrawCalls = 0;
-    bgfx::RendererType::Enum backend = bgfx::RendererType::Count;
-    ShaderProfile profile = ShaderProfile::Spirv;
+    std::uint32_t maxTextureSize = 0;
+    std::uint32_t maxDrawCalls = 0;
+    RenderBackend backend = RenderBackend::Unknown;
+    ShaderProfile profile = ShaderProfile::Unknown;
 };
 ```
+
+映射与访问：
+
+- 实现位于 `RenderDevice::capabilities()`；设备初始化成功后从 `bgfx::Caps` 填充，
+  shutdown 后清零。
+- `compute`、`indirectDraw`、`indirectDrawCount` 来自 bgfx caps；`occlusionQueries`
+  使用 `limits.maxOcclusionQueries`，`texture3D` 检查 RGBA8 的 3D 格式位。
+- bgfx 无独立 SSBO cap，`storageBuffer` 暂以 `compute` 为上界；`readback` 表示当前
+  受支持的 D3D11/Vulkan 设备可执行截图/纹理回读。
+- D3D11 -> `dxbc`，Vulkan -> `spirv`；未知后端返回 `Unknown`，业务侧必须降级。
+- `maxTextureSize`/`maxDrawCalls` 直接取 bgfx limits，供资源分级与诊断使用。
 
 规则：
 
 - 任何后端分支先在 Capability 层判断，不在业务代码里写 `if (d3d11)`。
 - 缺失能力时明确降级（关闭 SSGI/GPU compaction/间接绘制）并记录一次日志。
-- 由 `RenderService::capabilities()` 暴露给其它模块。
+- 后续由 `RenderService::capabilities()` 暴露给其它模块；当前由 `RenderDevice` 持有。
 
 ## 5. Shader pack
 
@@ -158,8 +176,10 @@ VFX 后置插入在不透明之后、透明之前。
 ## 9. 调试与验证
 
 - 内置 DebugUI 视图：light cluster、shadow atlas、GBuffer、depth、motion vectors、Hi-Z、pick。
-- 截图：`--backend=d3d11|vulkan --screenshot <path> --frames N`。
-- golden 对比：与 `ecs-graphics` 的 reference 截图对比，阈值 0 差异（同后端）。
+- 截图：`--backend=d3d11|vulkan --screenshot=<path> --frames N`；`RenderDevice` 在
+  最后一帧提交前调用 `bgfx::requestScreenShot`，冒烟校验 PNG 签名、尺寸与非空输出。
+- golden 对比：与 `ecs-graphics` 的 reference 截图对比，阈值 0 差异（同后端）；
+  runner 与 reference 尚未接入，当前只记录实际截图。
 - 性能：Tracy zone `render/*`；每帧统计 draw call、批次数、实例数、剔除数。
 
 ## 10. 验收

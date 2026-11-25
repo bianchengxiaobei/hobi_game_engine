@@ -75,6 +75,11 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added `CameraSyncSystem` and `LightSyncSystem` to rebuild `RenderScene` cameras
   and lights from ECS components and world transforms; the render smoke now
   obtains its camera and light from these systems.
+- Added `RenderDevice::capabilities()` with backend shader profile, compute,
+  indirect draw, occlusion, 3D texture, readback, and texture/draw limits; render
+  smoke validates the reported capabilities.
+- Added deferred screenshot requests to `RenderDevice`; D3D11/Vulkan smoke tests
+  now write and validate a 640x360 PNG of the final frame.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

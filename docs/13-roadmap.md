@@ -152,13 +152,16 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `ForwardRenderer::render`。
 - `CameraSyncSystem`/`LightSyncSystem` 从 ECS `Camera`/`Light` + `LocalToWorld`
   重建 `RenderScene` 相机与灯光；相机按 priority 降序，缺少变换的实体跳过。
+- `RenderDevice::capabilities()` 暴露 compute、间接绘制、遮挡查询、3D 纹理、readback、
+  纹理/Draw 上限与 D3D11/Vulkan shader profile；未初始化时保持 Unknown/零。
 - D3D11/Vulkan 冒烟实际正向渲染一个 ECS cube，相机与灯光来自 ECS 同步，校验
-  `opaqueInstances=1` 与 `ecsDrawSource=true`。
+  `opaqueInstances=1`、`ecsDrawSource=true`、能力字段与 PNG 截图（640x360）。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
-  多 submesh draw source、相机/灯同步与正向渲染提交；全量 80/80、常规 61/61。
+  多 submesh draw source、相机/灯同步、Capability 默认状态与正向渲染提交；全量
+  81/81、常规 61/61。
 
-待完成：skin/GPU compaction draw source、Capability 查询、Light cookie/IES、
-Camera clear color/culling mask、D3D11/Vulkan 截图回归与 1M 基准。
+待完成：skin/GPU compaction draw source、Light cookie/IES、Camera clear color/
+culling mask、golden reference 对比与 1M 基准。
 
 ## M5 动画（4 - 5 月）
 

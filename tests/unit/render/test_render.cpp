@@ -7,6 +7,7 @@
 
 #include <hbn/components/render.hpp>
 #include <hbn/render/ecs_bridge.hpp>
+#include <hbn/render/render_device.hpp>
 #include <hbn/render/transform.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/world.hpp>
@@ -28,6 +29,25 @@ void addRenderable(hbn::World& world, const entt::entity entity) {
 }
 
 } // namespace
+
+TEST_CASE("render device reports no capabilities before initialization") {
+    hbn::render::RenderDevice device;
+    const hbn::render::RenderCapabilities& capabilities = device.capabilities();
+    CHECK(capabilities.backend == hbn::render::RenderBackend::Unknown);
+    CHECK(capabilities.profile == hbn::render::ShaderProfile::Unknown);
+    CHECK_FALSE(capabilities.compute);
+    CHECK_FALSE(capabilities.storageBuffer);
+    CHECK_FALSE(capabilities.indirectDraw);
+    CHECK_FALSE(capabilities.occlusionQueries);
+    CHECK_FALSE(capabilities.texture3D);
+    CHECK_FALSE(capabilities.readback);
+    CHECK(capabilities.maxTextureSize == 0);
+    CHECK(capabilities.maxDrawCalls == 0);
+
+    std::string error;
+    CHECK_FALSE(device.requestScreenshot("uninitialized.png", &error));
+    CHECK_FALSE(error.empty());
+}
 
 TEST_CASE("transform composes hierarchy translation, rotation, and scale") {
     hbn::World world;

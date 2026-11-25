@@ -212,7 +212,8 @@ ctest --test-dir build/win-debug -C Debug -R hbn.render
 ```
 
 `hbn.render.smoke_d3d11`/`hbn.render.smoke_vulkan` 正向渲染一个 ECS cube，相机/灯光
-经 ECS 同步并校验 GPU 实例提交；无窗口/GPU 时返回 77，CTest 记为 skipped。
+经 ECS 同步并校验 GPU 实例提交、渲染能力与 PNG 截图；无窗口/GPU 时返回 77，CTest
+记为 skipped。
 
 ### 7.2 兄弟模块
 
@@ -284,7 +285,7 @@ ctest --test-dir "build/full-debug" -C Debug
 ```
 
 hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7.1 节传入缓存路径。
-`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 80/80；常规
+`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 81/81；常规
 `win-debug`/`win-release` 为 61/61（`hbn.input.smoke` 与 `hbn.integration.app_window`
 在无 insys/窗口时 skipped）。
 

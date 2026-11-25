@@ -44,6 +44,36 @@ RenderBackend fromBgfxBackend(const bgfx::RendererType::Enum backend) {
     }
 }
 
+ShaderProfile shaderProfileForBackend(const RenderBackend backend) {
+    switch (backend) {
+    case RenderBackend::Direct3D11:
+        return ShaderProfile::Dxbc;
+    case RenderBackend::Vulkan:
+        return ShaderProfile::Spirv;
+    case RenderBackend::Auto:
+    case RenderBackend::Unknown:
+        break;
+    }
+    return ShaderProfile::Unknown;
+}
+
+RenderCapabilities makeCapabilities(const bgfx::Caps& caps) {
+    RenderCapabilities result;
+    result.backend = fromBgfxBackend(caps.rendererType);
+    result.profile = shaderProfileForBackend(result.backend);
+    result.compute = (caps.supported & BGFX_CAPS_COMPUTE) != 0;
+    result.storageBuffer = result.compute;
+    result.indirectDraw = (caps.supported & BGFX_CAPS_DRAW_INDIRECT) != 0;
+    result.indirectDrawCount = (caps.supported & BGFX_CAPS_DRAW_INDIRECT_COUNT) != 0;
+    result.occlusionQueries = caps.limits.maxOcclusionQueries != 0;
+    result.texture3D =
+        (caps.formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_3D) != 0;
+    result.readback = true;
+    result.maxTextureSize = caps.limits.maxTextureSize;
+    result.maxDrawCalls = caps.limits.maxDrawCalls;
+    return result;
+}
+
 #endif
 
 } // namespace
@@ -54,6 +84,8 @@ struct RenderDevice::Impl {
     hbg::render::ForwardRenderer renderer;
 #endif
     RenderFrameStats stats;
+    RenderCapabilities capabilities;
+    std::string pendingScreenshot;
     RenderInitStage initStage = RenderInitStage::None;
     std::uint16_t width = 0;
     std::uint16_t height = 0;
@@ -112,6 +144,8 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
     impl_->height = config.height;
     impl_->frameIndex = 0;
     impl_->stats = {};
+    impl_->capabilities = makeCapabilities(*impl_->device.caps());
+    impl_->pendingScreenshot.clear();
     impl_->initialized = true;
     impl_->initStage = RenderInitStage::None;
     if (error != nullptr) {
@@ -133,6 +167,8 @@ void RenderDevice::shutdown() {
     }
 #endif
     impl_->stats = {};
+    impl_->capabilities = {};
+    impl_->pendingScreenshot.clear();
     impl_->width = 0;
     impl_->height = 0;
     impl_->frameIndex = 0;
@@ -169,6 +205,25 @@ void RenderDevice::setDrawSource(const hbg::render::EcsDrawSource* source) noexc
 #endif
 }
 
+bool RenderDevice::requestScreenshot(const std::string& path, std::string* error) {
+#if !defined(HBN_HAS_HBG)
+    (void)path;
+    return fail(error, "render device is not initialized");
+#else
+    if (!impl_->initialized || !impl_->renderer.valid()) {
+        return fail(error, "render device is not initialized");
+    }
+    if (path.empty()) {
+        return fail(error, "screenshot path is empty");
+    }
+    impl_->pendingScreenshot = path;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+#endif
+}
+
 bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint16_t width,
                           const std::uint16_t height, const float time, std::string* error) {
 #if !defined(HBN_HAS_HBG)
@@ -192,6 +247,10 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     }
 
     impl_->renderer.render(scene, width, height, time);
+    if (!impl_->pendingScreenshot.empty()) {
+        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, impl_->pendingScreenshot.c_str());
+        impl_->pendingScreenshot.clear();
+    }
     bgfx::frame();
     impl_->device.resources().endFrame();
     ++impl_->frameIndex;
@@ -241,6 +300,10 @@ const char* RenderDevice::backendName() const noexcept {
 #else
     return "unavailable";
 #endif
+}
+
+const RenderCapabilities& RenderDevice::capabilities() const noexcept {
+    return impl_->capabilities;
 }
 
 RenderInitStage RenderDevice::initializationStage() const noexcept { return impl_->initStage; }

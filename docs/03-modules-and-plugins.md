@@ -100,7 +100,7 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | diagnostics | `hbn_diagnostics` | core, platform | `DiagnosticsService` | 统计、崩溃、Tracy |
 | input | `hbn_input` | core, platform | `InputService`（insys） | InputSystem |
 | asset | `hbn_asset` | core, platform | `AssetService`（Parcel） | Streaming |
-| render | `hbn_render` | core, platform, world | `EcsBridge`、`RenderDevice`、`RenderSubmitSystem` | TransformSystem/Extraction/EcsBatchBuilder/ForwardRenderer |
+| render | `hbn_render` | core, platform, world | `EcsBridge`、`RenderDevice`（Capability/截图）、`RenderSubmitSystem` | TransformSystem/Extraction/EcsBatchBuilder/ForwardRenderer |
 | scene | `hbn_scene` | world, asset, platform, render(private) | 场景/设置/存档/Prefab、SceneResolve、相机/灯同步 | SceneLoader/SceneSettingsLoader/SceneWriter/Prefab/SceneResolveSystem/CameraSyncSystem/LightSyncSystem |
 | anim | `hbn_anim` | world, asset | 动画运行时桥 | AnimatorSystem |
 | camera | `hbn_camera` | world | `CameraService` | CameraRigSystem |
