@@ -80,6 +80,9 @@ Keep a Changelog, and the project uses semantic versioning.
   smoke validates the reported capabilities.
 - Added deferred screenshot requests to `RenderDevice`; D3D11/Vulkan smoke tests
   now write and validate a 640x360 PNG of the final frame.
+- Added a static scene benchmark: 1M ECS entities with 100k visible instances in
+  Release, reporting import, bridge build, culling, draw calls, and frame time for
+  D3D11 and Vulkan.
 - Moved `hbn::LocalTransform` into `hbn/world/components.hpp` so transform and
   render systems share the core component vocabulary.
 - `SceneWriter::save` writes `<path>.tmp` and atomically replaces the target

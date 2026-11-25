@@ -70,6 +70,11 @@ tests/
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
+- 1M 静态基准：`hbn.render.bench_static_d3d11` / `hbn.render.bench_static_vulkan`
+  在 Release 创建 1M 实体、前 100k 组成可见网格，Debug 降为 200k；实体统一使用
+  `motionMode=Camera`，首次全量 extraction/batch/upload 后，静态稳定帧直接复用 draw
+  source。校验可见实例不少于 100k 且未全量提交，输出 1000 批中实际剔除批数、227 draws
+  与中位 CPU 帧时，并执行预算（Release 16.6ms、Debug 33ms）。
 - 相机/灯同步：`hbn.asset.camera sync writes prioritized ECS cameras into the render
   scene` 校验 priority 排序、变换/投影字段和缺失 `LocalToWorld` 跳过；
   `hbn.asset.light sync writes ECS lights into the render scene` 校验类型、区域/

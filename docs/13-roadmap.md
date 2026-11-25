@@ -156,12 +156,19 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   纹理/Draw 上限与 D3D11/Vulkan shader profile；未初始化时保持 Unknown/零。
 - D3D11/Vulkan 冒烟实际正向渲染一个 ECS cube，相机与灯光来自 ECS 同步，校验
   `opaqueInstances=1`、`ecsDrawSource=true`、能力字段与 PNG 截图（640x360）。
+- 新增 `hbn.render.bench_static_*`：Release 1M 实体 / 100k 可见，Debug 200k / 100k；
+  首次全量提取、batch 构建与 128,000,000B 上传后，静态帧不再调用 bridge update。
+  1M 场景 1000 批、静态 filter（motionMode=Camera），ForwardRenderer 日志显示 900 批被
+  剔除；Release 1280x720 中位帧 D3D11 3.438ms、Vulkan 1.560ms，平均帧
+  4.378ms/1.580ms，227 draws，初始化 update 约 2.20s/2.45s，`gpu_memory` 约
+  1.01GB/614MB；中位预算 16.6ms，Debug 预算 33ms。Vulkan 已接近参考 1.567ms，
+  D3D11 与参考 1.996ms 仍有约 1.4ms 差距。
 - 测试覆盖变换层级/旋转/缩放、层级环拒绝、RenderWorld 提取、batch 重建、资产解析、
-  多 submesh draw source、相机/灯同步、Capability 默认状态与正向渲染提交；全量
-  81/81、常规 61/61。
+  多 submesh draw source、相机/灯同步、Capability 默认状态、1M 静态基准与正向渲染
+  提交；全量 83/83、常规 61/61。
 
 待完成：skin/GPU compaction draw source、Light cookie/IES、Camera clear color/
-culling mask、golden reference 对比与 1M 基准。
+culling mask、golden reference 对比与 D3D11 1M 稳态收敛。
 
 ## M5 动画（4 - 5 月）
 

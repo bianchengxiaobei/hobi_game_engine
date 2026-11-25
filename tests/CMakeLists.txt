@@ -10,6 +10,7 @@ if(HBN_BUILD_PLUGIN_SAMPLES)
 endif()
 add_subdirectory(fixtures)
 add_subdirectory(integration)
+add_subdirectory(perf)
 
 add_test(NAME hbn.contract.deps_lock
 

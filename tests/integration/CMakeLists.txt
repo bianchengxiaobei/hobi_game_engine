@@ -89,6 +89,7 @@ if(WIN32)
             --screenshot=hbn_render_smoke_d3d11.png)
     set_tests_properties(hbn.render.smoke_d3d11 PROPERTIES
         LABELS "render;smoke"
+        RESOURCE_LOCK hbn_gpu
         SKIP_RETURN_CODE 77
         TIMEOUT 30)
 
@@ -97,6 +98,7 @@ if(WIN32)
             --screenshot=hbn_render_smoke_vulkan.png)
     set_tests_properties(hbn.render.smoke_vulkan PROPERTIES
         LABELS "render;smoke"
+        RESOURCE_LOCK hbn_gpu
         SKIP_RETURN_CODE 77
         TIMEOUT 30)
 endif()

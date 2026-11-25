@@ -213,7 +213,8 @@ ctest --test-dir build/win-debug -C Debug -R hbn.render
 
 `hbn.render.smoke_d3d11`/`hbn.render.smoke_vulkan` 正向渲染一个 ECS cube，相机/灯光
 经 ECS 同步并校验 GPU 实例提交、渲染能力与 PNG 截图；无窗口/GPU 时返回 77，CTest
-记为 skipped。
+记为 skipped。`hbn.render.bench_static_*` 在 Release 跑 1M 实体/100k 可见、Debug 跑
+200k/100k，校验剔除与中位帧预算（Release 16.6ms、Debug 33ms）。
 
 ### 7.2 兄弟模块
 
@@ -285,7 +286,7 @@ ctest --test-dir "build/full-debug" -C Debug
 ```
 
 hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7.1 节传入缓存路径。
-`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 81/81；常规
+`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 83/83；常规
 `win-debug`/`win-release` 为 61/61（`hbn.input.smoke` 与 `hbn.integration.app_window`
 在无 insys/窗口时 skipped）。
 
@@ -304,7 +305,7 @@ hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7
 | `linux-headless` | push / PR | `linux-debug`，`hbn_min` + headless ctest |
 | `macos-headless` | push / PR | `macos-debug`，`hbn_min` + arm64 headless ctest |
 | golden | 每日/手动 | D3D11/Vulkan 截图对比（后置） |
-| perf | 每日 | 1M 基准、帧预算（后置） |
+| perf | 每日/全量 | 1M 基准、帧预算 |
 | fuzz | 每周 | Parcel 格式 fuzz（后置） |
 
 Linux/macOS CI 不设置 `HBN_*_ROOT`，只构建引擎自有模块与 `hbn_min`；完整外部模块链接由
