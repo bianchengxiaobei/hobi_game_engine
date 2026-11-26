@@ -89,16 +89,20 @@ struct hbn::AnimationStateMachine {
    从 time 0 开始。序列内部 Clip 的 End 被抑制，只在序列边界（最后一个 Clip）
    派发 End，对齐 `ClipTransitionSequence`；自然循环的中间 Clip 会停留，序列
    不会越过它。
-10. `layers` 仅在实体有 `SkinBinding` 时处理，在基础 Pose 与根运动之后按数组
-    顺序叠加：override 层对 translation/scale 线性插值、rotation slerp；
-    `additive=true` 时按相对 identity 的增量累积（translation 相加、scale 乘
-    `1 + (v-1)*w`、rotation 乘增量 quat）。`boneMask` 按 skeleton 骨序给出每骨
-    权重，空数组表示全骨；层 `time` 按自身 `speed` 独立推进，权重为 0 时仍推进
-    但不采样。`fadeSpeed > 0` 时 `weight` 以该速度（单位/秒）向 `targetWeight`
-    靠拢，到达后清零；`fadeSpeed == 0` 时直接使用 `weight`。层权重按 dt 推进，
-    不依赖基础 Clip 的 `playing` 状态。层不参与基础 Clip 的 root motion、morph、
-    marker/End 事件，且 `applyRootMotion` 时顶层根骨会写回 bind pose，因此层对
-    根骨的修改不生效。
+10. `layers` 对 skin 与 morph-only 实体都推进 `time`/权重，并按数组顺序处理。
+    有 `SkinBinding` 时在基础 Pose 与根运动之后叠加：override 层对
+    translation/scale 线性插值、rotation slerp；`additive=true` 时按相对 identity
+    的增量累积（translation 相加、scale 乘 `1 + (v-1)*w`、rotation 乘增量 quat）。
+    `boneMask` 按 skeleton 骨序给出每骨权重，空数组表示全骨，只作用于骨骼。
+    morph 层在基础 morph 之后按同一层序应用：override 为
+    `base + (value-base)*weight`，additive 为 `base + value*weight`，只影响该层
+    Clip 实际绑定的 target。层每帧记录 morph delta，权重降到 0 或层被移除时恢复
+    基础权重，避免残留。
+    层 `time` 按自身 `speed` 独立推进，权重为 0 时仍推进但不采样。
+    `fadeSpeed > 0` 时 `weight` 以该速度（单位/秒）向 `targetWeight` 靠拢，到达后
+    清零；`fadeSpeed == 0` 时直接使用 `weight`。层权重按 dt 推进，不依赖基础 Clip
+    的 `playing` 状态。层不参与基础 Clip 的 root motion、marker/End 事件，且
+    `applyRootMotion` 时顶层根骨会写回 bind pose，因此层对根骨的修改不生效。
 11. `AnimationStateMachine.enabled` 时以 `state` 作为 `player.clips` 索引并接管
     播放：每帧顶部同步 `player.clipIndex/time/playing`；基础 Clip 结束触发第一条
     `End` 转移，基础 Clip 跨过的 marker 按时间顺序触发 `Marker` 转移（哈希匹配），
@@ -133,13 +137,19 @@ Morph：`.ab` 的非骨骼 `PropertyChannel` 通过 `AnimationClip::properties()
 path/attribute 哈希，`sampleProperty()` 按曲线时间求值。`SceneResolveSystem` 从
 mesh morph target 名写入 `MorphWeights.targetNames`；`AnimatorSystem` 把属性哈希
 绑定到目标名（也支持 `morph.<name>`、`blendShape.<name>`、`morph.<index>`），
-更新 `MorphWeights.weights`，并同步前 8 个权重到 `hbg::ecs::BlendShapeWeights`。
-实体可以只有 `AnimationPlayer + MorphWeights`（无 `SkinBinding`）：`AnimatorSystem`
-仍推进时间、派发事件并写 morph，但不采样 Pose。`SceneResolveSystem` 为有 morph
-target 的已解析 renderer 补 `MorphWeights`：缺失或权重数量不匹配时导入 mesh 的
-glTF 默认 `morphWeights`（为空则填 0），场景中显式且等长的权重优先；同时写入
-`BlendShapeWeights`（最多 8 个）。`AnimatorStats.sampled` 对 skin 与 morph-only
-实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
+按 Clip GUID 缓存绑定；`targetNames`、权重数量或 Clip 版本变化时重建，支持多个
+morph target 的动态改名/增删。基础 morph 在 crossfade 时对源/目标属性通道按
+`fadeWeight` 插值：target-only 值从 0 进入，source-only 值淡出到 0；随后按
+`layers` 顺序做 override/additive 混合。层权重为 0 或移除时从记录的 delta 恢复
+基础权重。
+`AnimatorSystem` 更新 `MorphWeights.weights`，并同步前 8 个权重到
+`hbg::ecs::BlendShapeWeights`。实体可以只有 `AnimationPlayer + MorphWeights`
+（无 `SkinBinding`）：仍推进时间、派发事件、混合基础/层 morph，但不采样 Pose。
+`SceneResolveSystem` 为有 morph target 的已解析 renderer 补 `MorphWeights`：缺失
+或权重数量不匹配时导入 mesh 的 glTF 默认 `morphWeights`（为空则填 0），场景中
+显式且等长的权重优先；同时写入 `BlendShapeWeights`（最多 8 个）。
+`AnimatorStats.sampled` 对 skin 与 morph-only 实例各计一次，`bonesWritten` 仅累计
+skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样的属性通道。
 
 ## 4. 更新顺序
 

@@ -32,11 +32,11 @@ tests/
 | Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
 | `auto` | 按 git 改动选择 quick/anim/data/render；跨组时 full | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 77 个 | 非动画、非资产/场景、非渲染改动 |
-| `anim` | 只构建 animation/animator target，跑 16 个单测 | 动画/Animator 逻辑改动 |
+| `quick` | `build/win-<config>` 标准链 80 个 | 非动画、非资产/场景、非渲染改动 |
+| `anim` | 只构建 animation/animator target，跑 19 个单测 | 动画/Animator 逻辑改动 |
 | `data` | 只构建 asset/scene target，跑 17 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
 | `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 43 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 118 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `full` | full 目录 121 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
@@ -124,8 +124,9 @@ full 目录，避免标准链重复。`-Filter` 覆盖默认 `-R`，可只跑单
   `tests/golden/hbn_render_morph_d3d11.png`（2629B）、`_vulkan.png`（2615B）基线。
 - Animator 单测覆盖 `clipIndex + fadeDuration` 的 50% Pose 交叉淡化、
   `NormalizedFromStart`、自定义 `fadeCurve`、`sequenceMode=Once/Loop` 自动推进
-  与序列边界 End、带骨遮罩的 override/additive 层、层权重 fadeSpeed、状态机 End/Marker 转移，以及非循环 Clip 的
-  `AnimationEventKind::End` 只派发一次。
+  与序列边界 End、带骨遮罩的 override/additive 层、层权重 fadeSpeed、状态机 End/Marker 转移、非循环 Clip 的
+  `AnimationEventKind::End` 只派发一次，以及 morph 的跨 Clip 淡化、多层 override/additive 混合、
+  targetNames/权重变化后的多 morph target 重绑定与层移除恢复基础权重。
   Animated：`hbn.render.animated_d3d11`
   以 `--scene=animated --frames=5` 运行时编码
   带根骨位移与 morph 属性曲线的 `.ab`；校验 5 帧后 `MorphWeights`/`BlendShapeWeights`

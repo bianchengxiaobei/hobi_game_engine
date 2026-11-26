@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -47,6 +48,14 @@ std::string clipKey(const asset::AssetGuid& guid) { return guid.toHex(); }
 struct MorphBinding {
     std::size_t property = 0;
     std::size_t target = 0;
+};
+
+struct MorphBindingSet {
+    asset::AssetGuid clip{};
+    std::vector<MorphBinding> bindings;
+    std::vector<std::string> targetNames;
+    std::size_t propertyCount = 0;
+    std::size_t targetCount = 0;
 };
 
 bool matchesMorphAttribute(const animation::PropertyChannel& property, const std::string_view name,
@@ -210,8 +219,12 @@ void blendLayerPose(animation::Pose& out, const animation::Pose& layer, const fl
 
 struct LayerSample {
     animation::Pose pose;
+    animation::AnimationClip* clip = nullptr;
+    asset::AssetGuid guid{};
+    float time = 0.0f;
     float weight = 0.0f;
     bool additive = false;
+    bool hasPose = false;
     const std::vector<float>* boneMask = nullptr;
 };
 
@@ -442,19 +455,53 @@ struct AnimatorSystem::Impl {
         animation::Skeleton skeleton;
         std::vector<PersistentId> joints;
         animation::Pose previousPose;
-        std::vector<MorphBinding> morphBindings;
+        std::deque<MorphBindingSet> morphBindings;
+        std::vector<float> morphTargetValues;
+        std::vector<float> morphSourceValues;
+        std::vector<float> morphBaseValues;
+        std::vector<float> morphLayerDeltas;
         std::vector<std::string> morphTargetNames;
+        std::vector<std::uint8_t> morphTargetMask;
+        std::vector<std::uint8_t> morphSourceMask;
         asset::AssetGuid activeClip{};
         TransitionCache transition;
         std::uint64_t frame = 0;
-        std::size_t morphPropertyCount = 0;
-        std::size_t morphWeightCount = 0;
+        std::uint64_t morphClipGeneration = 0;
         float lastTime = 0.0f;
         bool hasPreviousPose = false;
         bool hasPreviousSample = false;
         bool applyRootMotion = false;
-        bool morphBindingsBuilt = false;
     };
+
+    MorphBindingSet& morphBindingsFor(SkeletonCache& cache, const asset::AssetGuid& guid,
+                                      const animation::AnimationClip& clip,
+                                      const MorphWeights& morph) {
+        if (cache.morphClipGeneration != clipGeneration) {
+            cache.morphBindings.clear();
+            cache.morphClipGeneration = clipGeneration;
+        }
+        for (MorphBindingSet& set : cache.morphBindings) {
+            if (!(set.clip == guid)) {
+                continue;
+            }
+            if (set.propertyCount != clip.properties().size() ||
+                set.targetCount != morph.weights.size() || set.targetNames != morph.targetNames) {
+                set.bindings = buildMorphBindings(clip, morph);
+                set.targetNames = morph.targetNames;
+                set.propertyCount = clip.properties().size();
+                set.targetCount = morph.weights.size();
+            }
+            return set;
+        }
+        MorphBindingSet set;
+        set.clip = guid;
+        set.bindings = buildMorphBindings(clip, morph);
+        set.targetNames = morph.targetNames;
+        set.propertyCount = clip.properties().size();
+        set.targetCount = morph.weights.size();
+        cache.morphBindings.push_back(std::move(set));
+        return cache.morphBindings.back();
+    }
 
     ClipLoadStatus loadClip(const asset::AssetGuid& guid, animation::AnimationClip*& clip,
                             std::string& error) {
@@ -533,6 +580,7 @@ struct AnimatorSystem::Impl {
     std::unordered_map<std::string, ClipRecord> clips;
     std::unordered_map<entt::entity, SkeletonCache> skeletons;
     std::uint64_t frame = 0;
+    std::uint64_t clipGeneration = 0;
 };
 
 AnimatorSystem::AnimatorSystem() : impl_(std::make_unique<Impl>()) {}
@@ -567,6 +615,7 @@ bool AnimatorSystem::setClip(asset::AssetGuid guid, std::unique_ptr<animation::A
     ClipRecord record;
     record.clip = std::move(clip);
     impl_->clips.emplace(key, std::move(record));
+    ++impl_->clipGeneration;
     if (error != nullptr) {
         error->clear();
     }
@@ -598,6 +647,7 @@ void AnimatorSystem::clearClips() noexcept {
         }
     }
     impl_->clips.clear();
+    ++impl_->clipGeneration;
 }
 
 bool AnimatorSystem::update(World& world, float dt, std::string* error) {
@@ -614,6 +664,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         ++impl_->stats.animators;
         AnimationPlayer& player = view.get<AnimationPlayer>(entity);
         const SkinBinding* binding = registry.try_get<SkinBinding>(entity);
+        MorphWeights* morph = registry.try_get<MorphWeights>(entity);
 
         if (player.clips.empty()) {
             ++impl_->stats.missingClips;
@@ -714,8 +765,9 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             if (!std::isfinite(fadeDuration)) {
                 fadeDuration = 0.0f;
             }
-            const bool canFade = binding != nullptr && cache->hasPreviousSample &&
-                                 cache->activeClip.valid() && fadeDuration > 0.0f;
+            const bool canFade = (binding != nullptr || morph != nullptr) &&
+                                 cache->hasPreviousSample && cache->activeClip.valid() &&
+                                 fadeDuration > 0.0f;
             cache->transition = {};
             if (canFade) {
                 cache->transition.active = true;
@@ -729,15 +781,10 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             cache->applyRootMotion = player.applyRootMotion;
             cache->hasPreviousPose = false;
             cache->hasPreviousSample = false;
-            cache->morphBindingsBuilt = false;
         } else if (cache->applyRootMotion != player.applyRootMotion) {
             cache->applyRootMotion = player.applyRootMotion;
             cache->hasPreviousPose = false;
         }
-        if (binding == nullptr) {
-            cache->transition.active = false;
-        }
-        MorphWeights* morph = registry.try_get<MorphWeights>(entity);
         std::int32_t rootBone = -1;
         for (std::size_t index = 0; index < skeleton.bones.size(); ++index) {
             if (skeleton.bones[index].parent < 0) {
@@ -757,11 +804,62 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             (player.speed > 0.0f ? previousTime < clip->duration() : previousTime > 0.0f);
 
         animation::Pose pose;
-        bool sourceSampled = false;
+        bool sourceReady = false;
+        bool fadeComplete = false;
+        float fadeWeight = 1.0f;
+        const bool transitionWasActive = cache->transition.active;
         animation::AnimationClip* sourceClip = nullptr;
+        asset::AssetGuid sourceGuid{};
         float sourceStart = 0.0f;
         float sourceNext = 0.0f;
         float sourceRawEnd = 0.0f;
+        if (transitionWasActive) {
+            sourceGuid = cache->transition.fromClip;
+            if (player.playing && dt != 0.0f) {
+                cache->transition.elapsed =
+                    std::min(cache->transition.elapsed + dt, cache->transition.duration);
+            }
+            if (finished) {
+                cache->transition.elapsed = cache->transition.duration;
+            }
+            const float progress =
+                cache->transition.duration > 0.0f
+                    ? std::clamp(cache->transition.elapsed / cache->transition.duration, 0.0f, 1.0f)
+                    : 1.0f;
+            fadeWeight = progress;
+            if (cache->transition.curve != nullptr) {
+                const float curved = cache->transition.curve(progress);
+                if (std::isfinite(curved)) {
+                    fadeWeight = std::clamp(curved, 0.0f, 1.0f);
+                }
+            }
+            fadeComplete = cache->transition.elapsed >= cache->transition.duration - 1.0e-6f;
+            sourceStart = cache->transition.fromTime;
+            sourceRawEnd = sourceStart + dt * player.speed;
+            std::string sourceError;
+            const ClipLoadStatus sourceStatus =
+                impl_->loadClip(sourceGuid, sourceClip, sourceError);
+            if (sourceStatus == ClipLoadStatus::Ready) {
+                const ClipTimeStep sourceStep =
+                    advanceClipTime(*sourceClip, sourceStart, dt, player.speed, player.playing);
+                sourceNext = sourceStep.time;
+                cache->transition.fromTime = sourceNext;
+                sourceReady = true;
+            } else {
+                cache->transition.active = false;
+            }
+            if (!sourceReady) {
+                fadeWeight = 1.0f;
+            } else if (fadeComplete) {
+                cache->transition.active = false;
+                ++impl_->stats.transitionsCompleted;
+            }
+        }
+        if (fadeComplete) {
+            fadeWeight = 1.0f;
+        }
+
+        LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
         if (binding != nullptr) {
             std::string sampleError;
             if (!clip->sample(skeleton, nextTime, pose, &sampleError)) {
@@ -774,56 +872,17 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 noteError(&firstError, "animation pose does not match the skin skeleton");
                 continue;
             }
-            if (cache->transition.active) {
-                if (player.playing && dt != 0.0f) {
-                    cache->transition.elapsed =
-                        std::min(cache->transition.elapsed + dt, cache->transition.duration);
-                }
-                if (finished) {
-                    cache->transition.elapsed = cache->transition.duration;
-                }
-                const float progress =
-                    cache->transition.duration > 0.0f
-                        ? std::clamp(cache->transition.elapsed / cache->transition.duration, 0.0f,
-                                     1.0f)
-                        : 1.0f;
-                float fadeWeight = progress;
-                if (cache->transition.curve != nullptr) {
-                    const float curved = cache->transition.curve(progress);
-                    if (std::isfinite(curved)) {
-                        fadeWeight = std::clamp(curved, 0.0f, 1.0f);
-                    }
-                }
-                const bool fadeComplete =
-                    cache->transition.elapsed >= cache->transition.duration - 1.0e-6f;
-                if (!fadeComplete) {
-                    std::string sourceError;
-                    const ClipLoadStatus sourceStatus =
-                        impl_->loadClip(cache->transition.fromClip, sourceClip, sourceError);
-                    if (sourceStatus == ClipLoadStatus::Ready) {
-                        sourceStart = cache->transition.fromTime;
-                        sourceRawEnd = sourceStart + dt * player.speed;
-                        const ClipTimeStep sourceStep = advanceClipTime(
-                            *sourceClip, sourceStart, dt, player.speed, player.playing);
-                        sourceNext = sourceStep.time;
-                        animation::Pose sourcePose;
-                        if (sourceClip->sample(skeleton, sourceNext, sourcePose, &sourceError) &&
-                            sourcePose.matches(skeleton)) {
-                            cache->transition.fromTime = sourceNext;
-                            blendPose(sourcePose, pose, fadeWeight);
-                            sourceSampled = true;
-                        } else {
-                            cache->transition.active = false;
-                        }
-                    } else {
-                        cache->transition.active = false;
-                    }
+            if (transitionWasActive && sourceReady && !fadeComplete) {
+                animation::Pose sourcePose;
+                if (sourceClip->sample(skeleton, sourceNext, sourcePose, &sampleError) &&
+                    sourcePose.matches(skeleton)) {
+                    blendPose(sourcePose, pose, fadeWeight);
                 } else {
                     cache->transition.active = false;
-                    ++impl_->stats.transitionsCompleted;
+                    sourceReady = false;
+                    fadeWeight = 1.0f;
                 }
             }
-            LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
             if (player.applyRootMotion && ownerTransform != nullptr && player.playing &&
                 dt != 0.0f && cache->hasPreviousPose) {
                 animation::RootMotionDelta delta;
@@ -844,72 +903,84 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                     ++impl_->stats.rootMotionApplied;
                 }
             }
+        }
 
-            std::vector<LayerSample> layerSamples;
-            layerSamples.reserve(player.layers.size());
-            for (AnimationLayer& layer : player.layers) {
-                if (layer.clipIndex < 0 ||
-                    static_cast<std::size_t>(layer.clipIndex) >= player.clips.size()) {
-                    ++impl_->stats.layerClipsSkipped;
-                    continue;
-                }
-                const asset::AssetGuid& layerGuid =
-                    player.clips[static_cast<std::size_t>(layer.clipIndex)];
-                animation::AnimationClip* layerClip = nullptr;
-                std::string layerError;
-                const ClipLoadStatus layerStatus =
-                    impl_->loadClip(layerGuid, layerClip, layerError);
-                if (layerStatus != ClipLoadStatus::Ready) {
-                    ++impl_->stats.layerClipsSkipped;
-                    continue;
-                }
-                const float layerSpeed = std::isfinite(layer.speed) ? layer.speed : 0.0f;
-                const float layerStart = std::isfinite(layer.time) ? layer.time : 0.0f;
-                const ClipTimeStep layerStep =
-                    advanceClipTime(*layerClip, layerStart, dt, layerSpeed, player.playing);
-                layer.time = layerStep.time;
-                if (!std::isfinite(layer.fadeSpeed)) {
-                    layer.fadeSpeed = 0.0f;
-                }
-                float layerWeight =
-                    std::isfinite(layer.weight) ? std::clamp(layer.weight, 0.0f, 1.0f) : 0.0f;
-                if (layer.fadeSpeed > 0.0f && std::isfinite(dt) && dt != 0.0f) {
-                    const float previousWeight = layerWeight;
-                    const float target = std::isfinite(layer.targetWeight)
-                                             ? std::clamp(layer.targetWeight, 0.0f, 1.0f)
-                                             : layerWeight;
-                    const float step = layer.fadeSpeed * std::abs(dt);
-                    const float delta = target - layerWeight;
-                    if (std::abs(delta) <= step) {
-                        layerWeight = target;
-                        layer.fadeSpeed = 0.0f;
-                    } else {
-                        layerWeight += delta > 0.0f ? step : -step;
-                    }
-                    if (layerWeight != previousWeight) {
-                        ++impl_->stats.layerWeightFades;
-                    }
-                }
-                layer.weight = layerWeight;
-                if (layerWeight <= 0.0f) {
-                    continue;
-                }
-                animation::Pose layerPose;
-                if (!layerClip->sample(skeleton, layerStep.time, layerPose, &layerError) ||
-                    !layerPose.matches(skeleton)) {
-                    ++impl_->stats.layerClipsSkipped;
-                    continue;
-                }
-                layerSamples.push_back(LayerSample{std::move(layerPose), layerWeight,
-                                                   layer.additive, &layer.boneMask});
-                ++impl_->stats.layersSampled;
+        std::vector<LayerSample> layerSamples;
+        layerSamples.reserve(player.layers.size());
+        for (AnimationLayer& layer : player.layers) {
+            if (layer.clipIndex < 0 ||
+                static_cast<std::size_t>(layer.clipIndex) >= player.clips.size()) {
+                ++impl_->stats.layerClipsSkipped;
+                continue;
             }
+            const asset::AssetGuid& layerGuid =
+                player.clips[static_cast<std::size_t>(layer.clipIndex)];
+            animation::AnimationClip* layerClip = nullptr;
+            std::string layerError;
+            const ClipLoadStatus layerStatus = impl_->loadClip(layerGuid, layerClip, layerError);
+            if (layerStatus != ClipLoadStatus::Ready) {
+                ++impl_->stats.layerClipsSkipped;
+                continue;
+            }
+            const float layerSpeed = std::isfinite(layer.speed) ? layer.speed : 0.0f;
+            const float layerStart = std::isfinite(layer.time) ? layer.time : 0.0f;
+            const ClipTimeStep layerStep =
+                advanceClipTime(*layerClip, layerStart, dt, layerSpeed, player.playing);
+            layer.time = layerStep.time;
+            if (!std::isfinite(layer.fadeSpeed)) {
+                layer.fadeSpeed = 0.0f;
+            }
+            float layerWeight =
+                std::isfinite(layer.weight) ? std::clamp(layer.weight, 0.0f, 1.0f) : 0.0f;
+            if (layer.fadeSpeed > 0.0f && std::isfinite(dt) && dt != 0.0f) {
+                const float previousWeight = layerWeight;
+                const float target = std::isfinite(layer.targetWeight)
+                                         ? std::clamp(layer.targetWeight, 0.0f, 1.0f)
+                                         : layerWeight;
+                const float step = layer.fadeSpeed * std::abs(dt);
+                const float delta = target - layerWeight;
+                if (std::abs(delta) <= step) {
+                    layerWeight = target;
+                    layer.fadeSpeed = 0.0f;
+                } else {
+                    layerWeight += delta > 0.0f ? step : -step;
+                }
+                if (layerWeight != previousWeight) {
+                    ++impl_->stats.layerWeightFades;
+                }
+            }
+            layer.weight = layerWeight;
+            if (layerWeight <= 0.0f) {
+                continue;
+            }
+            LayerSample sample;
+            sample.clip = layerClip;
+            sample.guid = layerGuid;
+            sample.time = layerStep.time;
+            sample.weight = layerWeight;
+            sample.additive = layer.additive;
+            sample.boneMask = &layer.boneMask;
+            if (binding != nullptr) {
+                if (!layerClip->sample(skeleton, layerStep.time, sample.pose, &layerError) ||
+                    !sample.pose.matches(skeleton)) {
+                    ++impl_->stats.layerClipsSkipped;
+                    continue;
+                }
+                sample.hasPose = true;
+            }
+            layerSamples.push_back(std::move(sample));
+            ++impl_->stats.layersSampled;
+        }
 
+        if (binding != nullptr) {
             const animation::Pose* writePose = &pose;
             animation::Pose layeredPose;
             if (!layerSamples.empty()) {
                 layeredPose = pose;
                 for (const LayerSample& sample : layerSamples) {
+                    if (!sample.hasPose) {
+                        continue;
+                    }
                     blendLayerPose(layeredPose, sample.pose, sample.weight, sample.additive,
                                    *sample.boneMask, impl_->stats.layerBonesBlended);
                 }
@@ -945,33 +1016,128 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
         }
 
-        if (morph != nullptr && !clip->properties().empty()) {
-            const std::size_t propertyCount = clip->properties().size();
-            if (!cache->morphBindingsBuilt || cache->morphPropertyCount != propertyCount ||
-                cache->morphWeightCount != morph->weights.size() ||
-                cache->morphTargetNames != morph->targetNames) {
-                cache->morphBindings = buildMorphBindings(*clip, *morph);
+        if (morph != nullptr && !morph->weights.empty()) {
+            const std::size_t targetCount = morph->weights.size();
+            const bool morphConfigChanged = cache->morphBaseValues.size() != targetCount ||
+                                            cache->morphTargetNames != morph->targetNames;
+            if (morphConfigChanged) {
+                cache->morphTargetValues.assign(targetCount, 0.0f);
+                cache->morphSourceValues.assign(targetCount, 0.0f);
+                cache->morphBaseValues = morph->weights;
+                cache->morphLayerDeltas.assign(targetCount, 0.0f);
                 cache->morphTargetNames = morph->targetNames;
-                cache->morphPropertyCount = propertyCount;
-                cache->morphWeightCount = morph->weights.size();
-                cache->morphBindingsBuilt = true;
+                cache->morphTargetMask.assign(targetCount, 0);
+                cache->morphSourceMask.assign(targetCount, 0);
             }
             bool updated = false;
-            for (const MorphBinding& morphBinding : cache->morphBindings) {
-                float value = 0.0f;
-                std::string propertyError;
-                if (!clip->sampleProperty(morphBinding.property, nextTime, value, &propertyError)) {
-                    ++impl_->stats.failed;
-                    noteError(&firstError, propertyError);
-                    break;
+            for (std::size_t target = 0; target < targetCount; ++target) {
+                cache->morphBaseValues[target] =
+                    morph->weights[target] - cache->morphLayerDeltas[target];
+                if (cache->morphLayerDeltas[target] != 0.0f) {
+                    updated = true;
                 }
-                if (morphBinding.target >= morph->weights.size()) {
+                morph->weights[target] = cache->morphBaseValues[target];
+                cache->morphLayerDeltas[target] = 0.0f;
+            }
+            std::fill(cache->morphTargetMask.begin(), cache->morphTargetMask.end(),
+                      static_cast<std::uint8_t>(0));
+            std::fill(cache->morphSourceMask.begin(), cache->morphSourceMask.end(),
+                      static_cast<std::uint8_t>(0));
+            const bool faded = transitionWasActive && sourceReady;
+            const MorphBindingSet& targetSet = impl_->morphBindingsFor(*cache, guid, *clip, *morph);
+            const MorphBindingSet* sourceSet = nullptr;
+            if (faded && sourceClip != nullptr) {
+                sourceSet = &impl_->morphBindingsFor(*cache, sourceGuid, *sourceClip, *morph);
+            }
+            if (!targetSet.bindings.empty() ||
+                (sourceSet != nullptr && !sourceSet->bindings.empty())) {
+                for (const MorphBinding& morphBinding : targetSet.bindings) {
+                    if (morphBinding.target >= targetCount) {
+                        continue;
+                    }
+                    float value = 0.0f;
+                    std::string propertyError;
+                    if (!clip->sampleProperty(morphBinding.property, nextTime, value,
+                                              &propertyError)) {
+                        ++impl_->stats.failed;
+                        noteError(&firstError, propertyError);
+                        break;
+                    }
+                    cache->morphTargetValues[morphBinding.target] = value;
+                    cache->morphTargetMask[morphBinding.target] = 1;
+                    ++impl_->stats.morphChannelsApplied;
+                }
+                if (sourceSet != nullptr) {
+                    for (const MorphBinding& morphBinding : sourceSet->bindings) {
+                        if (morphBinding.target >= targetCount) {
+                            continue;
+                        }
+                        float value = 0.0f;
+                        std::string propertyError;
+                        if (!sourceClip->sampleProperty(morphBinding.property, sourceNext, value,
+                                                        &propertyError)) {
+                            ++impl_->stats.failed;
+                            noteError(&firstError, propertyError);
+                            break;
+                        }
+                        cache->morphSourceValues[morphBinding.target] = value;
+                        cache->morphSourceMask[morphBinding.target] = 1;
+                        ++impl_->stats.morphChannelsApplied;
+                    }
+                }
+                for (std::size_t target = 0; target < targetCount; ++target) {
+                    const bool hasTarget = cache->morphTargetMask[target] != 0;
+                    const bool hasSource = cache->morphSourceMask[target] != 0;
+                    if (!hasTarget && !hasSource) {
+                        continue;
+                    }
+                    float value = 0.0f;
+                    if (hasTarget && hasSource) {
+                        value = blendFloat(cache->morphSourceValues[target],
+                                           cache->morphTargetValues[target], fadeWeight);
+                    } else if (hasTarget) {
+                        value = cache->morphTargetValues[target] * fadeWeight;
+                    } else {
+                        value = cache->morphSourceValues[target] * (1.0f - fadeWeight);
+                    }
+                    cache->morphBaseValues[target] = value;
+                    morph->weights[target] = value;
+                    updated = true;
+                }
+            }
+
+            for (const LayerSample& sample : layerSamples) {
+                if (sample.clip == nullptr || sample.weight <= 0.0f) {
                     continue;
                 }
-                morph->weights[morphBinding.target] = value;
-                ++impl_->stats.morphChannelsApplied;
-                updated = true;
+                const MorphBindingSet& layerSet =
+                    impl_->morphBindingsFor(*cache, sample.guid, *sample.clip, *morph);
+                for (const MorphBinding& morphBinding : layerSet.bindings) {
+                    if (morphBinding.target >= targetCount) {
+                        continue;
+                    }
+                    float value = 0.0f;
+                    std::string propertyError;
+                    if (!sample.clip->sampleProperty(morphBinding.property, sample.time, value,
+                                                     &propertyError)) {
+                        ++impl_->stats.failed;
+                        noteError(&firstError, propertyError);
+                        break;
+                    }
+                    const float base = morph->weights[morphBinding.target];
+                    morph->weights[morphBinding.target] =
+                        sample.additive ? base + value * sample.weight
+                                        : blendFloat(base, value, sample.weight);
+                    ++impl_->stats.morphChannelsApplied;
+                    updated = true;
+                }
             }
+
+            for (std::size_t target = 0; target < targetCount; ++target) {
+                cache->morphLayerDeltas[target] =
+                    morph->weights[target] - cache->morphBaseValues[target];
+            }
+
             if (updated) {
                 ++impl_->stats.morphWeightsUpdated;
 #if defined(HBN_HAS_HBG)
@@ -985,10 +1151,9 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
 #endif
             }
         }
-
         std::vector<std::uint64_t> firedMarkers;
         if (player.playing && dt != 0.0f && player.speed != 0.0f) {
-            if (sourceSampled) {
+            if (sourceReady && !fadeComplete) {
                 const float sourceEventEnd = sourceClip->looping() ? sourceRawEnd : sourceNext;
                 fireClipEvents(world, entity, cache->transition.fromClip, *sourceClip, sourceStart,
                                sourceEventEnd, player.speed, false, impl_->stats.eventsFired,

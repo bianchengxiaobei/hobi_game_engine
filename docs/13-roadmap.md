@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；全量 118/118、常规 77/77。
+  截图与 ecs-graphics reference 0-diff；当前全量 121 个用例、常规 80 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -258,7 +258,11 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `PropertyChannel`；`AnimatorSystem` 按 morph target 名或 `morph.<index>` 绑定，
   更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`；SceneResolve 导入 glTF
   默认 morph weights 并自动创建缺失的 `MorphWeights/BlendShapeWeights`。
-- 待完成：多 Clip/多层 morph 权重混合、1000 实例预算。
+- 多 Clip/多层 morph：crossfade 对源/目标属性通道按 `fadeWeight` 插值，target-only
+  从 0 进入、source-only 淡出到 0；`layers` 的 morph 按层序 override/additive，
+  层权重归零或移除时恢复基础值。绑定按 Clip GUID 缓存，在 `targetNames`/权重数量
+  变化时重建，覆盖多 target 动态改名；单测覆盖跨 Clip、双 morph 层和 target 重绑定。
+- 待完成：1000 实例预算。
 
 ## M6 相机与时间线（5 - 5.5 月）
 

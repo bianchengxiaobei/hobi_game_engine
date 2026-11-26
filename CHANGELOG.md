@@ -59,6 +59,12 @@ Keep a Changelog, and the project uses semantic versioning.
   `MorphWeights` component is missing or its weight count mismatches, creates
   `MorphWeights`/`BlendShapeWeights` for resolved morph renderers, and preserves
   explicit scene weights of the correct size.
+- Morph property channels now blend across clip crossfades and `AnimationLayer`
+  stacks. Source and target channels interpolate with the fade weight, layers
+  apply override/additive morph weights (including morph-only entities), and
+  removed layers restore their base weights. Bindings are cached per clip and
+  rebuilt when target names or counts change, covering multiple morphed targets;
+  covered by three new animator unit tests.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

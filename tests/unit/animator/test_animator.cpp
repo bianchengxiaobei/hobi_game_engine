@@ -3,8 +3,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <hbn/core/ids.hpp>
@@ -76,6 +78,24 @@ std::vector<std::uint8_t> encodeTwoBonePositionClip(const float rootX, const flo
             anim::Keyframe{length, x, 0.0f, 0.0f},
         };
         clip.channels.push_back(channel);
+    }
+    return anim::encodeClip(clip);
+}
+
+std::vector<std::uint8_t>
+encodeMorphClip(const std::initializer_list<std::pair<const char*, float>> values,
+                const float length = 1.0f) {
+    anim::BoneLocalClip clip;
+    clip.length = length;
+    for (const auto& [name, value] : values) {
+        anim::PropertyChannel property;
+        property.path = anim::hashString("Mesh");
+        property.attribute = anim::hashString(name);
+        property.curve.keys = {
+            anim::Keyframe{0.0f, value, 0.0f, 0.0f},
+            anim::Keyframe{length, value, 0.0f, 0.0f},
+        };
+        clip.properties.push_back(property);
     }
     return anim::encodeClip(clip);
 }
@@ -918,6 +938,159 @@ TEST_CASE("animator drives morph weights without a skin binding") {
     CHECK(animator.stats().failed == 0);
     CHECK(world.registry().get<hbn::MorphWeights>(entity).weights[0] == doctest::Approx(0.5f));
     CHECK(world.registry().get<hbn::AnimationPlayer>(entity).time == doctest::Approx(0.5f));
+#endif
+}
+TEST_CASE("animator crossfades morph weights between clips") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid sourceGuid = clipGuid(0x95);
+    const hbn::asset::AssetGuid targetGuid = clipGuid(0x96);
+    const entt::entity entity = world.registry().create();
+    hbn::AnimationPlayer player;
+    player.clips = {sourceGuid, targetGuid};
+    player.fadeDuration = 1.0f;
+    world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+    hbn::MorphWeights morph;
+    morph.weights = {0.0f};
+    morph.targetNames = {"Shift"};
+    world.registry().emplace<hbn::MorphWeights>(entity, std::move(morph));
+
+    const std::vector<std::uint8_t> sourceBytes = encodeMorphClip({{"Shift", 0.0f}});
+    const std::vector<std::uint8_t> targetBytes = encodeMorphClip({{"Shift", 1.0f}});
+    const std::span<const std::byte> sourceData(
+        reinterpret_cast<const std::byte*>(sourceBytes.data()), sourceBytes.size());
+    const std::span<const std::byte> targetData(
+        reinterpret_cast<const std::byte*>(targetBytes.data()), targetBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(sourceGuid, sourceData, &error));
+    REQUIRE(animator.decodeClip(targetGuid, targetData, &error));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    CHECK(world.registry().get<hbn::MorphWeights>(entity).weights[0] == doctest::Approx(0.0f));
+
+    hbn::AnimationPlayer& livePlayer = world.registry().get<hbn::AnimationPlayer>(entity);
+    livePlayer.clipIndex = 1;
+    livePlayer.time = 0.0f;
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(animator.stats().morphChannelsApplied == 2);
+    CHECK(animator.stats().morphWeightsUpdated == 1);
+    CHECK(animator.stats().failed == 0);
+    CHECK(world.registry().get<hbn::MorphWeights>(entity).weights[0] == doctest::Approx(0.5f));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().transitionsCompleted == 1);
+    CHECK(animator.stats().failed == 0);
+    CHECK(world.registry().get<hbn::MorphWeights>(entity).weights[0] == doctest::Approx(1.0f));
+#endif
+}
+
+TEST_CASE("animator blends morph weights from multiple layers") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid baseGuid = clipGuid(0xa1);
+    const hbn::asset::AssetGuid overrideGuid = clipGuid(0xa2);
+    const hbn::asset::AssetGuid additiveGuid = clipGuid(0xa3);
+    const entt::entity entity = world.registry().create();
+    hbn::AnimationPlayer player;
+    player.clips = {baseGuid, overrideGuid, additiveGuid};
+    hbn::AnimationLayer overrideLayer;
+    overrideLayer.clipIndex = 1;
+    overrideLayer.weight = 0.5f;
+    hbn::AnimationLayer additiveLayer;
+    additiveLayer.clipIndex = 2;
+    additiveLayer.weight = 0.5f;
+    additiveLayer.additive = true;
+    player.layers = {overrideLayer, additiveLayer};
+    world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+    hbn::MorphWeights morph;
+    morph.weights = {0.0f};
+    morph.targetNames = {"Shift"};
+    world.registry().emplace<hbn::MorphWeights>(entity, std::move(morph));
+
+    const std::vector<std::uint8_t> baseBytes = encodeMorphClip({{"Shift", 0.2f}});
+    const std::vector<std::uint8_t> overrideBytes = encodeMorphClip({{"Shift", 0.8f}});
+    const std::vector<std::uint8_t> additiveBytes = encodeMorphClip({{"Shift", 0.4f}});
+    const std::span<const std::byte> baseData(reinterpret_cast<const std::byte*>(baseBytes.data()),
+                                              baseBytes.size());
+    const std::span<const std::byte> overrideData(
+        reinterpret_cast<const std::byte*>(overrideBytes.data()), overrideBytes.size());
+    const std::span<const std::byte> additiveData(
+        reinterpret_cast<const std::byte*>(additiveBytes.data()), additiveBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(baseGuid, baseData, &error));
+    REQUIRE(animator.decodeClip(overrideGuid, overrideData, &error));
+    REQUIRE(animator.decodeClip(additiveGuid, additiveData, &error));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().layersSampled == 2);
+    CHECK(animator.stats().morphChannelsApplied == 3);
+    CHECK(animator.stats().morphWeightsUpdated == 1);
+    CHECK(animator.stats().failed == 0);
+    CHECK(world.registry().get<hbn::MorphWeights>(entity).weights[0] == doctest::Approx(0.7f));
+
+    hbn::AnimationPlayer& livePlayer = world.registry().get<hbn::AnimationPlayer>(entity);
+    livePlayer.layers[0].weight = 0.0f;
+    livePlayer.layers[1].weight = 0.0f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().layersSampled == 0);
+    CHECK(animator.stats().morphChannelsApplied == 1);
+    CHECK(world.registry().get<hbn::MorphWeights>(entity).weights[0] == doctest::Approx(0.2f));
+#endif
+}
+
+TEST_CASE("animator rebinds morph weights when target names change") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid guid = clipGuid(0xb1);
+    const entt::entity entity = world.registry().create();
+    hbn::AnimationPlayer player;
+    player.clips = {guid};
+    world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+    hbn::MorphWeights morph;
+    morph.weights = {0.0f, 0.0f};
+    morph.targetNames = {"Shift", "Twist"};
+    world.registry().emplace<hbn::MorphWeights>(entity, std::move(morph));
+
+    const std::vector<std::uint8_t> bytes = encodeMorphClip({{"Shift", 0.25f}, {"Twist", 0.75f}});
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().morphChannelsApplied == 2);
+    hbn::MorphWeights& liveMorph = world.registry().get<hbn::MorphWeights>(entity);
+    CHECK(liveMorph.weights[0] == doctest::Approx(0.25f));
+    CHECK(liveMorph.weights[1] == doctest::Approx(0.75f));
+
+    liveMorph.weights = {0.4f, 0.0f, 0.0f};
+    liveMorph.targetNames = {"Extra", "Shift", "Twist"};
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().morphChannelsApplied == 2);
+    CHECK(liveMorph.weights[0] == doctest::Approx(0.4f));
+    CHECK(liveMorph.weights[1] == doctest::Approx(0.25f));
+    CHECK(liveMorph.weights[2] == doctest::Approx(0.75f));
+
+    liveMorph.weights = {0.0f, 0.0f, 0.0f};
+    liveMorph.targetNames = {"Twist", "Extra", "Shift"};
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().morphChannelsApplied == 2);
+    CHECK(liveMorph.weights[0] == doctest::Approx(0.75f));
+    CHECK(liveMorph.weights[1] == doctest::Approx(0.0f));
+    CHECK(liveMorph.weights[2] == doctest::Approx(0.25f));
 #endif
 }
 TEST_CASE("animator reports missing clips and rejects invalid skeletons") {
