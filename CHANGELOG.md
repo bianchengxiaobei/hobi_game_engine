@@ -23,6 +23,10 @@ Keep a Changelog, and the project uses semantic versioning.
   the override when no rig is active. `hbn.asset.camera sync` and
   `hbn.asset.camera pipeline` cover the override, ordering, and fallback paths;
   `hbn_render_smoke` now drives its camera sync through the pipeline each frame.
+- Looping animation clips now extract root motion in segments across the loop
+  seam instead of applying an end-to-start teleport delta. Forward, reverse, and
+  multiple loops per frame are covered, and disabling `applyRootMotion` leaves
+  the owner transform untouched.
 - Added the `hbn_timeline` module with the `TimelinePlayer` component and
   `TimelineService`. JSON timeline assets bind slots to `PersistentId` targets;
   Animation tracks build a skeleton from `SkinBinding` and write decoded `.ab`

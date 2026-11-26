@@ -1131,6 +1131,146 @@ TEST_CASE("animator reports missing clips and rejects invalid skeletons") {
 #endif
 }
 
+TEST_CASE("animator keeps root motion continuous across loop boundaries") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid(0x92);
+
+    const hbn::PersistentId renderableId =
+        world.commands().create({}, [&world, joint, guid](const entt::entity entity) {
+            hbn::LocalTransform owner;
+            world.registry().emplace<hbn::LocalTransform>(entity, owner);
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            player.applyRootMotion = true;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    anim::Skeleton source;
+    REQUIRE(source.addBone(anim::hashString("Root"), -1, anim::Transform::identity()) >= 0);
+    anim::BoneLocalClip clip;
+    clip.length = 1.0f;
+    clip.looping = true;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 10.0f},
+        anim::Keyframe{1.0f, 10.0f, 10.0f, 0.0f},
+    };
+    clip.channels.push_back(channel);
+    const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(bytes.empty());
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    const auto position = [&world, renderableId]() {
+        return world.registry().get<hbn::LocalTransform>(world.lookup(renderableId)).position.x;
+    };
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(0.0f));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(5.0f));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(10.0f));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(15.0f));
+
+    REQUIRE(animator.update(world, 2.5f, &error));
+    CHECK(position() == doctest::Approx(40.0f));
+    CHECK(animator.stats().rootMotionApplied == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(0.0f));
+
+    const entt::entity renderable = world.lookup(renderableId);
+    world.registry().get<hbn::AnimationPlayer>(renderable).applyRootMotion = false;
+    const float beforeDisable = position();
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(beforeDisable));
+    CHECK(animator.stats().rootMotionApplied == 0);
+#endif
+}
+
+TEST_CASE("animator keeps reverse root motion continuous across loop boundaries") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid(0x93);
+
+    const hbn::PersistentId renderableId =
+        world.commands().create({}, [&world, joint, guid](const entt::entity entity) {
+            hbn::LocalTransform owner;
+            world.registry().emplace<hbn::LocalTransform>(entity, owner);
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            player.applyRootMotion = true;
+            player.speed = -1.0f;
+            player.time = 0.5f;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    anim::Skeleton source;
+    REQUIRE(source.addBone(anim::hashString("Root"), -1, anim::Transform::identity()) >= 0);
+    anim::BoneLocalClip clip;
+    clip.length = 1.0f;
+    clip.looping = true;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 10.0f},
+        anim::Keyframe{1.0f, 10.0f, 10.0f, 0.0f},
+    };
+    clip.channels.push_back(channel);
+    const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(bytes.empty());
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    const auto position = [&world, renderableId]() {
+        return world.registry().get<hbn::LocalTransform>(world.lookup(renderableId)).position.x;
+    };
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(0.0f));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(-5.0f));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(-10.0f));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(position() == doctest::Approx(-15.0f));
+
+    REQUIRE(animator.update(world, 2.5f, &error));
+    CHECK(position() == doctest::Approx(-40.0f));
+    CHECK(animator.stats().rootMotionApplied == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(0.0f));
+#endif
+}
+
 TEST_CASE("animator applies root motion from the root bone") {
 #if !defined(HBN_HAS_ANIM)
     MESSAGE("AnimancerCpp is unavailable");

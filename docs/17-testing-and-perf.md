@@ -32,13 +32,13 @@ tests/
 | Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
 | `auto` | 按 git 改动选择 quick/anim/camera/timeline/data/render；跨组时 full | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 85 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
-| `anim` | 只构建 animation/animator target，跑 20 个单测与基准 | 动画/Animator 逻辑改动 |
+| `quick` | `build/win-<config>` 标准链 87 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
+| `anim` | 只构建 animation/animator target，跑 22 个单测与基准 | 动画/Animator 逻辑改动 |
 | `camera` | 只构建 camera target，跑 4 个单测 | CineRig、相机优先级/混合、输出改动 |
 | `timeline` | 只构建 timeline target，跑 8 个单测 | Timeline JSON、轨道绑定、暂停/速度/Control 改动 |
 | `data` | 只构建 asset/scene target，跑 18 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
 | `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 44 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 135 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `full` | full 目录 137 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto

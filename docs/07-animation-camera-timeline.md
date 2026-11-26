@@ -72,7 +72,8 @@ struct hbn::AnimationStateMachine {
    `hashString` 一致，名称哈希可在脚本侧比较。
 6. `applyRootMotion` 时用 `animation::extractRootMotion` 计算根骨世界 delta，累加到
    owner `LocalTransform`，并把顶层根骨局部 TRS 还原到 bind pose，避免根运动在
-   skin 上重复应用。
+   skin 上重复应用。循环 Clip 回绕时按「上一帧→端点 + 完整循环 + 起点→新时间」
+   分段累计，跳过首尾姿态跳变；支持正向/反向及一帧跨多循环。
 7. `clipIndex` 切到不同 Clip 且有效 fade 时长 > 0 时启动 crossfade：源 Clip 从
    上一帧 `time` 继续推进，目标 Clip 从 `time` 开始；每骨 translation/scale 线性
    插值、rotation slerp，进度可经 `fadeCurve` 重映射。`fadeMode` 对齐 Animancer
@@ -230,7 +231,8 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 - `hbn.animator.*`：Clip 解码、PropertyChannel 属性求值、BoneLocal 采样写回 joint
   `LocalTransform`、`MorphWeights` 目标名绑定与权重更新、循环/截断、缺失 Clip
-  与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离；新增
+  与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离，以及循环
+  正向/反向回绕、一帧跨多循环和关闭 pplyRootMotion 后不再位移；新增
   `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言、NormalizedFromStart 的
   时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重、非循环 Clip
   的 End 事件只触发一次，`sequenceMode=Once/Loop` 的自动推进、跨 Clip
@@ -263,9 +265,8 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 待完成：
 
-1. 根运动开关关闭路径与多循环边界。
-2. CineRig procedural body/aim、target group、physics deocclusion 后置；
+1. CineRig procedural body/aim、target group、physics deocclusion 后置；
    `render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
    `CameraRigSystem -> CameraSyncSystem` 的调度顺序）。
-3. Timeline：真实音频后端消费 audio 事件、Control 的 Particle/Prefab target 与
+2. Timeline：真实音频后端消费 audio 事件、Control 的 Particle/Prefab target 与
    专用相机轨；Video 轨道后置。

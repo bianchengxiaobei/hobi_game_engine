@@ -240,6 +240,7 @@ struct LayerSample {
 struct ClipTimeStep {
     float time = 0.0f;
     bool finished = false;
+    bool looped = false;
 };
 
 ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float time, const float dt,
@@ -252,6 +253,7 @@ ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float t
     const float duration = clip.duration();
     if (duration > 0.0f) {
         if (clip.looping()) {
+            result.looped = result.time < 0.0f || result.time >= duration;
             result.time = std::fmod(result.time, duration);
             if (result.time < 0.0f) {
                 result.time += duration;
@@ -269,6 +271,89 @@ ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float t
         result.time = 0.0f;
     }
     return result;
+}
+
+bool extractLoopedRootMotion(const animation::AnimationClip& clip,
+                             animation::AnimationClip::Sampler& sampler,
+                             const animation::Skeleton& skeleton, const int rootBone,
+                             const animation::Pose& previous, const animation::Pose& current,
+                             const float rawTime, const float nextTime, const float speed,
+                             animation::RootMotionDelta& result, std::string* error) {
+    result = {};
+    const float duration = clip.duration();
+    if (duration <= 0.0f) {
+        return false;
+    }
+
+    animation::Pose startPose;
+    animation::Pose endPose;
+    if (!clip.sample(sampler, 0.0f, startPose, error) ||
+        !clip.sample(sampler, duration, endPose, error)) {
+        return false;
+    }
+
+    animation::RootMotionDelta delta;
+
+    const auto extract = [&](const animation::Pose& from, const animation::Pose& to) {
+        return animation::extractRootMotion(skeleton, from, to, delta, rootBone, error);
+    };
+    const auto append = [&result](const animation::RootMotionDelta& value) {
+        if (!value.hasMotion) {
+            return;
+        }
+        if (!result.hasMotion) {
+            result = value;
+            result.rotation = normalizeQuat(result.rotation);
+            return;
+        }
+        result.translation = Vec3{result.translation.x + value.translation.x,
+                                  result.translation.y + value.translation.y,
+                                  result.translation.z + value.translation.z};
+        result.rotation = normalizeQuat(multiplyQuat(result.rotation, value.rotation));
+        result.hasMotion = true;
+    };
+
+    if (speed > 0.0f) {
+        if (!extract(previous, endPose)) {
+            return false;
+        }
+        append(delta);
+        const double fullLoops = std::max(
+            0.0, std::floor((static_cast<double>(rawTime) - duration) / duration + 1.0e-6));
+        for (std::size_t loop = 0; loop < static_cast<std::size_t>(fullLoops); ++loop) {
+            if (!extract(startPose, endPose)) {
+                return false;
+            }
+            append(delta);
+        }
+        if (!extract(startPose, current)) {
+            return false;
+        }
+        append(delta);
+    } else if (speed < 0.0f) {
+        if (!extract(previous, startPose)) {
+            return false;
+        }
+        append(delta);
+        const double tail = nextTime > 0.0f ? static_cast<double>(duration - nextTime) : 0.0;
+        const double fullLoops =
+            std::max(0.0, std::floor((-static_cast<double>(rawTime) - tail) / duration + 1.0e-6));
+        for (std::size_t loop = 0; loop < static_cast<std::size_t>(fullLoops); ++loop) {
+            if (!extract(endPose, startPose)) {
+                return false;
+            }
+            append(delta);
+        }
+        if (nextTime > 0.0f) {
+            if (!extract(endPose, current)) {
+                return false;
+            }
+            append(delta);
+        }
+    } else {
+        return false;
+    }
+    return true;
 }
 
 void fireClipEvents(World& world, const entt::entity entity, const asset::AssetGuid& clipGuid,
@@ -940,13 +1025,17 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 dt != 0.0f && cache->hasPreviousPose) {
                 animation::RootMotionDelta delta;
                 std::string rootMotionError;
-                if (!animation::extractRootMotion(skeleton, cache->previousPose, pose, delta,
-                                                  rootBone, &rootMotionError)) {
+                const bool extracted =
+                    targetStep.looped
+                        ? extractLoopedRootMotion(*clip, *sampler, skeleton, rootBone,
+                                                  cache->previousPose, pose, rawEndTime, nextTime,
+                                                  player.speed, delta, &rootMotionError)
+                        : animation::extractRootMotion(skeleton, cache->previousPose, pose, delta,
+                                                       rootBone, &rootMotionError);
+                if (!extracted) {
                     ++impl_->stats.failed;
                     noteError(&firstError, rootMotionError);
-                    continue;
-                }
-                if (delta.hasMotion) {
+                } else if (delta.hasMotion) {
                     ownerTransform->position =
                         Vec3{ownerTransform->position.x + delta.translation.x,
                              ownerTransform->position.y + delta.translation.y,

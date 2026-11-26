@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 135 个用例、常规 85 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 137 个用例、常规 87 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -255,6 +255,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   并 `enqueue` `AnimationEvent` 到 dispatcher，含首帧/循环边界去重。
 - 根运动：`animation::extractRootMotion` 计算根骨世界 delta；`applyRootMotion`
   开关把 delta 累加到 owner `LocalTransform`，并将顶层根骨局部姿势还原为 bind pose。
+  循环 Clip 回绕按分段累计，跳过端点/起点跳变，覆盖正向、反向与一帧多循环；
+  关闭 `applyRootMotion` 时 owner 不再位移。
 - 动态 morph：`AnimationClip::properties/sampleProperty` 暴露 `.ab`
   `PropertyChannel`；`AnimatorSystem` 按 morph target 名或 `morph.<index>` 绑定，
   更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`；SceneResolve 导入 glTF
