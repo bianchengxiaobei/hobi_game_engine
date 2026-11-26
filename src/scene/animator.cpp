@@ -165,6 +165,56 @@ void blendPose(const animation::Pose& from, animation::Pose& to, const float wei
     }
 }
 
+void blendLayerPose(animation::Pose& out, const animation::Pose& layer, const float weight,
+                    const bool additive, const std::vector<float>& boneMask, std::size_t& blended) {
+    if (out.locals.size() != layer.locals.size() || weight <= 0.0f) {
+        return;
+    }
+    for (std::size_t index = 0; index < out.locals.size(); ++index) {
+        float maskWeight = 1.0f;
+        if (!boneMask.empty()) {
+            if (index < boneMask.size() && std::isfinite(boneMask[index])) {
+                maskWeight = std::clamp(boneMask[index], 0.0f, 1.0f);
+            } else {
+                maskWeight = 0.0f;
+            }
+        }
+        const float alpha = weight * maskWeight;
+        if (alpha <= 0.0f) {
+            continue;
+        }
+        animation::Pose::Local& target = out.locals[index];
+        const animation::Pose::Local& source = layer.locals[index];
+        if (additive) {
+            target.translation = Vec3{target.translation.x + source.translation.x * alpha,
+                                      target.translation.y + source.translation.y * alpha,
+                                      target.translation.z + source.translation.z * alpha};
+            target.scale = Vec3{target.scale.x * (1.0f + (source.scale.x - 1.0f) * alpha),
+                                target.scale.y * (1.0f + (source.scale.y - 1.0f) * alpha),
+                                target.scale.z * (1.0f + (source.scale.z - 1.0f) * alpha)};
+            const Quat delta = slerpQuat(Quat::identity(), source.rotation, alpha);
+            target.rotation = normalizeQuat(multiplyQuat(target.rotation, delta));
+        } else {
+            target.translation =
+                Vec3{blendFloat(target.translation.x, source.translation.x, alpha),
+                     blendFloat(target.translation.y, source.translation.y, alpha),
+                     blendFloat(target.translation.z, source.translation.z, alpha)};
+            target.rotation = slerpQuat(target.rotation, source.rotation, alpha);
+            target.scale = Vec3{blendFloat(target.scale.x, source.scale.x, alpha),
+                                blendFloat(target.scale.y, source.scale.y, alpha),
+                                blendFloat(target.scale.z, source.scale.z, alpha)};
+        }
+        ++blended;
+    }
+}
+
+struct LayerSample {
+    animation::Pose pose;
+    float weight = 0.0f;
+    bool additive = false;
+    const std::vector<float>* boneMask = nullptr;
+};
+
 struct ClipTimeStep {
     float time = 0.0f;
     bool finished = false;
@@ -542,7 +592,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
     const auto view = registry.view<AnimationPlayer>();
     for (const entt::entity entity : view) {
         ++impl_->stats.animators;
-        const AnimationPlayer& player = view.get<AnimationPlayer>(entity);
+        AnimationPlayer& player = view.get<AnimationPlayer>(entity);
         const SkinBinding* binding = registry.try_get<SkinBinding>(entity);
 
         if (player.clips.empty()) {
@@ -760,15 +810,65 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 }
             }
 
+            std::vector<LayerSample> layerSamples;
+            layerSamples.reserve(player.layers.size());
+            for (AnimationLayer& layer : player.layers) {
+                if (layer.clipIndex < 0 ||
+                    static_cast<std::size_t>(layer.clipIndex) >= player.clips.size()) {
+                    ++impl_->stats.layerClipsSkipped;
+                    continue;
+                }
+                const asset::AssetGuid& layerGuid =
+                    player.clips[static_cast<std::size_t>(layer.clipIndex)];
+                animation::AnimationClip* layerClip = nullptr;
+                std::string layerError;
+                const ClipLoadStatus layerStatus =
+                    impl_->loadClip(layerGuid, layerClip, layerError);
+                if (layerStatus != ClipLoadStatus::Ready) {
+                    ++impl_->stats.layerClipsSkipped;
+                    continue;
+                }
+                const float layerSpeed = std::isfinite(layer.speed) ? layer.speed : 0.0f;
+                const float layerStart = std::isfinite(layer.time) ? layer.time : 0.0f;
+                const ClipTimeStep layerStep =
+                    advanceClipTime(*layerClip, layerStart, dt, layerSpeed, player.playing);
+                layer.time = layerStep.time;
+                const float layerWeight =
+                    std::isfinite(layer.weight) ? std::clamp(layer.weight, 0.0f, 1.0f) : 0.0f;
+                if (layerWeight <= 0.0f) {
+                    continue;
+                }
+                animation::Pose layerPose;
+                if (!layerClip->sample(skeleton, layerStep.time, layerPose, &layerError) ||
+                    !layerPose.matches(skeleton)) {
+                    ++impl_->stats.layerClipsSkipped;
+                    continue;
+                }
+                layerSamples.push_back(LayerSample{std::move(layerPose), layerWeight,
+                                                   layer.additive, &layer.boneMask});
+                ++impl_->stats.layersSampled;
+            }
+
+            const animation::Pose* writePose = &pose;
+            animation::Pose layeredPose;
+            if (!layerSamples.empty()) {
+                layeredPose = pose;
+                for (const LayerSample& sample : layerSamples) {
+                    blendLayerPose(layeredPose, sample.pose, sample.weight, sample.additive,
+                                   *sample.boneMask, impl_->stats.layerBonesBlended);
+                }
+                writePose = &layeredPose;
+            }
+
             bool wroteAll = true;
-            for (std::size_t index = 0; index < pose.locals.size(); ++index) {
+            for (std::size_t index = 0; index < writePose->locals.size(); ++index) {
                 const entt::entity jointEntity = world.lookup(binding->joints[index]);
                 LocalTransform* transform = registry.try_get<LocalTransform>(jointEntity);
                 if (jointEntity == entt::null || transform == nullptr) {
                     wroteAll = false;
                     break;
                 }
-                const animation::Pose::Local& local = pose.locals[index];
+                const animation::Pose::Local& local = writePose->locals[index];
                 const bool stripRootMotion =
                     player.applyRootMotion && ownerTransform != nullptr && rootBone >= 0 &&
                     static_cast<std::size_t>(rootBone) == index && skeleton.bones[index].parent < 0;
@@ -859,22 +959,20 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         cache->hasPreviousSample = true;
         cache->lastTime = nextTime;
 
-        AnimationPlayer& mutablePlayer = registry.get<AnimationPlayer>(entity);
-        mutablePlayer.time = nextTime;
+        player.time = nextTime;
         bool sequenceAdvanced = false;
         if (reachedNewEnd && !clip->looping() &&
             player.sequenceMode != AnimationSequenceMode::Single) {
-            const std::size_t index = static_cast<std::size_t>(mutablePlayer.clipIndex);
-            const bool hasNext = index + 1 < mutablePlayer.clips.size();
+            const std::size_t index = static_cast<std::size_t>(player.clipIndex);
+            const bool hasNext = index + 1 < player.clips.size();
             const bool wrap = !hasNext && player.sequenceMode == AnimationSequenceMode::Loop;
             if (hasNext || wrap) {
-                mutablePlayer.clipIndex = hasNext ? static_cast<std::int32_t>(index + 1) : 0;
-                mutablePlayer.time = 0.0f;
-                mutablePlayer.playing = true;
+                player.clipIndex = hasNext ? static_cast<std::int32_t>(index + 1) : 0;
+                player.time = 0.0f;
+                player.playing = true;
                 sequenceAdvanced = true;
                 ++impl_->stats.sequenceAdvances;
-                if (mutablePlayer.clips[static_cast<std::size_t>(mutablePlayer.clipIndex)] ==
-                    guid) {
+                if (player.clips[static_cast<std::size_t>(player.clipIndex)] == guid) {
                     cache->hasPreviousPose = false;
                     cache->hasPreviousSample = false;
                     cache->activeClip = guid;
@@ -882,7 +980,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
         }
         if (finished && !sequenceAdvanced) {
-            mutablePlayer.playing = false;
+            player.playing = false;
         }
         ++impl_->stats.sampled;
         if (binding != nullptr) {

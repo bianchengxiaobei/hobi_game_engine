@@ -256,8 +256,18 @@ enum class AnimationSequenceMode : std::uint8_t {
     Loop,
 };
 
+struct AnimationLayer {
+    std::int32_t clipIndex = 0;
+    float time = 0.0f;
+    float speed = 1.0f;
+    float weight = 1.0f;
+    bool additive = false;
+    std::vector<float> boneMask;
+};
+
 struct AnimationPlayer {
     std::vector<asset::AssetGuid> clips;
+    std::vector<AnimationLayer> layers;
     std::int32_t clipIndex = 0;
     float speed = 1.0f;
     float time = 0.0f;

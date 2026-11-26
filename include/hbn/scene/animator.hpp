@@ -44,6 +44,9 @@ struct AnimatorStats {
     std::size_t transitionsStarted = 0;
     std::size_t transitionsCompleted = 0;
     std::size_t sequenceAdvances = 0;
+    std::size_t layersSampled = 0;
+    std::size_t layerBonesBlended = 0;
+    std::size_t layerClipsSkipped = 0;
     std::size_t rootMotionApplied = 0;
     std::size_t missingClips = 0;
     std::size_t pendingClips = 0;

@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；全量 113/113、常规 72/72。
+  截图与 ecs-graphics reference 0-diff；全量 115/115、常规 74/74。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -247,8 +247,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 过渡、序列与 End：`AnimationPlayer.fadeDuration` 在 `clipIndex` 变化时做 Pose
   交叉淡化（TRS 混合）；`fadeMode` 对齐 Animancer 的六种模式，`fadeCurve` 可
   重映射进度曲线；`sequenceMode=Once/Loop` 按 `clips` 顺序自动推进并在边界
-  派发 End；单测覆盖 50% 混合、NormalizedFromStart、二次曲线、序列推进/循环
-  与 End 去重。
+  派发 End；`layers` 支持按骨遮罩的 override 层与 additive 层叠加。单测覆盖
+  50% 混合、NormalizedFromStart、二次曲线、序列推进/循环、层叠加与 End 去重。
 - 动画事件：`AnimationClip::events` 暴露 marker；`AnimatorSystem` 跨帧/循环检测
   并 `enqueue` `AnimationEvent` 到 dispatcher，含首帧/循环边界去重。
 - 根运动：`animation::extractRootMotion` 计算根骨世界 delta；`applyRootMotion`
@@ -256,7 +256,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 动态 morph：`AnimationClip::properties/sampleProperty` 暴露 `.ab`
   `PropertyChannel`；`AnimatorSystem` 按 morph target 名或 `morph.<index>` 绑定，
   更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`。
-- 待完成：状态机与多层混合、glTF weights 导入、1000 实例预算。
+- 待完成：状态机与层间淡入淡出、glTF weights 导入、1000 实例预算。
 
 ## M6 相机与时间线（5 - 5.5 月）
 

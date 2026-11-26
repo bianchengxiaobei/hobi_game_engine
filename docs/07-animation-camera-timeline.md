@@ -11,8 +11,18 @@
 ## 2. 引擎侧设计（M5 已落地部分）
 
 ```cpp
+struct hbn::AnimationLayer {
+    std::int32_t clipIndex = 0;       // player.clips 索引
+    float time = 0.0f;
+    float speed = 1.0f;
+    float weight = 1.0f;
+    bool additive = false;
+    std::vector<float> boneMask;      // 按 skeleton 骨序；空表示全骨
+};
+
 struct hbn::AnimationPlayer {
     std::vector<asset::AssetGuid> clips;
+    std::vector<AnimationLayer> layers;
     std::int32_t clipIndex = 0;
     float speed = 1.0f;
     float time = 0.0f;
@@ -59,13 +69,20 @@ struct hbn::AnimationPlayer {
    从 time 0 开始。序列内部 Clip 的 End 被抑制，只在序列边界（最后一个 Clip）
    派发 End，对齐 `ClipTransitionSequence`；自然循环的中间 Clip 会停留，序列
    不会越过它。
+10. `layers` 仅在实体有 `SkinBinding` 时处理，在基础 Pose 与根运动之后按数组
+    顺序叠加：override 层对 translation/scale 线性插值、rotation slerp；
+    `additive=true` 时按相对 identity 的增量累积（translation 相加、scale 乘
+    `1 + (v-1)*w`、rotation 乘增量 quat）。`boneMask` 按 skeleton 骨序给出每骨
+    权重，空数组表示全骨；层 `time` 按自身 `speed` 独立推进，权重为 0 时仍推进
+    但不采样。层不参与基础 Clip 的 root motion、morph、marker/End 事件，且
+    `applyRootMotion` 时顶层根骨会写回 bind pose，因此层对根骨的修改不生效。
 
 `glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
 `AnimationPlayer` 的
-`clipIndex/speed/time/fadeDuration/fadeMode/fadeCurve/sequenceMode/playing/applyRootMotion`
+`clipIndex/speed/time/fadeDuration/fadeMode/fadeCurve/sequenceMode/layers/playing/applyRootMotion`
 是运行时状态，不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
 `AnimatorStats` 额外暴露
-`transitionsStarted/transitionsCompleted/sequenceAdvances/endEventsFired`
+`transitionsStarted/transitionsCompleted/sequenceAdvances/layersSampled/layerBonesBlended/layerClipsSkipped/endEventsFired`
 供测试与状态机观测。
 
 ## 3. 调色板与动态 skin
@@ -146,8 +163,8 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
   与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离；新增
   `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言、NormalizedFromStart 的
   时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重、非循环 Clip
-  的 End 事件只触发一次，以及 `sequenceMode=Once/Loop` 的自动推进、跨 Clip
-  淡化与序列边界 End 抑制。
+  的 End 事件只触发一次，`sequenceMode=Once/Loop` 的自动推进、跨 Clip
+  淡化与序列边界 End 抑制，以及带 `boneMask` 的 override 层与 additive 层叠加。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -162,7 +179,7 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 待完成：
 
-1. 状态机与多层混合（已支持 `sequenceMode=Once/Loop` 的顺序播放）。
+1. 状态机与层间淡入淡出（已支持静态多层 override/additive 与骨遮罩）。
 2. 根运动开关关闭路径与多循环边界。
 3. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
 4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。

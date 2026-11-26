@@ -44,6 +44,24 @@ std::vector<std::uint8_t> encodePositionClip(const float x, const float length =
     clip.channels.push_back(channel);
     return anim::encodeClip(clip);
 }
+
+std::vector<std::uint8_t> encodeTwoBonePositionClip(const float rootX, const float childX,
+                                                    const float length = 1.0f) {
+    anim::BoneLocalClip clip;
+    clip.length = length;
+    for (std::uint32_t bone = 0; bone < 2; ++bone) {
+        anim::BoneChannel channel;
+        channel.boneIndex = bone;
+        channel.hasPosition = 1;
+        const float x = bone == 0 ? rootX : childX;
+        channel.position[0].keys = {
+            anim::Keyframe{0.0f, x, 0.0f, 0.0f},
+            anim::Keyframe{length, x, 0.0f, 0.0f},
+        };
+        clip.channels.push_back(channel);
+    }
+    return anim::encodeClip(clip);
+}
 #endif
 
 hbn::PersistentId createJoint(hbn::World& world, hbn::PersistentId parent, const char* name,
@@ -479,6 +497,106 @@ TEST_CASE("animator loops a clip sequence") {
     CHECK(player.clipIndex == 1);
     CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
           doctest::Approx(10.0f));
+#endif
+}
+
+TEST_CASE("animator blends masked override layers") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId rootJoint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::PersistentId childJoint =
+        createJoint(world, rootJoint, "Hips", hbn::Vec3{5.0f, 0.0f, 0.0f});
+    const hbn::asset::AssetGuid baseGuid = clipGuid(0x81);
+    const hbn::asset::AssetGuid layerGuid = clipGuid(0x82);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, rootJoint, childJoint, baseGuid, layerGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {rootJoint, childJoint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity(), hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {baseGuid, layerGuid};
+            hbn::AnimationLayer layer;
+            layer.clipIndex = 1;
+            layer.weight = 0.5f;
+            layer.boneMask = {1.0f, 0.0f};
+            player.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> baseBytes = encodeTwoBonePositionClip(10.0f, 10.0f);
+    const std::vector<std::uint8_t> layerBytes = encodeTwoBonePositionClip(40.0f, 80.0f);
+    const std::span<const std::byte> baseData(reinterpret_cast<const std::byte*>(baseBytes.data()),
+                                              baseBytes.size());
+    const std::span<const std::byte> layerData(
+        reinterpret_cast<const std::byte*>(layerBytes.data()), layerBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(baseGuid, baseData, &error));
+    REQUIRE(animator.decodeClip(layerGuid, layerData, &error));
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().layersSampled == 1);
+    CHECK(animator.stats().layerBonesBlended == 1);
+    CHECK(animator.stats().layerClipsSkipped == 0);
+    CHECK(animator.stats().bonesWritten == 2);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(rootJoint)).position.x ==
+          doctest::Approx(25.0f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(childJoint)).position.x ==
+          doctest::Approx(10.0f));
+    const hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    REQUIRE(player.layers.size() == 1);
+    CHECK(player.layers[0].time == doctest::Approx(0.25f));
+#endif
+}
+
+TEST_CASE("animator applies additive layers") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid baseGuid = clipGuid(0x83);
+    const hbn::asset::AssetGuid layerGuid = clipGuid(0x84);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, baseGuid, layerGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {baseGuid, layerGuid};
+            hbn::AnimationLayer layer;
+            layer.clipIndex = 1;
+            layer.weight = 0.5f;
+            layer.additive = true;
+            player.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> baseBytes = encodePositionClip(10.0f);
+    const std::vector<std::uint8_t> layerBytes = encodePositionClip(5.0f);
+    const std::span<const std::byte> baseData(reinterpret_cast<const std::byte*>(baseBytes.data()),
+                                              baseBytes.size());
+    const std::span<const std::byte> layerData(
+        reinterpret_cast<const std::byte*>(layerBytes.data()), layerBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(baseGuid, baseData, &error));
+    REQUIRE(animator.decodeClip(layerGuid, layerData, &error));
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().layersSampled == 1);
+    CHECK(animator.stats().layerBonesBlended == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(12.5f));
+    CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId)).layers[0].time ==
+          doctest::Approx(0.25f));
 #endif
 }
 

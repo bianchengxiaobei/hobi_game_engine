@@ -49,6 +49,8 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added `AnimationSequenceMode` (`Single`/`Once`/`Loop`): non-looping clips
   auto-advance through `clips` with the configured fade, suppress intermediate
   End events, and emit End at the sequence boundary.
+- Added `AnimationLayer` override/additive layers with per-bone masks; layer
+  times advance independently and blend on top of the base pose.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and
