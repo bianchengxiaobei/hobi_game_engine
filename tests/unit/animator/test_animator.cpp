@@ -338,6 +338,150 @@ TEST_CASE("animator applies a custom fade curve") {
           doctest::Approx(30.0f));
 #endif
 }
+TEST_CASE("animator advances through a clip sequence with crossfades") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x61);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x62);
+    const hbn::asset::AssetGuid thirdGuid = clipGuid(0x63);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, firstGuid, secondGuid, thirdGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid, thirdGuid};
+            player.fadeDuration = 0.5f;
+            player.sequenceMode = hbn::AnimationSequenceMode::Once;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> firstBytes = encodePositionClip(10.0f, 0.5f);
+    const std::vector<std::uint8_t> secondBytes = encodePositionClip(20.0f, 0.5f);
+    const std::vector<std::uint8_t> thirdBytes = encodePositionClip(30.0f, 0.5f);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+    const std::span<const std::byte> thirdData(
+        reinterpret_cast<const std::byte*>(thirdBytes.data()), thirdBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
+    std::string error;
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+    REQUIRE(animator.decodeClip(thirdGuid, thirdData, &error));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    CHECK(animator.stats().sequenceAdvances == 1);
+    CHECK(animator.stats().endEventsFired == 0);
+    CHECK(player.clipIndex == 1);
+    CHECK(player.time == doctest::Approx(0.0f));
+    CHECK(player.playing);
+    world.endFrame();
+    CHECK(recorder.events.empty());
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(player.time == doctest::Approx(0.25f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(15.0f));
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().transitionsCompleted == 1);
+    CHECK(animator.stats().sequenceAdvances == 1);
+    CHECK(animator.stats().endEventsFired == 0);
+    CHECK(player.clipIndex == 2);
+    CHECK(player.time == doctest::Approx(0.0f));
+    CHECK(player.playing);
+    world.endFrame();
+    CHECK(recorder.events.empty());
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().sequenceAdvances == 0);
+    CHECK(animator.stats().endEventsFired == 1);
+    CHECK_FALSE(player.playing);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(30.0f));
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events[0].clip == thirdGuid);
+    CHECK(recorder.events[0].kind == hbn::scene::AnimationEventKind::End);
+#endif
+}
+
+TEST_CASE("animator loops a clip sequence") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x71);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x72);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, firstGuid, secondGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid};
+            player.sequenceMode = hbn::AnimationSequenceMode::Loop;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> firstBytes = encodePositionClip(10.0f, 0.5f);
+    const std::vector<std::uint8_t> secondBytes = encodePositionClip(20.0f, 0.5f);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
+    std::string error;
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    CHECK(animator.stats().sequenceAdvances == 1);
+    CHECK(player.clipIndex == 1);
+    world.endFrame();
+    CHECK(recorder.events.empty());
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().sequenceAdvances == 1);
+    CHECK(animator.stats().endEventsFired == 1);
+    CHECK(player.clipIndex == 0);
+    CHECK(player.time == doctest::Approx(0.0f));
+    CHECK(player.playing);
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events[0].clip == secondGuid);
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().sequenceAdvances == 1);
+    CHECK(player.clipIndex == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(10.0f));
+#endif
+}
+
 TEST_CASE("animator dispatches one end event when a clip finishes") {
 #if !defined(HBN_HAS_ANIM)
     MESSAGE("AnimancerCpp is unavailable");

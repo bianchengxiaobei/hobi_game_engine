@@ -32,10 +32,10 @@ tests/
 | Mode | 内容 | 使用场景 |
 |---|---|---|
 | `auto` | 按 git 改动选择 quick/anim/render | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 70 个 | 非渲染、非动画改动 |
+| `quick` | `build/win-<config>` 标准链 72 个 | 非渲染、非动画改动 |
 | `anim` | 标准链 + `hbn.animation`/`hbn.animator`/animated render | 动画/Animator 改动 |
 | `render` | 标准链 + full 链 render/scene/asset | 渲染、golden、SceneResolve 改动 |
-| `full` | 标准链 + full 111 个 | 提交前、每日、CI |
+| `full` | 标准链 + full 113 个 | 提交前、每日、CI |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
@@ -117,8 +117,9 @@ Debug/Release 矩阵仍由 CI 和每日任务覆盖。
   `gpuDeformation=true`、`deformationDispatches>0`，并使用分后端
   `tests/golden/hbn_render_morph_d3d11.png`（2629B）、`_vulkan.png`（2615B）基线。
 - Animator 单测覆盖 `clipIndex + fadeDuration` 的 50% Pose 交叉淡化、
-  `NormalizedFromStart`、自定义 `fadeCurve`，以及非循环 Clip 的
-  `AnimationEventKind::End` 只派发一次。Animated：`hbn.render.animated_d3d11`
+  `NormalizedFromStart`、自定义 `fadeCurve`、`sequenceMode=Once/Loop` 自动推进
+  与序列边界 End，以及非循环 Clip 的 `AnimationEventKind::End` 只派发一次。
+  Animated：`hbn.render.animated_d3d11`
   以 `--scene=animated --frames=5` 运行时编码
   带根骨位移与 morph 属性曲线的 `.ab`；校验 5 帧后 `MorphWeights`/`BlendShapeWeights`
   更新、`gpuDeformation=true`、`deformationDispatches>0`，并匹配

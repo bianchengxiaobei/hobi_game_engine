@@ -250,6 +250,12 @@ enum class AnimationFadeMode : std::uint8_t {
 
 using AnimationFadeCurve = float (*)(float);
 
+enum class AnimationSequenceMode : std::uint8_t {
+    Single,
+    Once,
+    Loop,
+};
+
 struct AnimationPlayer {
     std::vector<asset::AssetGuid> clips;
     std::int32_t clipIndex = 0;
@@ -258,6 +264,7 @@ struct AnimationPlayer {
     float fadeDuration = 0.0f;
     AnimationFadeMode fadeMode = AnimationFadeMode::FixedSpeed;
     AnimationFadeCurve fadeCurve = nullptr;
+    AnimationSequenceMode sequenceMode = AnimationSequenceMode::Single;
     bool playing = true;
     bool applyRootMotion = false;
 };

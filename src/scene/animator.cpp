@@ -667,6 +667,9 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             advanceClipTime(*clip, previousTime, dt, player.speed, player.playing);
         const float nextTime = targetStep.time;
         const bool finished = targetStep.finished;
+        const bool reachedNewEnd =
+            finished && player.playing && dt != 0.0f && player.speed != 0.0f &&
+            (player.speed > 0.0f ? previousTime < clip->duration() : previousTime > 0.0f);
 
         animation::Pose pose;
         bool sourceSampled = false;
@@ -836,14 +839,16 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             const float eventEnd = clip->looping() ? rawEndTime : nextTime;
             fireClipEvents(world, entity, guid, *clip, previousTime, eventEnd, player.speed,
                            !cache->hasPreviousSample, impl_->stats.eventsFired);
-            const bool reachedNewEnd =
-                finished &&
-                (player.speed > 0.0f ? previousTime < clip->duration() : previousTime > 0.0f);
             if (reachedNewEnd && !clip->looping()) {
-                world.events().enqueue(AnimationEvent{entity, guid, 0,
-                                                      player.speed < 0.0f ? 0.0f : 1.0f, nextTime,
-                                                      AnimationEventKind::End});
-                ++impl_->stats.endEventsFired;
+                const bool sequence = player.sequenceMode != AnimationSequenceMode::Single;
+                const bool sequenceBoundary =
+                    static_cast<std::size_t>(player.clipIndex) + 1 >= player.clips.size();
+                if (!sequence || sequenceBoundary) {
+                    world.events().enqueue(AnimationEvent{entity, guid, 0,
+                                                          player.speed < 0.0f ? 0.0f : 1.0f,
+                                                          nextTime, AnimationEventKind::End});
+                    ++impl_->stats.endEventsFired;
+                }
             }
         }
 
@@ -856,7 +861,27 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
 
         AnimationPlayer& mutablePlayer = registry.get<AnimationPlayer>(entity);
         mutablePlayer.time = nextTime;
-        if (finished) {
+        bool sequenceAdvanced = false;
+        if (reachedNewEnd && !clip->looping() &&
+            player.sequenceMode != AnimationSequenceMode::Single) {
+            const std::size_t index = static_cast<std::size_t>(mutablePlayer.clipIndex);
+            const bool hasNext = index + 1 < mutablePlayer.clips.size();
+            const bool wrap = !hasNext && player.sequenceMode == AnimationSequenceMode::Loop;
+            if (hasNext || wrap) {
+                mutablePlayer.clipIndex = hasNext ? static_cast<std::int32_t>(index + 1) : 0;
+                mutablePlayer.time = 0.0f;
+                mutablePlayer.playing = true;
+                sequenceAdvanced = true;
+                ++impl_->stats.sequenceAdvances;
+                if (mutablePlayer.clips[static_cast<std::size_t>(mutablePlayer.clipIndex)] ==
+                    guid) {
+                    cache->hasPreviousPose = false;
+                    cache->hasPreviousSample = false;
+                    cache->activeClip = guid;
+                }
+            }
+        }
+        if (finished && !sequenceAdvanced) {
             mutablePlayer.playing = false;
         }
         ++impl_->stats.sampled;

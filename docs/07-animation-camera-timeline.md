@@ -19,6 +19,7 @@ struct hbn::AnimationPlayer {
     float fadeDuration = 0.0f;        // clipIndex 变化时的交叉淡化秒数
     AnimationFadeMode fadeMode = AnimationFadeMode::FixedSpeed;
     AnimationFadeCurve fadeCurve = nullptr; // [0,1] -> [0,1]；null 为线性
+    AnimationSequenceMode sequenceMode = AnimationSequenceMode::Single;
     bool playing = true;              // 时间推进开关；仍会采样当前姿态
     bool applyRootMotion = false;     // 提取并消费根骨 delta
 };
@@ -52,12 +53,19 @@ struct hbn::AnimationPlayer {
    目标 Clip 重新开始淡化。
 8. 非循环 Clip 到达端点时入队一次 `AnimationEventKind::End`（`name = 0`，
    `normalizedTime = 1/0`，`time = duration/0`）；普通 marker 的 kind 为 `Marker`。
+9. `sequenceMode` 为 `Once/Loop` 时，当前非循环 Clip 结束后自动切到
+   `clips[clipIndex + 1]`：`Once` 播到最后一个 Clip 停止，`Loop` 在最后一个
+   Clip 结束后回到索引 0；切换沿用 `fadeDuration/fadeMode/fadeCurve`，并在下一帧
+   从 time 0 开始。序列内部 Clip 的 End 被抑制，只在序列边界（最后一个 Clip）
+   派发 End，对齐 `ClipTransitionSequence`；自然循环的中间 Clip 会停留，序列
+   不会越过它。
 
 `glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
 `AnimationPlayer` 的
-`clipIndex/speed/time/fadeDuration/fadeMode/fadeCurve/playing/applyRootMotion`
+`clipIndex/speed/time/fadeDuration/fadeMode/fadeCurve/sequenceMode/playing/applyRootMotion`
 是运行时状态，不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
-`AnimatorStats` 额外暴露 `transitionsStarted/transitionsCompleted/endEventsFired`
+`AnimatorStats` 额外暴露
+`transitionsStarted/transitionsCompleted/sequenceAdvances/endEventsFired`
 供测试与状态机观测。
 
 ## 3. 调色板与动态 skin
@@ -137,8 +145,9 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
   `LocalTransform`、`MorphWeights` 目标名绑定与权重更新、循环/截断、缺失 Clip
   与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离；新增
   `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言、NormalizedFromStart 的
-  时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重，以及非循环
-  Clip 的 End 事件只触发一次。
+  时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重、非循环 Clip
+  的 End 事件只触发一次，以及 `sequenceMode=Once/Loop` 的自动推进、跨 Clip
+  淡化与序列边界 End 抑制。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -153,7 +162,7 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 待完成：
 
-1. 多 Clip 序列/状态机与层混合（当前仅两态 Pose 交叉淡化）。
+1. 状态机与多层混合（已支持 `sequenceMode=Once/Loop` 的顺序播放）。
 2. 根运动开关关闭路径与多循环边界。
 3. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
 4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
