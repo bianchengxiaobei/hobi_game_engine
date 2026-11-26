@@ -27,8 +27,15 @@ ctest --preset win-debug
 .\build\win-debug\tests\integration\Debug\hbn_min.exe --smoke
 ```
 
-Release 使用同名 `win-release` preset 与 `Release` 配置。全量模块构建、`hobi_new_game`
-和 CI 命令见 [docs/11-platform-build-deps.md](docs/11-platform-build-deps.md)。
+Release 使用同名 `win-release` preset 与 `Release` 配置。日常按改动分层测试：
+
+```powershell
+.\tools\run-tests.ps1 -Mode auto
+.\tools\run-tests.ps1 -Mode full   # 提交前/每日
+```
+
+全量模块构建、`hobi_new_game` 和 CI 命令见
+[docs/11-platform-build-deps.md](docs/11-platform-build-deps.md)。
 
 ## 文档索引
 

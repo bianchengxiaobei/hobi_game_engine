@@ -64,6 +64,20 @@ ctest --preset win-debug
 全量模块链使用 `docs/11` 8.2 节的 root 参数与 `build/full-debug`；CI 使用
 `.github/workflows/ci.yml`。
 
+日常按改动分层测试，不要每次跑完整 GPU smoke：
+
+```powershell
+.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选择 quick/anim/render
+.\tools\run-tests.ps1 -Mode quick      # win 标准链 65 个，渲染无关改动
+.\tools\run-tests.ps1 -Mode anim       # 标准链 + animation/animator/animated golden
+.\tools\run-tests.ps1 -Mode render     # 标准链 + full render/scene/asset
+.\tools\run-tests.ps1 -Mode full       # 提交前/每日：标准链 + full 104
+.\tools\run-tests.ps1 -Mode auto -DryRun
+```
+
+`-Config Debug` 切换 Debug，`-SkipBuild` 只跑已构建测试。`auto` 在仅文档改动时不跑
+测试；渲染/组件改动至少跑 `render`。完整 `full` 留给提交前、每日或 CI。
+
 ## 提交约定
 
 - 一个提交只做一件事；消息格式：`<scope>: <what>`，例如 `world: add command buffer flush`。

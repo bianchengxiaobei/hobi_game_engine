@@ -25,6 +25,27 @@ tests/
 
 各模块也可自带测试 target，但 CI 统一通过 `ctest` 聚合。
 
+## 2.1 本地分层测试
+
+`tools/run-tests.ps1` 按改动选择测试范围，避免每次改动都跑全部 GPU smoke：
+
+| Mode | 内容 | 使用场景 |
+|---|---|---|
+| `auto` | 按 git 改动选择 quick/anim/render | 日常默认 |
+| `quick` | `build/win-<config>` 标准链 65 个 | 非渲染、非动画改动 |
+| `anim` | 标准链 + `hbn.animation`/`hbn.animator`/`animated_d3d11` | 动画/Animator 改动 |
+| `render` | 标准链 + full 链 render/scene/asset | 渲染、golden、SceneResolve 改动 |
+| `full` | 标准链 + full 104 个 | 提交前、每日、CI |
+
+```powershell
+.\tools\run-tests.ps1 -Mode auto
+.\tools\run-tests.ps1 -Mode anim -Config Release
+.\tools\run-tests.ps1 -Mode auto -DryRun
+```
+
+仅文档改动不跑测试；`-Config Debug` 切 Debug，`-SkipBuild` 跳过构建。完整
+Debug/Release 矩阵仍由 CI 和每日任务覆盖。
+
 ## 3. Golden 策略
 
 - 每个渲染改动至少覆盖：D3D11 与 Vulkan 各一张截图。
