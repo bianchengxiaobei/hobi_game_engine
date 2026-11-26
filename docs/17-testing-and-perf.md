@@ -36,9 +36,9 @@ tests/
 | `anim` | 只构建 animation/animator target，跑 20 个单测与基准 | 动画/Animator 逻辑改动 |
 | `camera` | 只构建 camera target，跑 4 个单测 | CineRig、相机优先级/混合、输出改动 |
 | `timeline` | 只构建 timeline target，跑 8 个单测 | Timeline JSON、轨道绑定、暂停/速度/Control 改动 |
-| `data` | 只构建 asset/scene target，跑 17 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
-| `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 43 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 134 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `data` | 只构建 asset/scene target，跑 18 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
+| `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 44 个含 GPU smoke | 渲染、golden、渲染集成改动 |
+| `full` | full 目录 135 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
@@ -201,8 +201,10 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   相关），不计入中位门禁。
 - 相机/灯同步：`hbn.asset.camera sync writes prioritized ECS cameras into the render
   scene` 校验 priority 排序、变换/投影字段和缺失 `LocalToWorld` 跳过；
-  `hbn.asset.light sync writes ECS lights into the render scene` 校验类型、区域/
-  阴影参数、名称、世界矩阵与缺失变换跳过，并验证空 World 清空场景列表。
+  `hbn.asset.camera pipeline updates rigs before syncing the render scene` 校验
+  rig → override → scene 顺序及销毁回退；`hbn.asset.light sync writes ECS lights
+  into the render scene` 校验类型、区域/阴影参数、名称、世界矩阵与缺失变换跳过，
+  并验证空 World 清空场景列表。
 - 全量链接冒烟：`hbn.integration.game_loop` 启动 `hobi_new_game --headless --frames=3`，
   链接 Parcel/insys/anim/timeline/cinerig 后运行空场景循环。
 - 帧循环冒烟：`hbn.integration.frame_loop` 验证 3 帧、BeginFrame..EndFrame 顺序与

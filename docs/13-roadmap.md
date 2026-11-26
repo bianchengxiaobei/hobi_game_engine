@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 134 个用例、常规 85 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 135 个用例、常规 85 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -292,7 +292,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - `CameraSyncSystem::setCameraFrame()` 已接线：CineRig 帧成为
   `scene.cameras.front()`/`cameraStates()[0]`，ForwardRenderer 使用其实际 view，
   ECS `Camera` 保留为次级视图；`hbn.asset.camera sync` 覆盖覆盖帧、镜头矩阵与
-  clear/culling 输出。
+  clear/culling 输出。`scene::CameraPipeline` 固定 rig → frame → scene 顺序，
+  `hbn.asset.camera pipeline` 覆盖 rig 驱动与销毁回退。
 - `hbn_timeline` 模块已落地：`TimelinePlayer` 组件（资产 GUID、state/time/speed/
   loop/bindings）、`TimelineService` JSON 资产加载与按 `PersistentId` 绑定；
   Animation 轨道从 `SkinBinding` 建骨架并把解码 `.ab` 的 Pose 写回 joint
@@ -305,8 +306,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   子层级/嵌套 Director 与 Animation 轨道。
 - 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、Control 的
   Particle/Prefab target、专用相机轨；CineRig procedural body/aim、
-  target group、physics deocclusion 后置。游戏循环需固定
-  `CameraRigSystem -> CameraSyncSystem` 调度顺序。
+  target group、physics deocclusion 后置。游戏/渲染会话需接入
+  `CameraPipeline`（或保持 `CameraRigSystem -> CameraSyncSystem` 顺序）。
 
 ## M7 音频与 UI（5.5 - 6.5 月）
 

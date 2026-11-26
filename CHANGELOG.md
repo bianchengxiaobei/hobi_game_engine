@@ -19,7 +19,9 @@ Keep a Changelog, and the project uses semantic versioning.
   The CineRig frame becomes the first RenderScene camera and active
   `CameraViewState` (lens, aspect, near/far, orthographic xmag/ymag, priority,
   clear color, and culling mask), while ECS cameras remain secondary views.
-  `hbn.asset.camera sync` covers the override and fallback paths.
+  `scene::CameraPipeline` fixes the rig → frame → RenderScene order and clears
+  the override when no rig is active. `hbn.asset.camera sync` and
+  `hbn.asset.camera pipeline` cover the override, ordering, and fallback paths.
 - Added the `hbn_timeline` module with the `TimelinePlayer` component and
   `TimelineService`. JSON timeline assets bind slots to `PersistentId` targets;
   Animation tracks build a skeleton from `SkinBinding` and write decoded `.ab`

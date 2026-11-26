@@ -3,6 +3,7 @@
 
 #include <hbn/asset/asset.hpp>
 #include <hbn/asset/render_assets.hpp>
+#include <hbn/scene/camera_pipeline.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/scene_loader.hpp>
 #include <hbn/scene/scene_resolve.hpp>
@@ -1048,6 +1049,55 @@ TEST_CASE("camera sync writes prioritized ECS cameras into the render scene") {
     CHECK(scene.cameras.empty());
     CHECK(sync.cameraStates().empty());
     CHECK(sync.activeCamera() == nullptr);
+}
+
+TEST_CASE("camera pipeline updates rigs before syncing the render scene") {
+    hbn::World world;
+    hbn::scene::CameraPipeline pipeline;
+    pipeline.cameraService().setAspect(2.0f);
+
+    const hbn::PersistentId rig = world.commands().create({}, [&world](const entt::entity entity) {
+        hbn::LocalTransform transform;
+        transform.position = hbn::Vec3{3.0f, 4.0f, 5.0f};
+        world.registry().emplace<hbn::LocalTransform>(entity, transform);
+        hbn::camera::CameraRig camera;
+        camera.priority = 42;
+        camera.fieldOfView = 0.8f;
+        camera.nearClip = 0.2f;
+        camera.farClip = 90.0f;
+        camera.cullingMask = 0x00000005U;
+        camera.clearColor = hbn::Vec4{0.2f, 0.3f, 0.4f, 1.0f};
+        world.registry().emplace<hbn::camera::CameraRig>(entity, camera);
+        world.registry().emplace<hbn::Name>(entity, hbn::Name{"rig"});
+    });
+    world.commands().flush(world.registry());
+
+    hbg::render::RenderScene scene;
+    scene.cameras.emplace_back();
+    std::string error = "stale";
+    REQUIRE(pipeline.update(world, scene, 0.1f, &error));
+    CHECK(error.empty());
+    CHECK(pipeline.frame().hasCamera);
+    CHECK(pipeline.frame().camera == rig);
+    CHECK(pipeline.rigStats().active == 1);
+    CHECK(pipeline.sync().stats().overrides == 1);
+    REQUIRE(scene.cameras.size() == 1);
+    CHECK(scene.cameras[0].name == "rig");
+    CHECK(scene.cameras[0].yfov == doctest::Approx(0.8f));
+    CHECK(scene.cameras[0].aspect == doctest::Approx(2.0f));
+    CHECK(scene.cameras[0].world.values[12] == doctest::Approx(3.0f));
+    CHECK(scene.cameras[0].world.values[13] == doctest::Approx(4.0f));
+    CHECK(scene.cameras[0].world.values[14] == doctest::Approx(5.0f));
+    CHECK(pipeline.sync().cameraStates()[0].cullingMask == 0x00000005U);
+    CHECK(pipeline.sync().cameraStates()[0].clearColor.x == doctest::Approx(0.2f));
+
+    world.commands().destroy(rig);
+    world.commands().flush(world.registry());
+    REQUIRE(pipeline.update(world, scene, 0.1f, &error));
+    CHECK(error.empty());
+    CHECK_FALSE(pipeline.frame().hasCamera);
+    CHECK(pipeline.sync().stats().overrides == 0);
+    CHECK(scene.cameras.empty());
 }
 
 TEST_CASE("light sync writes ECS lights into the render scene") {

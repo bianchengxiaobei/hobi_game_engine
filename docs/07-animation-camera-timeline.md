@@ -186,6 +186,9 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - CineRig 缺失时同一 API 降级为最高优先级启用 rig 直出，不混合。
 - `CameraRigSystem` 是 scheduler 友好的 LateUpdate 包装，内部只调用
   `CameraService::update`。
+- `scene::CameraPipeline` 固定顺序：`CameraRigSystem` 更新 → 有帧则
+  `setCameraFrame`、无帧则 `clearCameraFrame` → `CameraSyncSystem` 写入
+  RenderScene；游戏/渲染循环应使用它或保持同样顺序。
 
 ## 6. Timeline
 
@@ -249,6 +252,8 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - `hbn.asset.camera sync`（全量链）：CineRig `CameraFrame` 覆盖为 RenderScene
   首相机，校验透视/正交镜头、aspect、near/far、xmag/ymag、旋转矩阵、priority、
   clear color/culling mask，以及 `clearCameraFrame()` 后回退到 ECS 相机。
+- `hbn.asset.camera pipeline`（全量链）：验证 `CameraPipeline` 先更新 rig、再写入
+  RenderScene，覆盖帧成为首相机，rig 销毁后清空 override 并回退。
 - `hbn.timeline.*`：JSON 的 Animation/Activation/Audio/Signal/Control 轨道、1.5s
   marker 触发、seek 不触发通知、pause 冻结、speed 缩放；解码 `.ab` 后 Pose 写入
   joint `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`，Control 轨
@@ -259,6 +264,7 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 1. 根运动开关关闭路径与多循环边界。
 2. CineRig procedural body/aim、target group、physics deocclusion 后置；
-   游戏循环中需要固定 `CameraRigSystem -> CameraSyncSystem` 的调度顺序。
+   游戏/渲染会话需接入 `CameraPipeline`（或保持
+   `CameraRigSystem -> CameraSyncSystem` 的调度顺序）。
 3. Timeline：真实音频后端消费 audio 事件、Control 的 Particle/Prefab target 与
    专用相机轨；Video 轨道后置。
