@@ -76,6 +76,11 @@ hbn_set_engine_warnings(hbn_render_smoke)
 hbn_set_runtime_library(hbn_render_smoke)
 set_target_properties(hbn_render_smoke PROPERTIES FOLDER "tests")
 
+if(TARGET anim)
+    target_compile_definitions(hbn_render_smoke PRIVATE HBN_HAS_ANIM=1)
+    target_link_libraries(hbn_render_smoke PRIVATE anim)
+endif()
+
 if(EXISTS "${HBN_ECS_ROOT}/renderer/src/app/window.h")
     file(READ "${HBN_ECS_ROOT}/renderer/src/app/window.h" hbn_ecs_window_header)
     if(hbn_ecs_window_header MATCHES "glfwWindow")
@@ -247,4 +252,14 @@ if(WIN32)
         RESOURCE_LOCK hbn_gpu
         SKIP_RETURN_CODE 77
         TIMEOUT 30)
+
+    if(TARGET anim)
+        add_test(NAME hbn.render.animated_d3d11
+            COMMAND hbn_render_smoke --scene=animated --backend=d3d11 --frames=5)
+        set_tests_properties(hbn.render.animated_d3d11 PROPERTIES
+            LABELS "render;animation"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30)
+    endif()
 endif()

@@ -11,6 +11,13 @@ Keep a Changelog, and the project uses semantic versioning.
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable
   and is covered by a unit test built against the sibling `anim` target.
+- Added `hbn::scene::AnimatorSystem`: builds a skeleton from `SkinBinding` and
+  joint hierarchy, loads raw `.ab` clips by GUID through `AssetService` (or
+  accepts decoded clips), advances `AnimationPlayer` time, and writes pose TRS
+  back to joint `LocalTransform` components. The existing `EcsBridge` then
+  derives the dynamic skin palette after `updateLocalToWorld`.
+- Added `hbn.animator.*` unit coverage and `hbn.render.animated_d3d11`, which
+  encodes a looping clip at runtime and verifies GPU deformation over five frames.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

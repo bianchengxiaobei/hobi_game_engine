@@ -101,8 +101,8 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | input | `hbn_input` | core, platform | `InputService`（insys） | InputSystem |
 | asset | `hbn_asset` | core, platform | `AssetService`（Parcel） | Streaming |
 | render | `hbn_render` | core, platform, world | `EcsBridge`、`RenderDevice`（Capability/截图）、`RenderSubmitSystem` | TransformSystem/Extraction/EcsBatchBuilder/ForwardRenderer |
-| scene | `hbn_scene` | world, asset, platform, render(private) | 场景/设置/存档/Prefab、SceneResolve、相机/灯同步 | SceneLoader/SceneSettingsLoader/SceneWriter/Prefab/SceneResolveSystem/CameraSyncSystem/LightSyncSystem |
-| animation | `hbn_animation` | core; AnimancerCpp(private, optional) | `AnimationClip`/`Skeleton`/`Pose` 采样 | AnimatorSystem（M5 进行中） |
+| scene | `hbn_scene` | world, asset, animation, platform, render(private) | 场景/设置/存档/Prefab、SceneResolve、相机/灯同步、动画播放 | SceneLoader/SceneSettingsLoader/SceneWriter/Prefab/SceneResolveSystem/CameraSyncSystem/LightSyncSystem/AnimatorSystem |
+| animation | `hbn_animation` | core; AnimancerCpp(private, optional) | `AnimationClip`/`Skeleton`/`Pose` 采样 | - |
 | camera | `hbn_camera` | world | `CameraService` | CameraRigSystem |
 | timeline | `hbn_timeline` | world, anim, camera | `TimelineService` | TimelineSystem |
 | audio | `hbn_audio` | core, asset | `AudioService` | AudioSystem |

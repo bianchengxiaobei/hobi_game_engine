@@ -289,10 +289,11 @@ ctest --test-dir "build/full-debug" -C Debug
 ```
 
 hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7.1 节传入缓存路径。
-`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 100/100；常规
-`win-debug`/`win-release` 为 62/62（`hbn.input.smoke` 与 `hbn.integration.app_window`
-在无 insys/窗口时 skipped；skin/morph/cookie/culling/layer 截图测试只进入全量链）。
-`hbn_animation` 在无 `anim` target 时编译 stub，动画单测保持通过。
+`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量 Debug/Release 当前 103/103；常规
+`win-debug`/`win-release` 为 64/64（`hbn.input.smoke` 与 `hbn.integration.app_window`
+在无 insys/窗口时 skipped；skin/morph/cookie/culling/layer/animator 渲染测试只进入全量链）。
+`hbn_animation` 在无 `anim` target 时编译 stub；`hbn.animator.*` 单测仍构建，
+`hbn.render.animated_d3d11` 仅在存在 `anim` target 时注册。
 
 - headless 模式：`--headless --smoke`，不创建窗口，跑 ECS/资产/脚本冒烟。
 - shader：Windows 产 dxbc + spirv；Linux 用 spirv；macOS 后置产 metal。

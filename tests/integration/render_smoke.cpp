@@ -5,6 +5,8 @@
 #include <hbn/render/ecs_bridge.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/render_submit.hpp>
+#include <hbn/render/transform.hpp>
+#include <hbn/scene/animator.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/render_sync.hpp>
 #include <hbn/world/world.hpp>
@@ -14,6 +16,14 @@
 #include <render/scene/render_scene.h>
 
 #include <bgfx/bgfx.h>
+
+#if defined(HBN_HAS_ANIM)
+#include <anim/clip/Clip.h>
+#include <anim/clip/ClipIO.h>
+#include <anim/core/Hash.h>
+#include <anim/core/Math.h>
+#include <anim/skeleton/Skeleton.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -41,6 +51,7 @@ struct Options {
     bool requireDevice = false;
     bool referenceScene = false;
     bool skinScene = false;
+    bool animatedScene = false;
     bool morphScene = false;
     bool cullingScene = false;
     bool cookieScene = false;
@@ -81,56 +92,16 @@ bool parseOptions(int argc, char** argv, Options& options) {
             }
         } else if (std::strncmp(argv[i], "--scene=", 8) == 0) {
             const std::string_view sceneName(argv[i] + 8);
-            if (sceneName == "smoke") {
-                options.referenceScene = false;
-                options.skinScene = false;
-                options.morphScene = false;
-                options.cullingScene = false;
-                options.cookieScene = false;
-                options.layerScene = false;
-            } else if (sceneName == "reference") {
-                options.referenceScene = true;
-                options.skinScene = false;
-                options.morphScene = false;
-                options.cullingScene = false;
-                options.cookieScene = false;
-                options.layerScene = false;
-            } else if (sceneName == "skin") {
-                options.referenceScene = false;
-                options.skinScene = true;
-                options.morphScene = false;
-                options.cullingScene = false;
-                options.cookieScene = false;
-                options.layerScene = false;
-            } else if (sceneName == "morph") {
-                options.referenceScene = false;
-                options.skinScene = false;
-                options.morphScene = true;
-                options.cullingScene = false;
-                options.cookieScene = false;
-                options.layerScene = false;
-            } else if (sceneName == "culling") {
-                options.referenceScene = false;
-                options.skinScene = false;
-                options.morphScene = false;
-                options.cullingScene = true;
-                options.cookieScene = false;
-                options.layerScene = false;
-            } else if (sceneName == "cookie") {
-                options.referenceScene = false;
-                options.skinScene = false;
-                options.morphScene = false;
-                options.cullingScene = false;
-                options.cookieScene = true;
-                options.layerScene = false;
-            } else if (sceneName == "layers") {
-                options.referenceScene = false;
-                options.skinScene = false;
-                options.morphScene = false;
-                options.cullingScene = false;
-                options.cookieScene = false;
-                options.layerScene = true;
-            } else {
+            options.referenceScene = sceneName == "reference";
+            options.skinScene = sceneName == "skin";
+            options.animatedScene = sceneName == "animated";
+            options.morphScene = sceneName == "morph";
+            options.cullingScene = sceneName == "culling";
+            options.cookieScene = sceneName == "cookie";
+            options.layerScene = sceneName == "layers";
+            if (sceneName != "smoke" && !options.referenceScene && !options.skinScene &&
+                !options.animatedScene && !options.morphScene && !options.cullingScene &&
+                !options.cookieScene && !options.layerScene) {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
             }
@@ -499,7 +470,7 @@ int main(int argc, char** argv) {
     hbg::render::RenderScene scene;
     if (options.referenceScene) {
         buildReferenceScene(scene);
-    } else if (options.skinScene) {
+    } else if (options.skinScene || options.animatedScene) {
         buildSkinScene(scene);
     } else if (options.morphScene) {
         buildMorphScene(scene);
@@ -517,29 +488,62 @@ int main(int argc, char** argv) {
                                                                                        : 1;
     const std::size_t visibleCount =
         (options.cullingScene || options.layerScene) ? 1 : renderableCount;
-    if (options.skinScene) {
+    hbn::asset::AssetGuid animatedClipGuid;
+    std::vector<std::uint8_t> animatedClipBytes;
+#if defined(HBN_HAS_ANIM)
+    if (options.animatedScene) {
+        anim::Skeleton source;
+        (void)source.addBone(anim::hashString("Root"), -1, anim::Transform::identity());
+        anim::BoneLocalClip clip;
+        clip.length = 1.0f;
+        clip.looping = true;
+        anim::BoneChannel channel;
+        channel.boneIndex = 0;
+        channel.hasPosition = 1;
+        channel.position[0].keys = {
+            anim::Keyframe{0.0f, 0.0f, 0.0f, 1.0f},
+            anim::Keyframe{1.0f, 1.0f, 1.0f, 0.0f},
+        };
+        clip.channels.push_back(channel);
+        animatedClipBytes = anim::encodeClip(clip);
+        animatedClipGuid.bytes[0] = 0x42;
+        animatedClipGuid.bytes[15] = 0x5a;
+    }
+#endif
+    if (options.skinScene || options.animatedScene) {
         const hbn::PersistentId jointId =
             world.commands().create({}, [&world](const entt::entity entity) {
+                hbn::LocalTransform local;
+                local.position.y = 1.0f;
+                world.registry().emplace<hbn::LocalTransform>(entity, local);
                 hbn::components::LocalToWorld transform;
                 transform.value = hbn::Mat4::identity();
                 transform.value.values[13] = 1.0f;
                 world.registry().emplace<hbn::components::LocalToWorld>(entity, transform);
+                world.registry().emplace<hbn::Name>(entity, hbn::Name{"Root"});
             });
-        world.commands().create({}, [&world, jointId](const entt::entity renderable) {
-            hbn::components::LocalToWorld transform;
-            transform.value = hbn::Mat4::identity();
-            world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
-            hbn::components::RenderBounds bounds;
-            bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
-            bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
-            world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
-            world.registry().emplace<hbn::components::MaterialMeshInfo>(
-                renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
-            hbn::SkinBinding skin;
-            skin.joints = {jointId};
-            skin.inverseBindMatrices = {hbn::Mat4::identity()};
-            world.registry().emplace<hbn::SkinBinding>(renderable, std::move(skin));
-        });
+        world.commands().create(
+            {}, [&world, jointId, animatedClipGuid](const entt::entity renderable) {
+                hbn::components::LocalToWorld transform;
+                transform.value = hbn::Mat4::identity();
+                world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
+                hbn::components::RenderBounds bounds;
+                bounds.value.min = hbg::Vec3(-0.5f, -0.5f, -0.5f);
+                bounds.value.max = hbg::Vec3(0.5f, 0.5f, 0.5f);
+                world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
+                world.registry().emplace<hbn::components::MaterialMeshInfo>(
+                    renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+                hbn::SkinBinding skin;
+                skin.joints = {jointId};
+                skin.inverseBindMatrices = {hbn::Mat4::identity()};
+                world.registry().emplace<hbn::SkinBinding>(renderable, std::move(skin));
+                if (animatedClipGuid.valid()) {
+                    hbn::AnimationPlayer player;
+                    player.clips = {animatedClipGuid};
+                    player.speed = 12.0f;
+                    world.registry().emplace<hbn::AnimationPlayer>(renderable, std::move(player));
+                }
+            });
         world.commands().flush(world.registry());
     } else {
         for (std::size_t index = 0; index < renderableCount; ++index) {
@@ -571,6 +575,18 @@ int main(int argc, char** argv) {
         }
     }
 
+    hbn::scene::AnimatorSystem animator;
+    if (options.animatedScene) {
+        const std::span<const std::byte> clipBytes(
+            reinterpret_cast<const std::byte*>(animatedClipBytes.data()), animatedClipBytes.size());
+        if (!animator.decodeClip(animatedClipGuid, clipBytes, &error)) {
+            std::fprintf(stderr, "animated skin clip decode failed: %s\n", error.c_str());
+            window.shutdown();
+            hbg::log::shutdown();
+            return 1;
+        }
+    }
+
     const entt::entity cameraEntity = world.registry().create();
     hbn::Camera camera;
     camera.aspect = static_cast<float>(width) / static_cast<float>(height);
@@ -581,11 +597,12 @@ int main(int argc, char** argv) {
     world.registry().emplace<hbn::Camera>(cameraEntity, camera);
     world.registry().emplace<hbn::Name>(cameraEntity, hbn::Name{"main"});
     hbn::components::LocalToWorld cameraTransform;
-    const hbg::Vec3 cameraPosition = options.skinScene        ? hbg::Vec3(0.0f, 1.3f, 4.0f)
+    const bool skinnedScene = options.skinScene || options.animatedScene;
+    const hbg::Vec3 cameraPosition = skinnedScene             ? hbg::Vec3(0.0f, 1.3f, 4.0f)
                                      : options.referenceScene ? hbg::Vec3(0.0f, 1.5f, 6.0f)
                                                               : hbg::Vec3(0.0f, 0.0f, 3.0f);
     const hbg::Vec3 cameraTarget =
-        options.skinScene ? hbg::Vec3(0.0f, 0.9f, 0.0f) : hbg::Vec3(0.0f, 0.0f, 0.0f);
+        skinnedScene ? hbg::Vec3(0.0f, 0.9f, 0.0f) : hbg::Vec3(0.0f, 0.0f, 0.0f);
     cameraTransform.value =
         hbg::inverse(hbg::lookAtRH(cameraPosition, cameraTarget, hbg::Vec3(0.0f, 1.0f, 0.0f)));
     world.registry().emplace<hbn::components::LocalToWorld>(cameraEntity, cameraTransform);
@@ -593,7 +610,7 @@ int main(int argc, char** argv) {
     const entt::entity lightEntity = world.registry().create();
     hbn::Light light;
     const bool litReference =
-        options.referenceScene || options.skinScene || options.morphScene || options.cookieScene;
+        options.referenceScene || skinnedScene || options.morphScene || options.cookieScene;
     const bool cookieLight = options.cookieScene;
     light.type = cookieLight ? hbn::LightType::Spot : hbn::LightType::Directional;
     light.color = litReference ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
@@ -716,7 +733,17 @@ int main(int argc, char** argv) {
         std::filesystem::remove(options.screenshotPath, removeError);
     }
 
+    std::size_t animatedFrames = 0;
     for (int frame = 0; frame < options.frames; ++frame) {
+        if (options.animatedScene) {
+            if (!animator.update(world, 1.0f / 60.0f, &error)) {
+                return shutdownFailure(device, bridge, window, error.c_str());
+            }
+            if (!hbn::render::updateLocalToWorld(world.registry(), &error)) {
+                return shutdownFailure(device, bridge, window, error.c_str());
+            }
+            animatedFrames += animator.stats().sampled;
+        }
         if (frame + 1 == options.frames && !options.screenshotPath.empty()) {
             if (!device.requestScreenshot(options.screenshotPath, &error)) {
                 return shutdownFailure(device, bridge, window, error.c_str());
@@ -728,18 +755,23 @@ int main(int argc, char** argv) {
         }
         window.pollEvents();
     }
+    if (options.animatedScene && animatedFrames != static_cast<std::size_t>(options.frames)) {
+        return shutdownFailure(device, bridge, window,
+                               "animation did not drive the skinned render object");
+    }
 
     const hbn::render::RenderFrameStats& stats = submit.stats();
     std::printf("render smoke: scene=%s backend=%s frames=%llu opaqueInstances=%llu "
                 "ecsDrawSource=%d commands=%u ranges=%u compacted=%u gpuCompaction=%d "
                 "gpuDeformation=%d deformationDispatches=%u\n",
-                options.referenceScene ? "reference"
-                : options.skinScene    ? "skin"
-                : options.morphScene   ? "morph"
-                : options.cullingScene ? "culling"
-                : options.cookieScene  ? "cookie"
-                : options.layerScene   ? "layers"
-                                       : "smoke",
+                options.referenceScene  ? "reference"
+                : options.skinScene     ? "skin"
+                : options.animatedScene ? "animated"
+                : options.morphScene    ? "morph"
+                : options.cullingScene  ? "culling"
+                : options.cookieScene   ? "cookie"
+                : options.layerScene    ? "layers"
+                                        : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,
                 stats.ecsDrawCommands, stats.ecsDrawRanges, stats.ecsCompactedInstances,
@@ -747,7 +779,7 @@ int main(int argc, char** argv) {
                 stats.deformationDispatches);
     if (stats.frameIndex != static_cast<std::uint64_t>(options.frames) || !stats.ecsDrawSource ||
         stats.opaqueInstances != visibleCount || bridge.stats().liveEntities != renderableCount ||
-        ((options.skinScene || options.morphScene) &&
+        ((skinnedScene || options.morphScene) &&
          (!stats.gpuDeformation || stats.deformationDispatches == 0)) ||
         (options.cullingScene &&
          (stats.ecsDrawCommands == 0 || stats.ecsCompactedInstances == 0))) {

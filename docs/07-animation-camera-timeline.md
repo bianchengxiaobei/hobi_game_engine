@@ -8,55 +8,61 @@
 - 上传辅助：`anim::ISkinningUploader`、`anim::transposePalette`（列主序 -> 行主序）。
 - CRT：库内强制 `/MTd`，父工程必须覆盖为 `/MD`。
 
-## 2. 引擎侧设计
+## 2. 引擎侧设计（M5 已落地部分）
 
 ```cpp
-struct hbn::Animator {
-    uint32_t slot = UINT32_MAX;       // AnimatorRuntime 池索引
-    AssetGuid controller;             // 控制器资产（后置）；beta 用 clip 列表
-};
-
-class AnimatorRuntime {
-    anim::Skeleton skeleton;
-    anim::HobiAnimator animator;
-    std::vector<glm::mat4> palette;   // 双缓冲
-    std::vector<glm::mat4> previousPalette;
-    uint32_t skinHandle = UINT32_MAX; // 动态 asset::Skin
+struct hbn::AnimationPlayer {
+    std::vector<asset::AssetGuid> clips;
+    std::int32_t clipIndex = 0;
+    float speed = 1.0f;
+    float time = 0.0f;
+    bool playing = true;              // 时间推进开关；仍会采样当前姿态
 };
 ```
 
-`glm` 只允许出现在 `hbn_animation` 内部；写入动态 skin 前转换为 `hbn::Mat4`，
-公共头与组件中不得出现 glm 类型。当前 `hbn_animation` 已提供 Clip 解码与
-BoneLocal `Skeleton`/`Pose` 采样，Animator 池与动态 skin 仍待接入。
+`hbn::scene::AnimatorSystem` 处理 `AnimationPlayer + SkinBinding` 实体：
 
-- 每个实体一个 `AnimatorRuntime`（池化，按 slot 索引），不把重状态放进组件。
-- 动画资产（`.ab`）由 Parcel 作为 `AnimationClipAsset` 打包；加载后解码为 `anim::Clip` 缓存。
-- 骨骼与蒙皮来自网格资产（`asset::Mesh.hasSkin` / `asset::Skin`）。
+1. 根据 `SkinBinding.joints` 查对应实体，读取 `Name`、`Parent`、`LocalTransform`，
+   按 binding 顺序构造 HBN `animation::Skeleton`；父节点不在 binding 或顺序靠后时
+   该骨 parent 置 -1，保证采样顺序与 `.ab` boneIndex 一致。
+2. 按 `clips[clipIndex]` 取 Clip。可直接 `decodeClip`/`setClip`，或
+   `setAssetService` 后按 GUID 从 `AssetService` 以 RawFile 加载 `.ab` 字节并缓存。
+3. 推进 `time`（`clip.looping` 决定循环/截断），调用 `AnimationClip::sample`
+   得到每骨局部 TRS。
+4. 将 Pose 写回每根 joint 的 `LocalTransform`。随后调用
+   `hbn::render::updateLocalToWorld`，渲染侧 `EcsBridge` 用 joint world 与
+   `SkinBinding.inverseBindMatrices` 生成 palette。
 
-## 3. 调色板上传（D024）
+`glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
+`AnimationPlayer` 的 `clipIndex/speed/time/playing` 是运行时状态，不写入 Parcel
+场景文档；重新加载场景从第一个 Clip、time 0 开始。
 
-渲染侧 `ecs_graphics` 的绘制源要求每个绘制项带 `asset::Skin`，并在每帧把
-`skin.matrices` 复制进 `DeformationLayout`。因此：
+## 3. 调色板与动态 skin
 
-1. `AnimatorSystem` 每帧求值得到 palette（列主序）。
-2. 转置为行主序后写入该实例专属的动态 `asset::Skin::matrices`（boneCount × 64B）。
-3. 设置实体的 `hbg::ecs::SkinAssetHandle` 指向该动态 skin。
-4. 渲染侧 `extractDirty` -> `EcsBatchDrawSource` 自动完成 skin matrix 上传与 GPU/CPU 蒙皮。
+现有 `EcsBridge` 不要求应用写动态 `asset::Skin`：每个渲染槽从 `SkinBinding`
+解析 joint 实体，读取 `LocalToWorld` 并在每帧生成 skin matrices。因此 M5 只需
+在渲染提取前把动画 Pose 写入 joint `LocalTransform`，再更新 `LocalToWorld`：
 
-beta 先按「每动画实例一份 skin」实现；若实例数很大，再评估给绘制项增加 palette 偏移
-（需要改 fork 渲染器，届时按 D002 记录改动）。
+1. `AnimatorSystem::update` 写 joint `LocalTransform`。
+2. `hbn::render::updateLocalToWorld` 更新层级 world 矩阵（在 `PreTransform`）。
+3. `EcsBridge` 生成 palette -> `EcsBatchDrawSource` 上传 GPU/CPU 蒙皮。
 
-Morph：写入 `hbg::ecs::BlendShapeWeights`（数量与 mesh morph target 一致）。
+`AnimatorSystem` 已按实体缓存 bind Skeleton（binding joints 变化时重建），
+避免每帧从已动画的 `LocalTransform` 反推绑定姿态。若后续 1000 实例仍有预算压力，
+再引入 `AnimatorRuntime` 池或 palette 偏移；当前实现保持无新渲染器依赖。
+
+Morph：仍需把外部 morph 动画写入 `hbg::ecs::BlendShapeWeights`；`.ab` BoneLocal
+Clip 只覆盖骨骼 TRS。
 
 ## 4. 更新顺序
 
 | 顺序 | 步骤 | 线程 |
 |---|---|---|
-| 1 | 脚本/状态机设置参数、触发过渡 | Main |
-| 2 | `animator.update(dt)` 求值 + 调色板 | Main（beta）；大场景可移 worker |
-| 3 | 消费根运动（引擎决定是否应用） | Main |
-| 4 | 写动态 skin / morph 权重 | Main |
-| 5 | MotionSystem 更新 PreviousLocalToWorld | Main |
+| 1 | 脚本/状态机设置 `AnimationPlayer` 参数 | Main |
+| 2 | `AnimatorSystem::update` 采样并写 joint `LocalTransform` | Main（beta）；大场景可移 worker |
+| 3 | 消费根运动（待实现） | Main |
+| 4 | `updateLocalToWorld` 更新层级 world 矩阵 | Main |
+| 5 | 写 morph 权重（待接入 morph clip） | Main |
 | 6 | 渲染提取与上传 | Main/渲染线程 |
 
 事件（脚步、命中）在动画求值后同步派发到 `entt::dispatcher`，脚本在下一帧读取。
@@ -88,14 +94,23 @@ Morph：写入 `hbg::ecs::BlendShapeWeights`（数量与 mesh morph target 一�
 
 | 资产 | 来源 | Parcel 类型 | 运行时 |
 |---|---|---|---|
-| 动画 Clip | `.anim` / glTF -> `.ab` | AnimationClipAsset | `anim::Clip` |
-| 骨架 | `skeleton.json` | AnimationClipAsset 附带 | `anim::Skeleton` |
+| 动画 Clip | `.anim` / glTF -> `.ab` | RawFileAsset（按 GUID 查地址） | `hbn::animation::AnimationClip` |
+| 骨架 | glTF skeleton / 场景 joint 层级 | 场景 `SkinBinding` + `LocalTransform` | `hbn::animation::Skeleton` |
 | Timeline | JSON（TimelineCpp 格式） | RawFile/自定义 | `timeline::TimelineAsset` |
-| 控制器 | 后置 | - | beta 用代码配置 |
+| 控制器 | 后置 | - | beta 用 `AnimationPlayer.clips` |
 
 ## 8. 测试与验收
 
-1. 单骨骼/多骨骼/稀疏影响（>4）三类蒙皮 golden 截图与 ecs-graphics reference 一致。
+已通过：
+
+- `hbn.animator.*`：Clip 解码、BoneLocal 采样写回 joint `LocalTransform`、循环/截断、
+  缺失 Clip 与非法 skeleton 统计。
+- `hbn.render.animated_d3d11`：运行时编码 `.ab`，`AnimatorSystem` 驱动 joint，
+  `updateLocalToWorld` 后 GPU deformation 仍激活并完成 5 帧提交。
+
+待完成：
+
+1. 单骨骼/多骨骼/稀疏影响（>4）三类**动画**蒙皮 golden 截图。
 2. 动画过渡与事件：单元测试校验事件触发帧与次数。
 3. 根运动：开关两种模式下位移正确。
 4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。

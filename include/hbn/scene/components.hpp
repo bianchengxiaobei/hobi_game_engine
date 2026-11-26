@@ -241,6 +241,10 @@ struct Script {
 
 struct AnimationPlayer {
     std::vector<asset::AssetGuid> clips;
+    std::int32_t clipIndex = 0;
+    float speed = 1.0f;
+    float time = 0.0f;
+    bool playing = true;
 };
 
 struct MorphWeights {

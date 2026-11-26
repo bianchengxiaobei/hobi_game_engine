@@ -12,9 +12,9 @@ headless 测试常绿，编辑器内嵌（ImGui），玩法脚本以 C# 为主�
 | 规划文档 | 完成（v1.0，2026-11-23） |
 | 依赖锁定 | `deps.lock.json`：6 个模块全部锁定（timeline `92a68e2`） |
 | 构建依赖 | M0 完成：vcpkg baseline `3cd21e48`、CMake presets、Windows 全量链接 |
-| 代码 | M3 完成；M4 验收已满足：RenderDevice/ForwardRenderer、多 submesh EcsDrawSource、相机/灯同步、Camera layer culling、Capability、D3D11/Vulkan 截图 golden、ecs-graphics reference 0-diff、1M forward 基准、skin/morph GPU deformation、GPU compaction 与 Light cookie/IES；M5 进行中：AnimancerCpp Clip 解码/BoneLocal 采样基础已接入；M1 1 小时墙钟 soak 延后 |
+| 代码 | M3 完成；M4 验收已满足：RenderDevice/ForwardRenderer、多 submesh EcsDrawSource、相机/灯同步、Camera layer culling、Capability、D3D11/Vulkan 截图 golden、ecs-graphics reference 0-diff、1M forward 基准、skin/morph GPU deformation、GPU compaction 与 Light cookie/IES；M5 进行中：Clip 解码/BoneLocal 采样、`AnimatorSystem` 驱动 joint `LocalTransform`、Raw `.ab` GUID 加载与 animated D3D11 集成已接入；M1 1 小时墙钟 soak 延后 |
 | 当前版本 | `v0.0.1-m0`（M0 tag；M2/M3/M4 验收完成，M5 进行中） |
-| 下一步 | M5：ECS Animator、Clip 资产加载、动态 skin/morph 与根运动；M4 Camera clear color 等待 renderer 接口 |
+| 下一步 | M5：动画 skin golden、动态 morph、根运动与事件派发；M4 Camera clear color 等待 renderer 接口 |
 
 ## 快速开始
 
