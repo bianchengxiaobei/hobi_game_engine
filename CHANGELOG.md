@@ -33,6 +33,10 @@ Keep a Changelog, and the project uses semantic versioning.
   resolved mesh.
 - `hbn.render.animated_d3d11` now animates a morph target alongside the skin and
   compares against `tests/golden/hbn_render_animated_d3d11.png`.
+- `AnimatorSystem` now accepts `AnimationPlayer` entities without `SkinBinding`.
+  Morph-only objects advance their clip, dispatch events, and sample property
+  channels into `MorphWeights`/`BlendShapeWeights`; covered by a unit test and
+  `hbn.render.animated_morph_d3d11` with its own golden.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

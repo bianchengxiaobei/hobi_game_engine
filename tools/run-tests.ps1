@@ -126,7 +126,7 @@ Test-Config $StdDir $Config ""
 
 switch ($Mode) {
     "anim" {
-        Test-Config $FullDir $Config "hbn\.(animation|animator)|hbn\.render\.animated_d3d11"
+        Test-Config $FullDir $Config "hbn\.(animation|animator)|hbn\.render\.animated"
     }
     "render" {
         Test-Config $FullDir $Config "hbn\.(render|scene|asset|animation|animator)"

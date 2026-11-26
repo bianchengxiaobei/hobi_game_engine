@@ -154,6 +154,53 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
 #endif
 }
 
+TEST_CASE("animator drives morph weights without a skin binding") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid guid = clipGuid();
+    const entt::entity entity = world.registry().create();
+    hbn::AnimationPlayer player;
+    player.clips = {guid};
+    world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+    hbn::MorphWeights morph;
+    morph.weights = {0.0f};
+    morph.targetNames = {"Shift"};
+    world.registry().emplace<hbn::MorphWeights>(entity, std::move(morph));
+
+    anim::BoneLocalClip clip;
+    clip.length = 1.0f;
+    anim::PropertyChannel property;
+    property.path = anim::hashString("Mesh");
+    property.attribute = anim::hashString("Shift");
+    property.curve.keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+        anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
+    };
+    clip.properties.push_back(property);
+    clip.markers.push_back(anim::EventMarker{0.5f, anim::hashString("MorphPulse")});
+    const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(bytes.empty());
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().animators == 1);
+    CHECK(animator.stats().sampled == 1);
+    CHECK(animator.stats().bonesWritten == 0);
+    CHECK(animator.stats().morphChannelsApplied == 1);
+    CHECK(animator.stats().morphWeightsUpdated == 1);
+    CHECK(animator.stats().eventsFired == 1);
+    CHECK(animator.stats().failed == 0);
+    CHECK(world.registry().get<hbn::MorphWeights>(entity).weights[0] == doctest::Approx(0.5f));
+    CHECK(world.registry().get<hbn::AnimationPlayer>(entity).time == doctest::Approx(0.5f));
+#endif
+}
 TEST_CASE("animator reports missing clips and rejects invalid skeletons") {
 #if !defined(HBN_HAS_ANIM)
     MESSAGE("AnimancerCpp is unavailable");

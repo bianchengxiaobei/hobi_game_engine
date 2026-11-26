@@ -63,9 +63,10 @@ path/attribute 哈希，`sampleProperty()` 按曲线时间求值。`SceneResolve
 mesh morph target 名写入 `MorphWeights.targetNames`；`AnimatorSystem` 把属性哈希
 绑定到目标名（也支持 `morph.<name>`、`blendShape.<name>`、`morph.<index>`），
 更新 `MorphWeights.weights`，并同步前 8 个权重到 `hbg::ecs::BlendShapeWeights`。
-当前要求实体同时具有 `AnimationPlayer + SkinBinding + MorphWeights`，且
-`MorphWeights.weights` 长度与 mesh morph target 数一致；morph-only（无 skin）与
-glTF weights 导入仍待接。
+实体可以只有 `AnimationPlayer + MorphWeights`（无 `SkinBinding`）：`AnimatorSystem`
+仍推进时间、派发事件并写 morph，但不采样 Pose。`MorphWeights.weights` 长度需与
+mesh morph target 数一致；glTF weights 导入仍待接。`AnimatorStats.sampled` 对 skin 与
+morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 ## 4. 更新顺序
 
@@ -122,6 +123,9 @@ glTF weights 导入仍待接。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
+- `hbn.render.animated_morph_d3d11`：无 `SkinBinding` 的 morph-only cube，
+  `AnimatorSystem` 仅推进 Clip、采样属性通道并写权重；校验 `BlendShapeWeights`
+  经 compute pass 生效，并匹配 `hbn_render_animated_morph_d3d11.png` golden。
 
 待完成：
 
@@ -129,7 +133,7 @@ glTF weights 导入仍待接。
    skin + 1 morph target。
 2. 动画过渡/混合；End 事件与多 clip 过渡待接。
 3. 根运动开关关闭路径与多循环边界。
-4. Morph-only 实体、glTF morph weights 导入与多轨道权重混合。
+4. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
 5. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
 6. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
 7. 1000 个动画实例在预算内（GPU skin）。

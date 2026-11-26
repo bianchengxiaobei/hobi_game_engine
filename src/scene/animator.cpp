@@ -283,6 +283,7 @@ struct AnimatorSystem::Impl {
         std::size_t morphPropertyCount = 0;
         std::size_t morphWeightCount = 0;
         bool hasPreviousPose = false;
+        bool hasPreviousSample = false;
         bool applyRootMotion = false;
         bool morphBindingsBuilt = false;
     };
@@ -440,11 +441,11 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
 
     entt::registry& registry = world.registry();
     const std::uint64_t frame = ++impl_->frame;
-    const auto view = registry.view<AnimationPlayer, SkinBinding>();
+    const auto view = registry.view<AnimationPlayer>();
     for (const entt::entity entity : view) {
         ++impl_->stats.animators;
         const AnimationPlayer& player = view.get<AnimationPlayer>(entity);
-        const SkinBinding& binding = view.get<SkinBinding>(entity);
+        const SkinBinding* binding = registry.try_get<SkinBinding>(entity);
 
         if (player.clips.empty()) {
             ++impl_->stats.missingClips;
@@ -477,22 +478,27 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
 
         Impl::SkeletonCache* cache = nullptr;
         auto cached = impl_->skeletons.find(entity);
-        if (cached != impl_->skeletons.end() && cached->second.joints == binding.joints) {
+        const bool jointsMatch = cached != impl_->skeletons.end() &&
+                                 (binding != nullptr ? cached->second.joints == binding->joints
+                                                     : cached->second.joints.empty());
+        if (jointsMatch) {
             cache = &cached->second;
             cache->frame = frame;
         } else {
             Impl::SkeletonCache next;
-            std::string skeletonError;
-            if (!buildSkeleton(world, binding, next.skeleton, &skeletonError)) {
-                ++impl_->stats.missingSkeletons;
-                ++impl_->stats.failed;
-                noteError(&firstError, skeletonError);
-                if (cached != impl_->skeletons.end()) {
-                    impl_->skeletons.erase(cached);
+            if (binding != nullptr) {
+                std::string skeletonError;
+                if (!buildSkeleton(world, *binding, next.skeleton, &skeletonError)) {
+                    ++impl_->stats.missingSkeletons;
+                    ++impl_->stats.failed;
+                    noteError(&firstError, skeletonError);
+                    if (cached != impl_->skeletons.end()) {
+                        impl_->skeletons.erase(cached);
+                    }
+                    continue;
                 }
-                continue;
+                next.joints = binding->joints;
             }
-            next.joints = binding.joints;
             next.frame = frame;
             if (cached != impl_->skeletons.end()) {
                 cached->second = std::move(next);
@@ -506,6 +512,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             cache->activeClip = guid;
             cache->applyRootMotion = player.applyRootMotion;
             cache->hasPreviousPose = false;
+            cache->hasPreviousSample = false;
             cache->morphBindingsBuilt = false;
         }
         MorphWeights* morph = registry.try_get<MorphWeights>(entity);
@@ -545,64 +552,67 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         }
 
         animation::Pose pose;
-        std::string sampleError;
-        if (!clip->sample(skeleton, nextTime, pose, &sampleError)) {
-            ++impl_->stats.failed;
-            noteError(&firstError, sampleError);
-            continue;
-        }
-        if (!pose.matches(skeleton)) {
-            ++impl_->stats.failed;
-            noteError(&firstError, "animation pose does not match the skin skeleton");
-            continue;
-        }
-        LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
-        if (player.applyRootMotion && ownerTransform != nullptr && player.playing && dt != 0.0f &&
-            cache->hasPreviousPose) {
-            animation::RootMotionDelta delta;
-            std::string rootMotionError;
-            if (!animation::extractRootMotion(skeleton, cache->previousPose, pose, delta, rootBone,
-                                              &rootMotionError)) {
+        if (binding != nullptr) {
+            std::string sampleError;
+            if (!clip->sample(skeleton, nextTime, pose, &sampleError)) {
                 ++impl_->stats.failed;
-                noteError(&firstError, rootMotionError);
+                noteError(&firstError, sampleError);
                 continue;
             }
-            if (delta.hasMotion) {
-                ownerTransform->position = Vec3{ownerTransform->position.x + delta.translation.x,
-                                                ownerTransform->position.y + delta.translation.y,
-                                                ownerTransform->position.z + delta.translation.z};
-                ownerTransform->rotation =
-                    normalizeQuat(multiplyQuat(ownerTransform->rotation, delta.rotation));
-                ++impl_->stats.rootMotionApplied;
+            if (!pose.matches(skeleton)) {
+                ++impl_->stats.failed;
+                noteError(&firstError, "animation pose does not match the skin skeleton");
+                continue;
             }
-        }
+            LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
+            if (player.applyRootMotion && ownerTransform != nullptr && player.playing &&
+                dt != 0.0f && cache->hasPreviousPose) {
+                animation::RootMotionDelta delta;
+                std::string rootMotionError;
+                if (!animation::extractRootMotion(skeleton, cache->previousPose, pose, delta,
+                                                  rootBone, &rootMotionError)) {
+                    ++impl_->stats.failed;
+                    noteError(&firstError, rootMotionError);
+                    continue;
+                }
+                if (delta.hasMotion) {
+                    ownerTransform->position =
+                        Vec3{ownerTransform->position.x + delta.translation.x,
+                             ownerTransform->position.y + delta.translation.y,
+                             ownerTransform->position.z + delta.translation.z};
+                    ownerTransform->rotation =
+                        normalizeQuat(multiplyQuat(ownerTransform->rotation, delta.rotation));
+                    ++impl_->stats.rootMotionApplied;
+                }
+            }
 
-        bool wroteAll = true;
-        for (std::size_t index = 0; index < pose.locals.size(); ++index) {
-            const entt::entity jointEntity = world.lookup(binding.joints[index]);
-            LocalTransform* transform = registry.try_get<LocalTransform>(jointEntity);
-            if (jointEntity == entt::null || transform == nullptr) {
-                wroteAll = false;
-                break;
+            bool wroteAll = true;
+            for (std::size_t index = 0; index < pose.locals.size(); ++index) {
+                const entt::entity jointEntity = world.lookup(binding->joints[index]);
+                LocalTransform* transform = registry.try_get<LocalTransform>(jointEntity);
+                if (jointEntity == entt::null || transform == nullptr) {
+                    wroteAll = false;
+                    break;
+                }
+                const animation::Pose::Local& local = pose.locals[index];
+                const bool stripRootMotion =
+                    player.applyRootMotion && ownerTransform != nullptr && rootBone >= 0 &&
+                    static_cast<std::size_t>(rootBone) == index && skeleton.bones[index].parent < 0;
+                if (stripRootMotion) {
+                    transform->position = skeleton.bones[index].translation;
+                    transform->rotation = skeleton.bones[index].rotation;
+                    transform->scale = skeleton.bones[index].scale;
+                } else {
+                    transform->position = local.translation;
+                    transform->rotation = local.rotation;
+                    transform->scale = local.scale;
+                }
             }
-            const animation::Pose::Local& local = pose.locals[index];
-            const bool stripRootMotion =
-                player.applyRootMotion && ownerTransform != nullptr && rootBone >= 0 &&
-                static_cast<std::size_t>(rootBone) == index && skeleton.bones[index].parent < 0;
-            if (stripRootMotion) {
-                transform->position = skeleton.bones[index].translation;
-                transform->rotation = skeleton.bones[index].rotation;
-                transform->scale = skeleton.bones[index].scale;
-            } else {
-                transform->position = local.translation;
-                transform->rotation = local.rotation;
-                transform->scale = local.scale;
+            if (!wroteAll) {
+                ++impl_->stats.failed;
+                noteError(&firstError, "skin joint disappeared while applying the animation pose");
+                continue;
             }
-        }
-        if (!wroteAll) {
-            ++impl_->stats.failed;
-            noteError(&firstError, "skin joint disappeared while applying the animation pose");
-            continue;
         }
 
         if (morph != nullptr && !clip->properties().empty()) {
@@ -649,11 +659,14 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         if (player.playing && dt != 0.0f && player.speed != 0.0f) {
             const float eventEnd = clip->looping() ? rawEndTime : nextTime;
             fireClipEvents(world, entity, guid, *clip, previousTime, eventEnd, player.speed,
-                           !cache->hasPreviousPose, impl_->stats.eventsFired);
+                           !cache->hasPreviousSample, impl_->stats.eventsFired);
         }
 
-        cache->previousPose = pose;
-        cache->hasPreviousPose = true;
+        if (binding != nullptr) {
+            cache->previousPose = pose;
+            cache->hasPreviousPose = true;
+        }
+        cache->hasPreviousSample = true;
 
         AnimationPlayer& mutablePlayer = registry.get<AnimationPlayer>(entity);
         mutablePlayer.time = nextTime;
@@ -661,7 +674,9 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             mutablePlayer.playing = false;
         }
         ++impl_->stats.sampled;
-        impl_->stats.bonesWritten += pose.locals.size();
+        if (binding != nullptr) {
+            impl_->stats.bonesWritten += pose.locals.size();
+        }
     }
 
     for (auto it = impl_->skeletons.begin(); it != impl_->skeletons.end();) {

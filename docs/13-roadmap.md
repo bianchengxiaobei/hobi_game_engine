@@ -209,10 +209,10 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；全量 104/104、常规 65/65。
+  截图与 ecs-graphics reference 0-diff；全量 106/106、常规 66/66。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
-硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重进入 M5。
+硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
 
 ## M5 动画（4 - 5 月）
 
@@ -238,6 +238,9 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 新增 `hbn.animator.*` 单测与 `hbn.render.animated_d3d11`：运行时编码 Clip、
   驱动单骨 skin，校验 GPU deformation 与 5 帧提交；animated 场景现含属性曲线驱动
   的 morph target，并匹配 `hbn_render_animated_d3d11.png` golden。
+- Morph-only：`AnimatorSystem` 不再要求 `SkinBinding`，仅有 `AnimationPlayer +
+  MorphWeights` 的实体也会推进 Clip、派发事件并写权重；新增
+  `hbn.render.animated_morph_d3d11` 与 `hbn_render_animated_morph_d3d11.png` golden。
 - 动画事件：`AnimationClip::events` 暴露 marker；`AnimatorSystem` 跨帧/循环检测
   并 `enqueue` `AnimationEvent` 到 dispatcher，含首帧/循环边界去重。
 - 根运动：`animation::extractRootMotion` 计算根骨世界 delta；`applyRootMotion`
@@ -245,8 +248,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 动态 morph：`AnimationClip::properties/sampleProperty` 暴露 `.ab`
   `PropertyChannel`；`AnimatorSystem` 按 morph target 名或 `morph.<index>` 绑定，
   更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`。
-- 待完成：多骨骼/稀疏 skin golden、morph-only 与 glTF weights 导入、过渡/End 事件、
-  1000 实例预算。
+- 待完成：多骨骼/稀疏 skin golden、glTF weights 导入、过渡/End 事件、1000 实例预算。
 
 ## M6 相机与时间线（5 - 5.5 月）
 
