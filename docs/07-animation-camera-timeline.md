@@ -16,6 +16,8 @@ struct hbn::AnimationLayer {
     float time = 0.0f;
     float speed = 1.0f;
     float weight = 1.0f;
+    float targetWeight = 1.0f;
+    float fadeSpeed = 0.0f;           // weight 单位/秒；0 表示直接使用 weight
     bool additive = false;
     std::vector<float> boneMask;      // 按 skeleton 骨序；空表示全骨
 };
@@ -74,15 +76,18 @@ struct hbn::AnimationPlayer {
     `additive=true` 时按相对 identity 的增量累积（translation 相加、scale 乘
     `1 + (v-1)*w`、rotation 乘增量 quat）。`boneMask` 按 skeleton 骨序给出每骨
     权重，空数组表示全骨；层 `time` 按自身 `speed` 独立推进，权重为 0 时仍推进
-    但不采样。层不参与基础 Clip 的 root motion、morph、marker/End 事件，且
-    `applyRootMotion` 时顶层根骨会写回 bind pose，因此层对根骨的修改不生效。
+    但不采样。`fadeSpeed > 0` 时 `weight` 以该速度（单位/秒）向 `targetWeight`
+    靠拢，到达后清零；`fadeSpeed == 0` 时直接使用 `weight`。层权重按 dt 推进，
+    不依赖基础 Clip 的 `playing` 状态。层不参与基础 Clip 的 root motion、morph、
+    marker/End 事件，且 `applyRootMotion` 时顶层根骨会写回 bind pose，因此层对
+    根骨的修改不生效。
 
 `glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
 `AnimationPlayer` 的
 `clipIndex/speed/time/fadeDuration/fadeMode/fadeCurve/sequenceMode/layers/playing/applyRootMotion`
 是运行时状态，不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
 `AnimatorStats` 额外暴露
-`transitionsStarted/transitionsCompleted/sequenceAdvances/layersSampled/layerBonesBlended/layerClipsSkipped/endEventsFired`
+`transitionsStarted/transitionsCompleted/sequenceAdvances/layersSampled/layerBonesBlended/layerWeightFades/layerClipsSkipped/endEventsFired`
 供测试与状态机观测。
 
 ## 3. 调色板与动态 skin
@@ -164,7 +169,8 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
   `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言、NormalizedFromStart 的
   时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重、非循环 Clip
   的 End 事件只触发一次，`sequenceMode=Once/Loop` 的自动推进、跨 Clip
-  淡化与序列边界 End 抑制，以及带 `boneMask` 的 override 层与 additive 层叠加。
+  淡化与序列边界 End 抑制，以及带 `boneMask` 的 override/additive 层与层权重
+  `fadeSpeed` 淡化。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -179,7 +185,7 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 待完成：
 
-1. 状态机与层间淡入淡出（已支持静态多层 override/additive 与骨遮罩）。
+1. 状态机（已支持多层 override/additive、骨遮罩与层权重淡入淡出）。
 2. 根运动开关关闭路径与多循环边界。
 3. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
 4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。

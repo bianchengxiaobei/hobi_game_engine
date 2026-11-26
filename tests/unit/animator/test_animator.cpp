@@ -600,6 +600,65 @@ TEST_CASE("animator applies additive layers") {
 #endif
 }
 
+TEST_CASE("animator fades layer weights") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid baseGuid = clipGuid(0x91);
+    const hbn::asset::AssetGuid layerGuid = clipGuid(0x92);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, baseGuid, layerGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {baseGuid, layerGuid};
+            hbn::AnimationLayer layer;
+            layer.clipIndex = 1;
+            layer.weight = 0.0f;
+            layer.targetWeight = 1.0f;
+            layer.fadeSpeed = 2.0f;
+            player.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> baseBytes = encodePositionClip(10.0f);
+    const std::vector<std::uint8_t> layerBytes = encodePositionClip(30.0f);
+    const std::span<const std::byte> baseData(reinterpret_cast<const std::byte*>(baseBytes.data()),
+                                              baseBytes.size());
+    const std::span<const std::byte> layerData(
+        reinterpret_cast<const std::byte*>(layerBytes.data()), layerBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(baseGuid, baseData, &error));
+    REQUIRE(animator.decodeClip(layerGuid, layerData, &error));
+    REQUIRE(animator.update(world, 0.25f, &error));
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    CHECK(animator.stats().layerWeightFades == 1);
+    CHECK(player.layers[0].weight == doctest::Approx(0.5f));
+    CHECK(player.layers[0].fadeSpeed == doctest::Approx(2.0f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0f));
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().layerWeightFades == 1);
+    CHECK(player.layers[0].weight == doctest::Approx(1.0f));
+    CHECK(player.layers[0].fadeSpeed == doctest::Approx(0.0f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(30.0f));
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().layerWeightFades == 0);
+    CHECK(player.layers[0].weight == doctest::Approx(1.0f));
+#endif
+}
+
 TEST_CASE("animator dispatches one end event when a clip finishes") {
 #if !defined(HBN_HAS_ANIM)
     MESSAGE("AnimancerCpp is unavailable");

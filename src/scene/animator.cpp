@@ -833,8 +833,29 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 const ClipTimeStep layerStep =
                     advanceClipTime(*layerClip, layerStart, dt, layerSpeed, player.playing);
                 layer.time = layerStep.time;
-                const float layerWeight =
+                if (!std::isfinite(layer.fadeSpeed)) {
+                    layer.fadeSpeed = 0.0f;
+                }
+                float layerWeight =
                     std::isfinite(layer.weight) ? std::clamp(layer.weight, 0.0f, 1.0f) : 0.0f;
+                if (layer.fadeSpeed > 0.0f && std::isfinite(dt) && dt != 0.0f) {
+                    const float previousWeight = layerWeight;
+                    const float target = std::isfinite(layer.targetWeight)
+                                             ? std::clamp(layer.targetWeight, 0.0f, 1.0f)
+                                             : layerWeight;
+                    const float step = layer.fadeSpeed * std::abs(dt);
+                    const float delta = target - layerWeight;
+                    if (std::abs(delta) <= step) {
+                        layerWeight = target;
+                        layer.fadeSpeed = 0.0f;
+                    } else {
+                        layerWeight += delta > 0.0f ? step : -step;
+                    }
+                    if (layerWeight != previousWeight) {
+                        ++impl_->stats.layerWeightFades;
+                    }
+                }
+                layer.weight = layerWeight;
                 if (layerWeight <= 0.0f) {
                     continue;
                 }

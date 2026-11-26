@@ -68,10 +68,10 @@ ctest --preset win-debug
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto       # 按 git 改动选择 quick/anim/render
-.\tools\run-tests.ps1 -Mode quick      # win 标准链 74 个，渲染无关改动
+.\tools\run-tests.ps1 -Mode quick      # win 标准链 75 个，渲染无关改动
 .\tools\run-tests.ps1 -Mode anim       # 标准链 + animation/animator/animated golden
 .\tools\run-tests.ps1 -Mode render     # 标准链 + full render/scene/asset
-.\tools\run-tests.ps1 -Mode full       # 提交前/每日：标准链 + full 115
+.\tools\run-tests.ps1 -Mode full       # 提交前/每日：标准链 + full 116
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```
 

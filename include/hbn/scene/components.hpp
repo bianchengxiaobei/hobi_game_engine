@@ -261,6 +261,8 @@ struct AnimationLayer {
     float time = 0.0f;
     float speed = 1.0f;
     float weight = 1.0f;
+    float targetWeight = 1.0f;
+    float fadeSpeed = 0.0f;
     bool additive = false;
     std::vector<float> boneMask;
 };
