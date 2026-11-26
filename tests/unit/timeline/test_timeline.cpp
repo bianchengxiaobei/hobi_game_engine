@@ -75,6 +75,38 @@ constexpr std::string_view kTimelineJson = R"json(
 }
 )json";
 
+constexpr std::string_view kControlJson = R"json(
+{
+  "version": 1,
+  "name": "TimelineControlTest",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "TimeControlTarget", "kind": "gameObject" }
+  ],
+  "tracks": [
+    { "index": 0, "kind": "control", "name": "Control", "binding": 0, "clips": [0] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Control",
+      "start": 0.0,
+      "duration": 1.0,
+      "asset": {
+        "type": "control",
+        "active": false,
+        "updateParticle": false,
+        "updateDirector": false,
+        "updateTimeControl": true,
+        "searchHierarchy": false
+      }
+    }
+  ],
+  "markers": []
+}
+)json";
+
 constexpr std::string_view kAnimationJson = R"json(
 {
   "version": 1,
@@ -225,6 +257,57 @@ TEST_CASE("timeline seek does not dispatch markers") {
 
     CHECK(fixture.component().time == doctest::Approx(1.5).epsilon(1e-5));
     CHECK(fixture.service.signals().empty());
+}
+
+TEST_CASE("timeline control track drives the bound time control target") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid guid = makeGuid();
+    std::string error;
+    REQUIRE(service.loadAsset(
+        guid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kControlJson.data()),
+                                   kControlJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId target = world.commands().create({});
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, guid, target](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            component.bindings = {target};
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+
+    REQUIRE(service.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    bool started = false;
+    bool timeSet = false;
+    for (const hbn::timeline::TimelineControlEvent& event : service.controlEvents()) {
+        CHECK(event.player == player);
+        CHECK(event.target == target);
+        started = started || event.action == hbn::timeline::TimelineControlEvent::Action::Start;
+        timeSet =
+            timeSet || (event.action == hbn::timeline::TimelineControlEvent::Action::SetTime &&
+                        std::abs(event.time - 0.5) < 1e-5);
+    }
+    CHECK(started);
+    CHECK(timeSet);
+
+    REQUIRE(service.update(world, 0.6f, &error));
+    CHECK(error.empty());
+    bool stopped = false;
+    for (const hbn::timeline::TimelineControlEvent& event : service.controlEvents()) {
+        stopped = stopped || event.action == hbn::timeline::TimelineControlEvent::Action::Stop;
+    }
+    CHECK(stopped);
 }
 
 TEST_CASE("timeline animation track applies the decoded clip pose") {

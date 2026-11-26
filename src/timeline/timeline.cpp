@@ -446,6 +446,15 @@ class Host final : public ::timeline::ITimelineHost {
         return {&set->timeControlView, 1};
     }
 
+    std::span<::timeline::ITimeControl* const>
+    timeControlsInHierarchy(const ::timeline::BindingId id, bool) override {
+        TargetSet* set = target(id);
+        if (set == nullptr || set->timeControlView == nullptr) {
+            return {};
+        }
+        return {&set->timeControlView, 1};
+    }
+
     std::span<::timeline::ISignalTarget* const>
     signalTargets(const ::timeline::BindingId id) override {
         TargetSet* set = target(id);

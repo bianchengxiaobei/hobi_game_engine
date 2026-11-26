@@ -25,8 +25,10 @@ Keep a Changelog, and the project uses semantic versioning.
   Animation tracks build a skeleton from `SkinBinding` and write decoded `.ab`
   poses to joint `LocalTransform`; Activation queues `Disabled` changes through
   `CommandBuffer`; Signal, Audio, and Control emit typed events into service
-  vectors and the world dispatcher. `hbn.timeline.*` covers marker frames,
-  seek suppression, pause/speed, activation cleanup, and animation playback.
+  vectors and the world dispatcher. Control `updateTimeControl` reaches bound
+  targets through `timeControlsInHierarchy()` and emits Start/SetTime/Stop.
+  `hbn.timeline.*` covers marker frames, seek suppression, pause/speed,
+  activation cleanup, control time, and animation playback.
 - Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable

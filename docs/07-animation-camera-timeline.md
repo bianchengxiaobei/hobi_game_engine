@@ -199,8 +199,11 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
     joint 层级建 `anim::Skeleton`，解码 `.ab` 后由 `applyPose` 写 joint
     `LocalTransform`；Activation 通过 `CommandBuffer` 增删 `Disabled`；Signal/
     Audio/Control 写入 service 事件向量并 enqueue `entt::dispatcher`。
+  - Control 轨的 `updateTimeControl` 通过 Host `timeControlsInHierarchy()` 接到
+    绑定对象的 `ITimeControl`，产生 Start/SetTime/Stop 事件；`searchHierarchy`
+    子层级 target、嵌套 Director/Particle/Prefab target 后置。
   - Audio 目前只发 `TimelineAudioEvent`（schedule/pause/volume 等），真实音频后端由
-    M7 消费；Camera/Control 轨的引擎 target 仍待接入。
+    M7 消费；专用相机轨仍待接入。
   - `TimelineSystem::update` 负责播放/暂停/seek/速度；seek 与 Unity 一致不触发
     marker。Video 轨道后置。
 - 时间源：游戏时钟（暂停/缩放），音频 DSP 不反向驱动时间线。
@@ -243,14 +246,15 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - `hbn.asset.camera sync`（全量链）：CineRig `CameraFrame` 覆盖为 RenderScene
   首相机，校验透视/正交镜头、aspect、near/far、xmag/ymag、旋转矩阵、priority、
   clear color/culling mask，以及 `clearCameraFrame()` 后回退到 ECS 相机。
-- `hbn.timeline.*`：JSON 的 Animation/Activation/Audio/Signal 轨道、1.5s marker
-  触发、seek 不触发通知、pause 冻结、speed 缩放；解码 `.ab` 后 Pose 写入 joint
-  `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`。
+- `hbn.timeline.*`：JSON 的 Animation/Activation/Audio/Signal/Control 轨道、1.5s
+  marker 触发、seek 不触发通知、pause 冻结、speed 缩放；解码 `.ab` 后 Pose 写入
+  joint `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`，Control 轨
+  驱动绑定 target 的 Start/SetTime/Stop 事件。
 
 待完成：
 
 1. 根运动开关关闭路径与多循环边界。
 2. CineRig procedural body/aim、target group、physics deocclusion 后置；
    游戏循环中需要固定 `CameraRigSystem -> CameraSyncSystem` 的调度顺序。
-3. Timeline：真实音频后端消费 audio 事件、Control 引擎 target 与专用相机轨；
-   Video 轨道后置。
+3. Timeline：真实音频后端消费 audio 事件、Control 子层级/嵌套 Director/Particle/
+   Prefab target 与专用相机轨；Video 轨道后置。

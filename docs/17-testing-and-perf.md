@@ -35,10 +35,10 @@ tests/
 | `quick` | `build/win-<config>` 标准链 85 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
 | `anim` | 只构建 animation/animator target，跑 20 个单测与基准 | 动画/Animator 逻辑改动 |
 | `camera` | 只构建 camera target，跑 4 个单测 | CineRig、相机优先级/混合、输出改动 |
-| `timeline` | 只构建 timeline target，跑 5 个单测 | Timeline JSON、轨道绑定、暂停/速度改动 |
+| `timeline` | 只构建 timeline target，跑 6 个单测 | Timeline JSON、轨道绑定、暂停/速度/Control 改动 |
 | `data` | 只构建 asset/scene target，跑 17 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
 | `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 43 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 131 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `full` | full 目录 132 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
@@ -178,10 +178,11 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   EaseInOut 混合中点位置、活动 rig 的 priority/透视/正交镜头、Dutch 朝向与
   clear color/culling mask 输出、rig 销毁清理和 service reset；无 CineRig
   的标准链使用最高优先级 fallback 与相同 Dutch 规则。
-- Timeline：`hbn.timeline.*` 用 JSON 资产覆盖 Animation/Activation/Audio/Signal
-  轨道，校验 marker 在 1.5s 触发、seek 不触发 marker、pause 冻结时间、speed
-  缩放时间，以及解码 `.ab` 后 Animation 轨道把 Pose 写入 joint `LocalTransform`；
-  同时校验 Activation 命令缓冲在 `endFrame` 移除 `Disabled`。
+- Timeline：`hbn.timeline.*` 用 JSON 资产覆盖 Animation/Activation/Audio/Signal/
+  Control 轨道，校验 marker 在 1.5s 触发、seek 不触发 marker、pause 冻结时间、
+  speed 缩放时间，以及解码 `.ab` 后 Animation 轨道把 Pose 写入 joint
+  `LocalTransform`；同时校验 Activation 命令缓冲在 `endFrame` 移除 `Disabled`，
+  Control 轨向绑定 target 发送 Start/SetTime/Stop。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
