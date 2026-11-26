@@ -32,13 +32,13 @@ tests/
 | Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
 | `auto` | 按 git 改动选择 quick/anim/camera/timeline/data/render；跨组时 full | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 88 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
+| `quick` | `build/win-<config>` 标准链 89 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
 | `anim` | 只构建 animation/animator target，跑 22 个单测与基准 | 动画/Animator 逻辑改动 |
-| `camera` | 只构建 camera target，跑 5 个单测 | CineRig、相机优先级/混合、follow/lookAt、输出改动 |
+| `camera` | 只构建 camera target，跑 6 个单测 | CineRig、相机优先级/混合、follow/lookAt、target group、输出改动 |
 | `timeline` | 只构建 timeline target，跑 9 个单测 | Timeline JSON、轨道绑定、暂停/速度/Control 改动 |
 | `data` | 只构建 asset/scene target，跑 18 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
 | `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 44 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 139 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `full` | full 目录 140 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
@@ -222,8 +222,8 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
 - 示例资产：`hbn.asset.sample_pack_create` 生成 Mesh/Material/Texture Parcel 包；
   `hbn.integration.game_assets` 让 `hobi_new_game` 加载并注册到 RenderScene，
   在 BeginFrame 更新，校验场景计数与退出零泄漏；`hbn_render_smoke` 每帧经
-  `CameraPipeline` 同步相机，无 rig 时回退 ECS 相机；`hbn.camera.*` 同步覆盖单目标
-  follow/lookAt 与无 CineRig 的 fallback。
+  `CameraPipeline` 同步相机，无 rig 时回退 ECS 相机；`hbn.camera.*` 同步覆盖实体
+  follow/lookAt、CineRig 加权目标组与无 CineRig 的 fallback。
 - 场景加载：`hbn.scene.*` 验证 15 类 Parcel 组件映射、名称/层级/变换、PersistentId
   分配器预留、损坏组件整体回滚，以及损坏 Parcel 场景字节的失败路径；
   `hbn.asset.asset service loads a packaged scene through the scene loader` 覆盖

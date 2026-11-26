@@ -14,9 +14,11 @@ Keep a Changelog, and the project uses semantic versioning.
   active camera ID and priority. Without CineRig it falls back to the
   highest-priority rig and applies Dutch consistently with CineRig's final
   orientation. `CameraRig` now supports one follow target and one look-at target
-  with offsets and CineRig damping; the no-CineRig fallback solves the same
-  follow/look-at transform directly. `hbn.camera.*` covers switching, blending,
-  lens/Dutch output, follow/look-at targets, removal, and reset.
+  with offsets and CineRig damping; `CameraTargetGroup` aggregates weighted members
+  with Center/Average position and Manual/Average rotation modes. The no-CineRig
+  fallback solves entity follow/look-at directly. `hbn.camera.*` covers switching,
+  blending, lens/Dutch output, follow/look-at targets, target groups, removal, and
+  reset.
 - `hbn::scene::CameraSyncSystem` now accepts a `camera::CameraFrame` override.
   The CineRig frame becomes the first RenderScene camera and active
   `CameraViewState` (lens, aspect, near/far, orthographic xmag/ymag, priority,

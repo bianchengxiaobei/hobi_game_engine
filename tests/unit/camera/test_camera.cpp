@@ -173,6 +173,51 @@ TEST_CASE("camera service follows and looks at target entities") {
     }
 }
 
+TEST_CASE("camera service follows a target group") {
+    if (!hbn::camera::cinematicBlendingAvailable()) {
+        return;
+    }
+
+    CameraFixture fixture;
+    const hbn::PersistentId left = fixture.addPoint(hbn::Vec3{2.0f, 0.0f, 0.0f});
+    const hbn::PersistentId right = fixture.addPoint(hbn::Vec3{4.0f, 0.0f, 0.0f});
+    const hbn::PersistentId group =
+        fixture.world.commands().create({}, [&fixture, left, right](const entt::entity entity) {
+            hbn::camera::CameraTargetGroup targetGroup;
+            targetGroup.positionMode = hbn::camera::CameraTargetGroupPositionMode::Average;
+            targetGroup.members.push_back(hbn::camera::CameraTargetGroupMember{left, 1.0f, 0.5f});
+            targetGroup.members.push_back(hbn::camera::CameraTargetGroupMember{right, 1.0f, 0.5f});
+            fixture.world.registry().emplace<hbn::camera::CameraTargetGroup>(entity, targetGroup);
+        });
+    const hbn::PersistentId camera = fixture.addRig(0.0f, 10);
+    fixture.flush();
+    hbn::camera::CameraRig& rig =
+        fixture.world.registry().get<hbn::camera::CameraRig>(fixture.world.lookup(camera));
+    rig.followTarget = group;
+    rig.lookAtTarget = group;
+    rig.followOffset = hbn::Vec3{0.0f, 0.0f, 10.0f};
+    rig.followDamping = 0.0f;
+    fixture.service.setDefaultBlend(0.0f, hbn::camera::CameraBlendStyle::Cut);
+
+    fixture.step(0.0f);
+    CHECK(fixture.service.stats().targetGroups == 1);
+    CHECK(fixture.service.frame().hasCamera);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(3.0f));
+    CHECK(fixture.service.frame().position.z == doctest::Approx(10.0f));
+
+    hbn::LocalTransform& rightTransform =
+        fixture.world.registry().get<hbn::LocalTransform>(fixture.world.lookup(right));
+    rightTransform.position = hbn::Vec3{6.0f, 0.0f, 0.0f};
+    fixture.step(0.0f);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(4.0f));
+
+    fixture.world.commands().destroy(group);
+    fixture.world.commands().flush(fixture.world.registry());
+    fixture.step(0.0f);
+    CHECK(fixture.service.stats().targetGroups == 0);
+    CHECK(fixture.service.frame().hasCamera);
+}
+
 TEST_CASE("camera service removes destroyed rigs and resets") {
     CameraFixture fixture;
     const hbn::PersistentId low = fixture.addRig(0.0f, 10);

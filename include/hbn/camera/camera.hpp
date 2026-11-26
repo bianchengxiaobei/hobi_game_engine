@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <hbn/core/ids.hpp>
 #include <hbn/core/math.hpp>
@@ -31,13 +32,30 @@ struct CameraRig {
     float dutchDegrees = 0.0f;
     std::uint32_t cullingMask = 0xffffffffU;
     Vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
-    // 单目标 follow/lookAt；目标需有 LocalTransform。CineRig 路径使用
-    // Follow/HardLookAt，无 CineRig 的 fallback 不做 damping。
+    // follow/lookAt 目标可为带 CameraTargetGroup 的实体或普通实体；普通实体需有
+    // LocalTransform。CineRig 路径使用 Follow/HardLookAt，无 CineRig 的 fallback
+    // 只按目标实体 LocalTransform 求解且不做 damping。
     PersistentId followTarget{};
     PersistentId lookAtTarget{};
     Vec3 followOffset{0.0f, 0.0f, -10.0f};
     Vec3 lookAtOffset{};
     float followDamping = 0.0f;
+};
+
+enum class CameraTargetGroupPositionMode : std::uint8_t { Center, Average };
+enum class CameraTargetGroupRotationMode : std::uint8_t { Manual, Average };
+
+struct CameraTargetGroupMember {
+    PersistentId target{};
+    float weight = 1.0f;
+    float radius = 0.5f;
+};
+
+// CineRig 目标组：成员需有 LocalTransform；无 CineRig 时该组件不参与求解。
+struct CameraTargetGroup {
+    CameraTargetGroupPositionMode positionMode = CameraTargetGroupPositionMode::Center;
+    CameraTargetGroupRotationMode rotationMode = CameraTargetGroupRotationMode::Manual;
+    std::vector<CameraTargetGroupMember> members;
 };
 
 struct CameraFrame {
@@ -59,6 +77,7 @@ struct CameraFrame {
 
 struct CameraServiceStats {
     std::size_t rigs = 0;
+    std::size_t targetGroups = 0;
     std::size_t active = 0;
     std::size_t created = 0;
     std::size_t destroyed = 0;

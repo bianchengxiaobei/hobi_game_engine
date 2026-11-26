@@ -160,6 +160,20 @@ const LocalTransform* targetTransform(World& world, const PersistentId target) {
     return entity == entt::null ? nullptr : world.registry().try_get<LocalTransform>(entity);
 }
 
+bool sameTargetMembers(const std::vector<CameraTargetGroupMember>& lhs,
+                       const std::vector<CameraTargetGroupMember>& rhs) {
+    if (lhs.size() != rhs.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < lhs.size(); ++index) {
+        if (lhs[index].target != rhs[index].target || lhs[index].weight != rhs[index].weight ||
+            lhs[index].radius != rhs[index].radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
 #if defined(HBN_HAS_CINERIG)
 
 cinerig::math::Vec3 toCineRig(const Vec3 value) noexcept { return {value.x, value.y, value.z}; }
@@ -172,51 +186,6 @@ Vec3 fromCineRig(const cinerig::math::Vec3 value) noexcept { return {value.x, va
 
 Quat fromCineRig(const cinerig::math::Quat value) noexcept {
     return {value.x, value.y, value.z, value.w};
-}
-
-void configureTargets(cinerig::VirtualCamera& camera, const CameraRig& rig, World& world) {
-    const bool selfFollow =
-        rig.followTarget.valid() && rig.followTarget.value == camera.ownerEntity;
-    const bool selfLookAt =
-        rig.lookAtTarget.valid() && rig.lookAtTarget.value == camera.ownerEntity;
-    const bool wantFollow = !selfFollow && targetTransform(world, rig.followTarget) != nullptr;
-    const bool wantLookAt = !selfLookAt && targetTransform(world, rig.lookAtTarget) != nullptr;
-    auto* body = dynamic_cast<cinerig::Follow*>(camera.component(cinerig::Stage::Body));
-    auto* aim = dynamic_cast<cinerig::HardLookAt*>(camera.component(cinerig::Stage::Aim));
-    const bool bodyMatches = (body != nullptr) == wantFollow;
-    const bool aimMatches = (aim != nullptr) == wantLookAt;
-    if (!bodyMatches || !aimMatches) {
-        camera.pipeline().clear();
-        body = nullptr;
-        aim = nullptr;
-        if (wantFollow) {
-            body = static_cast<cinerig::Follow*>(
-                camera.pipeline().set(cinerig::Stage::Body, std::make_unique<cinerig::Follow>()));
-        }
-        if (wantLookAt) {
-            aim = static_cast<cinerig::HardLookAt*>(camera.pipeline().set(
-                cinerig::Stage::Aim, std::make_unique<cinerig::HardLookAt>()));
-        }
-    }
-
-    if (body != nullptr) {
-        const float damping =
-            std::isfinite(rig.followDamping) ? std::max(0.0f, rig.followDamping) : 0.0f;
-        body->followOffset = toCineRig(rig.followOffset);
-        body->trackerSettings.bindingMode = cinerig::BindingMode::WorldSpace;
-        body->trackerSettings.positionDamping = {damping, damping, damping};
-        body->trackerSettings.rotationDamping = {damping, damping, damping};
-        body->trackerSettings.validate();
-    }
-    if (aim != nullptr) {
-        aim->lookAtOffset = toCineRig(rig.lookAtOffset);
-    }
-
-    camera.targets.tracking =
-        wantFollow ? cinerig::TargetRef::entity(rig.followTarget.value) : cinerig::TargetRef{};
-    camera.targets.lookAt =
-        wantLookAt ? cinerig::TargetRef::entity(rig.lookAtTarget.value) : cinerig::TargetRef{};
-    camera.targets.customLookAt = wantLookAt;
 }
 
 cinerig::LensSettings toCineRigLens(const CameraRig& rig) {
@@ -378,13 +347,29 @@ class CameraService::Impl {
 #endif
     };
 
+#if defined(HBN_HAS_CINERIG)
+    struct GroupEntry {
+        cinerig::GroupId group = 0;
+        std::vector<CameraTargetGroupMember> members;
+    };
+#endif
+
     bool syncRigs(World& world, std::string* error);
     void updateFallbackFrame(World& world);
     void clearFrame() noexcept;
 
+#if defined(HBN_HAS_CINERIG)
+    bool syncGroups(World& world, std::string* error);
+    cinerig::TargetRef targetRef(World& world, PersistentId target, PersistentId self) const;
+    void configureTargets(cinerig::VirtualCamera& camera, const CameraRig& rig, World& world);
+#endif
+
     CameraFrame frame_{};
     CameraServiceStats stats_{};
     std::unordered_map<PersistentId, RigEntry, PersistentIdHash> rigs_;
+#if defined(HBN_HAS_CINERIG)
+    std::unordered_map<PersistentId, GroupEntry, PersistentIdHash> groups_;
+#endif
     float aspect_ = 1.7777778f;
     float time_ = 0.0f;
     std::uint64_t frameIndex_ = 0;
@@ -410,6 +395,134 @@ CameraService::Impl::Impl() {
     brain_ = system_.brain(brainId_);
 #endif
 }
+
+#if defined(HBN_HAS_CINERIG)
+cinerig::TargetRef CameraService::Impl::targetRef(World& world, const PersistentId target,
+                                                  const PersistentId self) const {
+    if (!target.valid() || target == self) {
+        return {};
+    }
+    const auto group = groups_.find(target);
+    if (group != groups_.end()) {
+        return cinerig::TargetRef::group(group->second.group);
+    }
+    if (targetTransform(world, target) != nullptr) {
+        return cinerig::TargetRef::entity(target.value);
+    }
+    return {};
+}
+
+bool CameraService::Impl::syncGroups(World& world, std::string* error) {
+    entt::registry& registry = world.registry();
+    const auto view = registry.view<CameraTargetGroup>();
+    std::unordered_set<PersistentId> seen;
+    seen.reserve(view.size());
+
+    for (const entt::entity entity : view) {
+        const PersistentId id = world.persistentId(entity);
+        if (!id.valid()) {
+            continue;
+        }
+        const CameraTargetGroup* config = registry.try_get<CameraTargetGroup>(entity);
+        if (config == nullptr) {
+            continue;
+        }
+
+        seen.insert(id);
+        auto [iterator, inserted] = groups_.try_emplace(id);
+        GroupEntry& entry = iterator->second;
+        if (inserted) {
+            auto group = std::make_unique<cinerig::targets::TargetGroup>(entityWorld_);
+            group->updateMethod = cinerig::targets::TargetGroup::GroupUpdateMethod::Late;
+            group->groupEntity = id.value;
+            entry.group = system_.createTargetGroup(std::move(group));
+            if (entry.group == 0) {
+                groups_.erase(iterator);
+                if (error != nullptr) {
+                    *error = "failed to create CineRig target group";
+                }
+                return false;
+            }
+        }
+
+        auto* target =
+            dynamic_cast<cinerig::targets::TargetGroup*>(system_.targetGroup(entry.group));
+        if (target == nullptr) {
+            if (error != nullptr) {
+                *error = "CineRig target group is unavailable";
+            }
+            return false;
+        }
+        if (!sameTargetMembers(entry.members, config->members)) {
+            target->clear();
+            for (const CameraTargetGroupMember& member : config->members) {
+                if (member.target.valid() && member.target != id) {
+                    target->addMember(member.target.value, member.weight, member.radius);
+                }
+            }
+            entry.members = config->members;
+        }
+        target->positionMode = config->positionMode == CameraTargetGroupPositionMode::Center
+                                   ? cinerig::targets::TargetGroup::PositionMode::GroupCenter
+                                   : cinerig::targets::TargetGroup::PositionMode::GroupAverage;
+        target->rotationMode = config->rotationMode == CameraTargetGroupRotationMode::Manual
+                                   ? cinerig::targets::TargetGroup::RotationMode::Manual
+                                   : cinerig::targets::TargetGroup::RotationMode::GroupAverage;
+        target->groupEntity = id.value;
+    }
+
+    for (auto iterator = groups_.begin(); iterator != groups_.end();) {
+        if (seen.contains(iterator->first)) {
+            ++iterator;
+            continue;
+        }
+        system_.destroyTargetGroup(iterator->second.group);
+        iterator = groups_.erase(iterator);
+    }
+    return true;
+}
+
+void CameraService::Impl::configureTargets(cinerig::VirtualCamera& camera, const CameraRig& rig,
+                                           World& world) {
+    const PersistentId self = PersistentId(camera.ownerEntity);
+    const cinerig::TargetRef follow = targetRef(world, rig.followTarget, self);
+    const cinerig::TargetRef lookAt = targetRef(world, rig.lookAtTarget, self);
+    auto* body = dynamic_cast<cinerig::Follow*>(camera.component(cinerig::Stage::Body));
+    auto* aim = dynamic_cast<cinerig::HardLookAt*>(camera.component(cinerig::Stage::Aim));
+    const bool bodyMatches = (body != nullptr) == follow.isValid();
+    const bool aimMatches = (aim != nullptr) == lookAt.isValid();
+    if (!bodyMatches || !aimMatches) {
+        camera.pipeline().clear();
+        body = nullptr;
+        aim = nullptr;
+        if (follow.isValid()) {
+            body = static_cast<cinerig::Follow*>(
+                camera.pipeline().set(cinerig::Stage::Body, std::make_unique<cinerig::Follow>()));
+        }
+        if (lookAt.isValid()) {
+            aim = static_cast<cinerig::HardLookAt*>(camera.pipeline().set(
+                cinerig::Stage::Aim, std::make_unique<cinerig::HardLookAt>()));
+        }
+    }
+
+    if (body != nullptr) {
+        const float damping =
+            std::isfinite(rig.followDamping) ? std::max(0.0f, rig.followDamping) : 0.0f;
+        body->followOffset = toCineRig(rig.followOffset);
+        body->trackerSettings.bindingMode = cinerig::BindingMode::WorldSpace;
+        body->trackerSettings.positionDamping = {damping, damping, damping};
+        body->trackerSettings.rotationDamping = {damping, damping, damping};
+        body->trackerSettings.validate();
+    }
+    if (aim != nullptr) {
+        aim->lookAtOffset = toCineRig(rig.lookAtOffset);
+    }
+
+    camera.targets.tracking = follow;
+    camera.targets.lookAt = lookAt;
+    camera.targets.customLookAt = lookAt.isValid();
+}
+#endif
 
 bool CameraService::Impl::syncRigs(World& world, std::string* error) {
 #if !defined(HBN_HAS_CINERIG)
@@ -561,9 +674,16 @@ bool CameraService::Impl::update(World& world, const float dt, std::string* erro
     ++frameIndex_;
     frame_ = {};
     stats_.rigs = 0;
+    stats_.targetGroups = 0;
     stats_.active = 0;
     stats_.blending = false;
 
+#if defined(HBN_HAS_CINERIG)
+    if (!syncGroups(world, error)) {
+        return false;
+    }
+    stats_.targetGroups = groups_.size();
+#endif
     if (!syncRigs(world, error)) {
         return false;
     }
@@ -675,6 +795,11 @@ void CameraService::Impl::reset() noexcept {
     if (brain_ != nullptr) {
         brain_->resetState();
     }
+    for (const auto& [id, entry] : groups_) {
+        (void)id;
+        system_.destroyTargetGroup(entry.group);
+    }
+    groups_.clear();
     output_.reset();
     entityWorld_.reset();
 #endif
