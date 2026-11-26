@@ -361,6 +361,7 @@ bool buildSkeleton(World& world, const SkinBinding& binding, animation::Skeleton
 struct AnimatorSystem::Impl {
     struct TransitionCache {
         asset::AssetGuid fromClip{};
+        AnimationFadeCurve curve = nullptr;
         float fromTime = 0.0f;
         float elapsed = 0.0f;
         float duration = 0.0f;
@@ -606,15 +607,37 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         }
         const animation::Skeleton& skeleton = cache->skeleton;
         const bool clipChanged = !(cache->activeClip == guid);
+        bool restartTargetAtStart = false;
         if (clipChanged) {
+            float fadeDuration = player.fadeDuration;
+            switch (player.fadeMode) {
+            case AnimationFadeMode::FixedSpeed:
+            case AnimationFadeMode::FixedDuration:
+                break;
+            case AnimationFadeMode::FromStart:
+                restartTargetAtStart = true;
+                break;
+            case AnimationFadeMode::NormalizedSpeed:
+            case AnimationFadeMode::NormalizedDuration:
+                fadeDuration *= clip->duration();
+                break;
+            case AnimationFadeMode::NormalizedFromStart:
+                fadeDuration *= clip->duration();
+                restartTargetAtStart = true;
+                break;
+            }
+            if (!std::isfinite(fadeDuration)) {
+                fadeDuration = 0.0f;
+            }
             const bool canFade = binding != nullptr && cache->hasPreviousSample &&
-                                 cache->activeClip.valid() && player.fadeDuration > 0.0f;
+                                 cache->activeClip.valid() && fadeDuration > 0.0f;
             cache->transition = {};
             if (canFade) {
                 cache->transition.active = true;
                 cache->transition.fromClip = cache->activeClip;
                 cache->transition.fromTime = cache->lastTime;
-                cache->transition.duration = player.fadeDuration;
+                cache->transition.duration = fadeDuration;
+                cache->transition.curve = player.fadeCurve;
                 ++impl_->stats.transitionsStarted;
             }
             cache->activeClip = guid;
@@ -638,7 +661,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
         }
 
-        const float previousTime = player.time;
+        const float previousTime = restartTargetAtStart ? 0.0f : player.time;
         const float rawEndTime = previousTime + dt * player.speed;
         const ClipTimeStep targetStep =
             advanceClipTime(*clip, previousTime, dt, player.speed, player.playing);
@@ -671,12 +694,21 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 if (finished) {
                     cache->transition.elapsed = cache->transition.duration;
                 }
-                const float fadeWeight =
+                const float progress =
                     cache->transition.duration > 0.0f
                         ? std::clamp(cache->transition.elapsed / cache->transition.duration, 0.0f,
                                      1.0f)
                         : 1.0f;
-                if (fadeWeight < 1.0f) {
+                float fadeWeight = progress;
+                if (cache->transition.curve != nullptr) {
+                    const float curved = cache->transition.curve(progress);
+                    if (std::isfinite(curved)) {
+                        fadeWeight = std::clamp(curved, 0.0f, 1.0f);
+                    }
+                }
+                const bool fadeComplete =
+                    cache->transition.elapsed >= cache->transition.duration - 1.0e-6f;
+                if (!fadeComplete) {
                     std::string sourceError;
                     const ClipLoadStatus sourceStatus =
                         impl_->loadClip(cache->transition.fromClip, sourceClip, sourceError);

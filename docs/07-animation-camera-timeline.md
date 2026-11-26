@@ -17,6 +17,8 @@ struct hbn::AnimationPlayer {
     float speed = 1.0f;
     float time = 0.0f;
     float fadeDuration = 0.0f;        // clipIndex 变化时的交叉淡化秒数
+    AnimationFadeMode fadeMode = AnimationFadeMode::FixedSpeed;
+    AnimationFadeCurve fadeCurve = nullptr; // [0,1] -> [0,1]；null 为线性
     bool playing = true;              // 时间推进开关；仍会采样当前姿态
     bool applyRootMotion = false;     // 提取并消费根骨 delta
 };
@@ -40,15 +42,20 @@ struct hbn::AnimationPlayer {
 6. `applyRootMotion` 时用 `animation::extractRootMotion` 计算根骨世界 delta，累加到
    owner `LocalTransform`，并把顶层根骨局部 TRS 还原到 bind pose，避免根运动在
    skin 上重复应用。
-7. `clipIndex` 切到不同 Clip 且 `fadeDuration > 0` 时启动固定时长线性 crossfade：
-   源 Clip 从上一帧 `time` 继续推进，目标 Clip 从调用者设置的 `time` 开始；每骨
-   translation/scale 线性插值、rotation slerp。过渡期间 morph 权重由目标 Clip
-   驱动；过渡中再次切换会从当前目标 Clip 重新开始淡化。
+7. `clipIndex` 切到不同 Clip 且有效 fade 时长 > 0 时启动 crossfade：源 Clip 从
+   上一帧 `time` 继续推进，目标 Clip 从 `time` 开始；每骨 translation/scale 线性
+   插值、rotation slerp，进度可经 `fadeCurve` 重映射。`fadeMode` 对齐 Animancer
+   公式：`FromStart/NormalizedFromStart` 将目标 `time` 置 0；Normalized 模式把
+   `fadeDuration` 乘以目标 Clip 时长；因为 HBN 当前是「源满权重 -> 目标零权重」
+   两态淡化，FixedSpeed 与 FixedDuration、NormalizedSpeed 与 NormalizedDuration
+   在数值上相同。过渡期间 morph 权重由目标 Clip 驱动；过渡中再次切换会从当前
+   目标 Clip 重新开始淡化。
 8. 非循环 Clip 到达端点时入队一次 `AnimationEventKind::End`（`name = 0`，
    `normalizedTime = 1/0`，`time = duration/0`）；普通 marker 的 kind 为 `Marker`。
 
 `glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
-`AnimationPlayer` 的 `clipIndex/speed/time/fadeDuration/playing/applyRootMotion`
+`AnimationPlayer` 的
+`clipIndex/speed/time/fadeDuration/fadeMode/fadeCurve/playing/applyRootMotion`
 是运行时状态，不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
 `AnimatorStats` 额外暴露 `transitionsStarted/transitionsCompleted/endEventsFired`
 供测试与状态机观测。
@@ -129,8 +136,9 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 - `hbn.animator.*`：Clip 解码、PropertyChannel 属性求值、BoneLocal 采样写回 joint
   `LocalTransform`、`MorphWeights` 目标名绑定与权重更新、循环/截断、缺失 Clip
   与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离；新增
-  `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言，以及非循环 Clip 的 End
-  事件只触发一次。
+  `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言、NormalizedFromStart 的
+  时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重，以及非循环
+  Clip 的 End 事件只触发一次。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -145,7 +153,7 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 待完成：
 
-1. 过渡曲线/FadeMode（当前为固定时长线性）与多 Clip 序列。
+1. 多 Clip 序列/状态机与层混合（当前仅两态 Pose 交叉淡化）。
 2. 根运动开关关闭路径与多循环边界。
 3. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
 4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。

@@ -239,12 +239,25 @@ struct Script {
     std::vector<ScriptProperty> properties;
 };
 
+enum class AnimationFadeMode : std::uint8_t {
+    FixedSpeed,
+    FixedDuration,
+    FromStart,
+    NormalizedSpeed,
+    NormalizedDuration,
+    NormalizedFromStart,
+};
+
+using AnimationFadeCurve = float (*)(float);
+
 struct AnimationPlayer {
     std::vector<asset::AssetGuid> clips;
     std::int32_t clipIndex = 0;
     float speed = 1.0f;
     float time = 0.0f;
     float fadeDuration = 0.0f;
+    AnimationFadeMode fadeMode = AnimationFadeMode::FixedSpeed;
+    AnimationFadeCurve fadeCurve = nullptr;
     bool playing = true;
     bool applyRootMotion = false;
 };

@@ -31,15 +31,15 @@ hbn::asset::AssetGuid clipGuid(const std::uint8_t marker = 0x42) {
 }
 
 #if defined(HBN_HAS_ANIM)
-std::vector<std::uint8_t> encodePositionClip(const float x) {
+std::vector<std::uint8_t> encodePositionClip(const float x, const float length = 1.0f) {
     anim::BoneLocalClip clip;
-    clip.length = 1.0f;
+    clip.length = length;
     anim::BoneChannel channel;
     channel.boneIndex = 0;
     channel.hasPosition = 1;
     channel.position[0].keys = {
         anim::Keyframe{0.0f, x, 0.0f, 0.0f},
-        anim::Keyframe{1.0f, x, 0.0f, 0.0f},
+        anim::Keyframe{length, x, 0.0f, 0.0f},
     };
     clip.channels.push_back(channel);
     return anim::encodeClip(clip);
@@ -229,6 +229,115 @@ TEST_CASE("animator crossfades between clips") {
 #endif
 }
 
+TEST_CASE("animator applies normalized fade duration and from-start mode") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid sourceGuid = clipGuid(0x51);
+    const hbn::asset::AssetGuid targetGuid = clipGuid(0x52);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, sourceGuid, targetGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {sourceGuid, targetGuid};
+            player.fadeDuration = 0.5f;
+            player.fadeMode = hbn::AnimationFadeMode::NormalizedFromStart;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> sourceBytes = encodePositionClip(10.0f);
+    const std::vector<std::uint8_t> targetBytes = encodePositionClip(30.0f, 2.0f);
+    REQUIRE_FALSE(sourceBytes.empty());
+    REQUIRE_FALSE(targetBytes.empty());
+    const std::span<const std::byte> sourceData(
+        reinterpret_cast<const std::byte*>(sourceBytes.data()), sourceBytes.size());
+    const std::span<const std::byte> targetData(
+        reinterpret_cast<const std::byte*>(targetBytes.data()), targetBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(sourceGuid, sourceData, &error));
+    REQUIRE(animator.decodeClip(targetGuid, targetData, &error));
+    REQUIRE(animator.update(world, 0.1f, &error));
+
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    player.clipIndex = 1;
+    player.time = 0.75f;
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(player.time == doctest::Approx(0.5f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0f));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().transitionsCompleted == 1);
+    CHECK(player.time == doctest::Approx(1.0f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(30.0f));
+#endif
+}
+
+TEST_CASE("animator applies a custom fade curve") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid sourceGuid = clipGuid(0x61);
+    const hbn::asset::AssetGuid targetGuid = clipGuid(0x62);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, sourceGuid, targetGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {sourceGuid, targetGuid};
+            player.fadeDuration = 1.0f;
+            player.fadeCurve = [](const float progress) { return progress * progress; };
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> sourceBytes = encodePositionClip(10.0f);
+    const std::vector<std::uint8_t> targetBytes = encodePositionClip(30.0f);
+    REQUIRE_FALSE(sourceBytes.empty());
+    REQUIRE_FALSE(targetBytes.empty());
+    const std::span<const std::byte> sourceData(
+        reinterpret_cast<const std::byte*>(sourceBytes.data()), sourceBytes.size());
+    const std::span<const std::byte> targetData(
+        reinterpret_cast<const std::byte*>(targetBytes.data()), targetBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(sourceGuid, sourceData, &error));
+    REQUIRE(animator.decodeClip(targetGuid, targetData, &error));
+    REQUIRE(animator.update(world, 0.1f, &error));
+
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    player.clipIndex = 1;
+    player.time = 0.0f;
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(animator.stats().transitionsCompleted == 0);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(15.0f));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().transitionsCompleted == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(30.0f));
+#endif
+}
 TEST_CASE("animator dispatches one end event when a clip finishes") {
 #if !defined(HBN_HAS_ANIM)
     MESSAGE("AnimancerCpp is unavailable");

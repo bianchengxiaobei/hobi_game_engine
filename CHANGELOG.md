@@ -43,6 +43,9 @@ Keep a Changelog, and the project uses semantic versioning.
 - `AnimationPlayer.fadeDuration` now crossfades bone poses when `clipIndex`
   changes, and non-looping clips emit a single `AnimationEventKind::End` event
   when they reach their boundary. Covered by animator unit tests.
+- Added `AnimationFadeMode` (the six Animancer modes) and an optional
+  `AnimationFadeCurve` progress callback; normalized modes scale by target clip
+  length and from-start modes reset the target time.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and
