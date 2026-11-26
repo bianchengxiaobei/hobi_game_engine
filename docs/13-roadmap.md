@@ -293,7 +293,8 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `scene.cameras.front()`/`cameraStates()[0]`，ForwardRenderer 使用其实际 view，
   ECS `Camera` 保留为次级视图；`hbn.asset.camera sync` 覆盖覆盖帧、镜头矩阵与
   clear/culling 输出。`scene::CameraPipeline` 固定 rig → frame → scene 顺序，
-  `hbn.asset.camera pipeline` 覆盖 rig 驱动与销毁回退。
+  `hbn.asset.camera pipeline` 覆盖 rig 驱动与销毁回退；`render_smoke` 每帧经
+  pipeline 同步相机，无 rig 时回退 ECS 相机。
 - `hbn_timeline` 模块已落地：`TimelinePlayer` 组件（资产 GUID、state/time/speed/
   loop/bindings）、`TimelineService` JSON 资产加载与按 `PersistentId` 绑定；
   Animation 轨道从 `SkinBinding` 建骨架并把解码 `.ab` 的 Pose 写回 joint
@@ -306,8 +307,9 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   子层级/嵌套 Director 与 Animation 轨道。
 - 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、Control 的
   Particle/Prefab target、专用相机轨；CineRig procedural body/aim、
-  target group、physics deocclusion 后置。游戏/渲染会话需接入
-  `CameraPipeline`（或保持 `CameraRigSystem -> CameraSyncSystem` 顺序）。
+  target group、physics deocclusion 后置。`render_smoke` 已接入
+  `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
+  `CameraRigSystem -> CameraSyncSystem` 顺序）。
 
 ## M7 音频与 UI（5.5 - 6.5 月）
 

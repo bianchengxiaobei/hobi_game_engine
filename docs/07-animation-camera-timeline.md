@@ -188,7 +188,8 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   `CameraService::update`。
 - `scene::CameraPipeline` 固定顺序：`CameraRigSystem` 更新 → 有帧则
   `setCameraFrame`、无帧则 `clearCameraFrame` → `CameraSyncSystem` 写入
-  RenderScene；游戏/渲染循环应使用它或保持同样顺序。
+  RenderScene；`render_smoke` 已接入该路径（无 rig 时回退 ECS 相机），其他
+  游戏/渲染会话仍应使用它或保持同样顺序。
 
 ## 6. Timeline
 
@@ -264,7 +265,7 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 1. 根运动开关关闭路径与多循环边界。
 2. CineRig procedural body/aim、target group、physics deocclusion 后置；
-   游戏/渲染会话需接入 `CameraPipeline`（或保持
+   `render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
    `CameraRigSystem -> CameraSyncSystem` 的调度顺序）。
 3. Timeline：真实音频后端消费 audio 事件、Control 的 Particle/Prefab target 与
    专用相机轨；Video 轨道后置。

@@ -21,7 +21,8 @@ Keep a Changelog, and the project uses semantic versioning.
   clear color, and culling mask), while ECS cameras remain secondary views.
   `scene::CameraPipeline` fixes the rig → frame → RenderScene order and clears
   the override when no rig is active. `hbn.asset.camera sync` and
-  `hbn.asset.camera pipeline` cover the override, ordering, and fallback paths.
+  `hbn.asset.camera pipeline` cover the override, ordering, and fallback paths;
+  `hbn_render_smoke` now drives its camera sync through the pipeline each frame.
 - Added the `hbn_timeline` module with the `TimelinePlayer` component and
   `TimelineService`. JSON timeline assets bind slots to `PersistentId` targets;
   Animation tracks build a skeleton from `SkinBinding` and write decoded `.ab`

@@ -7,6 +7,7 @@
 #include <hbn/render/render_submit.hpp>
 #include <hbn/render/transform.hpp>
 #include <hbn/scene/animator.hpp>
+#include <hbn/scene/camera_pipeline.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/render_sync.hpp>
 #include <hbn/world/world.hpp>
@@ -841,11 +842,13 @@ int main(int argc, char** argv) {
     }
     world.registry().emplace<hbn::components::LocalToWorld>(lightEntity, lightTransform);
 
-    hbn::scene::CameraSyncSystem cameraSync;
+    hbn::scene::CameraPipeline cameraPipeline;
     hbn::scene::LightSyncSystem lightSync;
-    if (!cameraSync.update(world, scene, &error) || !lightSync.update(world, scene, &error) ||
-        cameraSync.stats().synced != 1 || lightSync.stats().synced != 1 || scene.cameras.empty() ||
-        scene.lights.empty() || cameraSync.activeCamera() == nullptr) {
+    if (!cameraPipeline.update(world, scene, 0.0f, &error) ||
+        !lightSync.update(world, scene, &error) || cameraPipeline.sync().stats().synced != 1 ||
+        lightSync.stats().synced != 1 || cameraPipeline.rigStats().active != 0 ||
+        scene.cameras.empty() || scene.lights.empty() ||
+        cameraPipeline.sync().activeCamera() == nullptr) {
         std::fprintf(stderr, "ECS camera/light sync failed: %s\n", error.c_str());
         window.shutdown();
         hbg::log::shutdown();
@@ -937,7 +940,7 @@ int main(int argc, char** argv) {
     }
 
     hbn::render::RenderSubmitSystem submit(device, bridge);
-    submit.setCameraCullingMask(cameraSync.activeCamera()->cullingMask);
+    submit.setCameraCullingMask(cameraPipeline.sync().activeCamera()->cullingMask);
 
     if (!options.screenshotPath.empty()) {
         std::error_code removeError;
@@ -946,6 +949,9 @@ int main(int argc, char** argv) {
 
     std::size_t animatedFrames = 0;
     for (int frame = 0; frame < options.frames; ++frame) {
+        if (frame > 0 && !cameraPipeline.update(world, scene, 1.0f / 60.0f, &error)) {
+            return shutdownFailure(device, bridge, window, error.c_str());
+        }
         if (hasAnimation) {
             if (!animator.update(world, 1.0f / 60.0f, &error)) {
                 return shutdownFailure(device, bridge, window, error.c_str());
