@@ -13,6 +13,13 @@ Keep a Changelog, and the project uses semantic versioning.
   a `CameraFrame` with transform, lens, aspect, clear color, culling mask, and
   active camera ID. Without CineRig it falls back to the highest-priority rig;
   `hbn.camera.*` covers switching, blending, lens output, removal, and reset.
+- Added the `hbn_timeline` module with the `TimelinePlayer` component and
+  `TimelineService`. JSON timeline assets bind slots to `PersistentId` targets;
+  Animation tracks build a skeleton from `SkinBinding` and write decoded `.ab`
+  poses to joint `LocalTransform`; Activation queues `Disabled` changes through
+  `CommandBuffer`; Signal, Audio, and Control emit typed events into service
+  vectors and the world dispatcher. `hbn.timeline.*` covers marker frames,
+  seek suppression, pause/speed, activation cleanup, and animation playback.
 - Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable

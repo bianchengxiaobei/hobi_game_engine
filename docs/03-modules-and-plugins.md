@@ -104,7 +104,7 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | scene | `hbn_scene` | world, asset, animation, platform, render(private) | 场景/设置/存档/Prefab、SceneResolve、相机/灯同步、动画播放 | SceneLoader/SceneSettingsLoader/SceneWriter/Prefab/SceneResolveSystem/CameraSyncSystem/LightSyncSystem/AnimatorSystem |
 | animation | `hbn_animation` | core; AnimancerCpp(private, optional) | `AnimationClip`/`Skeleton`/`Pose` 采样 | - |
 | camera | `hbn_camera` | world | `CameraService` | CameraRigSystem |
-| timeline | `hbn_timeline` | world, anim, camera | `TimelineService` | TimelineSystem |
+| timeline | `hbn_timeline` | world, asset, scene; anim(private) | `TimelineService` | TimelineSystem |
 | audio | `hbn_audio` | core, asset | `AudioService` | AudioSystem |
 | ui | `hbn_ui` | core, render, input | `UiService` | UiLayout/Render |
 | script_csharp | `hbn_script_csharp` | world, reflection, asset | `ScriptService` | ScriptUpdate/Late |

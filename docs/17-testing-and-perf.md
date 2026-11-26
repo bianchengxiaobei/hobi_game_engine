@@ -31,23 +31,26 @@ tests/
 
 | Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
-| `auto` | 按 git 改动选择 quick/anim/data/render；跨组时 full | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 85 个 | 非动画、非相机、非资产/场景、非渲染改动 |
+| `auto` | 按 git 改动选择 quick/anim/camera/timeline/data/render；跨组时 full | 日常默认 |
+| `quick` | `build/win-<config>` 标准链 85 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
 | `anim` | 只构建 animation/animator target，跑 20 个单测与基准 | 动画/Animator 逻辑改动 |
 | `camera` | 只构建 camera target，跑 4 个单测 | CineRig、相机优先级/混合、输出改动 |
+| `timeline` | 只构建 timeline target，跑 5 个单测 | Timeline JSON、轨道绑定、暂停/速度改动 |
 | `data` | 只构建 asset/scene target，跑 17 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
 | `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 43 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 126 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `full` | full 目录 131 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
 .\tools\run-tests.ps1 -Mode anim
+.\tools\run-tests.ps1 -Mode camera
+.\tools\run-tests.ps1 -Mode timeline
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode render -Filter "^hbn\.render\.animated"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```
 
-`anim`/`data`/`render` 只构建各自 target，不再先跑标准链再跑 full；`full` 直接跑
+`anim`/`camera`/`timeline`/`data`/`render` 只构建各自 target，不再先跑标准链再跑 full；`full` 直接跑
 full 目录，避免标准链重复。`-Filter` 覆盖默认 `-R`，可只跑单个测试。仅文档改动
 不跑测试；`-Config Debug` 切 Debug，`-SkipBuild` 跳过构建。开发迭代选一套配置即可，
 完整 Debug/Release 矩阵由 CI 和每日任务覆盖。纯动画逻辑改动不需要跑 GPU smoke；
@@ -172,6 +175,10 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
 - CineRig：`hbn.camera.*` 覆盖启用/优先级选择、`Cut` 立即切换、默认 2 秒
   EaseInOut 混合中点位置、活动 rig 的透视/正交镜头与 clear color/culling mask 输出、
   rig 销毁清理和 service reset；无 CineRig 的标准链使用最高优先级 fallback。
+- Timeline：`hbn.timeline.*` 用 JSON 资产覆盖 Animation/Activation/Audio/Signal
+  轨道，校验 marker 在 1.5s 触发、seek 不触发 marker、pause 冻结时间、speed
+  缩放时间，以及解码 `.ab` 后 Animation 轨道把 Pose 写入 joint `LocalTransform`；
+  同时校验 Activation 命令缓冲在 `endFrame` 移除 `Disabled`。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。

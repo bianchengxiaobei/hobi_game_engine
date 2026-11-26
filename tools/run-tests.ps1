@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("auto", "quick", "anim", "camera", "data", "render", "full")]
+    [ValidateSet("auto", "quick", "anim", "camera", "timeline", "data", "render", "full")]
     [string]$Mode = "auto",
     [ValidateSet("Debug", "Release")]
     [string]$Config = "Release",
@@ -96,6 +96,11 @@ function Select-Mode {
         $modes += "camera"
     }
     if ($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]timeline[\\/]|^include[\\/]hbn[\\/]timeline[\\/]|^tests[\\/]unit[\\/]timeline[\\/])"
+        }) {
+        $modes += "timeline"
+    }
+    if ($nonDocs | Where-Object {
             $_ -match "(^src[\\/]asset[\\/]|^include[\\/]hbn[\\/]asset[\\/]|^src[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.cpp$|^include[\\/]hbn[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.hpp$|^tests[\\/]unit[\\/](asset|scene)[\\/]|^tests[\\/]fixtures[\\/])"
         }) {
         $modes += "data"
@@ -162,6 +167,10 @@ switch ($Mode) {
     "camera" {
         $buildTargets = @("hbn_camera_tests")
         $testFilter = "^hbn\.camera\."
+    }
+    "timeline" {
+        $buildTargets = @("hbn_timeline_tests")
+        $testFilter = "^hbn\.timeline\."
     }
     "data" {
         $buildTargets = @("hbn_asset_tests", "hbn_scene_tests")

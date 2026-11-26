@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 126 个用例、常规 85 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 131 个用例、常规 85 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -288,8 +288,15 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   镜头、aspect、clear color、culling mask、active camera ID）。
 - CineRig 缺失时降级为最高优先级 rig 直出；`hbn_camera_tests` 覆盖 Cut 切换、
   2 秒 EaseInOut 混合、镜头/视图输出、rig 销毁与 reset。
-- 待完成：TimelinePlayer 与 Animation/Activation/Signal/Audio/Control 轨道；
-  相机输出接入 `CameraSyncSystem`/ForwardRenderer 的实际 view 选择。
+- `hbn_timeline` 模块已落地：`TimelinePlayer` 组件（资产 GUID、state/time/speed/
+  loop/bindings）、`TimelineService` JSON 资产加载与按 `PersistentId` 绑定；
+  Animation 轨道从 `SkinBinding` 建骨架并把解码 `.ab` 的 Pose 写回 joint
+  `LocalTransform`；Activation 通过 `CommandBuffer` 增删 `Disabled`；Signal/
+  Audio/Control 产生事件并进入 `entt::dispatcher`。`hbn_timeline_tests` 覆盖
+  marker 帧、seek 不触发通知、暂停/速度与 Animation 轨道。
+- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、相机/Control 轨与
+  RenderScene 接线；相机输出接入 `CameraSyncSystem`/ForwardRenderer 的实际
+  view 选择。
 - 注意：`CameraSyncSystem` 仍按场景 `Camera` 组件生成 RenderScene，CineRig
   输出的 RenderScene 消费接口尚未接线。
 

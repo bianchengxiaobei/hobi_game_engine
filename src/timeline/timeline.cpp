@@ -1,0 +1,1055 @@
+#include <hbn/timeline/timeline.hpp>
+
+#include <hbn/scene/components.hpp>
+#include <hbn/world/components.hpp>
+#include <hbn/world/skin.hpp>
+#include <hbn/world/world.hpp>
+
+#if defined(HBN_HAS_TIMELINE)
+#include <anim/clip/Clip.h>
+#include <anim/clip/ClipIO.h>
+#include <anim/core/Math.h>
+#include <anim/skeleton/Pose.h>
+#include <anim/skeleton/RootMotion.h>
+#include <anim/skeleton/Skeleton.h>
+
+#include <timeline/Bindings.h>
+#include <timeline/ITimelineHost.h>
+#include <timeline/Notification.h>
+#include <timeline/TimelineAsset.h>
+#include <timeline/TimelineJsonLoader.h>
+#include <timeline/TimelinePlayer.h>
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#if defined(HBN_HAS_TIMELINE)
+namespace timeline {
+
+struct AudioClip {
+    std::string path;
+    double duration = 1.0;
+};
+
+} // namespace timeline
+#endif
+
+namespace hbn::timeline {
+namespace {
+
+constexpr double kTimeEpsilon = 1.0e-7;
+
+#if defined(HBN_HAS_TIMELINE)
+
+anim::Vec3 toAnim(const Vec3 value) noexcept { return {value.x, value.y, value.z}; }
+
+anim::Quat toAnim(const Quat value) noexcept {
+    return anim::quatFromXYZW(value.x, value.y, value.z, value.w);
+}
+
+Quat fromAnim(const anim::Quat value) noexcept { return {value.x, value.y, value.z, value.w}; }
+
+anim::Transform blendTransform(const anim::Transform& rest, const anim::Transform& pose,
+                               const float weight) noexcept {
+    const float alpha = std::clamp(weight, 0.0f, 1.0f);
+    anim::Transform result;
+    result.translation = glm::mix(rest.translation, pose.translation, alpha);
+    result.rotation = glm::normalize(glm::slerp(rest.rotation, pose.rotation, alpha));
+    result.scale = glm::mix(rest.scale, pose.scale, alpha);
+    return result;
+}
+
+struct GuidHash {
+    std::size_t operator()(const asset::AssetGuid& guid) const noexcept {
+        std::uint64_t hash = 14695981039346656037ull;
+        for (const std::uint8_t byte : guid.bytes) {
+            hash ^= byte;
+            hash *= 1099511628211ull;
+        }
+        return static_cast<std::size_t>(hash);
+    }
+};
+
+#endif
+
+} // namespace
+
+namespace detail {
+
+#if defined(HBN_HAS_TIMELINE)
+
+class RuntimeHooks {
+  public:
+    virtual ~RuntimeHooks() = default;
+
+    virtual World& world() = 0;
+    virtual void writeLocal(PersistentId entity, const anim::Transform& transform) = 0;
+    virtual const anim::Clip* clip(std::uint64_t hash) const = 0;
+    virtual const ::timeline::AudioClip* audioClip(std::uint64_t hash, std::string_view path) = 0;
+    virtual void emitSignal(const TimelineSignalEvent& event) = 0;
+    virtual void emitAudio(const TimelineAudioEvent& event) = 0;
+    virtual void emitActivation(const TimelineActivationEvent& event) = 0;
+    virtual void emitControl(const TimelineControlEvent& event) = 0;
+    virtual void setActivation(PersistentId target, bool active) = 0;
+    virtual void warn(const char* message) = 0;
+};
+
+class AnimationTarget final : public ::timeline::IAnimationTarget {
+  public:
+    AnimationTarget(RuntimeHooks* hooks, const PersistentId entity)
+        : hooks_(hooks), entity_(entity) {}
+
+    bool build();
+
+    anim::Skeleton& skeleton() override { return skeleton_; }
+    const anim::HumanoidAvatar* avatar() const override { return nullptr; }
+    bool hasRootMotion() const override { return false; }
+    bool isHuman() const override { return false; }
+    float humanScale() const override { return 1.0f; }
+    bool hasController() const override { return false; }
+    bool applyRootMotion() const override { return false; }
+
+    void applyPose(const anim::Pose& pose, float outputWeight) override;
+    anim::RootMotionDelta consumeRootMotion() override { return {}; }
+
+    bool built() const noexcept { return built_; }
+
+  private:
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId entity_{};
+    anim::Skeleton skeleton_{};
+    std::vector<PersistentId> joints_;
+    bool built_ = false;
+};
+
+bool AnimationTarget::build() {
+    World& world = hooks_->world();
+    const entt::entity owner = world.lookup(entity_);
+    if (owner == entt::null) {
+        return false;
+    }
+    const SkinBinding* binding = world.registry().try_get<SkinBinding>(owner);
+    if (binding == nullptr || binding->joints.empty()) {
+        return false;
+    }
+
+    skeleton_.clear();
+    skeleton_.reserve(binding->joints.size());
+    joints_ = binding->joints;
+    std::unordered_map<PersistentId, std::int32_t, PersistentIdHash> indices;
+    indices.reserve(joints_.size());
+    for (std::size_t index = 0; index < joints_.size(); ++index) {
+        const entt::entity joint = world.lookup(joints_[index]);
+        if (joint == entt::null) {
+            skeleton_.clear();
+            joints_.clear();
+            return false;
+        }
+        const LocalTransform* transform = world.registry().try_get<LocalTransform>(joint);
+        if (transform == nullptr) {
+            skeleton_.clear();
+            joints_.clear();
+            return false;
+        }
+
+        std::int32_t parentIndex = -1;
+        const Parent* parent = world.registry().try_get<Parent>(joint);
+        if (parent != nullptr && parent->value != entt::null) {
+            const PersistentId parentId = world.persistentId(parent->value);
+            const auto found = indices.find(parentId);
+            if (found != indices.end()) {
+                parentIndex = found->second;
+            }
+        }
+
+        const std::string name = "TimelineBone" + std::to_string(index);
+        const int added = skeleton_.addBone(anim::hashString(name), parentIndex,
+                                            anim::Transform{toAnim(transform->position),
+                                                            toAnim(transform->rotation),
+                                                            toAnim(transform->scale)});
+        if (added < 0) {
+            skeleton_.clear();
+            joints_.clear();
+            return false;
+        }
+        indices.emplace(joints_[index], added);
+    }
+    built_ = true;
+    return true;
+}
+
+void AnimationTarget::applyPose(const anim::Pose& pose, const float outputWeight) {
+    if (!built_ || !pose.matches(skeleton_) || joints_.size() != pose.local.size()) {
+        return;
+    }
+    for (std::size_t index = 0; index < pose.local.size(); ++index) {
+        const anim::Transform rest = skeleton_.bone(static_cast<int>(index)).restLocal;
+        hooks_->writeLocal(joints_[index], blendTransform(rest, pose.local[index], outputWeight));
+    }
+}
+
+class AudioTarget final : public ::timeline::IAudioTarget {
+  public:
+    AudioTarget(RuntimeHooks* hooks, const PersistentId player, const PersistentId target)
+        : hooks_(hooks), player_(player), target_(target) {}
+
+    void schedule(const ::timeline::AudioClip* clip, const bool loop, const double clipTime,
+                  const double startDelay, const double duration) override {
+        (void)startDelay;
+        TimelineAudioEvent event;
+        event.action = TimelineAudioEvent::Action::Schedule;
+        event.player = player_;
+        event.target = target_;
+        event.clip = clip != nullptr ? clip->path : std::string{};
+        event.time = clipTime;
+        event.duration = duration;
+        event.loop = loop;
+        event.missing = clip == nullptr;
+        hooks_->emitAudio(event);
+    }
+
+    void setTime(const double clipTime) override {
+        TimelineAudioEvent event;
+        event.action = TimelineAudioEvent::Action::SetTime;
+        event.player = player_;
+        event.target = target_;
+        event.time = clipTime;
+        hooks_->emitAudio(event);
+    }
+
+    void pause() override { emitSimple(TimelineAudioEvent::Action::Pause); }
+    void resume() override { emitSimple(TimelineAudioEvent::Action::Resume); }
+    void stop() override { emitSimple(TimelineAudioEvent::Action::Stop); }
+
+    void setSpeed(const float speed) override {
+        emitValue(TimelineAudioEvent::Action::Speed, speed);
+    }
+    void setVolume(const float volume) override {
+        emitValue(TimelineAudioEvent::Action::Volume, volume);
+    }
+    void setStereoPan(const float pan) override { emitValue(TimelineAudioEvent::Action::Pan, pan); }
+    void setSpatialBlend(const float blend) override {
+        emitValue(TimelineAudioEvent::Action::SpatialBlend, blend);
+    }
+
+  private:
+    void emitSimple(const TimelineAudioEvent::Action action) {
+        TimelineAudioEvent event;
+        event.action = action;
+        event.player = player_;
+        event.target = target_;
+        hooks_->emitAudio(event);
+    }
+
+    void emitValue(const TimelineAudioEvent::Action action, const float value) {
+        TimelineAudioEvent event;
+        event.action = action;
+        event.player = player_;
+        event.target = target_;
+        event.value = value;
+        hooks_->emitAudio(event);
+    }
+
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId player_{};
+    PersistentId target_{};
+};
+
+class ActivationTarget final : public ::timeline::IActivationTarget {
+  public:
+    ActivationTarget(RuntimeHooks* hooks, const PersistentId player, const PersistentId target)
+        : hooks_(hooks), player_(player), target_(target) {}
+
+    void setActive(const bool active) override {
+        if (active_ == active) {
+            return;
+        }
+        active_ = active;
+        TimelineActivationEvent event;
+        event.player = player_;
+        event.target = target_;
+        event.active = active;
+        hooks_->emitActivation(event);
+        hooks_->setActivation(target_, active);
+    }
+
+    bool isActiveSelf() const override { return active_; }
+    bool isActiveInHierarchy() const override { return active_; }
+
+  private:
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId player_{};
+    PersistentId target_{};
+    bool active_ = false;
+};
+
+class SignalTarget final : public ::timeline::ISignalTarget {
+  public:
+    SignalTarget(RuntimeHooks* hooks, const PersistentId player, const PersistentId target)
+        : hooks_(hooks), player_(player), target_(target) {}
+
+    void onNotify(const ::timeline::Notification& notification,
+                  const ::timeline::NotificationContext& context) override {
+        TimelineSignalEvent event;
+        event.player = player_;
+        event.target = target_;
+        event.signalHash = notification.signal.hash;
+        event.markerHash =
+            notification.marker != nullptr ? ::timeline::fnv1a64(notification.marker->id) : 0;
+        event.time = context.timelineTime;
+        hooks_->emitSignal(event);
+    }
+
+  private:
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId player_{};
+    PersistentId target_{};
+};
+
+class TimeControlTarget final : public ::timeline::ITimeControl {
+  public:
+    TimeControlTarget(RuntimeHooks* hooks, const PersistentId player, const PersistentId target)
+        : hooks_(hooks), player_(player), target_(target) {}
+
+    void setTime(const double time) override {
+        TimelineControlEvent event;
+        event.action = TimelineControlEvent::Action::SetTime;
+        event.player = player_;
+        event.target = target_;
+        event.time = time;
+        hooks_->emitControl(event);
+    }
+
+    void onControlTimeStart() override {
+        TimelineControlEvent event;
+        event.action = TimelineControlEvent::Action::Start;
+        event.player = player_;
+        event.target = target_;
+        hooks_->emitControl(event);
+    }
+
+    void onControlTimeStop() override {
+        TimelineControlEvent event;
+        event.action = TimelineControlEvent::Action::Stop;
+        event.player = player_;
+        event.target = target_;
+        hooks_->emitControl(event);
+    }
+
+  private:
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId player_{};
+    PersistentId target_{};
+};
+
+struct TargetSet {
+    std::unique_ptr<AnimationTarget> animation;
+    std::unique_ptr<AudioTarget> audio;
+    std::unique_ptr<ActivationTarget> activation;
+    std::unique_ptr<SignalTarget> signal;
+    std::unique_ptr<TimeControlTarget> timeControl;
+    ::timeline::ISignalTarget* signalView = nullptr;
+    ::timeline::ITimeControl* timeControlView = nullptr;
+};
+
+class Host final : public ::timeline::ITimelineHost {
+  public:
+    Host(RuntimeHooks* hooks, const PersistentId player) : hooks_(hooks), player_(player) {
+        defaultSignal_ = std::make_unique<SignalTarget>(hooks_, player_, player_);
+    }
+
+    bool prepare(const ::timeline::TimelineAsset& asset,
+                 const std::vector<PersistentId>& bindings) {
+        targets_.clear();
+        targets_.reserve(asset.bindings.size());
+        for (std::size_t index = 0; index < asset.bindings.size(); ++index) {
+            const ::timeline::BindingDesc& binding = asset.bindings[index];
+            const PersistentId target =
+                index < bindings.size() ? bindings[index] : PersistentId::invalid();
+
+            auto set = std::make_unique<TargetSet>();
+            if (target.valid()) {
+                if (binding.kind == ::timeline::BindingKind::Animation) {
+                    auto animation = std::make_unique<AnimationTarget>(hooks_, target);
+                    if (animation->build()) {
+                        set->animation = std::move(animation);
+                    } else {
+                        hooks_->warn("timeline animation binding has no valid skin skeleton");
+                    }
+                }
+                set->audio = std::make_unique<AudioTarget>(hooks_, player_, target);
+                set->activation = std::make_unique<ActivationTarget>(hooks_, player_, target);
+                set->signal = std::make_unique<SignalTarget>(hooks_, player_, target);
+                set->timeControl = std::make_unique<TimeControlTarget>(hooks_, player_, target);
+                set->signalView = set->signal.get();
+                set->timeControlView = set->timeControl.get();
+            }
+            targets_.push_back(std::move(set));
+        }
+        return true;
+    }
+
+    std::uint32_t bindingHandle(const std::size_t slot) const noexcept {
+        return static_cast<std::uint32_t>(slot + 1);
+    }
+
+    const anim::Clip* clip(const ::timeline::AssetId id) const override {
+        return hooks_->clip(id.hash);
+    }
+
+    const ::timeline::AudioClip* audioClip(const ::timeline::AssetId id) const override {
+        return hooks_->audioClip(id.hash, id.path);
+    }
+
+    const anim::AvatarMask* avatarMask(::timeline::AssetId) const override { return nullptr; }
+
+    const ::timeline::TimelineAsset* nestedTimeline(::timeline::AssetId) const override {
+        return nullptr;
+    }
+
+    ::timeline::IAnimationTarget* animationTarget(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        return set != nullptr ? set->animation.get() : nullptr;
+    }
+
+    ::timeline::IAudioTarget* audioTarget(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        return set != nullptr ? set->audio.get() : nullptr;
+    }
+
+    ::timeline::IActivationTarget* activationTarget(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        return set != nullptr ? set->activation.get() : nullptr;
+    }
+
+    ::timeline::IParticleTarget* particleTarget(::timeline::BindingId) override { return nullptr; }
+
+    ::timeline::IDirectorTarget* directorTarget(::timeline::BindingId) override { return nullptr; }
+
+    ::timeline::IPropertyTarget* propertyTarget(::timeline::BindingId) override { return nullptr; }
+
+    std::span<::timeline::ITimeControl* const>
+    timeControls(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        if (set == nullptr || set->timeControlView == nullptr) {
+            return {};
+        }
+        return {&set->timeControlView, 1};
+    }
+
+    std::span<::timeline::ISignalTarget* const>
+    signalTargets(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        if (set == nullptr || set->signalView == nullptr) {
+            return {};
+        }
+        return {&set->signalView, 1};
+    }
+
+    ::timeline::ObjectHandle resolveObject(::timeline::AssetId) override { return {}; }
+
+    ::timeline::ObjectHandle directorObject() const override { return {}; }
+
+    ::timeline::IActivationTarget* activationTargetOf(::timeline::ObjectHandle) override {
+        return nullptr;
+    }
+
+    std::span<::timeline::ISignalTarget* const> defaultReceivers() override {
+        defaultSignalView_ = defaultSignal_.get();
+        return {&defaultSignalView_, 1};
+    }
+
+    ::timeline::ObjectHandle instantiate(::timeline::AssetId, ::timeline::ObjectHandle) override {
+        return {};
+    }
+
+    void destroy(::timeline::ObjectHandle) override {}
+
+    void logWarning(const char* message) override { hooks_->warn(message); }
+
+  private:
+    TargetSet* target(const ::timeline::BindingId id) const {
+        if (!id.valid() || id.index == 0 || static_cast<std::size_t>(id.index) > targets_.size()) {
+            return nullptr;
+        }
+        return targets_[id.index - 1].get();
+    }
+
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId player_{};
+    std::unique_ptr<SignalTarget> defaultSignal_;
+    ::timeline::ISignalTarget* defaultSignalView_ = nullptr;
+    std::vector<std::unique_ptr<TargetSet>> targets_;
+};
+
+struct AssetRecord {
+    ::timeline::TimelineAsset asset;
+};
+
+struct PlayerEntry {
+    asset::AssetGuid guid{};
+    const ::timeline::TimelineAsset* asset = nullptr;
+    std::vector<PersistentId> bindings;
+    std::unique_ptr<Host> host;
+    std::unique_ptr<::timeline::TimelinePlayer> runtime;
+    double lastTime = 0.0;
+};
+
+#endif
+
+class TimelineRuntime final
+#if defined(HBN_HAS_TIMELINE)
+    : public RuntimeHooks
+#endif
+{
+  public:
+    TimelineRuntime();
+    ~TimelineRuntime();
+
+    bool loadAsset(asset::AssetGuid guid, std::span<const std::byte> json, std::string* error);
+    void unloadAsset(asset::AssetGuid guid);
+    bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
+                           std::string* error);
+    bool update(World& world, float dt, std::string* error);
+    bool play(World& world, PersistentId player);
+    bool pause(World& world, PersistentId player);
+    bool stop(World& world, PersistentId player);
+    bool setTime(World& world, PersistentId player, double time);
+
+    const std::vector<TimelineSignalEvent>& signals() const noexcept { return signals_; }
+    const std::vector<TimelineAudioEvent>& audioEvents() const noexcept { return audioEvents_; }
+    const std::vector<TimelineActivationEvent>& activationEvents() const noexcept {
+        return activationEvents_;
+    }
+    const std::vector<TimelineControlEvent>& controlEvents() const noexcept {
+        return controlEvents_;
+    }
+    const TimelineServiceStats& stats() const noexcept { return stats_; }
+    void reset() noexcept;
+
+#if defined(HBN_HAS_TIMELINE)
+    World& world() override { return *world_; }
+    void writeLocal(PersistentId entity, const anim::Transform& transform) override;
+    const anim::Clip* clip(std::uint64_t hash) const override;
+    const ::timeline::AudioClip* audioClip(std::uint64_t hash, std::string_view path) override;
+    void emitSignal(const TimelineSignalEvent& event) override;
+    void emitAudio(const TimelineAudioEvent& event) override;
+    void emitActivation(const TimelineActivationEvent& event) override;
+    void emitControl(const TimelineControlEvent& event) override;
+    void setActivation(PersistentId target, bool active) override;
+    void warn(const char* message) override;
+#endif
+
+  private:
+    void clearEvents();
+    void syncPlayers();
+    void removeMissingPlayers(const std::unordered_set<PersistentId>& seen);
+#if defined(HBN_HAS_TIMELINE)
+    bool rebuildPlayer(const PersistentId id, const TimelinePlayer& source);
+    bool updatePlayer(const PersistentId id, TimelinePlayer& source, float dt);
+#endif
+
+    World* world_ = nullptr;
+    TimelineServiceStats stats_{};
+    std::vector<TimelineSignalEvent> signals_;
+    std::vector<TimelineAudioEvent> audioEvents_;
+    std::vector<TimelineActivationEvent> activationEvents_;
+    std::vector<TimelineControlEvent> controlEvents_;
+    std::string lastWarning_;
+#if defined(HBN_HAS_TIMELINE)
+    std::unordered_map<asset::AssetGuid, std::unique_ptr<AssetRecord>, GuidHash> assets_;
+    std::unordered_map<std::uint64_t, std::unique_ptr<anim::Clip>> clips_;
+    std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::AudioClip>> audioClips_;
+    std::unordered_map<PersistentId, PlayerEntry, PersistentIdHash> players_;
+#endif
+};
+
+TimelineRuntime::TimelineRuntime() = default;
+TimelineRuntime::~TimelineRuntime() = default;
+
+void TimelineRuntime::clearEvents() {
+    signals_.clear();
+    audioEvents_.clear();
+    activationEvents_.clear();
+    controlEvents_.clear();
+}
+
+#if defined(HBN_HAS_TIMELINE)
+
+void TimelineRuntime::writeLocal(const PersistentId id, const anim::Transform& transform) {
+    if (world_ == nullptr) {
+        return;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        return;
+    }
+    LocalTransform* local = world_->registry().try_get<LocalTransform>(entity);
+    if (local == nullptr) {
+        return;
+    }
+    local->position =
+        Vec3{transform.translation.x, transform.translation.y, transform.translation.z};
+    local->rotation = fromAnim(transform.rotation);
+    local->scale = Vec3{transform.scale.x, transform.scale.y, transform.scale.z};
+}
+
+const anim::Clip* TimelineRuntime::clip(const std::uint64_t hash) const {
+    const auto found = clips_.find(hash);
+    return found != clips_.end() ? found->second.get() : nullptr;
+}
+
+const ::timeline::AudioClip* TimelineRuntime::audioClip(const std::uint64_t hash,
+                                                        const std::string_view path) {
+    const auto found = audioClips_.find(hash);
+    if (found != audioClips_.end()) {
+        return found->second.get();
+    }
+    auto clip = std::make_unique<::timeline::AudioClip>();
+    clip->path = std::string(path);
+    clip->duration = 1.0;
+    const auto inserted = audioClips_.emplace(hash, std::move(clip));
+    return inserted.first->second.get();
+}
+
+void TimelineRuntime::emitSignal(const TimelineSignalEvent& event) {
+    signals_.push_back(event);
+    if (world_ != nullptr) {
+        world_->events().enqueue(event);
+    }
+}
+
+void TimelineRuntime::emitAudio(const TimelineAudioEvent& event) {
+    audioEvents_.push_back(event);
+    if (world_ != nullptr) {
+        world_->events().enqueue(event);
+    }
+}
+
+void TimelineRuntime::emitActivation(const TimelineActivationEvent& event) {
+    activationEvents_.push_back(event);
+    if (world_ != nullptr) {
+        world_->events().enqueue(event);
+    }
+}
+
+void TimelineRuntime::emitControl(const TimelineControlEvent& event) {
+    controlEvents_.push_back(event);
+    if (world_ != nullptr) {
+        world_->events().enqueue(event);
+    }
+}
+
+void TimelineRuntime::setActivation(const PersistentId target, const bool active) {
+    if (world_ == nullptr) {
+        return;
+    }
+    const entt::entity entity = world_->lookup(target);
+    if (entity == entt::null) {
+        return;
+    }
+    World* world = world_;
+    world_->commands().withComponent(entity, [world, active](const entt::entity value) {
+        if (active) {
+            world->registry().remove<Disabled>(value);
+        } else {
+            world->registry().emplace_or_replace<Disabled>(value, Disabled{1});
+        }
+    });
+}
+
+void TimelineRuntime::warn(const char* message) {
+    ++stats_.warnings;
+    if (message != nullptr) {
+        lastWarning_ = message;
+    }
+}
+
+#endif
+
+bool TimelineRuntime::loadAsset(const asset::AssetGuid guid, const std::span<const std::byte> json,
+                                std::string* error) {
+#if defined(HBN_HAS_TIMELINE)
+    if (error != nullptr) {
+        error->clear();
+    }
+    ::timeline::TimelineJsonLoader loader;
+    ::timeline::TimelineAsset asset;
+    ::timeline::LoadError loadError;
+    const std::string_view text(reinterpret_cast<const char*>(json.data()), json.size());
+    if (!loader.loadFromString(text, asset, loadError)) {
+        if (error != nullptr) {
+            *error = loadError.toString("timeline");
+        }
+        return false;
+    }
+    auto record = std::make_unique<AssetRecord>();
+    record->asset = std::move(asset);
+    assets_.insert_or_assign(guid, std::move(record));
+    stats_.assets = assets_.size();
+    return true;
+#else
+    (void)guid;
+    (void)json;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+}
+
+void TimelineRuntime::unloadAsset(const asset::AssetGuid guid) {
+#if defined(HBN_HAS_TIMELINE)
+    assets_.erase(guid);
+    stats_.assets = assets_.size();
+#else
+    (void)guid;
+#endif
+}
+
+bool TimelineRuntime::loadAnimationClip(const std::string_view path,
+                                        const std::span<const std::byte> bytes,
+                                        std::string* error) {
+#if defined(HBN_HAS_TIMELINE)
+    if (error != nullptr) {
+        error->clear();
+    }
+    const auto* data = reinterpret_cast<const unsigned char*>(bytes.data());
+    std::unique_ptr<anim::Clip> clip = anim::decodeClip(anim::ByteSpan(data, bytes.size()), error);
+    if (!clip) {
+        return false;
+    }
+    const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+    clips_.insert_or_assign(hash, std::move(clip));
+    return true;
+#else
+    (void)path;
+    (void)bytes;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+}
+
+#if defined(HBN_HAS_TIMELINE)
+
+bool TimelineRuntime::rebuildPlayer(const PersistentId id, const TimelinePlayer& source) {
+    const auto assetIt = assets_.find(source.asset);
+    if (assetIt == assets_.end() || !assetIt->second) {
+        return false;
+    }
+    AssetRecord& record = *assetIt->second;
+
+    PlayerEntry entry;
+    entry.guid = source.asset;
+    entry.asset = &record.asset;
+    entry.bindings = source.bindings;
+    entry.host = std::make_unique<Host>(this, id);
+    if (!entry.host->prepare(record.asset, entry.bindings)) {
+        return false;
+    }
+
+    entry.runtime = std::make_unique<::timeline::TimelinePlayer>();
+    entry.runtime->initialize(*entry.host);
+    for (std::size_t slot = 0; slot < record.asset.bindings.size(); ++slot) {
+        const ::timeline::BindingId binding{entry.host->bindingHandle(slot), 1};
+        entry.runtime->setBinding(static_cast<::timeline::BindingSlot>(slot), binding);
+    }
+    std::string error;
+    if (!entry.runtime->setAsset(&record.asset, &error)) {
+        warn(error.c_str());
+        return false;
+    }
+    if (source.time > kTimeEpsilon) {
+        entry.runtime->setTime(source.time);
+    }
+    entry.lastTime = source.time;
+    players_.insert_or_assign(id, std::move(entry));
+    return true;
+}
+
+bool TimelineRuntime::updatePlayer(const PersistentId id, TimelinePlayer& source, const float dt) {
+    const auto found = players_.find(id);
+    if (found == players_.end() || !found->second.runtime) {
+        return false;
+    }
+    PlayerEntry& entry = found->second;
+    ::timeline::TimelinePlayer& runtime = *entry.runtime;
+
+    if (std::abs(source.time - entry.lastTime) > kTimeEpsilon) {
+        runtime.setTime(source.time);
+    }
+    runtime.setSpeed(source.speed);
+    runtime.setWrapMode(source.loop ? ::timeline::WrapMode::Loop : ::timeline::WrapMode::None);
+
+    switch (source.state) {
+    case TimelinePlaybackState::Stopped:
+        if (runtime.state() != ::timeline::DirectorState::Stopped) {
+            runtime.stop();
+        }
+        break;
+    case TimelinePlaybackState::Paused:
+        if (runtime.state() == ::timeline::DirectorState::Stopped) {
+            runtime.play();
+        }
+        if (runtime.state() == ::timeline::DirectorState::Playing) {
+            runtime.pause();
+        }
+        runtime.evaluate();
+        break;
+    case TimelinePlaybackState::Playing:
+        if (runtime.state() != ::timeline::DirectorState::Playing) {
+            runtime.play();
+        }
+        runtime.update(dt);
+        break;
+    }
+
+    source.time = runtime.time();
+    source.state =
+        runtime.state() == ::timeline::DirectorState::Playing  ? TimelinePlaybackState::Playing
+        : runtime.state() == ::timeline::DirectorState::Paused ? TimelinePlaybackState::Paused
+                                                               : TimelinePlaybackState::Stopped;
+    entry.lastTime = source.time;
+    return true;
+}
+
+#endif
+
+bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    world_ = &world;
+    clearEvents();
+    stats_.signals = 0;
+    stats_.audioEvents = 0;
+    stats_.activationEvents = 0;
+    stats_.controlEvents = 0;
+    stats_.playing = 0;
+    stats_.players = 0;
+
+#if defined(HBN_HAS_TIMELINE)
+    const float delta = std::isfinite(dt) && dt > 0.0f ? dt : 0.0f;
+    entt::registry& registry = world.registry();
+    const auto view = registry.view<TimelinePlayer>();
+    std::unordered_set<PersistentId> seen;
+    seen.reserve(view.size());
+    for (const entt::entity entity : view) {
+        const PersistentId id = world.persistentId(entity);
+        if (!id.valid()) {
+            continue;
+        }
+        TimelinePlayer& source = registry.get<TimelinePlayer>(entity);
+        if (!source.asset.valid()) {
+            continue;
+        }
+        seen.insert(id);
+
+        const auto assetIt = assets_.find(source.asset);
+        if (assetIt == assets_.end() || !assetIt->second) {
+            players_.erase(id);
+            ++stats_.warnings;
+            continue;
+        }
+        const auto playerIt = players_.find(id);
+        const bool rebuild = playerIt == players_.end() || playerIt->second.asset == nullptr ||
+                             playerIt->second.asset != &assetIt->second->asset ||
+                             playerIt->second.bindings != source.bindings;
+        if (rebuild && !rebuildPlayer(id, source)) {
+            continue;
+        }
+        updatePlayer(id, source, delta);
+    }
+    removeMissingPlayers(seen);
+    stats_.players = players_.size();
+    for (const auto& [id, entry] : players_) {
+        (void)id;
+        if (entry.runtime != nullptr &&
+            entry.runtime->state() == ::timeline::DirectorState::Playing) {
+            ++stats_.playing;
+        }
+    }
+#else
+    (void)dt;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+    stats_.signals = signals_.size();
+    stats_.audioEvents = audioEvents_.size();
+    stats_.activationEvents = activationEvents_.size();
+    stats_.controlEvents = controlEvents_.size();
+    return true;
+}
+
+void TimelineRuntime::removeMissingPlayers(const std::unordered_set<PersistentId>& seen) {
+#if defined(HBN_HAS_TIMELINE)
+    for (auto iterator = players_.begin(); iterator != players_.end();) {
+        if (seen.contains(iterator->first)) {
+            ++iterator;
+            continue;
+        }
+        iterator = players_.erase(iterator);
+    }
+#else
+    (void)seen;
+#endif
+}
+
+bool TimelineRuntime::play(World& world, const PersistentId player) {
+    const entt::entity entity = world.lookup(player);
+    if (entity == entt::null) {
+        return false;
+    }
+    TimelinePlayer* component = world.registry().try_get<TimelinePlayer>(entity);
+    if (component == nullptr) {
+        return false;
+    }
+    component->state = TimelinePlaybackState::Playing;
+    return true;
+}
+
+bool TimelineRuntime::pause(World& world, const PersistentId player) {
+    const entt::entity entity = world.lookup(player);
+    if (entity == entt::null) {
+        return false;
+    }
+    TimelinePlayer* component = world.registry().try_get<TimelinePlayer>(entity);
+    if (component == nullptr) {
+        return false;
+    }
+    component->state = TimelinePlaybackState::Paused;
+    return true;
+}
+
+bool TimelineRuntime::stop(World& world, const PersistentId player) {
+    const entt::entity entity = world.lookup(player);
+    if (entity == entt::null) {
+        return false;
+    }
+    TimelinePlayer* component = world.registry().try_get<TimelinePlayer>(entity);
+    if (component == nullptr) {
+        return false;
+    }
+    component->state = TimelinePlaybackState::Stopped;
+    component->time = 0.0;
+    return true;
+}
+
+bool TimelineRuntime::setTime(World& world, const PersistentId player, const double time) {
+    const entt::entity entity = world.lookup(player);
+    if (entity == entt::null) {
+        return false;
+    }
+    TimelinePlayer* component = world.registry().try_get<TimelinePlayer>(entity);
+    if (component == nullptr) {
+        return false;
+    }
+    component->time = std::max(0.0, time);
+    return true;
+}
+
+void TimelineRuntime::reset() noexcept {
+#if defined(HBN_HAS_TIMELINE)
+    players_.clear();
+    assets_.clear();
+    clips_.clear();
+    audioClips_.clear();
+#endif
+    world_ = nullptr;
+    stats_ = {};
+    lastWarning_.clear();
+    clearEvents();
+}
+
+} // namespace detail
+
+TimelineService::TimelineService() : impl_(std::make_unique<detail::TimelineRuntime>()) {}
+
+TimelineService::~TimelineService() = default;
+
+bool TimelineService::loadAsset(const asset::AssetGuid guid, const std::span<const std::byte> json,
+                                std::string* error) {
+    return impl_->loadAsset(guid, json, error);
+}
+
+void TimelineService::unloadAsset(const asset::AssetGuid guid) { impl_->unloadAsset(guid); }
+
+bool TimelineService::loadAnimationClip(const std::string_view path,
+                                        const std::span<const std::byte> bytes,
+                                        std::string* error) {
+    return impl_->loadAnimationClip(path, bytes, error);
+}
+
+bool TimelineService::update(World& world, const float dt, std::string* error) {
+    return impl_->update(world, dt, error);
+}
+
+bool TimelineService::play(World& world, const PersistentId player) {
+    return impl_->play(world, player);
+}
+
+bool TimelineService::pause(World& world, const PersistentId player) {
+    return impl_->pause(world, player);
+}
+
+bool TimelineService::stop(World& world, const PersistentId player) {
+    return impl_->stop(world, player);
+}
+
+bool TimelineService::setTime(World& world, const PersistentId player, const double time) {
+    return impl_->setTime(world, player, time);
+}
+
+const std::vector<TimelineSignalEvent>& TimelineService::signals() const noexcept {
+    return impl_->signals();
+}
+
+const std::vector<TimelineAudioEvent>& TimelineService::audioEvents() const noexcept {
+    return impl_->audioEvents();
+}
+
+const std::vector<TimelineActivationEvent>& TimelineService::activationEvents() const noexcept {
+    return impl_->activationEvents();
+}
+
+const std::vector<TimelineControlEvent>& TimelineService::controlEvents() const noexcept {
+    return impl_->controlEvents();
+}
+
+const TimelineServiceStats& TimelineService::stats() const noexcept { return impl_->stats(); }
+
+void TimelineService::reset() noexcept { impl_->reset(); }
+
+bool timelineRuntimeAvailable() noexcept {
+#if defined(HBN_HAS_TIMELINE)
+    return true;
+#else
+    return false;
+#endif
+}
+
+TimelineSystem::TimelineSystem(TimelineService& service) noexcept : service_(&service) {}
+
+bool TimelineSystem::update(World& world, const float dt, std::string* error) {
+    return service_ != nullptr && service_->update(world, dt, error);
+}
+
+const TimelineServiceStats& TimelineSystem::stats() const noexcept {
+    static const TimelineServiceStats kEmpty{};
+    return service_ != nullptr ? service_->stats() : kEmpty;
+}
+
+} // namespace hbn::timeline

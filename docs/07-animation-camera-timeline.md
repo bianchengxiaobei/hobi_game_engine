@@ -186,11 +186,18 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 - 库：`TimelineCpp`（静态库 `timeline`），依赖 `anim`，提供 TimelineRootNode、轨道、Clip、
   信号、激活、Control、Playable、Group 与自定义轨道；含 `NullHost`。
-- 引擎实现：
-  - `hbn::timeline::Host`：资产解析（clip/timeline 资产）、音频轨触发、激活轨道作用于实体、
-    信号派发到 `entt::dispatcher`。
-  - `TimelinePlayer` 组件持有播放器 slot；`TimelineSystem` 在 Update 最前执行。
-  - beta 支持轨道：Animation、Activation、Signal、Audio、Control；Video 轨道后置。
+- 已实现 `hbn_timeline`：
+  - `TimelinePlayer` 组件保存 asset GUID、`Stopped/Playing/Paused`、time/speed/loop
+    与按槽位的 `bindings`；`TimelineService` 加载 Timeline JSON，按实体创建/
+    复用 `::timeline::TimelinePlayer`。
+  - Host 将每个 binding 槽映射到 `PersistentId`；Animation 轨道从 `SkinBinding`/
+    joint 层级建 `anim::Skeleton`，解码 `.ab` 后由 `applyPose` 写 joint
+    `LocalTransform`；Activation 通过 `CommandBuffer` 增删 `Disabled`；Signal/
+    Audio/Control 写入 service 事件向量并 enqueue `entt::dispatcher`。
+  - Audio 目前只发 `TimelineAudioEvent`（schedule/pause/volume 等），真实音频后端由
+    M7 消费；Camera/Control 轨的引擎 target 仍待接入。
+  - `TimelineSystem::update` 负责播放/暂停/seek/速度；seek 与 Unity 一致不触发
+    marker。Video 轨道后置。
 - 时间源：游戏时钟（暂停/缩放），音频 DSP 不反向驱动时间线。
 
 ## 7. 资产
@@ -228,10 +235,14 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - `hbn.camera.*`：最高优先级 rig 选择、`Cut` 立即切换、2 秒 EaseInOut 混合中点、
   活动 rig 镜头/clear color/culling mask 输出、rig 销毁清理与 reset；无 CineRig
   的标准链覆盖 fallback 选择。
+- `hbn.timeline.*`：JSON 的 Animation/Activation/Audio/Signal 轨道、1.5s marker
+  触发、seek 不触发通知、pause 冻结、speed 缩放；解码 `.ab` 后 Pose 写入 joint
+  `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`。
 
 待完成：
 
 1. 根运动开关关闭路径与多循环边界。
 2. CineRig 输出接入 `CameraSyncSystem`/ForwardRenderer 的实际 view 选择；
    CineRig procedural body/aim、target group、physics deocclusion 后置。
-3. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
+3. Timeline：真实音频后端消费 audio 事件、Control/相机轨与 RenderScene 接线；
+   Video 轨道后置。
