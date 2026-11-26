@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 122 个用例、常规 81 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 126 个用例、常规 85 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -279,6 +279,19 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 验收：
 
 - 虚拟相机切换/混合正确；Timeline 轨道事件在指定帧触发；暂停/缩放正确。
+
+当前进度（2026-11-26）：
+
+- `hbn_camera` 模块已落地：`CameraRig` 定义优先级、焦距/裁剪/正交/Dutch、
+  clear color 与 culling mask；`CameraService` 在 LateUpdate 同步 rig，使用
+  CineRig brain 完成优先级选择与默认混合，输出 `CameraFrame`（世界位置/朝向、
+  镜头、aspect、clear color、culling mask、active camera ID）。
+- CineRig 缺失时降级为最高优先级 rig 直出；`hbn_camera_tests` 覆盖 Cut 切换、
+  2 秒 EaseInOut 混合、镜头/视图输出、rig 销毁与 reset。
+- 待完成：TimelinePlayer 与 Animation/Activation/Signal/Audio/Control 轨道；
+  相机输出接入 `CameraSyncSystem`/ForwardRenderer 的实际 view 选择。
+- 注意：`CameraSyncSystem` 仍按场景 `Camera` 组件生成 RenderScene，CineRig
+  输出的 RenderScene 消费接口尚未接线。
 
 ## M7 音频与 UI（5.5 - 6.5 月）
 

@@ -7,6 +7,12 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Added
 
+- Added the `hbn_camera` module with the `CameraRig` component and
+  `CameraService`. The service syncs rigs by `PersistentId`, drives CineRig
+  priority selection and Cut/Linear/EaseInOut blends from LateUpdate, and outputs
+  a `CameraFrame` with transform, lens, aspect, clear color, culling mask, and
+  active camera ID. Without CineRig it falls back to the highest-priority rig;
+  `hbn.camera.*` covers switching, blending, lens output, removal, and reset.
 - Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable

@@ -1,0 +1,145 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <cmath>
+#include <cstdint>
+#include <string>
+
+#include <doctest/doctest.h>
+
+#include <hbn/camera/camera.hpp>
+#include <hbn/world/components.hpp>
+#include <hbn/world/world.hpp>
+
+namespace {
+
+struct CameraFixture {
+    hbn::World world;
+    hbn::camera::CameraService service;
+
+    hbn::PersistentId addRig(const float x, const std::int32_t priority,
+                             const bool enabled = true) {
+        return world.commands().create({}, [this, x, priority, enabled](const entt::entity entity) {
+            hbn::LocalTransform transform;
+            transform.position = hbn::Vec3{x, 0.0f, 0.0f};
+            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+            hbn::camera::CameraRig rig;
+            rig.priority = priority;
+            rig.enabled = enabled;
+            world.registry().emplace<hbn::camera::CameraRig>(entity, rig);
+        });
+    }
+
+    void flush() { world.commands().flush(world.registry()); }
+
+    void setEnabled(const hbn::PersistentId id, const bool enabled) {
+        hbn::camera::CameraRig& rig =
+            world.registry().get<hbn::camera::CameraRig>(world.lookup(id));
+        rig.enabled = enabled;
+    }
+
+    void step(const float dt) {
+        std::string error;
+        CHECK(service.update(world, dt, &error));
+        CHECK(error.empty());
+    }
+};
+
+} // namespace
+
+TEST_CASE("camera service selects the enabled highest-priority rig") {
+    CameraFixture fixture;
+    const hbn::PersistentId low = fixture.addRig(0.0f, 10);
+    const hbn::PersistentId high = fixture.addRig(10.0f, 20, false);
+    fixture.flush();
+    fixture.service.setDefaultBlend(0.0f, hbn::camera::CameraBlendStyle::Cut);
+
+    fixture.step(0.0f);
+    REQUIRE(fixture.service.cameraCount() == 2);
+    CHECK(fixture.service.frame().hasCamera);
+    CHECK(fixture.service.frame().camera == low);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(0.0f));
+
+    fixture.setEnabled(high, true);
+    fixture.step(0.0f);
+    CHECK(fixture.service.frame().camera == high);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(10.0f));
+    CHECK_FALSE(fixture.service.isBlending());
+}
+
+TEST_CASE("camera service blends a priority switch over the configured time") {
+    if (!hbn::camera::cinematicBlendingAvailable()) {
+        return;
+    }
+
+    CameraFixture fixture;
+    const hbn::PersistentId low = fixture.addRig(0.0f, 10);
+    const hbn::PersistentId high = fixture.addRig(10.0f, 20, false);
+    fixture.flush();
+    fixture.service.setDefaultBlend(2.0f, hbn::camera::CameraBlendStyle::EaseInOut);
+
+    fixture.step(0.0f);
+    REQUIRE(fixture.service.frame().camera == low);
+
+    fixture.setEnabled(high, true);
+    fixture.step(0.5f);
+    CHECK(fixture.service.frame().camera == high);
+    CHECK(fixture.service.isBlending());
+    CHECK(fixture.service.frame().position.x > 0.0f);
+    CHECK(fixture.service.frame().position.x < 10.0f);
+
+    fixture.step(2.0f);
+    CHECK_FALSE(fixture.service.isBlending());
+    CHECK(fixture.service.frame().position.x == doctest::Approx(10.0f));
+}
+
+TEST_CASE("camera service exposes the active rig lens and view state") {
+    CameraFixture fixture;
+    const hbn::PersistentId camera = fixture.addRig(4.0f, 10);
+    fixture.flush();
+    hbn::camera::CameraRig& rig =
+        fixture.world.registry().get<hbn::camera::CameraRig>(fixture.world.lookup(camera));
+    rig.fieldOfView = 1.0f;
+    rig.nearClip = 0.2f;
+    rig.farClip = 200.0f;
+    rig.orthographic = true;
+    rig.orthographicSize = 7.0f;
+    rig.dutchDegrees = 15.0f;
+    rig.cullingMask = 0x1234U;
+    rig.clearColor = hbn::Vec4{0.1f, 0.2f, 0.3f, 1.0f};
+    fixture.service.setAspect(2.0f);
+
+    fixture.step(0.0f);
+    const hbn::camera::CameraFrame& frame = fixture.service.frame();
+    CHECK(frame.hasCamera);
+    CHECK(frame.camera == camera);
+    CHECK(frame.position.x == doctest::Approx(4.0f));
+    CHECK(frame.fieldOfView == doctest::Approx(1.0f));
+    CHECK(frame.nearClip == doctest::Approx(0.2f));
+    CHECK(frame.farClip == doctest::Approx(200.0f));
+    CHECK(frame.orthographic);
+    CHECK(frame.orthographicSize == doctest::Approx(7.0f));
+    CHECK(frame.dutchDegrees == doctest::Approx(15.0f));
+    CHECK(frame.aspect == doctest::Approx(2.0f));
+    CHECK(frame.cullingMask == 0x1234U);
+    CHECK(frame.clearColor.x == doctest::Approx(0.1f));
+}
+
+TEST_CASE("camera service removes destroyed rigs and resets") {
+    CameraFixture fixture;
+    const hbn::PersistentId low = fixture.addRig(0.0f, 10);
+    const hbn::PersistentId high = fixture.addRig(10.0f, 20);
+    fixture.flush();
+    fixture.service.setDefaultBlend(0.0f, hbn::camera::CameraBlendStyle::Cut);
+
+    fixture.step(0.0f);
+    REQUIRE(fixture.service.frame().camera == high);
+
+    fixture.world.commands().destroy(high);
+    fixture.world.commands().flush(fixture.world.registry());
+    fixture.step(0.0f);
+    CHECK(fixture.service.cameraCount() == 1);
+    CHECK(fixture.service.frame().camera == low);
+
+    fixture.service.reset();
+    CHECK(fixture.service.cameraCount() == 0);
+    CHECK_FALSE(fixture.service.frame().hasCamera);
+}

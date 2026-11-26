@@ -133,7 +133,7 @@ struct hbn::AnimationStateMachine {
 避免每帧从已动画的 `LocalTransform` 反推绑定姿态。`AnimationClip::Sampler`
 按实体/Clip 缓存 anim skeleton 与采样 Pose，绑定变化时随 SkeletonCache 重建，
 消除每帧字符串与矩阵分配；Clip 表使用 16 字节 GUID 哈希。`hbn.animator.bench_1000`
-以 1000 个 8 骨蒙皮实例验证 `AnimatorSystem::update` 中位 0.72–1.07ms
+以 1000 个 8 骨蒙皮实例验证 `AnimatorSystem::update` 中位 0.48–0.65ms
 （Release，预算 2.0ms）。palette 偏移与 `AnimatorRuntime` 池后置。
 
 Morph：`.ab` 的非骨骼 `PropertyChannel` 通过 `AnimationClip::properties()` 暴露
@@ -170,14 +170,17 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 ## 5. CineRig 相机
 
 - 库：`com.unity.cinemachine/CineRig`，命名空间 `cinerig`，自带数学后端（native 或 glm）。
-- 适配器：
-  - `hbn::camera::EntityWorld : cinerig::IEntityWorld`：`EntityId` 即 `PersistentId`，读写
-    `LocalTransform`/`Parent` 层级；`trySetTransform` 支持虚拟相机回写。
-  - `hbn::camera::CameraOutput : cinerig::ICameraOutput`：把 `AppliedCamera` 写入
-    `RenderService` 的 `ViewState`（位置/朝向/视场/裁剪/纵横比）。
-  - `hbn::camera::NullPhysics : cinerig::IPhysicsWorld`：射线返回 miss；Deoccluder 等碰撞效果关闭。
-- 虚拟相机实体：`hbn::CameraRig{virtualCameraId}`；brain 管理器由 `CameraService` 持有。
-- `CameraRigSystem` 在 LateUpdate 执行一次 `CameraSystem::Update`，保证跟随目标已更新。
+- 已实现 `hbn_camera`：`hbn::camera::CameraRig` 组件定义 `enabled/priority`、
+  焦距/裁剪/正交/Dutch、clear color 与 culling mask；`CameraService` 按
+  `PersistentId` 同步每个 rig，内部 `EntityWorldAdapter` 直接读写
+  `LocalTransform`，`CameraOutputAdapter` 接收 CineRig `AppliedCamera`。
+- CineRig brain 由 service 持有，使用 LateUpdate 的 `manualUpdate(dt, frame)`；
+  `setDefaultBlend()` 控制默认 `Cut/Linear/EaseInOut` 混合时长，CineRig 负责
+  优先级队列与混合。输出 `CameraFrame` 包含 active camera ID、世界位置/朝向、
+  镜头、aspect、clear color、culling mask；当前未接入 `RenderService`。
+- CineRig 缺失时同一 API 降级为最高优先级启用 rig 直出，不混合。
+- `CameraRigSystem` 是 scheduler 友好的 LateUpdate 包装，内部只调用
+  `CameraService::update`。
 
 ## 6. Timeline
 
@@ -222,9 +225,13 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   GPU deformation 与 `hbn_render_animated_sparse_d3d11.png` golden。网格构造
   对齐 ecs-graphics `ecs_render_smoke` 的 sparse12 场景（ranges + influences），
   HBN golden 使用 8 骨/8 影响。
+- `hbn.camera.*`：最高优先级 rig 选择、`Cut` 立即切换、2 秒 EaseInOut 混合中点、
+  活动 rig 镜头/clear color/culling mask 输出、rig 销毁清理与 reset；无 CineRig
+  的标准链覆盖 fallback 选择。
 
 待完成：
 
 1. 根运动开关关闭路径与多循环边界。
-2. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
+2. CineRig 输出接入 `CameraSyncSystem`/ForwardRenderer 的实际 view 选择；
+   CineRig procedural body/aim、target group、physics deocclusion 后置。
 3. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("auto", "quick", "anim", "data", "render", "full")]
+    [ValidateSet("auto", "quick", "anim", "camera", "data", "render", "full")]
     [string]$Mode = "auto",
     [ValidateSet("Debug", "Release")]
     [string]$Config = "Release",
@@ -91,6 +91,11 @@ function Select-Mode {
         $modes += "anim"
     }
     if ($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]camera[\\/]|^include[\\/]hbn[\\/]camera[\\/]|^tests[\\/]unit[\\/]camera[\\/])"
+        }) {
+        $modes += "camera"
+    }
+    if ($nonDocs | Where-Object {
             $_ -match "(^src[\\/]asset[\\/]|^include[\\/]hbn[\\/]asset[\\/]|^src[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.cpp$|^include[\\/]hbn[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.hpp$|^tests[\\/]unit[\\/](asset|scene)[\\/]|^tests[\\/]fixtures[\\/])"
         }) {
         $modes += "data"
@@ -153,6 +158,10 @@ switch ($Mode) {
         # HBN_HAS_ANIM only exists in the full build; build just the animation targets.
         $buildTargets = @("hbn_animation_tests", "hbn_animator_tests", "hbn_animator_bench")
         $testFilter = "^hbn\.(animation|animator)\."
+    }
+    "camera" {
+        $buildTargets = @("hbn_camera_tests")
+        $testFilter = "^hbn\.camera\."
     }
     "data" {
         $buildTargets = @("hbn_asset_tests", "hbn_scene_tests")

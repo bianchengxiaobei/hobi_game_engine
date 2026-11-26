@@ -1,0 +1,104 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include <hbn/core/ids.hpp>
+#include <hbn/core/math.hpp>
+
+namespace hbn {
+
+class World;
+
+namespace camera {
+
+enum class CameraBlendStyle : std::uint8_t {
+    Cut,
+    Linear,
+    EaseInOut,
+};
+
+struct CameraRig {
+    bool enabled = true;
+    std::int32_t priority = 0;
+    float fieldOfView = 1.0471975512f;
+    float nearClip = 0.1f;
+    float farClip = 1000.0f;
+    bool orthographic = false;
+    float orthographicSize = 5.0f;
+    float dutchDegrees = 0.0f;
+    std::uint32_t cullingMask = 0xffffffffU;
+    Vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
+struct CameraFrame {
+    bool hasCamera = false;
+    PersistentId camera{};
+    Vec3 position{};
+    Quat rotation{};
+    float fieldOfView = 1.0471975512f;
+    float nearClip = 0.1f;
+    float farClip = 1000.0f;
+    bool orthographic = false;
+    float orthographicSize = 5.0f;
+    float dutchDegrees = 0.0f;
+    float aspect = 1.7777778f;
+    std::uint32_t cullingMask = 0xffffffffU;
+    Vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
+struct CameraServiceStats {
+    std::size_t rigs = 0;
+    std::size_t active = 0;
+    std::size_t created = 0;
+    std::size_t destroyed = 0;
+    bool blending = false;
+};
+
+class CameraService {
+  public:
+    CameraService();
+    ~CameraService();
+
+    CameraService(const CameraService&) = delete;
+    CameraService& operator=(const CameraService&) = delete;
+    CameraService(CameraService&&) = delete;
+    CameraService& operator=(CameraService&&) = delete;
+
+    bool update(World& world, float dt, std::string* error = nullptr);
+
+    void setDefaultBlend(float seconds, CameraBlendStyle style = CameraBlendStyle::EaseInOut);
+    void setAspect(float aspect) noexcept;
+    void setViewportSize(float width, float height) noexcept;
+    void setWorldUp(Vec3 up) noexcept;
+
+    const CameraFrame& frame() const noexcept;
+    const CameraServiceStats& stats() const noexcept;
+    std::size_t cameraCount() const noexcept;
+    bool isBlending() const noexcept;
+
+    void reset() noexcept;
+
+  private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+bool cinematicBlendingAvailable() noexcept;
+
+class CameraRigSystem {
+  public:
+    explicit CameraRigSystem(CameraService& service) noexcept;
+
+    bool update(World& world, float dt, std::string* error = nullptr);
+    const CameraFrame& frame() const noexcept;
+    const CameraServiceStats& stats() const noexcept;
+
+  private:
+    CameraService* service_ = nullptr;
+};
+
+} // namespace camera
+} // namespace hbn

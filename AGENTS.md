@@ -68,17 +68,18 @@ ctest --preset win-debug
 Debug/Release 两套矩阵：
 
 ```powershell
-.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/data/render
-.\tools\run-tests.ps1 -Mode quick      # 标准链 81 个；与动画/渲染无关的改动
+.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/camera/data/render
+.\tools\run-tests.ps1 -Mode quick      # 标准链 85 个；与动画/相机/渲染无关的改动
 .\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator 20 个
+.\tools\run-tests.ps1 -Mode camera     # 只构建并跑 camera 4 个（full/CineRig）
 .\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 17 个
 .\tools\run-tests.ps1 -Mode render     # render/scene/asset 43 个（含 GPU smoke）
-.\tools\run-tests.ps1 -Mode full       # full 122 个；跨模块/CMake/每日/CI
+.\tools\run-tests.ps1 -Mode full       # full 126 个；跨模块/CMake/每日/CI
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```
 
-`anim`/`data`/`render` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
+`anim`/`camera`/`data`/`render` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
 直接跑 full 目录，避免重复。`-Filter` 覆盖 `-R`，用于只跑单个测试。`-Config`
 默认 Release，开发迭代选一套配置即可；Debug/Release 矩阵由 CI/每日任务覆盖。
 `full` 只在跨模块改动、CMake/依赖变更、每日任务或发布前使用；提交前一般跑
