@@ -23,12 +23,28 @@
 
 namespace {
 
-hbn::asset::AssetGuid clipGuid() {
+hbn::asset::AssetGuid clipGuid(const std::uint8_t marker = 0x42) {
     hbn::asset::AssetGuid guid;
-    guid.bytes[0] = 0x42;
+    guid.bytes[0] = marker;
     guid.bytes[15] = 0x5a;
     return guid;
 }
+
+#if defined(HBN_HAS_ANIM)
+std::vector<std::uint8_t> encodePositionClip(const float x) {
+    anim::BoneLocalClip clip;
+    clip.length = 1.0f;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, x, 0.0f, 0.0f},
+        anim::Keyframe{1.0f, x, 0.0f, 0.0f},
+    };
+    clip.channels.push_back(channel);
+    return anim::encodeClip(clip);
+}
+#endif
 
 hbn::PersistentId createJoint(hbn::World& world, hbn::PersistentId parent, const char* name,
                               const hbn::Vec3& position) {
@@ -154,6 +170,118 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
 #endif
 }
 
+TEST_CASE("animator crossfades between clips") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid sourceGuid = clipGuid(0x21);
+    const hbn::asset::AssetGuid targetGuid = clipGuid(0x22);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, sourceGuid, targetGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {sourceGuid, targetGuid};
+            player.fadeDuration = 1.0f;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> sourceBytes = encodePositionClip(10.0f);
+    const std::vector<std::uint8_t> targetBytes = encodePositionClip(30.0f);
+    REQUIRE_FALSE(sourceBytes.empty());
+    REQUIRE_FALSE(targetBytes.empty());
+    const std::span<const std::byte> sourceData(
+        reinterpret_cast<const std::byte*>(sourceBytes.data()), sourceBytes.size());
+    const std::span<const std::byte> targetData(
+        reinterpret_cast<const std::byte*>(targetBytes.data()), targetBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(sourceGuid, sourceData, &error));
+    REQUIRE(animator.decodeClip(targetGuid, targetData, &error));
+    REQUIRE(animator.update(world, 0.1f, &error));
+
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(10.0f));
+    player.clipIndex = 1;
+    player.time = 0.0f;
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(player.time == doctest::Approx(0.5f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0f));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().transitionsCompleted == 1);
+    CHECK(animator.stats().endEventsFired == 1);
+    CHECK_FALSE(player.playing);
+    CHECK(player.time == doctest::Approx(1.0f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(30.0f));
+#endif
+}
+
+TEST_CASE("animator dispatches one end event when a clip finishes") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid(0x31);
+    const hbn::PersistentId renderableId =
+        world.commands().create({}, [&world, joint, guid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> bytes = encodePositionClip(10.0f);
+    REQUIRE_FALSE(bytes.empty());
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().endEventsFired == 0);
+    world.endFrame();
+    CHECK(recorder.events.empty());
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().endEventsFired == 1);
+    CHECK_FALSE(world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId)).playing);
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events[0].entity == world.lookup(renderableId));
+    CHECK(recorder.events[0].clip == guid);
+    CHECK(recorder.events[0].kind == hbn::scene::AnimationEventKind::End);
+    CHECK(recorder.events[0].name == 0);
+    CHECK(recorder.events[0].normalizedTime == doctest::Approx(1.0f));
+    CHECK(recorder.events[0].time == doctest::Approx(1.0f));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().endEventsFired == 0);
+    world.endFrame();
+    CHECK(recorder.events.size() == 1);
+#endif
+}
 TEST_CASE("animator drives morph weights without a skin binding") {
 #if !defined(HBN_HAS_ANIM)
     MESSAGE("AnimancerCpp is unavailable");

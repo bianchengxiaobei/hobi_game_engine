@@ -22,12 +22,15 @@ class AssetService;
 
 namespace scene {
 
+enum class AnimationEventKind : std::uint8_t { Marker, End };
+
 struct AnimationEvent {
     entt::entity entity = entt::null;
     asset::AssetGuid clip{};
     std::uint64_t name = 0;
     float normalizedTime = 0.0f;
     float time = 0.0f;
+    AnimationEventKind kind = AnimationEventKind::Marker;
 };
 
 struct AnimatorStats {
@@ -37,6 +40,9 @@ struct AnimatorStats {
     std::size_t morphChannelsApplied = 0;
     std::size_t morphWeightsUpdated = 0;
     std::size_t eventsFired = 0;
+    std::size_t endEventsFired = 0;
+    std::size_t transitionsStarted = 0;
+    std::size_t transitionsCompleted = 0;
     std::size_t rootMotionApplied = 0;
     std::size_t missingClips = 0;
     std::size_t pendingClips = 0;

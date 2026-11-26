@@ -16,6 +16,7 @@ struct hbn::AnimationPlayer {
     std::int32_t clipIndex = 0;
     float speed = 1.0f;
     float time = 0.0f;
+    float fadeDuration = 0.0f;        // clipIndex 变化时的交叉淡化秒数
     bool playing = true;              // 时间推进开关；仍会采样当前姿态
     bool applyRootMotion = false;     // 提取并消费根骨 delta
 };
@@ -39,10 +40,18 @@ struct hbn::AnimationPlayer {
 6. `applyRootMotion` 时用 `animation::extractRootMotion` 计算根骨世界 delta，累加到
    owner `LocalTransform`，并把顶层根骨局部 TRS 还原到 bind pose，避免根运动在
    skin 上重复应用。
+7. `clipIndex` 切到不同 Clip 且 `fadeDuration > 0` 时启动固定时长线性 crossfade：
+   源 Clip 从上一帧 `time` 继续推进，目标 Clip 从调用者设置的 `time` 开始；每骨
+   translation/scale 线性插值、rotation slerp。过渡期间 morph 权重由目标 Clip
+   驱动；过渡中再次切换会从当前目标 Clip 重新开始淡化。
+8. 非循环 Clip 到达端点时入队一次 `AnimationEventKind::End`（`name = 0`，
+   `normalizedTime = 1/0`，`time = duration/0`）；普通 marker 的 kind 为 `Marker`。
 
 `glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
-`AnimationPlayer` 的 `clipIndex/speed/time/playing/applyRootMotion` 是运行时状态，
-不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
+`AnimationPlayer` 的 `clipIndex/speed/time/fadeDuration/playing/applyRootMotion`
+是运行时状态，不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
+`AnimatorStats` 额外暴露 `transitionsStarted/transitionsCompleted/endEventsFired`
+供测试与状态机观测。
 
 ## 3. 调色板与动态 skin
 
@@ -119,7 +128,9 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 - `hbn.animator.*`：Clip 解码、PropertyChannel 属性求值、BoneLocal 采样写回 joint
   `LocalTransform`、`MorphWeights` 目标名绑定与权重更新、循环/截断、缺失 Clip
-  与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离。
+  与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离；新增
+  `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言，以及非循环 Clip 的 End
+  事件只触发一次。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -134,7 +145,7 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 待完成：
 
-1. 动画过渡/混合；End 事件与多 clip 过渡待接。
+1. 过渡曲线/FadeMode（当前为固定时长线性）与多 Clip 序列。
 2. 根运动开关关闭路径与多循环边界。
 3. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
 4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。

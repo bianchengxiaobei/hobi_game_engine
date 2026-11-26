@@ -112,6 +112,93 @@ Quat multiplyQuat(const Quat& lhs, const Quat& rhs) {
     };
 }
 
+Quat slerpQuat(const Quat& from, Quat to, const float weight) {
+    float dot = from.x * to.x + from.y * to.y + from.z * to.z + from.w * to.w;
+    if (dot < 0.0f) {
+        to.x = -to.x;
+        to.y = -to.y;
+        to.z = -to.z;
+        to.w = -to.w;
+        dot = -dot;
+    }
+    if (dot > 0.9995f) {
+        return normalizeQuat(
+            Quat{from.x + (to.x - from.x) * weight, from.y + (to.y - from.y) * weight,
+                 from.z + (to.z - from.z) * weight, from.w + (to.w - from.w) * weight});
+    }
+    const float theta = std::acos(std::clamp(dot, -1.0f, 1.0f));
+    const float sine = std::sin(theta);
+    if (std::abs(sine) <= 1.0e-6f) {
+        return from;
+    }
+    const float fromScale = std::sin((1.0f - weight) * theta) / sine;
+    const float toScale = std::sin(weight * theta) / sine;
+    return Quat{from.x * fromScale + to.x * toScale, from.y * fromScale + to.y * toScale,
+                from.z * fromScale + to.z * toScale, from.w * fromScale + to.w * toScale};
+}
+
+float blendFloat(const float from, const float to, const float weight) {
+    return from + (to - from) * weight;
+}
+
+void blendPose(const animation::Pose& from, animation::Pose& to, const float weight) {
+    if (from.locals.size() != to.locals.size()) {
+        return;
+    }
+    if (weight <= 0.0f) {
+        to = from;
+        return;
+    }
+    if (weight >= 1.0f) {
+        return;
+    }
+    for (std::size_t index = 0; index < to.locals.size(); ++index) {
+        animation::Pose::Local& target = to.locals[index];
+        const animation::Pose::Local& source = from.locals[index];
+        target.translation = Vec3{blendFloat(source.translation.x, target.translation.x, weight),
+                                  blendFloat(source.translation.y, target.translation.y, weight),
+                                  blendFloat(source.translation.z, target.translation.z, weight)};
+        target.rotation = slerpQuat(source.rotation, target.rotation, weight);
+        target.scale = Vec3{blendFloat(source.scale.x, target.scale.x, weight),
+                            blendFloat(source.scale.y, target.scale.y, weight),
+                            blendFloat(source.scale.z, target.scale.z, weight)};
+    }
+}
+
+struct ClipTimeStep {
+    float time = 0.0f;
+    bool finished = false;
+};
+
+ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float time, const float dt,
+                             const float speed, const bool playing) {
+    ClipTimeStep result;
+    result.time = time;
+    if (playing) {
+        result.time += dt * speed;
+    }
+    const float duration = clip.duration();
+    if (duration > 0.0f) {
+        if (clip.looping()) {
+            result.time = std::fmod(result.time, duration);
+            if (result.time < 0.0f) {
+                result.time += duration;
+            }
+        } else if (result.time <= 0.0f && speed < 0.0f) {
+            result.time = 0.0f;
+            result.finished = true;
+        } else if (result.time >= duration && speed > 0.0f) {
+            result.time = duration;
+            result.finished = true;
+        } else {
+            result.time = std::clamp(result.time, 0.0f, duration);
+        }
+    } else {
+        result.time = 0.0f;
+    }
+    return result;
+}
+
 void fireClipEvents(World& world, const entt::entity entity, const asset::AssetGuid& clipGuid,
                     const animation::AnimationClip& clip, float start, float end, float speed,
                     bool includeStart, std::size_t& fired) {
@@ -272,6 +359,14 @@ bool buildSkeleton(World& world, const SkinBinding& binding, animation::Skeleton
 }
 
 struct AnimatorSystem::Impl {
+    struct TransitionCache {
+        asset::AssetGuid fromClip{};
+        float fromTime = 0.0f;
+        float elapsed = 0.0f;
+        float duration = 0.0f;
+        bool active = false;
+    };
+
     struct SkeletonCache {
         animation::Skeleton skeleton;
         std::vector<PersistentId> joints;
@@ -279,9 +374,11 @@ struct AnimatorSystem::Impl {
         std::vector<MorphBinding> morphBindings;
         std::vector<std::string> morphTargetNames;
         asset::AssetGuid activeClip{};
+        TransitionCache transition;
         std::uint64_t frame = 0;
         std::size_t morphPropertyCount = 0;
         std::size_t morphWeightCount = 0;
+        float lastTime = 0.0f;
         bool hasPreviousPose = false;
         bool hasPreviousSample = false;
         bool applyRootMotion = false;
@@ -508,12 +605,29 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
         }
         const animation::Skeleton& skeleton = cache->skeleton;
-        if (!(cache->activeClip == guid) || cache->applyRootMotion != player.applyRootMotion) {
+        const bool clipChanged = !(cache->activeClip == guid);
+        if (clipChanged) {
+            const bool canFade = binding != nullptr && cache->hasPreviousSample &&
+                                 cache->activeClip.valid() && player.fadeDuration > 0.0f;
+            cache->transition = {};
+            if (canFade) {
+                cache->transition.active = true;
+                cache->transition.fromClip = cache->activeClip;
+                cache->transition.fromTime = cache->lastTime;
+                cache->transition.duration = player.fadeDuration;
+                ++impl_->stats.transitionsStarted;
+            }
             cache->activeClip = guid;
             cache->applyRootMotion = player.applyRootMotion;
             cache->hasPreviousPose = false;
             cache->hasPreviousSample = false;
             cache->morphBindingsBuilt = false;
+        } else if (cache->applyRootMotion != player.applyRootMotion) {
+            cache->applyRootMotion = player.applyRootMotion;
+            cache->hasPreviousPose = false;
+        }
+        if (binding == nullptr) {
+            cache->transition.active = false;
         }
         MorphWeights* morph = registry.try_get<MorphWeights>(entity);
         std::int32_t rootBone = -1;
@@ -524,34 +638,19 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
         }
 
-        const float duration = clip->duration();
         const float previousTime = player.time;
         const float rawEndTime = previousTime + dt * player.speed;
-        float nextTime = player.time;
-        if (player.playing) {
-            nextTime += dt * player.speed;
-        }
-        bool finished = false;
-        if (duration > 0.0f) {
-            if (clip->looping()) {
-                nextTime = std::fmod(nextTime, duration);
-                if (nextTime < 0.0f) {
-                    nextTime += duration;
-                }
-            } else if (nextTime <= 0.0f && player.speed < 0.0f) {
-                nextTime = 0.0f;
-                finished = true;
-            } else if (nextTime >= duration && player.speed > 0.0f) {
-                nextTime = duration;
-                finished = true;
-            } else {
-                nextTime = std::clamp(nextTime, 0.0f, duration);
-            }
-        } else {
-            nextTime = 0.0f;
-        }
+        const ClipTimeStep targetStep =
+            advanceClipTime(*clip, previousTime, dt, player.speed, player.playing);
+        const float nextTime = targetStep.time;
+        const bool finished = targetStep.finished;
 
         animation::Pose pose;
+        bool sourceSampled = false;
+        animation::AnimationClip* sourceClip = nullptr;
+        float sourceStart = 0.0f;
+        float sourceNext = 0.0f;
+        float sourceRawEnd = 0.0f;
         if (binding != nullptr) {
             std::string sampleError;
             if (!clip->sample(skeleton, nextTime, pose, &sampleError)) {
@@ -563,6 +662,46 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 ++impl_->stats.failed;
                 noteError(&firstError, "animation pose does not match the skin skeleton");
                 continue;
+            }
+            if (cache->transition.active) {
+                if (player.playing && dt != 0.0f) {
+                    cache->transition.elapsed =
+                        std::min(cache->transition.elapsed + dt, cache->transition.duration);
+                }
+                if (finished) {
+                    cache->transition.elapsed = cache->transition.duration;
+                }
+                const float fadeWeight =
+                    cache->transition.duration > 0.0f
+                        ? std::clamp(cache->transition.elapsed / cache->transition.duration, 0.0f,
+                                     1.0f)
+                        : 1.0f;
+                if (fadeWeight < 1.0f) {
+                    std::string sourceError;
+                    const ClipLoadStatus sourceStatus =
+                        impl_->loadClip(cache->transition.fromClip, sourceClip, sourceError);
+                    if (sourceStatus == ClipLoadStatus::Ready) {
+                        sourceStart = cache->transition.fromTime;
+                        sourceRawEnd = sourceStart + dt * player.speed;
+                        const ClipTimeStep sourceStep = advanceClipTime(
+                            *sourceClip, sourceStart, dt, player.speed, player.playing);
+                        sourceNext = sourceStep.time;
+                        animation::Pose sourcePose;
+                        if (sourceClip->sample(skeleton, sourceNext, sourcePose, &sourceError) &&
+                            sourcePose.matches(skeleton)) {
+                            cache->transition.fromTime = sourceNext;
+                            blendPose(sourcePose, pose, fadeWeight);
+                            sourceSampled = true;
+                        } else {
+                            cache->transition.active = false;
+                        }
+                    } else {
+                        cache->transition.active = false;
+                    }
+                } else {
+                    cache->transition.active = false;
+                    ++impl_->stats.transitionsCompleted;
+                }
             }
             LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
             if (player.applyRootMotion && ownerTransform != nullptr && player.playing &&
@@ -657,9 +796,23 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         }
 
         if (player.playing && dt != 0.0f && player.speed != 0.0f) {
+            if (sourceSampled) {
+                const float sourceEventEnd = sourceClip->looping() ? sourceRawEnd : sourceNext;
+                fireClipEvents(world, entity, cache->transition.fromClip, *sourceClip, sourceStart,
+                               sourceEventEnd, player.speed, false, impl_->stats.eventsFired);
+            }
             const float eventEnd = clip->looping() ? rawEndTime : nextTime;
             fireClipEvents(world, entity, guid, *clip, previousTime, eventEnd, player.speed,
                            !cache->hasPreviousSample, impl_->stats.eventsFired);
+            const bool reachedNewEnd =
+                finished &&
+                (player.speed > 0.0f ? previousTime < clip->duration() : previousTime > 0.0f);
+            if (reachedNewEnd && !clip->looping()) {
+                world.events().enqueue(AnimationEvent{entity, guid, 0,
+                                                      player.speed < 0.0f ? 0.0f : 1.0f, nextTime,
+                                                      AnimationEventKind::End});
+                ++impl_->stats.endEventsFired;
+            }
         }
 
         if (binding != nullptr) {
@@ -667,6 +820,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             cache->hasPreviousPose = true;
         }
         cache->hasPreviousSample = true;
+        cache->lastTime = nextTime;
 
         AnimationPlayer& mutablePlayer = registry.get<AnimationPlayer>(entity);
         mutablePlayer.time = nextTime;

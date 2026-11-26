@@ -40,6 +40,9 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added `hbn.render.animated_sparse_d3d11`: eight animated bones drive a strip
   whose vertices use eight blended influences each, exercising the sparse GPU
   skin path and a dedicated golden.
+- `AnimationPlayer.fadeDuration` now crossfades bone poses when `clipIndex`
+  changes, and non-looping clips emit a single `AnimationEventKind::End` event
+  when they reach their boundary. Covered by animator unit tests.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

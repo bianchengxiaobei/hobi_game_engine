@@ -244,6 +244,7 @@ struct AnimationPlayer {
     std::int32_t clipIndex = 0;
     float speed = 1.0f;
     float time = 0.0f;
+    float fadeDuration = 0.0f;
     bool playing = true;
     bool applyRootMotion = false;
 };
