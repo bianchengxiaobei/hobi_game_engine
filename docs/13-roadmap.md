@@ -256,8 +256,9 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   开关把 delta 累加到 owner `LocalTransform`，并将顶层根骨局部姿势还原为 bind pose。
 - 动态 morph：`AnimationClip::properties/sampleProperty` 暴露 `.ab`
   `PropertyChannel`；`AnimatorSystem` 按 morph target 名或 `morph.<index>` 绑定，
-  更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`。
-- 待完成：glTF weights 导入、1000 实例预算。
+  更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`；SceneResolve 导入 glTF
+  默认 morph weights 并自动创建缺失的 `MorphWeights/BlendShapeWeights`。
+- 待完成：多 Clip/多层 morph 权重混合、1000 实例预算。
 
 ## M6 相机与时间线（5 - 5.5 月）
 

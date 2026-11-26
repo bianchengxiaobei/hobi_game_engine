@@ -55,6 +55,10 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added `AnimationStateMachine` with End and marker-hash transitions. State
   changes restart the target clip and apply the transition's fade settings;
   state machines take precedence over sequence playback.
+- `SceneResolveSystem` now imports glTF mesh default morph weights when a
+  `MorphWeights` component is missing or its weight count mismatches, creates
+  `MorphWeights`/`BlendShapeWeights` for resolved morph renderers, and preserves
+  explicit scene weights of the correct size.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

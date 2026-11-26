@@ -20,6 +20,7 @@ struct SceneResolveStats {
     std::size_t skipped = 0;
     std::size_t submeshesResolved = 0;
     std::size_t submeshesSkipped = 0;
+    std::size_t morphsResolved = 0;
 };
 
 class SceneResolveSystem {

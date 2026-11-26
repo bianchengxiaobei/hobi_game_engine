@@ -135,9 +135,11 @@ mesh morph target 名写入 `MorphWeights.targetNames`；`AnimatorSystem` 把属
 绑定到目标名（也支持 `morph.<name>`、`blendShape.<name>`、`morph.<index>`），
 更新 `MorphWeights.weights`，并同步前 8 个权重到 `hbg::ecs::BlendShapeWeights`。
 实体可以只有 `AnimationPlayer + MorphWeights`（无 `SkinBinding`）：`AnimatorSystem`
-仍推进时间、派发事件并写 morph，但不采样 Pose。`MorphWeights.weights` 长度需与
-mesh morph target 数一致；glTF weights 导入仍待接。`AnimatorStats.sampled` 对 skin 与
-morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
+仍推进时间、派发事件并写 morph，但不采样 Pose。`SceneResolveSystem` 为有 morph
+target 的已解析 renderer 补 `MorphWeights`：缺失或权重数量不匹配时导入 mesh 的
+glTF 默认 `morphWeights`（为空则填 0），场景中显式且等长的权重优先；同时写入
+`BlendShapeWeights`（最多 8 个）。`AnimatorStats.sampled` 对 skin 与 morph-only
+实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 ## 4. 更新顺序
 
@@ -211,7 +213,7 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 待完成：
 
 1. 根运动开关关闭路径与多循环边界。
-2. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
+2. 多 Clip/多层 morph 权重混合与多 morph target 动态绑定。
 3. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
 4. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
 5. 1000 个动画实例在预算内（GPU skin）。

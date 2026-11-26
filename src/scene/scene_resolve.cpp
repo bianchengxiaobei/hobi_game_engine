@@ -74,6 +74,56 @@ resolveSubmeshMaterials(const asset::RenderAssetRegistry& assets,
     return materialIndices;
 }
 
+void fillMorphTargetNames(MorphWeights& morph, const hbg::asset::Mesh& mesh) {
+    morph.targetNames.resize(mesh.morphTargets.size());
+    for (std::size_t index = 0; index < mesh.morphTargets.size(); ++index) {
+        morph.targetNames[index] = mesh.morphTargets[index].name.empty()
+                                       ? "morph." + std::to_string(index)
+                                       : mesh.morphTargets[index].name;
+    }
+}
+
+void syncBlendShapeWeights(World& world, entt::registry& registry, const entt::entity entity,
+                           const std::vector<float>& weights) {
+    components::BlendShapeWeights* blend = registry.try_get<components::BlendShapeWeights>(entity);
+    if (blend == nullptr) {
+        components::BlendShapeWeights imported;
+        imported.count =
+            static_cast<std::uint32_t>(std::min(weights.size(), imported.values.size()));
+        std::copy_n(weights.begin(), imported.count, imported.values.begin());
+        world.commands().addComponent<components::BlendShapeWeights>(entity, imported);
+        return;
+    }
+    blend->count = static_cast<std::uint32_t>(std::min(weights.size(), blend->values.size()));
+    std::copy_n(weights.begin(), blend->count, blend->values.begin());
+}
+
+void resolveMorphWeights(World& world, entt::registry& registry, const entt::entity entity,
+                         const hbg::asset::Mesh& mesh, SceneResolveStats& stats) {
+    if (mesh.morphTargets.empty()) {
+        return;
+    }
+    ++stats.morphsResolved;
+    const std::size_t targetCount = mesh.morphTargets.size();
+    const std::vector<float> defaults = mesh.morphWeights.size() == targetCount
+                                            ? mesh.morphWeights
+                                            : std::vector<float>(targetCount, 0.0f);
+    if (MorphWeights* morph = registry.try_get<MorphWeights>(entity); morph != nullptr) {
+        fillMorphTargetNames(*morph, mesh);
+        if (morph->weights.size() != targetCount) {
+            morph->weights = defaults;
+        }
+        syncBlendShapeWeights(world, registry, entity, morph->weights);
+        return;
+    }
+
+    MorphWeights imported;
+    imported.weights = defaults;
+    fillMorphTargetNames(imported, mesh);
+    syncBlendShapeWeights(world, registry, entity, imported.weights);
+    world.commands().addComponent<MorphWeights>(entity, std::move(imported));
+}
+
 #endif
 
 } // namespace
@@ -119,15 +169,6 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
         }
 
         const hbg::asset::Mesh& mesh = scene->meshes[*meshIndex];
-        if (MorphWeights* morph = registry.try_get<MorphWeights>(entity);
-            morph != nullptr && !mesh.morphTargets.empty()) {
-            morph->targetNames.resize(mesh.morphTargets.size());
-            for (std::size_t index = 0; index < mesh.morphTargets.size(); ++index) {
-                morph->targetNames[index] = mesh.morphTargets[index].name.empty()
-                                                ? "morph." + std::to_string(index)
-                                                : mesh.morphTargets[index].name;
-            }
-        }
         const hbg::Bounds meshBounds = mesh.bounds;
         const std::size_t submeshCount = mesh.submeshes.empty() ? 1 : mesh.submeshes.size();
         const std::optional<std::vector<std::uint32_t>> materialIndices =
@@ -144,6 +185,7 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
             continue;
         }
         impl_->stats.submeshesResolved += materialIndices->size();
+        resolveMorphWeights(world, registry, entity, mesh, impl_->stats);
 
         DesiredRenderable renderable;
         renderable.info = components::MaterialMeshInfo::fromArrayIndices(

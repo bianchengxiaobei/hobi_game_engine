@@ -754,6 +754,9 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     resolveRegistry.emplace<hbn::Layer>(resolvedEntity, hbn::Layer{3});
     resolveRegistry.emplace<hbn::MorphWeights>(resolvedEntity, hbn::MorphWeights{{0.0f}, {}});
 
+    const entt::entity defaultMorphEntity = resolveRegistry.create();
+    resolveRegistry.emplace<hbn::MeshRenderer>(defaultMorphEntity, resolvedRenderer);
+
     const entt::entity unresolvedEntity = resolveRegistry.create();
     hbn::MeshRenderer unresolvedRenderer;
     unresolvedRenderer.mesh = meshHandle.guid;
@@ -763,10 +766,11 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     hbn::scene::SceneResolveSystem resolver;
     REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
     CHECK(error.empty());
-    CHECK(resolver.stats().renderers == 2);
-    CHECK(resolver.stats().resolved == 1);
+    CHECK(resolver.stats().renderers == 3);
+    CHECK(resolver.stats().resolved == 2);
     CHECK(resolver.stats().skipped == 1);
-    CHECK(resolver.stats().submeshesResolved == 2);
+    CHECK(resolver.stats().submeshesResolved == 4);
+    CHECK(resolver.stats().morphsResolved == 2);
     resolveWorld.endFrame();
 
     REQUIRE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo, hbn::components::RenderBounds,
@@ -779,6 +783,23 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(resolveRegistry.get<hbn::components::RenderBounds>(resolvedEntity).value.valid());
     REQUIRE(resolveRegistry.get<hbn::MorphWeights>(resolvedEntity).targetNames.size() == 1);
     CHECK(resolveRegistry.get<hbn::MorphWeights>(resolvedEntity).targetNames[0] == "bend");
+    CHECK(resolveRegistry.get<hbn::MorphWeights>(resolvedEntity).weights[0] ==
+          doctest::Approx(0.0f));
+    REQUIRE(resolveRegistry.all_of<hbn::components::BlendShapeWeights>(resolvedEntity));
+    CHECK(resolveRegistry.get<hbn::components::BlendShapeWeights>(resolvedEntity).count == 1);
+    CHECK(resolveRegistry.get<hbn::components::BlendShapeWeights>(resolvedEntity).values[0] ==
+          doctest::Approx(0.0f));
+    REQUIRE(resolveRegistry.all_of<hbn::MorphWeights>(defaultMorphEntity));
+    const hbn::MorphWeights& importedMorph =
+        resolveRegistry.get<hbn::MorphWeights>(defaultMorphEntity);
+    REQUIRE(importedMorph.targetNames.size() == 1);
+    CHECK(importedMorph.targetNames[0] == "bend");
+    REQUIRE(importedMorph.weights.size() == 1);
+    CHECK(importedMorph.weights[0] == doctest::Approx(0.5f));
+    REQUIRE(resolveRegistry.all_of<hbn::components::BlendShapeWeights>(defaultMorphEntity));
+    CHECK(resolveRegistry.get<hbn::components::BlendShapeWeights>(defaultMorphEntity).count == 1);
+    CHECK(resolveRegistry.get<hbn::components::BlendShapeWeights>(defaultMorphEntity).values[0] ==
+          doctest::Approx(0.5f));
     const auto& resolvedFilter =
         resolveRegistry.get<hbn::components::RenderFilterSettings>(resolvedEntity);
     CHECK(resolvedFilter.layer == 3);
@@ -788,16 +809,18 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK_FALSE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo>(unresolvedEntity));
 
     REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
-    CHECK(resolver.stats().resolved == 1);
+    CHECK(resolver.stats().resolved == 2);
     CHECK(resolver.stats().skipped == 1);
+    CHECK(resolver.stats().morphsResolved == 2);
     resolveWorld.endFrame();
 
     resolveWorld.commands().removeComponent<hbn::MeshRenderer>(resolvedEntity);
     resolveWorld.endFrame();
     REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
-    CHECK(resolver.stats().renderers == 1);
-    CHECK(resolver.stats().resolved == 0);
+    CHECK(resolver.stats().renderers == 2);
+    CHECK(resolver.stats().resolved == 1);
     CHECK(resolver.stats().skipped == 1);
+    CHECK(resolver.stats().morphsResolved == 1);
     resolveWorld.endFrame();
     CHECK_FALSE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo>(resolvedEntity));
 
