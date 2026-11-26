@@ -27,6 +27,21 @@ float sanitizeClip(const float value, const float fallback) noexcept {
     return std::isfinite(value) && value > 0.0f ? value : fallback;
 }
 
+Quat multiplyQuat(const Quat lhs, const Quat rhs) noexcept {
+    return {lhs.w * rhs.x + lhs.x * rhs.w + lhs.y * rhs.z - lhs.z * rhs.y,
+            lhs.w * rhs.y - lhs.x * rhs.z + lhs.y * rhs.w + lhs.z * rhs.x,
+            lhs.w * rhs.z + lhs.x * rhs.y - lhs.y * rhs.x + lhs.z * rhs.w,
+            lhs.w * rhs.w - lhs.x * rhs.x - lhs.y * rhs.y - lhs.z * rhs.z};
+}
+
+Quat applyDutch(const Quat rotation, const float degrees) noexcept {
+    if (!std::isfinite(degrees) || std::abs(degrees) < 1.0e-6f) {
+        return rotation;
+    }
+    const float half = degrees * (kPi / 180.0f) * 0.5f;
+    return multiplyQuat(rotation, Quat{0.0f, 0.0f, -std::sin(half), std::cos(half)});
+}
+
 #if defined(HBN_HAS_CINERIG)
 
 cinerig::math::Vec3 toCineRig(const Vec3 value) noexcept { return {value.x, value.y, value.z}; }
@@ -329,8 +344,9 @@ void CameraService::Impl::updateFallbackFrame(World& world) {
 
     frame_.hasCamera = true;
     frame_.camera = best->id;
+    frame_.priority = best->rig.priority;
     frame_.position = transform->position;
-    frame_.rotation = transform->rotation;
+    frame_.rotation = applyDutch(transform->rotation, best->rig.dutchDegrees);
     frame_.fieldOfView = best->rig.fieldOfView;
     frame_.nearClip = best->rig.nearClip;
     frame_.farClip = best->rig.farClip;
@@ -394,6 +410,7 @@ bool CameraService::Impl::update(World& world, const float dt, std::string* erro
     for (const auto& [id, entry] : rigs_) {
         if (active == system_.camera(entry.camera)) {
             frame_.camera = id;
+            frame_.priority = entry.rig.priority;
             frame_.cullingMask = entry.rig.cullingMask;
             frame_.clearColor = entry.rig.clearColor;
             break;

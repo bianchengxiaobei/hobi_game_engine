@@ -79,7 +79,7 @@ M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索�
 | PostTransform | `LODSystem` | LOD 组件、相机位置 | `LODRange` 等 | 包装 `hbg::ecs` |
 | PostTransform | `FreezeStaticSystem` | `StaticTag` | 冻结批次 | 按需调用 |
 | PostTransform | `LightSyncSystem` | `Light`、`LocalToWorld` | `RenderScene::lights` | M4 全量重建 |
-| PostTransform | `CameraSyncSystem` | `Camera`、`LocalToWorld` | `RenderScene::cameras` | 按 priority 排序 |
+| PostTransform | `CameraSyncSystem` | `Camera`、`LocalToWorld`、可选 `CameraFrame` | `RenderScene::cameras` | ECS priority 排序，CineRig 帧置首 |
 | LateUpdate | `ScriptLateUpdateSystem` | `Script` | 经脚本 API | 跟随/相机目标 |
 | LateUpdate | `CameraRigSystem` | `CameraRig`、`LocalToWorld` | `ViewState`、相机服务 | CineRig 求解 |
 | LateUpdate | `UiLayoutSystem` | `UiDocument` | UI 树 | 布局 |
@@ -147,7 +147,10 @@ ecs-graphics 的灯/相机在 `render::RenderScene`，不在 ECS。M4 先做可�
   `RenderScene::cameras`，并以相同顺序保存 `CameraViewState`（clearColor、
   cullingMask、priority）；缺少 `LocalToWorld` 的实体跳过并计入统计。
   `activeCamera()` 即优先级最高的 view state，供 `RenderSubmitSystem` 设置层剔除
-  mask。
+  mask。调用 `setCameraFrame()` 后，CineRig 帧作为 `scene.cameras.front()` 与
+  `cameraStates()[0]` 写入，携带 active priority、clear color、culling mask；
+  ECS 相机仍按 priority 排在其后。`CameraFrame.rotation` 已是 CineRig 最终朝向
+  （含 Dutch），不再重复应用。
 - 后续再按 `PersistentId` 建索引、脏标记增量更新；环境/天空/后处理配置仍由
   `render` 服务在场景加载时写入，不逐帧重建。
 

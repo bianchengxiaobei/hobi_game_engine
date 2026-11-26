@@ -10,6 +10,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -34,6 +35,7 @@
 #endif
 
 #if defined(HBN_HAS_HBG)
+#include <hbn/camera/camera.hpp>
 #include <hbn/components/render.hpp>
 #include <hbn/scene/render_sync.hpp>
 #include <render/scene/render_scene.h>
@@ -982,6 +984,62 @@ TEST_CASE("camera sync writes prioritized ECS cameras into the render scene") {
     CHECK(active->clearColor.z == doctest::Approx(0.3f));
     CHECK(active->cullingMask == 0x00000005U);
     CHECK(active->priority == 10);
+
+    const hbn::PersistentId cineId =
+        world.commands().create({}, [&registry](const entt::entity entity) {
+            registry.emplace<hbn::Name>(entity, hbn::Name{"cine"});
+        });
+    world.commands().flush(registry);
+    const float quarterTurn = 3.14159265358979323846f * 0.25f;
+    hbn::camera::CameraFrame frame;
+    frame.hasCamera = true;
+    frame.camera = cineId;
+    frame.priority = 30;
+    frame.position = hbn::Vec3{7.0f, 8.0f, 9.0f};
+    frame.rotation = hbn::Quat{0.0f, std::sin(quarterTurn), 0.0f, std::cos(quarterTurn)};
+    frame.fieldOfView = 0.9f;
+    frame.nearClip = 0.3f;
+    frame.farClip = 120.0f;
+    frame.orthographic = true;
+    frame.orthographicSize = 4.0f;
+    frame.aspect = 2.0f;
+    frame.cullingMask = 0x00000022U;
+    frame.clearColor = hbn::Vec4{0.4f, 0.5f, 0.6f, 1.0f};
+    sync.setCameraFrame(frame);
+    REQUIRE(sync.update(world, scene, &error));
+    CHECK(sync.stats().cameras == 3);
+    CHECK(sync.stats().synced == 3);
+    CHECK(sync.stats().overrides == 1);
+    REQUIRE(scene.cameras.size() == 3);
+    CHECK(scene.cameras[0].name == "cine");
+    CHECK(scene.cameras[0].projection == hbg::render::Camera::Projection::Orthographic);
+    CHECK(scene.cameras[0].yfov == doctest::Approx(0.9f));
+    CHECK(scene.cameras[0].aspect == doctest::Approx(2.0f));
+    CHECK(scene.cameras[0].nearClip == doctest::Approx(0.3f));
+    CHECK(scene.cameras[0].farClip == doctest::Approx(120.0f));
+    CHECK(scene.cameras[0].xmag == doctest::Approx(8.0f));
+    CHECK(scene.cameras[0].ymag == doctest::Approx(4.0f));
+    CHECK(scene.cameras[0].world.values[12] == doctest::Approx(7.0f));
+    CHECK(scene.cameras[0].world.values[13] == doctest::Approx(8.0f));
+    CHECK(scene.cameras[0].world.values[14] == doctest::Approx(9.0f));
+    CHECK(scene.cameras[0].world.values[2] == doctest::Approx(-1.0f));
+    CHECK(scene.cameras[0].world.values[8] == doctest::Approx(1.0f));
+    CHECK(scene.cameras[1].name == "main");
+    REQUIRE(sync.cameraStates().size() == 3);
+    CHECK(sync.cameraStates()[0].priority == 30);
+    CHECK(sync.cameraStates()[0].cullingMask == 0x00000022U);
+    CHECK(sync.cameraStates()[0].clearColor.x == doctest::Approx(0.4f));
+    CHECK(sync.cameraStates()[1].priority == 10);
+    active = sync.activeCamera();
+    REQUIRE(active != nullptr);
+    CHECK(active->cullingMask == 0x00000022U);
+
+    sync.clearCameraFrame();
+    REQUIRE(sync.update(world, scene, &error));
+    CHECK(sync.stats().synced == 2);
+    CHECK(sync.stats().overrides == 0);
+    REQUIRE(scene.cameras.size() == 2);
+    CHECK(scene.cameras[0].name == "main");
 
     hbn::World empty;
     REQUIRE(sync.update(empty, scene, &error));

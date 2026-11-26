@@ -176,8 +176,13 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   `LocalTransform`，`CameraOutputAdapter` 接收 CineRig `AppliedCamera`。
 - CineRig brain 由 service 持有，使用 LateUpdate 的 `manualUpdate(dt, frame)`；
   `setDefaultBlend()` 控制默认 `Cut/Linear/EaseInOut` 混合时长，CineRig 负责
-  优先级队列与混合。输出 `CameraFrame` 包含 active camera ID、世界位置/朝向、
-  镜头、aspect、clear color、culling mask；当前未接入 `RenderService`。
+  优先级队列与混合。输出 `CameraFrame` 包含 active camera ID/priority、世界
+  位置/朝向、镜头、aspect、clear color、culling mask。`rotation` 已是
+  `finalOrientation()`（含 Dutch）；无 CineRig 的 fallback 也按同一规则应用 Dutch。
+- `CameraRigSystem::update()` 之后调用 `CameraSyncSystem::setCameraFrame(service.frame())`
+  再执行 `CameraSyncSystem::update()`；CineRig 帧写入 `scene.cameras.front()` 与
+  `cameraStates()[0]`，ForwardRenderer 因而使用 CineRig 的实际 view。ECS `Camera`
+  仍保留为次级视图。
 - CineRig 缺失时同一 API 降级为最高优先级启用 rig 直出，不混合。
 - `CameraRigSystem` 是 scheduler 友好的 LateUpdate 包装，内部只调用
   `CameraService::update`。
@@ -233,8 +238,11 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   对齐 ecs-graphics `ecs_render_smoke` 的 sparse12 场景（ranges + influences），
   HBN golden 使用 8 骨/8 影响。
 - `hbn.camera.*`：最高优先级 rig 选择、`Cut` 立即切换、2 秒 EaseInOut 混合中点、
-  活动 rig 镜头/clear color/culling mask 输出、rig 销毁清理与 reset；无 CineRig
-  的标准链覆盖 fallback 选择。
+  活动 rig priority/镜头/clear color/culling mask/Dutch 输出、rig 销毁清理与
+  reset；无 CineRig 的标准链覆盖 fallback 选择与 Dutch 朝向。
+- `hbn.asset.camera sync`（全量链）：CineRig `CameraFrame` 覆盖为 RenderScene
+  首相机，校验透视/正交镜头、aspect、near/far、xmag/ymag、旋转矩阵、priority、
+  clear color/culling mask，以及 `clearCameraFrame()` 后回退到 ECS 相机。
 - `hbn.timeline.*`：JSON 的 Animation/Activation/Audio/Signal 轨道、1.5s marker
   触发、seek 不触发通知、pause 冻结、speed 缩放；解码 `.ab` 后 Pose 写入 joint
   `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`。
@@ -242,7 +250,7 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 待完成：
 
 1. 根运动开关关闭路径与多循环边界。
-2. CineRig 输出接入 `CameraSyncSystem`/ForwardRenderer 的实际 view 选择；
-   CineRig procedural body/aim、target group、physics deocclusion 后置。
-3. Timeline：真实音频后端消费 audio 事件、Control/相机轨与 RenderScene 接线；
+2. CineRig procedural body/aim、target group、physics deocclusion 后置；
+   游戏循环中需要固定 `CameraRigSystem -> CameraSyncSystem` 的调度顺序。
+3. Timeline：真实音频后端消费 audio 事件、Control 引擎 target 与专用相机轨；
    Video 轨道后置。

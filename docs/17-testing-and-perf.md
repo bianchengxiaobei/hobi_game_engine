@@ -171,10 +171,13 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   相机 `cullingMask=1` 只保留 layer 0。校验 `opaqueInstances=1`、`liveEntities=2`，
   并匹配共享 `hbn_render_culling.png`；`EcsBridge` 单测覆盖 mask 1/全开/全关三态。
 - Camera view state：相机同步单测校验排序后的 `CameraViewState` clear color、
-  culling mask、priority，以及空 World 清空 active camera。
+  culling mask、priority，以及空 World 清空 active camera；全量链额外校验
+  `CameraFrame` 成为首相机、正交/透视镜头、xmag/ymag、旋转矩阵与 clear/culling
+  覆盖，以及 `clearCameraFrame()` 回退。
 - CineRig：`hbn.camera.*` 覆盖启用/优先级选择、`Cut` 立即切换、默认 2 秒
-  EaseInOut 混合中点位置、活动 rig 的透视/正交镜头与 clear color/culling mask 输出、
-  rig 销毁清理和 service reset；无 CineRig 的标准链使用最高优先级 fallback。
+  EaseInOut 混合中点位置、活动 rig 的 priority/透视/正交镜头、Dutch 朝向与
+  clear color/culling mask 输出、rig 销毁清理和 service reset；无 CineRig
+  的标准链使用最高优先级 fallback 与相同 Dutch 规则。
 - Timeline：`hbn.timeline.*` 用 JSON 资产覆盖 Animation/Activation/Audio/Signal
   轨道，校验 marker 在 1.5s 触发、seek 不触发 marker、pause 冻结时间、speed
   缩放时间，以及解码 `.ab` 后 Animation 轨道把 Pose 写入 joint `LocalTransform`；

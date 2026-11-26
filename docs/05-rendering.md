@@ -39,7 +39,8 @@ transparent 逐实例 DrawItem，实例缓冲来自共享 `InstanceStore`；GPU 
 draw source 绑定、resize 与 `bgfx::frame`/`ResourceManager::endFrame`；`RenderSubmitSystem`
 按帧执行 `EcsBridge::update -> setDrawSource -> ForwardRenderer`，并暴露 pass、opaque
 实例和 ECS draw source 统计。`CameraSyncSystem` 按 `priority` 降序把 `Camera` +
-`LocalToWorld` 写入 `RenderScene::cameras`；`LightSyncSystem` 把 `Light` +
+`LocalToWorld` 写入 `RenderScene::cameras`；若提供 `CameraFrame`，CineRig 输出
+作为首相机覆盖 active view；`LightSyncSystem` 把 `Light` +
 `LocalToWorld` 的基础、区域和阴影参数写入 `RenderScene::lights`。两者跳过缺少
 `LocalToWorld` 的实体，并重建对应列表。`LightSyncSystem::setAssetRegistry` 连接
 `RenderAssetRegistry`：cookie 纹理按 GUID 采样为 8x8 legacy 与
@@ -203,7 +204,8 @@ VFX 后置插入在不透明之后、透明之前。
 ## 7. 相机与视图
 
 - beta 只支持一个主视图（CineRig 输出）+ 阴影视图 + probe 视图。
-- `ViewState` 由 `CameraRigSystem` 写入，渲染阶段只读。
+- CineRig 帧由 `CameraSyncSystem` 置为 `scene.cameras.front()`，其
+  `CameraViewState` 为 active view；渲染阶段只读。
 - 多相机/RT/分屏后置；接口先保留 `ViewRequest` 列表。
 
 ## 8. 资源与内存

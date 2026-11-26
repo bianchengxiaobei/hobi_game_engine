@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include <hbn/camera/camera.hpp>
 #include <hbn/core/math.hpp>
 
 namespace hbg::render {
@@ -31,6 +32,7 @@ struct CameraSyncStats {
     std::size_t cameras = 0;
     std::size_t synced = 0;
     std::size_t skipped = 0;
+    std::size_t overrides = 0;
 };
 
 class CameraSyncSystem {
@@ -43,6 +45,8 @@ class CameraSyncSystem {
     CameraSyncSystem(CameraSyncSystem&&) = delete;
     CameraSyncSystem& operator=(CameraSyncSystem&&) = delete;
 
+    void setCameraFrame(const camera::CameraFrame& frame) noexcept;
+    void clearCameraFrame() noexcept;
     bool update(World& world, hbg::render::RenderScene& scene, std::string* error = nullptr);
 
     const std::vector<CameraViewState>& cameraStates() const noexcept;
@@ -53,6 +57,7 @@ class CameraSyncSystem {
   private:
     std::vector<CameraViewState> cameraStates_;
     CameraSyncStats stats_;
+    camera::CameraFrame cameraFrame_{};
 };
 
 struct LightSyncStats {

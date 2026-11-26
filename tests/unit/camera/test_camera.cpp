@@ -111,6 +111,7 @@ TEST_CASE("camera service exposes the active rig lens and view state") {
     const hbn::camera::CameraFrame& frame = fixture.service.frame();
     CHECK(frame.hasCamera);
     CHECK(frame.camera == camera);
+    CHECK(frame.priority == 10);
     CHECK(frame.position.x == doctest::Approx(4.0f));
     CHECK(frame.fieldOfView == doctest::Approx(1.0f));
     CHECK(frame.nearClip == doctest::Approx(0.2f));
@@ -118,6 +119,9 @@ TEST_CASE("camera service exposes the active rig lens and view state") {
     CHECK(frame.orthographic);
     CHECK(frame.orthographicSize == doctest::Approx(7.0f));
     CHECK(frame.dutchDegrees == doctest::Approx(15.0f));
+    const float halfDutch = 15.0f * (3.14159265358979323846f / 180.0f) * 0.5f;
+    CHECK(std::abs(frame.rotation.z) == doctest::Approx(std::sin(halfDutch)));
+    CHECK(std::abs(frame.rotation.w) == doctest::Approx(std::cos(halfDutch)));
     CHECK(frame.aspect == doctest::Approx(2.0f));
     CHECK(frame.cullingMask == 0x1234U);
     CHECK(frame.clearColor.x == doctest::Approx(0.1f));

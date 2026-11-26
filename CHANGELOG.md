@@ -11,8 +11,15 @@ Keep a Changelog, and the project uses semantic versioning.
   `CameraService`. The service syncs rigs by `PersistentId`, drives CineRig
   priority selection and Cut/Linear/EaseInOut blends from LateUpdate, and outputs
   a `CameraFrame` with transform, lens, aspect, clear color, culling mask, and
-  active camera ID. Without CineRig it falls back to the highest-priority rig;
-  `hbn.camera.*` covers switching, blending, lens output, removal, and reset.
+  active camera ID and priority. Without CineRig it falls back to the
+  highest-priority rig and applies Dutch consistently with CineRig's final
+  orientation. `hbn.camera.*` covers switching, blending, lens/Dutch output,
+  removal, and reset.
+- `hbn::scene::CameraSyncSystem` now accepts a `camera::CameraFrame` override.
+  The CineRig frame becomes the first RenderScene camera and active
+  `CameraViewState` (lens, aspect, near/far, orthographic xmag/ymag, priority,
+  clear color, and culling mask), while ECS cameras remain secondary views.
+  `hbn.asset.camera sync` covers the override and fallback paths.
 - Added the `hbn_timeline` module with the `TimelinePlayer` component and
   `TimelineService`. JSON timeline assets bind slots to `PersistentId` targets;
   Animation tracks build a skeleton from `SkinBinding` and write decoded `.ab`

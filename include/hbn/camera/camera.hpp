@@ -36,6 +36,7 @@ struct CameraRig {
 struct CameraFrame {
     bool hasCamera = false;
     PersistentId camera{};
+    std::int32_t priority = 0;
     Vec3 position{};
     Quat rotation{};
     float fieldOfView = 1.0471975512f;

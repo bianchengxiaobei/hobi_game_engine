@@ -285,20 +285,23 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - `hbn_camera` 模块已落地：`CameraRig` 定义优先级、焦距/裁剪/正交/Dutch、
   clear color 与 culling mask；`CameraService` 在 LateUpdate 同步 rig，使用
   CineRig brain 完成优先级选择与默认混合，输出 `CameraFrame`（世界位置/朝向、
-  镜头、aspect、clear color、culling mask、active camera ID）。
-- CineRig 缺失时降级为最高优先级 rig 直出；`hbn_camera_tests` 覆盖 Cut 切换、
-  2 秒 EaseInOut 混合、镜头/视图输出、rig 销毁与 reset。
+  镜头、aspect、clear color、culling mask、active camera ID/priority）。
+- CineRig 缺失时降级为最高优先级 rig 直出，fallback 同样应用 Dutch；
+  `hbn_camera_tests` 覆盖 Cut 切换、2 秒 EaseInOut 混合、镜头/视图输出、
+  rig 销毁与 reset。
+- `CameraSyncSystem::setCameraFrame()` 已接线：CineRig 帧成为
+  `scene.cameras.front()`/`cameraStates()[0]`，ForwardRenderer 使用其实际 view，
+  ECS `Camera` 保留为次级视图；`hbn.asset.camera sync` 覆盖覆盖帧、镜头矩阵与
+  clear/culling 输出。
 - `hbn_timeline` 模块已落地：`TimelinePlayer` 组件（资产 GUID、state/time/speed/
   loop/bindings）、`TimelineService` JSON 资产加载与按 `PersistentId` 绑定；
   Animation 轨道从 `SkinBinding` 建骨架并把解码 `.ab` 的 Pose 写回 joint
   `LocalTransform`；Activation 通过 `CommandBuffer` 增删 `Disabled`；Signal/
   Audio/Control 产生事件并进入 `entt::dispatcher`。`hbn_timeline_tests` 覆盖
   marker 帧、seek 不触发通知、暂停/速度与 Animation 轨道。
-- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、相机/Control 轨与
-  RenderScene 接线；相机输出接入 `CameraSyncSystem`/ForwardRenderer 的实际
-  view 选择。
-- 注意：`CameraSyncSystem` 仍按场景 `Camera` 组件生成 RenderScene，CineRig
-  输出的 RenderScene 消费接口尚未接线。
+- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、Control 引擎 target
+  与专用相机轨；CineRig procedural body/aim、target group、physics deocclusion
+  后置。游戏循环需固定 `CameraRigSystem -> CameraSyncSystem` 调度顺序。
 
 ## M7 音频与 UI（5.5 - 6.5 月）
 

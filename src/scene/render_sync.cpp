@@ -402,6 +402,54 @@ hbg::render::Camera::Projection toRenderProjection(const CameraProjection projec
                : hbg::render::Camera::Projection::Perspective;
 }
 
+float sanitizeCameraAspect(const float aspect) {
+    return std::isfinite(aspect) && aspect > 0.0f ? aspect : 1.7777778f;
+}
+
+Mat4 cameraWorldMatrix(const Vec3 position, const Quat sourceRotation) {
+    Quat rotation = sourceRotation;
+    const float lengthSquared = rotation.x * rotation.x + rotation.y * rotation.y +
+                                rotation.z * rotation.z + rotation.w * rotation.w;
+    if (lengthSquared > 1.0e-12f) {
+        const float inverseLength = 1.0f / std::sqrt(lengthSquared);
+        rotation.x *= inverseLength;
+        rotation.y *= inverseLength;
+        rotation.z *= inverseLength;
+        rotation.w *= inverseLength;
+    } else {
+        rotation = Quat::identity();
+    }
+
+    const float x = rotation.x;
+    const float y = rotation.y;
+    const float z = rotation.z;
+    const float w = rotation.w;
+    const float xx = x * x;
+    const float yy = y * y;
+    const float zz = z * z;
+    const float xy = x * y;
+    const float xz = x * z;
+    const float yz = y * z;
+    const float xw = x * w;
+    const float yw = y * w;
+    const float zw = z * w;
+
+    Mat4 matrix = Mat4::identity();
+    matrix.values[0] = 1.0f - 2.0f * (yy + zz);
+    matrix.values[1] = 2.0f * (xy + zw);
+    matrix.values[2] = 2.0f * (xz - yw);
+    matrix.values[4] = 2.0f * (xy - zw);
+    matrix.values[5] = 1.0f - 2.0f * (xx + zz);
+    matrix.values[6] = 2.0f * (yz + xw);
+    matrix.values[8] = 2.0f * (xz + yw);
+    matrix.values[9] = 2.0f * (yz - xw);
+    matrix.values[10] = 1.0f - 2.0f * (xx + yy);
+    matrix.values[12] = position.x;
+    matrix.values[13] = position.y;
+    matrix.values[14] = position.z;
+    return matrix;
+}
+
 hbg::render::LightType toRenderLightType(const LightType type) {
     switch (type) {
     case LightType::Directional:
@@ -524,10 +572,43 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
                          return lhs.view.priority > rhs.view.priority;
                      });
 
+    const float frameAspect = sanitizeCameraAspect(cameraFrame_.aspect);
     scene.cameras.clear();
-    scene.cameras.reserve(cameras.size());
+    scene.cameras.reserve(cameras.size() + (cameraFrame_.hasCamera ? 1U : 0U));
     cameraStates_.clear();
-    cameraStates_.reserve(cameras.size());
+    cameraStates_.reserve(cameras.size() + (cameraFrame_.hasCamera ? 1U : 0U));
+    if (cameraFrame_.hasCamera) {
+        SyncedCamera synced;
+        synced.view.clearColor = cameraFrame_.clearColor;
+        synced.view.cullingMask = cameraFrame_.cullingMask;
+        synced.view.priority = cameraFrame_.priority;
+        synced.camera.projection = cameraFrame_.orthographic
+                                       ? hbg::render::Camera::Projection::Orthographic
+                                       : hbg::render::Camera::Projection::Perspective;
+        synced.camera.yfov = cameraFrame_.fieldOfView;
+        synced.camera.aspect = frameAspect;
+        synced.camera.nearClip = cameraFrame_.nearClip;
+        synced.camera.farClip = cameraFrame_.farClip;
+        const float orthographicSize =
+            std::isfinite(cameraFrame_.orthographicSize) && cameraFrame_.orthographicSize > 0.0f
+                ? cameraFrame_.orthographicSize
+                : 5.0f;
+        synced.camera.xmag = orthographicSize * frameAspect;
+        synced.camera.ymag = orthographicSize;
+        synced.camera.world = cameraWorldMatrix(cameraFrame_.position, cameraFrame_.rotation);
+        const entt::entity source = world.lookup(cameraFrame_.camera);
+        if (source != entt::null) {
+            if (const Name* name = registry.try_get<Name>(source)) {
+                synced.camera.name = name->value;
+            }
+        }
+        if (synced.camera.name.empty()) {
+            synced.camera.name = "CineRig";
+        }
+        cameraStates_.push_back(synced.view);
+        scene.cameras.push_back(std::move(synced.camera));
+        ++stats_.overrides;
+    }
     for (SyncedCamera& synced : cameras) {
         cameraStates_.push_back(synced.view);
         scene.cameras.push_back(std::move(synced.camera));
@@ -536,6 +617,12 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
     return true;
 #endif
 }
+
+void CameraSyncSystem::setCameraFrame(const camera::CameraFrame& frame) noexcept {
+    cameraFrame_ = frame;
+}
+
+void CameraSyncSystem::clearCameraFrame() noexcept { cameraFrame_ = {}; }
 
 const std::vector<CameraViewState>& CameraSyncSystem::cameraStates() const noexcept {
     return cameraStates_;
@@ -550,6 +637,7 @@ const CameraSyncStats& CameraSyncSystem::stats() const noexcept { return stats_;
 void CameraSyncSystem::reset() noexcept {
     cameraStates_.clear();
     stats_ = {};
+    cameraFrame_ = {};
 }
 
 void LightSyncSystem::setAssetRegistry(const asset::RenderAssetRegistry* assets) noexcept {
