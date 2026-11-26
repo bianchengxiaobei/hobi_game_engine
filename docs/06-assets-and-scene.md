@@ -131,9 +131,9 @@ Parcel 类型 ID 见 `parcel/scene/components.hpp`。
 | `RigidBodyComponent`(10) | `hbn::RigidBody`（占位，不模拟） |
 | `ColliderComponent`(11) | `hbn::Collider`（占位） |
 | `ScriptComponent`(12) | `hbn::Script` |
-| `AnimationPlayerComponent`(13) | `hbn::Animator` |
+| `AnimationPlayerComponent`(13) | `hbn::AnimationPlayer`（运行时 time/clipIndex 不保存） |
 | `SkinComponent`(14) | 蒙皮资产引用（解析到动态 `asset::Skin`） |
-| `MorphComponent`(15) | `hbg::ecs::BlendShapeWeights` 初值 |
+| `MorphComponent`(15) | `hbn::MorphWeights` 初值；SceneResolve 补 morph target 名，同步 `hbg::ecs::BlendShapeWeights` |
 
 解码方式：`parcel::scene::ComponentCodec<T>::Decode(payload)`。当前 Parcel `DecodeScene`
 对未知类型返回 `Unsupported` 并中止；`SceneLoader` 对已解析数据中的未知 chunk 保留

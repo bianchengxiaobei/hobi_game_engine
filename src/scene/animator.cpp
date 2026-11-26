@@ -1,12 +1,18 @@
 #include <hbn/scene/animator.hpp>
 
 #include <hbn/asset/asset.hpp>
+#include <hbn/core/ids.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/world.hpp>
+
+#if defined(HBN_HAS_HBG)
+#include <hbn/components/render.hpp>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -37,6 +43,51 @@ struct ClipRecord {
 };
 
 std::string clipKey(const asset::AssetGuid& guid) { return guid.toHex(); }
+
+struct MorphBinding {
+    std::size_t property = 0;
+    std::size_t target = 0;
+};
+
+bool matchesMorphAttribute(const animation::PropertyChannel& property, const std::string_view name,
+                           const std::size_t index) {
+    if (!name.empty()) {
+        if (property.attribute == fnv1a64(name)) {
+            return true;
+        }
+        if (property.attribute == fnv1a64("morph." + std::string(name)) ||
+            property.attribute == fnv1a64("blendShape." + std::string(name)) ||
+            property.attribute == fnv1a64("blendShape." + std::string(name) + ".weight")) {
+            return true;
+        }
+        if (property.path != 0 && property.path == fnv1a64(name) &&
+            (property.attribute == fnv1a64("weight") || property.attribute == fnv1a64("morph") ||
+             property.attribute == fnv1a64("blendShape"))) {
+            return true;
+        }
+    }
+    const std::string ordinal = std::to_string(index);
+    return property.attribute == fnv1a64("morph." + ordinal) ||
+           property.attribute == fnv1a64("blendShape." + ordinal) ||
+           property.attribute == fnv1a64("blendShape." + ordinal + ".weight");
+}
+
+std::vector<MorphBinding> buildMorphBindings(const animation::AnimationClip& clip,
+                                             const MorphWeights& morph) {
+    std::vector<MorphBinding> bindings;
+    const std::span<const animation::PropertyChannel> properties = clip.properties();
+    for (std::size_t propertyIndex = 0; propertyIndex < properties.size(); ++propertyIndex) {
+        for (std::size_t target = 0; target < morph.weights.size(); ++target) {
+            const std::string_view name =
+                target < morph.targetNames.size() ? morph.targetNames[target] : std::string_view{};
+            if (matchesMorphAttribute(properties[propertyIndex], name, target)) {
+                bindings.push_back(MorphBinding{propertyIndex, target});
+                break;
+            }
+        }
+    }
+    return bindings;
+}
 
 Quat normalizeQuat(Quat value) {
     const float lengthSquared =
@@ -225,10 +276,15 @@ struct AnimatorSystem::Impl {
         animation::Skeleton skeleton;
         std::vector<PersistentId> joints;
         animation::Pose previousPose;
+        std::vector<MorphBinding> morphBindings;
+        std::vector<std::string> morphTargetNames;
         asset::AssetGuid activeClip{};
         std::uint64_t frame = 0;
+        std::size_t morphPropertyCount = 0;
+        std::size_t morphWeightCount = 0;
         bool hasPreviousPose = false;
         bool applyRootMotion = false;
+        bool morphBindingsBuilt = false;
     };
 
     ClipLoadStatus loadClip(const asset::AssetGuid& guid, animation::AnimationClip*& clip,
@@ -450,7 +506,9 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             cache->activeClip = guid;
             cache->applyRootMotion = player.applyRootMotion;
             cache->hasPreviousPose = false;
+            cache->morphBindingsBuilt = false;
         }
+        MorphWeights* morph = registry.try_get<MorphWeights>(entity);
         std::int32_t rootBone = -1;
         for (std::size_t index = 0; index < skeleton.bones.size(); ++index) {
             if (skeleton.bones[index].parent < 0) {
@@ -545,6 +603,47 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             ++impl_->stats.failed;
             noteError(&firstError, "skin joint disappeared while applying the animation pose");
             continue;
+        }
+
+        if (morph != nullptr && !clip->properties().empty()) {
+            const std::size_t propertyCount = clip->properties().size();
+            if (!cache->morphBindingsBuilt || cache->morphPropertyCount != propertyCount ||
+                cache->morphWeightCount != morph->weights.size() ||
+                cache->morphTargetNames != morph->targetNames) {
+                cache->morphBindings = buildMorphBindings(*clip, *morph);
+                cache->morphTargetNames = morph->targetNames;
+                cache->morphPropertyCount = propertyCount;
+                cache->morphWeightCount = morph->weights.size();
+                cache->morphBindingsBuilt = true;
+            }
+            bool updated = false;
+            for (const MorphBinding& morphBinding : cache->morphBindings) {
+                float value = 0.0f;
+                std::string propertyError;
+                if (!clip->sampleProperty(morphBinding.property, nextTime, value, &propertyError)) {
+                    ++impl_->stats.failed;
+                    noteError(&firstError, propertyError);
+                    break;
+                }
+                if (morphBinding.target >= morph->weights.size()) {
+                    continue;
+                }
+                morph->weights[morphBinding.target] = value;
+                ++impl_->stats.morphChannelsApplied;
+                updated = true;
+            }
+            if (updated) {
+                ++impl_->stats.morphWeightsUpdated;
+#if defined(HBN_HAS_HBG)
+                if (components::BlendShapeWeights* blend =
+                        registry.try_get<components::BlendShapeWeights>(entity);
+                    blend != nullptr) {
+                    blend->count = static_cast<std::uint32_t>(
+                        std::min(morph->weights.size(), blend->values.size()));
+                    std::copy_n(morph->weights.begin(), blend->count, blend->values.begin());
+                }
+#endif
+            }
         }
 
         if (player.playing && dt != 0.0f && player.speed != 0.0f) {

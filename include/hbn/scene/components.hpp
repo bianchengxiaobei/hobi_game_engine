@@ -250,6 +250,7 @@ struct AnimationPlayer {
 
 struct MorphWeights {
     std::vector<float> weights;
+    std::vector<std::string> targetNames;
 };
 
 } // namespace hbn

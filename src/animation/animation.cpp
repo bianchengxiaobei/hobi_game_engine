@@ -173,6 +173,7 @@ bool Pose::matches(const Skeleton& skeleton) const noexcept {
 
 struct AnimationClip::Impl {
     std::vector<Event> events;
+    std::vector<PropertyChannel> properties;
 #if defined(HBN_HAS_ANIM)
     std::unique_ptr<anim::Clip> clip;
 #endif
@@ -221,6 +222,10 @@ std::unique_ptr<AnimationClip> AnimationClip::decode(const std::span<const std::
                 impl->events.push_back(Event{marker.normalizedTime, marker.name});
             }
         }
+        impl->properties.reserve(decoded->properties.size());
+        for (const anim::PropertyChannel& property : decoded->properties) {
+            impl->properties.push_back(PropertyChannel{property.path, property.attribute});
+        }
         impl->clip = std::move(decoded);
         return std::unique_ptr<AnimationClip>(new AnimationClip(std::move(impl)));
     } catch (const std::exception& exception) {
@@ -259,6 +264,13 @@ std::span<const Event> AnimationClip::events() const noexcept {
         return {};
     }
     return std::span<const Event>(impl_->events);
+}
+
+std::span<const PropertyChannel> AnimationClip::properties() const noexcept {
+    if (impl_ == nullptr) {
+        return {};
+    }
+    return std::span<const PropertyChannel>(impl_->properties);
 }
 
 bool AnimationClip::sample(const Skeleton& skeleton, const float time, Pose& pose,
@@ -324,6 +336,41 @@ bool AnimationClip::sample(const Skeleton& skeleton, const float time, Pose& pos
         return fail(error, exception.what());
     }
 
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+#endif
+}
+
+bool AnimationClip::sampleProperty(const std::size_t index, const float time, float& value,
+                                   std::string* error) const {
+#if !defined(HBN_HAS_ANIM)
+    (void)index;
+    (void)time;
+    (void)value;
+    fail(error, "animation runtime is unavailable");
+    return false;
+#else
+    if (!valid()) {
+        return fail(error, "animation clip is not decoded");
+    }
+    if (index >= impl_->clip->properties.size()) {
+        return fail(error, "animation property channel index is out of range");
+    }
+    if (!std::isfinite(time)) {
+        return fail(error, "animation property sample time is not finite");
+    }
+
+    try {
+        const anim::Curve& curve = impl_->clip->properties[index].curve;
+        value = curve.keys.empty() ? 0.0f : curve.evaluate(time);
+    } catch (const std::exception& exception) {
+        return fail(error, exception.what());
+    }
+    if (!std::isfinite(value)) {
+        return fail(error, "animation property sample is not finite");
+    }
     if (error != nullptr) {
         error->clear();
     }

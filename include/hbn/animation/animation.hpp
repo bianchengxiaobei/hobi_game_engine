@@ -43,6 +43,11 @@ struct Event {
     std::uint64_t name = 0;
 };
 
+struct PropertyChannel {
+    std::uint64_t path = 0;
+    std::uint64_t attribute = 0;
+};
+
 struct RootMotionDelta {
     Vec3 translation{};
     Quat rotation{};
@@ -70,9 +75,12 @@ class AnimationClip {
     float duration() const noexcept;
     bool looping() const noexcept;
     std::span<const Event> events() const noexcept;
+    std::span<const PropertyChannel> properties() const noexcept;
 
     bool sample(const Skeleton& skeleton, float time, Pose& pose,
                 std::string* error = nullptr) const;
+    bool sampleProperty(std::size_t index, float time, float& value,
+                        std::string* error = nullptr) const;
 
   private:
     struct Impl;

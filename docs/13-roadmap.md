@@ -236,12 +236,17 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   joint `LocalTransform`；渲染前调用 `updateLocalToWorld` 后现有 `EcsBridge`
   自动生成 skin palette。
 - 新增 `hbn.animator.*` 单测与 `hbn.render.animated_d3d11`：运行时编码 Clip、
-  驱动单骨 skin，校验 GPU deformation 与 5 帧提交。
+  驱动单骨 skin，校验 GPU deformation 与 5 帧提交；animated 场景现含属性曲线驱动
+  的 morph target，并匹配 `hbn_render_animated_d3d11.png` golden。
 - 动画事件：`AnimationClip::events` 暴露 marker；`AnimatorSystem` 跨帧/循环检测
   并 `enqueue` `AnimationEvent` 到 dispatcher，含首帧/循环边界去重。
 - 根运动：`animation::extractRootMotion` 计算根骨世界 delta；`applyRootMotion`
   开关把 delta 累加到 owner `LocalTransform`，并将顶层根骨局部姿势还原为 bind pose。
-- 待完成：动画 skin golden、动态 morph、过渡/End 事件、1000 实例预算。
+- 动态 morph：`AnimationClip::properties/sampleProperty` 暴露 `.ab`
+  `PropertyChannel`；`AnimatorSystem` 按 morph target 名或 `morph.<index>` 绑定，
+  更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`。
+- 待完成：多骨骼/稀疏 skin golden、morph-only 与 glTF weights 导入、过渡/End 事件、
+  1000 实例预算。
 
 ## M6 相机与时间线（5 - 5.5 月）
 

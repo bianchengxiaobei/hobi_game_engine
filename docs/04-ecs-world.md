@@ -69,7 +69,7 @@ M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索�
 | FixedUpdate | `FixedStepSystem` | - | - | 物理占位；固定步长上限 8 |
 | Update | `TimelineSystem` | `TimelinePlayer` | 动画/相机/音频指令 | 驱动轨道 |
 | Update | `ScriptUpdateSystem` | `Script` | 经脚本 API | C# 主线程执行 |
-| Update | `AnimatorSystem` | `Animator` | `SkinMatrix*`、`BlendShapeWeights` | 参数、状态机、采样 |
+| Update | `AnimatorSystem` | `AnimationPlayer`、`SkinBinding`、`MorphWeights` | `LocalTransform`、`MorphWeights`、`BlendShapeWeights`、`AnimationEvent` | Clip 采样、事件、根运动、morph |
 | Update | `SceneResolveSystem` | `MeshRenderer`、`Light`、`Camera` 等 | 对应渲染组件/服务 | 异步资产结果合入 |
 | Update | `AudioSystem` | `AudioSource`、`LocalToWorld` | 音频服务 | 逻辑提交；DSP 独立时钟 |
 | PreTransform | `HierarchySystem` | `Parent`、`Children`、`DirtyTransform` | `Children`、排序缓存 | 确定传播顺序 |

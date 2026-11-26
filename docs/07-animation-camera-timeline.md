@@ -58,8 +58,14 @@ struct hbn::AnimationPlayer {
 避免每帧从已动画的 `LocalTransform` 反推绑定姿态。若后续 1000 实例仍有预算压力，
 再引入 `AnimatorRuntime` 池或 palette 偏移；当前实现保持无新渲染器依赖。
 
-Morph：仍需把外部 morph 动画写入 `hbg::ecs::BlendShapeWeights`；`.ab` BoneLocal
-Clip 只覆盖骨骼 TRS。
+Morph：`.ab` 的非骨骼 `PropertyChannel` 通过 `AnimationClip::properties()` 暴露
+path/attribute 哈希，`sampleProperty()` 按曲线时间求值。`SceneResolveSystem` 从
+mesh morph target 名写入 `MorphWeights.targetNames`；`AnimatorSystem` 把属性哈希
+绑定到目标名（也支持 `morph.<name>`、`blendShape.<name>`、`morph.<index>`），
+更新 `MorphWeights.weights`，并同步前 8 个权重到 `hbg::ecs::BlendShapeWeights`。
+当前要求实体同时具有 `AnimationPlayer + SkinBinding + MorphWeights`，且
+`MorphWeights.weights` 长度与 mesh morph target 数一致；morph-only（无 skin）与
+glTF weights 导入仍待接。
 
 ## 4. 更新顺序
 
@@ -69,7 +75,7 @@ Clip 只覆盖骨骼 TRS。
 | 2 | `AnimatorSystem::update` 采样、事件入队、根运动写 owner | Main（beta）；大场景可移 worker |
 | 3 | `world.endFrame` 派发动画事件 | Main |
 | 4 | `updateLocalToWorld` 更新层级 world 矩阵 | Main |
-| 5 | 写 morph 权重（待接入 morph clip） | Main |
+| 5 | 属性通道写 `MorphWeights` / `BlendShapeWeights` | Main |
 | 6 | 渲染提取与上传 | Main/渲染线程 |
 
 事件（脚步、命中）在动画求值后入队 `entt::dispatcher`，脚本在下一帧读取。
@@ -110,16 +116,20 @@ Clip 只覆盖骨骼 TRS。
 
 已通过：
 
-- `hbn.animator.*`：Clip 解码、BoneLocal 采样写回 joint `LocalTransform`、循环/截断、
-  缺失 Clip 与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离。
-- `hbn.render.animated_d3d11`：运行时编码 `.ab`，`AnimatorSystem` 驱动 joint，
-  `updateLocalToWorld` 后 GPU deformation 仍激活并完成 5 帧提交。
+- `hbn.animator.*`：Clip 解码、PropertyChannel 属性求值、BoneLocal 采样写回 joint
+  `LocalTransform`、`MorphWeights` 目标名绑定与权重更新、循环/截断、缺失 Clip
+  与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离。
+- `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
+  同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
+  GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
 
 待完成：
 
-1. 单骨骼/多骨骼/稀疏影响（>4）三类**动画**蒙皮 golden 截图（受外部 shader 产物限制）。
-2. 动画过渡/混合；事件目前按 marker 跨帧派发，End 事件与多 clip 过渡待接。
-3. 根运动开关两种模式（当前覆盖开启路径）与多循环边界。
-4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
-5. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
-6. 1000 个动画实例在预算内（GPU skin）。
+1. 多骨骼/稀疏影响（>4）**动画**蒙皮 golden；当前 animated golden 为 1-bone
+   skin + 1 morph target。
+2. 动画过渡/混合；End 事件与多 clip 过渡待接。
+3. 根运动开关关闭路径与多循环边界。
+4. Morph-only 实体、glTF morph weights 导入与多轨道权重混合。
+5. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
+6. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
+7. 1000 个动画实例在预算内（GPU skin）。

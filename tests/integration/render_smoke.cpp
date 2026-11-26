@@ -364,6 +364,30 @@ void buildSkinScene(hbg::render::RenderScene& scene) {
     scene.bounds.max = hbg::Vec3(1.0f, 2.0f, 1.0f);
 }
 
+hbg::asset::Mesh makeAnimatedCubeMesh() {
+    hbg::asset::Mesh mesh = makeSkinnedCubeMesh();
+    mesh.name = "smoke_animated_cube";
+    hbg::asset::MorphTarget target;
+    target.name = "Shift";
+    target.positionDeltas.assign(mesh.vertices.size(), hbg::Vec3(0.35f, 0.15f, 0.0f));
+    mesh.morphTargets.push_back(std::move(target));
+    mesh.morphWeights = {0.0f};
+    return mesh;
+}
+
+void buildAnimatedScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "animated";
+    scene.meshes.push_back(makeAnimatedCubeMesh());
+
+    hbg::asset::Material material;
+    material.name = "default";
+    scene.materials.push_back(std::move(material));
+    scene.materials.front().baseColorFactor = hbg::Vec4(0.8f, 0.8f, 0.8f, 1.0f);
+
+    scene.bounds.min = hbg::Vec3(-1.0f, 0.0f, -1.0f);
+    scene.bounds.max = hbg::Vec3(1.0f, 2.0f, 1.0f);
+}
+
 hbg::asset::Mesh makeMorphCubeMesh() {
     hbg::asset::Mesh mesh = makeCubeMesh();
     mesh.name = "smoke_morph_cube";
@@ -470,8 +494,10 @@ int main(int argc, char** argv) {
     hbg::render::RenderScene scene;
     if (options.referenceScene) {
         buildReferenceScene(scene);
-    } else if (options.skinScene || options.animatedScene) {
+    } else if (options.skinScene) {
         buildSkinScene(scene);
+    } else if (options.animatedScene) {
+        buildAnimatedScene(scene);
     } else if (options.morphScene) {
         buildMorphScene(scene);
     } else if (options.cookieScene) {
@@ -496,7 +522,7 @@ int main(int argc, char** argv) {
         (void)source.addBone(anim::hashString("Root"), -1, anim::Transform::identity());
         anim::BoneLocalClip clip;
         clip.length = 1.0f;
-        clip.looping = true;
+        clip.looping = false;
         anim::BoneChannel channel;
         channel.boneIndex = 0;
         channel.hasPosition = 1;
@@ -505,6 +531,14 @@ int main(int argc, char** argv) {
             anim::Keyframe{1.0f, 1.0f, 1.0f, 0.0f},
         };
         clip.channels.push_back(channel);
+        anim::PropertyChannel morphProperty;
+        morphProperty.path = anim::hashString("Mesh");
+        morphProperty.attribute = anim::hashString("Shift");
+        morphProperty.curve.keys = {
+            anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+            anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
+        };
+        clip.properties.push_back(morphProperty);
         animatedClipBytes = anim::encodeClip(clip);
         animatedClipGuid.bytes[0] = 0x42;
         animatedClipGuid.bytes[15] = 0x5a;
@@ -542,6 +576,14 @@ int main(int argc, char** argv) {
                     player.clips = {animatedClipGuid};
                     player.speed = 12.0f;
                     world.registry().emplace<hbn::AnimationPlayer>(renderable, std::move(player));
+                    hbn::MorphWeights morph;
+                    morph.weights = {0.0f};
+                    morph.targetNames = {"Shift"};
+                    world.registry().emplace<hbn::MorphWeights>(renderable, std::move(morph));
+                    hbn::components::BlendShapeWeights blend;
+                    blend.count = 1;
+                    blend.values[0] = 0.0f;
+                    world.registry().emplace<hbn::components::BlendShapeWeights>(renderable, blend);
                 }
             });
         world.commands().flush(world.registry());
@@ -758,6 +800,25 @@ int main(int argc, char** argv) {
     if (options.animatedScene && animatedFrames != static_cast<std::size_t>(options.frames)) {
         return shutdownFailure(device, bridge, window,
                                "animation did not drive the skinned render object");
+    }
+    if (options.animatedScene) {
+        bool morphUpdated = false;
+        const auto morphView = world.registry().view<hbn::MorphWeights>();
+        for (const entt::entity entity : morphView) {
+            const hbn::MorphWeights& morph = morphView.get<hbn::MorphWeights>(entity);
+            if (morph.weights.size() != 1 || morph.weights[0] < 0.99f) {
+                continue;
+            }
+            const hbn::components::BlendShapeWeights* blend =
+                world.registry().try_get<hbn::components::BlendShapeWeights>(entity);
+            if (blend != nullptr && blend->count == 1 && blend->values[0] >= 0.99f) {
+                morphUpdated = true;
+            }
+        }
+        if (!morphUpdated || animator.stats().morphChannelsApplied != 1) {
+            return shutdownFailure(device, bridge, window,
+                                   "animation did not drive the morph target weights");
+        }
     }
 
     const hbn::render::RenderFrameStats& stats = submit.stats();

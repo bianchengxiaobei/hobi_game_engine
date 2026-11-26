@@ -95,6 +95,10 @@ tests/
   `EcsBridge::updateDeformation` 打包，compute shader 应用 position delta；校验
   `gpuDeformation=true`、`deformationDispatches>0`，并使用分后端
   `tests/golden/hbn_render_morph_d3d11.png`（2629B）、`_vulkan.png`（2615B）基线。
+- Animated：`hbn.render.animated_d3d11` 以 `--scene=animated --frames=5` 运行时编码
+  带根骨位移与 morph 属性曲线的 `.ab`；校验 5 帧后 `MorphWeights`/`BlendShapeWeights`
+  更新、`gpuDeformation=true`、`deformationDispatches>0`，并匹配
+  `tests/golden/hbn_render_animated_d3d11.png`。
 - Cookie/IES：`hbn.render.cookie_d3d11` / `hbn.render.cookie_vulkan` 以
   `--scene=cookie --frames=5` 渲染带 checker cookie 与 IES cutoff 的 spot quad；
   校验 `opaqueInstances=1`，两后端分别匹配 `hbn_render_cookie_d3d11.png` /

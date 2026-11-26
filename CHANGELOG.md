@@ -26,6 +26,13 @@ Keep a Changelog, and the project uses semantic versioning.
   switch. Enabled root motion accumulates root-bone world delta onto the owner
   `LocalTransform` and restores the top-level root joint to bind pose so skinning
   does not apply the motion twice.
+- `.ab` property channels are exposed through `AnimationClip::properties()` and
+  `sampleProperty()`. `AnimatorSystem` binds them to `MorphWeights.targetNames`
+  (or `morph.<index>`) and synchronizes the first eight weights to
+  `hbg::ecs::BlendShapeWeights`; `SceneResolveSystem` derives target names from the
+  resolved mesh.
+- `hbn.render.animated_d3d11` now animates a morph target alongside the skin and
+  compares against `tests/golden/hbn_render_animated_d3d11.png`.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

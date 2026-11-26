@@ -2,11 +2,13 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <string>
 #include <vector>
 
 #include <hbn/animation/animation.hpp>
+#include <hbn/core/ids.hpp>
 
 #if defined(HBN_HAS_ANIM)
 #include <anim/clip/Clip.h>
@@ -37,6 +39,15 @@ TEST_CASE("animation clip decodes and samples a bone local clip") {
     };
     clip.channels.push_back(channel);
 
+    anim::PropertyChannel property;
+    property.path = anim::hashString("Body");
+    property.attribute = anim::hashString("Shift");
+    property.curve.keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+        anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
+    };
+    clip.properties.push_back(property);
+
     const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
     REQUIRE_FALSE(bytes.empty());
     const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
@@ -49,6 +60,15 @@ TEST_CASE("animation clip decodes and samples a bone local clip") {
     CHECK(decoded->valid());
     CHECK(decoded->duration() == doctest::Approx(1.0f));
     CHECK_FALSE(decoded->looping());
+    REQUIRE(decoded->properties().size() == 1);
+    CHECK(decoded->properties()[0].path == hbn::fnv1a64("Body"));
+    CHECK(decoded->properties()[0].attribute == hbn::fnv1a64("Shift"));
+    float propertyValue = 0.0f;
+    REQUIRE(decoded->sampleProperty(0, 0.5f, propertyValue, &error));
+    CHECK(propertyValue == doctest::Approx(0.5f));
+    CHECK_FALSE(decoded->sampleProperty(1, 0.5f, propertyValue, &error));
+    CHECK_FALSE(
+        decoded->sampleProperty(0, std::numeric_limits<float>::quiet_NaN(), propertyValue, &error));
 
     hbn::animation::Skeleton target;
     hbn::animation::Bone root;

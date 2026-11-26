@@ -70,6 +70,10 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
             hbn::AnimationPlayer player;
             player.clips = {guid};
             world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::MorphWeights morph;
+            morph.weights = {0.25f};
+            morph.targetNames = {"Shift"};
+            world.registry().emplace<hbn::MorphWeights>(entity, std::move(morph));
         });
     world.commands().flush(world.registry());
     REQUIRE(world.registry().valid(world.lookup(renderableId)));
@@ -90,6 +94,14 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
         anim::Keyframe{1.0f, 10.0f, 10.0f, 0.0f},
     };
     clip.channels.push_back(channel);
+    anim::PropertyChannel morphProperty;
+    morphProperty.path = anim::hashString("Body");
+    morphProperty.attribute = anim::hashString("Shift");
+    morphProperty.curve.keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+        anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
+    };
+    clip.properties.push_back(morphProperty);
     clip.markers.push_back(anim::EventMarker{0.5f, anim::hashString("Footstep")});
     const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
     REQUIRE_FALSE(bytes.empty());
@@ -108,6 +120,8 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
     CHECK(animator.stats().animators == 1);
     CHECK(animator.stats().sampled == 1);
     CHECK(animator.stats().bonesWritten == 2);
+    CHECK(animator.stats().morphChannelsApplied == 1);
+    CHECK(animator.stats().morphWeightsUpdated == 1);
     CHECK(animator.stats().eventsFired == 1);
     CHECK(animator.stats().failed == 0);
     world.endFrame();
@@ -121,11 +135,15 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
     CHECK(hips.position.x == doctest::Approx(5.0f));
     CHECK(hips.position.y == doctest::Approx(2.0f));
     CHECK(hips.position.z == doctest::Approx(3.0f));
+    CHECK(world.registry().get<hbn::MorphWeights>(world.lookup(renderableId)).weights[0] ==
+          doctest::Approx(0.5f));
     CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId)).time ==
           doctest::Approx(0.5f));
 
     REQUIRE(animator.update(world, 0.75f, &error));
     CHECK(hips.position.x == doctest::Approx(10.0f));
+    CHECK(world.registry().get<hbn::MorphWeights>(world.lookup(renderableId)).weights[0] ==
+          doctest::Approx(1.0f));
     CHECK(animator.stats().eventsFired == 0);
     CHECK_FALSE(world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId)).playing);
     CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId)).time ==

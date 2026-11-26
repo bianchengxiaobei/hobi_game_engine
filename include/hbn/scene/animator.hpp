@@ -34,6 +34,8 @@ struct AnimatorStats {
     std::size_t animators = 0;
     std::size_t sampled = 0;
     std::size_t bonesWritten = 0;
+    std::size_t morphChannelsApplied = 0;
+    std::size_t morphWeightsUpdated = 0;
     std::size_t eventsFired = 0;
     std::size_t rootMotionApplied = 0;
     std::size_t missingClips = 0;

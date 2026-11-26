@@ -119,6 +119,15 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
         }
 
         const hbg::asset::Mesh& mesh = scene->meshes[*meshIndex];
+        if (MorphWeights* morph = registry.try_get<MorphWeights>(entity);
+            morph != nullptr && !mesh.morphTargets.empty()) {
+            morph->targetNames.resize(mesh.morphTargets.size());
+            for (std::size_t index = 0; index < mesh.morphTargets.size(); ++index) {
+                morph->targetNames[index] = mesh.morphTargets[index].name.empty()
+                                                ? "morph." + std::to_string(index)
+                                                : mesh.morphTargets[index].name;
+            }
+        }
         const hbg::Bounds meshBounds = mesh.bounds;
         const std::size_t submeshCount = mesh.submeshes.empty() ? 1 : mesh.submeshes.size();
         const std::optional<std::vector<std::uint32_t>> materialIndices =

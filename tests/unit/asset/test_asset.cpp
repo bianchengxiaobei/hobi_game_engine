@@ -752,6 +752,7 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     resolvedRenderer.lightLayerMask = 0x00ffU;
     resolveRegistry.emplace<hbn::MeshRenderer>(resolvedEntity, resolvedRenderer);
     resolveRegistry.emplace<hbn::Layer>(resolvedEntity, hbn::Layer{3});
+    resolveRegistry.emplace<hbn::MorphWeights>(resolvedEntity, hbn::MorphWeights{{0.0f}, {}});
 
     const entt::entity unresolvedEntity = resolveRegistry.create();
     hbn::MeshRenderer unresolvedRenderer;
@@ -776,6 +777,8 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(resolvedInfo.materialArrayIndex() == 0);
     CHECK(resolvedInfo.submesh == 0);
     CHECK(resolveRegistry.get<hbn::components::RenderBounds>(resolvedEntity).value.valid());
+    REQUIRE(resolveRegistry.get<hbn::MorphWeights>(resolvedEntity).targetNames.size() == 1);
+    CHECK(resolveRegistry.get<hbn::MorphWeights>(resolvedEntity).targetNames[0] == "bend");
     const auto& resolvedFilter =
         resolveRegistry.get<hbn::components::RenderFilterSettings>(resolvedEntity);
     CHECK(resolvedFilter.layer == 3);
