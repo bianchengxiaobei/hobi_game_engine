@@ -111,6 +111,11 @@ class TimelineService {
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error = nullptr);
 
+    // Control 轨的 prefab 使用预实例化对象池：调用方注册 root，Timeline 只负责
+    // 激活/停用并在图销毁时归还，不会在运行时直接创建实体。
+    bool registerPrefabInstance(std::string_view path, PersistentId instance,
+                                std::string* error = nullptr);
+
     bool update(World& world, float dt, std::string* error = nullptr);
 
     bool play(World& world, PersistentId player);

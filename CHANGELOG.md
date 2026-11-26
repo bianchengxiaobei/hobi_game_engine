@@ -36,9 +36,12 @@ Keep a Changelog, and the project uses semantic versioning.
   targets through `timeControlsInHierarchy()` and emits Start/SetTime/Stop;
   `searchHierarchy` walks `Children` depth-first into child targets.
   `updateDirector` drives nested `TimelinePlayer` entities in the hierarchy.
+  Prefab Control activates pre-instantiated roots registered through
+  `registerPrefabInstance()` and returns them to the pool when the graph is
+  destroyed, without runtime entity creation.
   `hbn.timeline.*` covers marker frames, seek suppression, pause/speed,
-  activation cleanup, control hierarchy time, nested directors, and animation
-  playback.
+  activation cleanup, control hierarchy time, nested directors, prefab pooling,
+  and animation playback.
 - Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable

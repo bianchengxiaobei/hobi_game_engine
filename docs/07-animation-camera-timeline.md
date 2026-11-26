@@ -209,7 +209,9 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
     为 true 时按 `Children` 深度优先把子层级 target 一并纳入。
   - `updateDirector` 可驱动子层级带 `TimelinePlayer` 的嵌套 Director：
     play/pause/stop/time/speed 写回该组件；服务按层级深度先更新父 player，被控制
-    的嵌套 player 同一帧只 evaluate、不额外累加 `dt`。Particle/Prefab target 后置。
+    的嵌套 player 同一帧只 evaluate、不额外累加 `dt`。Prefab Control 使用
+    `TimelineService::registerPrefabInstance()` 注册的预实例化对象池，clip 进入时
+    激活、退出时停用，图销毁归还；运行时 prefab 资产生成与 Particle target 后置。
   - Audio 目前只发 `TimelineAudioEvent`（schedule/pause/volume 等），真实音频后端由
     M7 消费；专用相机轨仍待接入。
   - `TimelineSystem::update` 负责播放/暂停/seek/速度；seek 与 Unity 一致不触发
@@ -261,12 +263,13 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   marker 触发、seek 不触发通知、pause 冻结、speed 缩放；解码 `.ab` 后 Pose 写入
   joint `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`，Control 轨
   驱动绑定 target 的 Start/SetTime/Stop，验证 `searchHierarchy` 递归到孙对象，
-  并验证嵌套 `TimelinePlayer` 被父 Control 轨同步到 0.5s。
+  并验证嵌套 `TimelinePlayer` 被父 Control 轨同步到 0.5s；预实例化 prefab 池
+  在 clip 进入/退出时切换 `Disabled`，且不创建新实体。
 
 待完成：
 
 1. CineRig procedural body/aim、target group、physics deocclusion 后置；
    `render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
    `CameraRigSystem -> CameraSyncSystem` 的调度顺序）。
-2. Timeline：真实音频后端消费 audio 事件、Control 的 Particle/Prefab target 与
-   专用相机轨；Video 轨道后置。
+2. Timeline：真实音频后端消费 audio 事件、Control 的 Particle target、Prefab
+   运行时资产生成/实例化与专用相机轨；Video 轨道后置。

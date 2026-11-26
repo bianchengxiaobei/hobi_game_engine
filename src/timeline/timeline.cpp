@@ -474,14 +474,28 @@ struct TargetSet {
     bool hierarchyDirectorsBuilt = false;
 };
 
+struct PrefabPools {
+    std::unordered_map<std::string, std::vector<PersistentId>> instances;
+};
+
+struct PrefabInstance {
+    std::string path;
+    PersistentId root{};
+    std::unique_ptr<ActivationTarget> activation;
+};
+
 class Host final : public ::timeline::ITimelineHost {
   public:
-    Host(RuntimeHooks* hooks, const PersistentId player) : hooks_(hooks), player_(player) {
+    Host(RuntimeHooks* hooks, const PersistentId player, std::shared_ptr<PrefabPools> pools)
+        : hooks_(hooks), player_(player), pools_(std::move(pools)) {
         defaultSignal_ = std::make_unique<SignalTarget>(hooks_, player_, player_);
     }
 
+    ~Host() override { releasePrefabInstances(); }
+
     bool prepare(const ::timeline::TimelineAsset& asset, const std::vector<PersistentId>& bindings,
                  World& world) {
+        releasePrefabInstances();
         world_ = &world;
         targets_.clear();
         targets_.reserve(asset.bindings.size());
@@ -617,8 +631,9 @@ class Host final : public ::timeline::ITimelineHost {
 
     ::timeline::ObjectHandle directorObject() const override { return {}; }
 
-    ::timeline::IActivationTarget* activationTargetOf(::timeline::ObjectHandle) override {
-        return nullptr;
+    ::timeline::IActivationTarget* activationTargetOf(::timeline::ObjectHandle handle) override {
+        PrefabInstance* instance = findPrefabInstance(handle);
+        return instance != nullptr ? instance->activation.get() : nullptr;
     }
 
     std::span<::timeline::ISignalTarget* const> defaultReceivers() override {
@@ -626,15 +641,95 @@ class Host final : public ::timeline::ITimelineHost {
         return {&defaultSignalView_, 1};
     }
 
-    ::timeline::ObjectHandle instantiate(::timeline::AssetId, ::timeline::ObjectHandle) override {
-        return {};
+    ::timeline::ObjectHandle instantiate(::timeline::AssetId prefab,
+                                         ::timeline::ObjectHandle) override {
+        if (!prefab.valid()) {
+            return {};
+        }
+        const PersistentId root = takePrefab(prefab.path);
+        if (!root.valid()) {
+            return {};
+        }
+        auto instance = std::make_unique<PrefabInstance>();
+        instance->path = prefab.path;
+        instance->root = root;
+        instance->activation = std::make_unique<ActivationTarget>(hooks_, player_, root);
+        PrefabInstance* view = instance.get();
+        prefabInstances_.push_back(std::move(instance));
+        return ::timeline::ObjectHandle{view};
     }
 
-    void destroy(::timeline::ObjectHandle) override {}
+    void destroy(::timeline::ObjectHandle handle) override {
+        PrefabInstance* instance = findPrefabInstance(handle);
+        if (instance == nullptr) {
+            return;
+        }
+        releasePrefab(instance->path, instance->root);
+        for (auto iterator = prefabInstances_.begin(); iterator != prefabInstances_.end();
+             ++iterator) {
+            if (iterator->get() == instance) {
+                prefabInstances_.erase(iterator);
+                return;
+            }
+        }
+    }
 
     void logWarning(const char* message) override { hooks_->warn(message); }
 
   private:
+    PrefabInstance* findPrefabInstance(const ::timeline::ObjectHandle handle) const {
+        if (handle.ptr == nullptr) {
+            return nullptr;
+        }
+        for (const std::unique_ptr<PrefabInstance>& instance : prefabInstances_) {
+            if (instance.get() == handle.ptr) {
+                return instance.get();
+            }
+        }
+        return nullptr;
+    }
+
+    PersistentId takePrefab(const std::string& path) {
+        if (pools_ == nullptr) {
+            return {};
+        }
+        std::vector<PersistentId>& pool = pools_->instances[path];
+        while (!pool.empty()) {
+            const PersistentId candidate = pool.back();
+            pool.pop_back();
+            if (world_ != nullptr && world_->lookup(candidate) == entt::null) {
+                continue;
+            }
+            hooks_->setActivation(candidate, false);
+            return candidate;
+        }
+        const std::string message = "timeline prefab pool is empty: " + path;
+        hooks_->warn(message.c_str());
+        return {};
+    }
+
+    void releasePrefab(const std::string& path, const PersistentId root) {
+        if (pools_ == nullptr || !root.valid()) {
+            return;
+        }
+        if (world_ != nullptr) {
+            hooks_->setActivation(root, false);
+        }
+        std::vector<PersistentId>& pool = pools_->instances[path];
+        if (std::find(pool.begin(), pool.end(), root) == pool.end()) {
+            pool.push_back(root);
+        }
+    }
+
+    void releasePrefabInstances() {
+        for (const std::unique_ptr<PrefabInstance>& instance : prefabInstances_) {
+            if (instance != nullptr) {
+                releasePrefab(instance->path, instance->root);
+            }
+        }
+        prefabInstances_.clear();
+    }
+
     template <typename Fn> void visitHierarchy(const PersistentId owner, Fn&& visit) {
         if (world_ == nullptr || !owner.valid()) {
             return;
@@ -716,6 +811,8 @@ class Host final : public ::timeline::ITimelineHost {
     std::unique_ptr<SignalTarget> defaultSignal_;
     ::timeline::ISignalTarget* defaultSignalView_ = nullptr;
     std::vector<std::unique_ptr<TargetSet>> targets_;
+    std::vector<std::unique_ptr<PrefabInstance>> prefabInstances_;
+    std::shared_ptr<PrefabPools> pools_;
 };
 
 struct AssetRecord {
@@ -746,6 +843,7 @@ class TimelineRuntime final
     void unloadAsset(asset::AssetGuid guid);
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error);
+    bool registerPrefabInstance(std::string_view path, PersistentId instance, std::string* error);
     bool update(World& world, float dt, std::string* error);
     bool play(World& world, PersistentId player);
     bool pause(World& world, PersistentId player);
@@ -800,10 +898,15 @@ class TimelineRuntime final
     std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::AudioClip>> audioClips_;
     std::unordered_set<PersistentId, PersistentIdHash> controlledDirectors_;
     std::unordered_map<PersistentId, PlayerEntry, PersistentIdHash> players_;
+    std::shared_ptr<PrefabPools> pools_;
 #endif
 };
 
+#if defined(HBN_HAS_TIMELINE)
+TimelineRuntime::TimelineRuntime() : pools_(std::make_shared<PrefabPools>()) {}
+#else
 TimelineRuntime::TimelineRuntime() = default;
+#endif
 TimelineRuntime::~TimelineRuntime() = default;
 
 void TimelineRuntime::clearEvents() {
@@ -922,6 +1025,46 @@ void TimelineRuntime::warn(const char* message) {
     }
 }
 
+bool TimelineRuntime::registerPrefabInstance(const std::string_view path,
+                                             const PersistentId instance, std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (path.empty()) {
+        if (error != nullptr) {
+            *error = "prefab instance path is empty";
+        }
+        return false;
+    }
+    if (!instance.valid()) {
+        if (error != nullptr) {
+            *error = "prefab instance id is invalid";
+        }
+        return false;
+    }
+    std::vector<PersistentId>& pool = pools_->instances[std::string(path)];
+    if (std::find(pool.begin(), pool.end(), instance) != pool.end()) {
+        if (error != nullptr) {
+            *error = "prefab instance is already registered";
+        }
+        return false;
+    }
+    pool.push_back(instance);
+    return true;
+}
+
+#endif
+
+#if !defined(HBN_HAS_TIMELINE)
+bool TimelineRuntime::registerPrefabInstance(const std::string_view path,
+                                             const PersistentId instance, std::string* error) {
+    (void)path;
+    (void)instance;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+}
 #endif
 
 bool TimelineRuntime::loadAsset(const asset::AssetGuid guid, const std::span<const std::byte> json,
@@ -1002,7 +1145,7 @@ bool TimelineRuntime::rebuildPlayer(const PersistentId id, const TimelinePlayer&
     entry.guid = source.asset;
     entry.asset = &record.asset;
     entry.bindings = source.bindings;
-    entry.host = std::make_unique<Host>(this, id);
+    entry.host = std::make_unique<Host>(this, id, pools_);
     if (!entry.host->prepare(record.asset, entry.bindings, *world_)) {
         return false;
     }
@@ -1240,6 +1383,7 @@ void TimelineRuntime::reset() noexcept {
     assets_.clear();
     clips_.clear();
     audioClips_.clear();
+    pools_->instances.clear();
 #endif
     world_ = nullptr;
     stats_ = {};
@@ -1264,6 +1408,11 @@ bool TimelineService::loadAnimationClip(const std::string_view path,
                                         const std::span<const std::byte> bytes,
                                         std::string* error) {
     return impl_->loadAnimationClip(path, bytes, error);
+}
+
+bool TimelineService::registerPrefabInstance(const std::string_view path,
+                                             const PersistentId instance, std::string* error) {
+    return impl_->registerPrefabInstance(path, instance, error);
 }
 
 bool TimelineService::update(World& world, const float dt, std::string* error) {

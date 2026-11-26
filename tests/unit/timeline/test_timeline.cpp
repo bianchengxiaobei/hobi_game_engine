@@ -183,6 +183,39 @@ constexpr std::string_view kNestedDirectorControlJson = R"json(
 }
 )json";
 
+constexpr std::string_view kPrefabControlJson = R"json(
+{
+  "version": 1,
+  "name": "TimelinePrefabTest",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "PrefabBinding", "kind": "gameObject" }
+  ],
+  "tracks": [
+    { "index": 0, "kind": "control", "name": "Prefab", "binding": 0, "clips": [0] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Prefab",
+      "start": 0.0,
+      "duration": 1.0,
+      "asset": {
+        "type": "control",
+        "active": true,
+        "prefab": "fx/test.prefab",
+        "updateParticle": false,
+        "updateDirector": false,
+        "updateTimeControl": false,
+        "searchHierarchy": false
+      }
+    }
+  ],
+  "markers": []
+}
+)json";
+
 constexpr std::string_view kAnimationJson = R"json(
 {
   "version": 1,
@@ -499,6 +532,63 @@ TEST_CASE("timeline control track drives a nested director player") {
     CHECK(error.empty());
     CHECK(nestedComponent->state == hbn::timeline::TimelinePlaybackState::Stopped);
     CHECK(std::abs(nestedComponent->time) < 1e-5);
+}
+
+TEST_CASE("timeline control track activates a pooled prefab instance") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid guid = makeGuid();
+    std::string error;
+    REQUIRE(service.loadAsset(
+        guid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kPrefabControlJson.data()),
+                                   kPrefabControlJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId prefab = world.commands().create({});
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, guid, prefab](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            component.bindings = {prefab};
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+    REQUIRE(service.registerPrefabInstance("fx/test.prefab", prefab, &error));
+    CHECK(error.empty());
+
+    REQUIRE(service.update(world, 0.1f, &error));
+    CHECK(error.empty());
+    world.endFrame();
+    CHECK(world.registry().valid(world.lookup(prefab)));
+    CHECK(world.registry().try_get<hbn::Disabled>(world.lookup(prefab)) == nullptr);
+    bool activated = false;
+    for (const hbn::timeline::TimelineActivationEvent& event : service.activationEvents()) {
+        if (event.target == prefab && event.active) {
+            activated = true;
+        }
+    }
+    CHECK(activated);
+
+    REQUIRE(service.update(world, 1.0f, &error));
+    CHECK(error.empty());
+    world.endFrame();
+    CHECK(world.registry().try_get<hbn::Disabled>(world.lookup(prefab)) != nullptr);
+    bool deactivated = false;
+    for (const hbn::timeline::TimelineActivationEvent& event : service.activationEvents()) {
+        if (event.target == prefab && !event.active) {
+            deactivated = true;
+        }
+    }
+    CHECK(deactivated);
+    CHECK(world.registry().valid(world.lookup(prefab)));
+    CHECK(world.registry().valid(world.lookup(player)));
 }
 
 TEST_CASE("timeline animation track applies the decoded clip pose") {
