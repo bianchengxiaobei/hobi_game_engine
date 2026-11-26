@@ -25,6 +25,7 @@
 #include <anim/skeleton/Skeleton.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -44,6 +45,12 @@ namespace {
 
 constexpr int kDeviceUnavailable = 77;
 constexpr std::array<float, 3> kReferencePositions{-1.5f, 0.0f, 1.5f};
+constexpr std::size_t kAnimatedSparseBoneCount = 8;
+
+constexpr float animatedSparseBoneY(const std::size_t index) {
+    return -1.5f +
+           3.0f * static_cast<float>(index) / static_cast<float>(kAnimatedSparseBoneCount - 1);
+}
 
 struct Options {
     bgfx::RendererType::Enum backend = bgfx::RendererType::Count;
@@ -53,6 +60,7 @@ struct Options {
     bool skinScene = false;
     bool animatedScene = false;
     bool animatedMorphScene = false;
+    bool animatedSparseScene = false;
     bool morphScene = false;
     bool cullingScene = false;
     bool cookieScene = false;
@@ -97,13 +105,15 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.skinScene = sceneName == "skin";
             options.animatedScene = sceneName == "animated";
             options.animatedMorphScene = sceneName == "animated_morph";
+            options.animatedSparseScene = sceneName == "animated_sparse";
             options.morphScene = sceneName == "morph";
             options.cullingScene = sceneName == "culling";
             options.cookieScene = sceneName == "cookie";
             options.layerScene = sceneName == "layers";
             if (sceneName != "smoke" && !options.referenceScene && !options.skinScene &&
-                !options.animatedScene && !options.animatedMorphScene && !options.morphScene &&
-                !options.cullingScene && !options.cookieScene && !options.layerScene) {
+                !options.animatedScene && !options.animatedMorphScene &&
+                !options.animatedSparseScene && !options.morphScene && !options.cullingScene &&
+                !options.cookieScene && !options.layerScene) {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
             }
@@ -390,6 +400,85 @@ void buildAnimatedScene(hbg::render::RenderScene& scene) {
     scene.bounds.max = hbg::Vec3(1.0f, 2.0f, 1.0f);
 }
 
+hbg::asset::Mesh makeAnimatedSparseMesh() {
+    hbg::asset::Mesh mesh;
+    mesh.name = "smoke_animated_sparse_bar";
+    mesh.vertices.resize(kAnimatedSparseBoneCount * 2);
+    for (std::size_t row = 0; row < kAnimatedSparseBoneCount; ++row) {
+        for (std::size_t column = 0; column < 2; ++column) {
+            hbg::asset::MeshVertex& vertex = mesh.vertices[row * 2 + column];
+            vertex.position =
+                hbg::Vec3(column == 0 ? -0.35f : 0.35f, animatedSparseBoneY(row), 0.0f);
+            vertex.normal = hbg::Vec3(0.0f, 0.0f, 1.0f);
+            vertex.tangent = hbg::Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+            vertex.texcoord0 =
+                hbg::Vec2(static_cast<float>(column), static_cast<float>(row) / 7.0f);
+        }
+    }
+    for (std::size_t row = 0; row + 1 < kAnimatedSparseBoneCount; ++row) {
+        const std::uint32_t base = static_cast<std::uint32_t>(row * 2);
+        mesh.indices.insert(mesh.indices.end(),
+                            {base, base + 1, base + 3, base, base + 3, base + 2});
+    }
+    mesh.hasNormals = true;
+    mesh.hasTangents = true;
+    mesh.hasUv0 = true;
+    mesh.hasSkin = true;
+    mesh.boneWeights.resize(mesh.vertices.size());
+    mesh.skinInfluenceRanges.resize(mesh.vertices.size());
+    mesh.skinInfluences.reserve(mesh.vertices.size() * kAnimatedSparseBoneCount);
+    for (std::size_t row = 0; row < kAnimatedSparseBoneCount; ++row) {
+        std::array<float, kAnimatedSparseBoneCount> weights{};
+        float sum = 0.0f;
+        for (std::size_t bone = 0; bone < kAnimatedSparseBoneCount; ++bone) {
+            const float distance = static_cast<float>(row > bone ? row - bone : bone - row);
+            weights[bone] = 1.0f / (1.0f + distance * distance);
+            sum += weights[bone];
+        }
+        for (float& weight : weights) {
+            weight /= sum;
+        }
+        for (std::size_t column = 0; column < 2; ++column) {
+            const std::size_t index = row * 2 + column;
+            hbg::asset::BoneWeight& bone = mesh.boneWeights[index];
+            bone.weights = hbg::Vec4(weights[0], weights[1], weights[2], weights[3]);
+            bone.joints = {0, 1, 2, 3};
+            bone.extraWeights = hbg::Vec4(weights[4], weights[5], weights[6], weights[7]);
+            bone.extraJoints = {4, 5, 6, 7};
+            mesh.vertices[index].skinJoints = hbg::Vec4(0.0f, 1.0f, 2.0f, 3.0f);
+            mesh.vertices[index].skinWeights = bone.weights;
+            const std::uint32_t first = static_cast<std::uint32_t>(mesh.skinInfluences.size());
+            for (std::size_t influence = 0; influence < kAnimatedSparseBoneCount; ++influence) {
+                mesh.skinInfluences.push_back(hbg::asset::SkinInfluence{
+                    weights[influence], static_cast<std::uint32_t>(influence)});
+            }
+            mesh.skinInfluenceRanges[index] = hbg::asset::SkinInfluenceRange{
+                first, static_cast<std::uint32_t>(kAnimatedSparseBoneCount)};
+        }
+    }
+    mesh.bounds.min = hbg::Vec3(-1.0f, -1.6f, -0.25f);
+    mesh.bounds.max = hbg::Vec3(1.0f, 1.6f, 0.25f);
+
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = static_cast<std::uint32_t>(mesh.indices.size());
+    submesh.bounds = mesh.bounds;
+    mesh.submeshes.push_back(submesh);
+    return mesh;
+}
+
+void buildAnimatedSparseScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "animated_sparse";
+    scene.meshes.push_back(makeAnimatedSparseMesh());
+
+    hbg::asset::Material material;
+    material.name = "default";
+    scene.materials.push_back(std::move(material));
+    scene.materials.front().baseColorFactor = hbg::Vec4(0.8f, 0.8f, 0.8f, 1.0f);
+
+    scene.bounds.min = hbg::Vec3(-1.5f, -1.7f, -0.5f);
+    scene.bounds.max = hbg::Vec3(1.5f, 1.7f, 0.5f);
+}
+
 hbg::asset::Mesh makeMorphCubeMesh() {
     hbg::asset::Mesh mesh = makeCubeMesh();
     mesh.name = "smoke_morph_cube";
@@ -500,6 +589,8 @@ int main(int argc, char** argv) {
         buildSkinScene(scene);
     } else if (options.animatedScene) {
         buildAnimatedScene(scene);
+    } else if (options.animatedSparseScene) {
+        buildAnimatedSparseScene(scene);
     } else if (options.morphScene || options.animatedMorphScene) {
         buildMorphScene(scene);
     } else if (options.cookieScene) {
@@ -516,37 +607,95 @@ int main(int argc, char** argv) {
                                                                                        : 1;
     const std::size_t visibleCount =
         (options.cullingScene || options.layerScene) ? 1 : renderableCount;
+    const bool hasAnimation =
+        options.animatedScene || options.animatedMorphScene || options.animatedSparseScene;
     hbn::asset::AssetGuid animatedClipGuid;
     std::vector<std::uint8_t> animatedClipBytes;
 #if defined(HBN_HAS_ANIM)
-    if (options.animatedScene || options.animatedMorphScene) {
-        anim::Skeleton source;
-        (void)source.addBone(anim::hashString("Root"), -1, anim::Transform::identity());
+    if (hasAnimation) {
         anim::BoneLocalClip clip;
         clip.length = 1.0f;
         clip.looping = false;
-        anim::BoneChannel channel;
-        channel.boneIndex = 0;
-        channel.hasPosition = 1;
-        channel.position[0].keys = {
-            anim::Keyframe{0.0f, 0.0f, 0.0f, 1.0f},
-            anim::Keyframe{1.0f, 1.0f, 1.0f, 0.0f},
-        };
-        clip.channels.push_back(channel);
-        anim::PropertyChannel morphProperty;
-        morphProperty.path = anim::hashString("Mesh");
-        morphProperty.attribute = anim::hashString("Shift");
-        morphProperty.curve.keys = {
-            anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
-            anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
-        };
-        clip.properties.push_back(morphProperty);
+        if (options.animatedSparseScene) {
+            constexpr std::array<float, kAnimatedSparseBoneCount> kSparseOffsets{
+                -0.9f, 0.7f, -0.5f, 0.9f, -0.9f, 0.5f, -0.7f, 0.9f};
+            for (std::size_t bone = 0; bone < kAnimatedSparseBoneCount; ++bone) {
+                anim::BoneChannel channel;
+                channel.boneIndex = static_cast<std::int32_t>(bone);
+                channel.hasPosition = 1;
+                channel.position[0].keys = {
+                    anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+                    anim::Keyframe{1.0f, kSparseOffsets[bone], 0.0f, 0.0f},
+                };
+                clip.channels.push_back(channel);
+            }
+        } else {
+            anim::Skeleton source;
+            (void)source.addBone(anim::hashString("Root"), -1, anim::Transform::identity());
+            anim::BoneChannel channel;
+            channel.boneIndex = 0;
+            channel.hasPosition = 1;
+            channel.position[0].keys = {
+                anim::Keyframe{0.0f, 0.0f, 0.0f, 1.0f},
+                anim::Keyframe{1.0f, 1.0f, 1.0f, 0.0f},
+            };
+            clip.channels.push_back(channel);
+            anim::PropertyChannel morphProperty;
+            morphProperty.path = anim::hashString("Mesh");
+            morphProperty.attribute = anim::hashString("Shift");
+            morphProperty.curve.keys = {
+                anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+                anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
+            };
+            clip.properties.push_back(morphProperty);
+        }
         animatedClipBytes = anim::encodeClip(clip);
-        animatedClipGuid.bytes[0] = 0x42;
+        animatedClipGuid.bytes[0] = options.animatedSparseScene ? 0x43 : 0x42;
         animatedClipGuid.bytes[15] = 0x5a;
     }
 #endif
-    if (options.skinScene || options.animatedScene) {
+    if (options.animatedSparseScene) {
+        std::array<hbn::PersistentId, kAnimatedSparseBoneCount> joints;
+        for (std::size_t index = 0; index < kAnimatedSparseBoneCount; ++index) {
+            const float y = animatedSparseBoneY(index);
+            joints[index] =
+                world.commands().create({}, [&world, index, y](const entt::entity entity) {
+                    hbn::LocalTransform local;
+                    local.position.y = y;
+                    world.registry().emplace<hbn::LocalTransform>(entity, local);
+                    hbn::components::LocalToWorld transform;
+                    transform.value = translationMatrix(0.0f, y, 0.0f);
+                    world.registry().emplace<hbn::components::LocalToWorld>(entity, transform);
+                    world.registry().emplace<hbn::Name>(entity,
+                                                        hbn::Name{"Bone" + std::to_string(index)});
+                });
+        }
+        world.commands().create(
+            {}, [&world, joints, animatedClipGuid](const entt::entity renderable) {
+                hbn::components::LocalToWorld transform;
+                transform.value = hbn::Mat4::identity();
+                world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
+                hbn::components::RenderBounds bounds;
+                bounds.value.min = hbg::Vec3(-1.5f, -1.7f, -0.5f);
+                bounds.value.max = hbg::Vec3(1.5f, 1.7f, 0.5f);
+                world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
+                world.registry().emplace<hbn::components::MaterialMeshInfo>(
+                    renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+                hbn::SkinBinding skin;
+                skin.joints.assign(joints.begin(), joints.end());
+                skin.inverseBindMatrices.reserve(joints.size());
+                for (std::size_t index = 0; index < joints.size(); ++index) {
+                    skin.inverseBindMatrices.push_back(
+                        translationMatrix(0.0f, -animatedSparseBoneY(index), 0.0f));
+                }
+                world.registry().emplace<hbn::SkinBinding>(renderable, std::move(skin));
+                hbn::AnimationPlayer player;
+                player.clips = {animatedClipGuid};
+                player.speed = 6.0f;
+                world.registry().emplace<hbn::AnimationPlayer>(renderable, std::move(player));
+            });
+        world.commands().flush(world.registry());
+    } else if (options.skinScene || options.animatedScene) {
         const hbn::PersistentId jointId =
             world.commands().create({}, [&world](const entt::entity entity) {
                 hbn::LocalTransform local;
@@ -634,7 +783,7 @@ int main(int argc, char** argv) {
     }
 
     hbn::scene::AnimatorSystem animator;
-    if (options.animatedScene || options.animatedMorphScene) {
+    if (hasAnimation) {
         const std::span<const std::byte> clipBytes(
             reinterpret_cast<const std::byte*>(animatedClipBytes.data()), animatedClipBytes.size());
         if (!animator.decodeClip(animatedClipGuid, clipBytes, &error)) {
@@ -655,12 +804,15 @@ int main(int argc, char** argv) {
     world.registry().emplace<hbn::Camera>(cameraEntity, camera);
     world.registry().emplace<hbn::Name>(cameraEntity, hbn::Name{"main"});
     hbn::components::LocalToWorld cameraTransform;
-    const bool skinnedScene = options.skinScene || options.animatedScene;
-    const hbg::Vec3 cameraPosition = skinnedScene             ? hbg::Vec3(0.0f, 1.3f, 4.0f)
-                                     : options.referenceScene ? hbg::Vec3(0.0f, 1.5f, 6.0f)
-                                                              : hbg::Vec3(0.0f, 0.0f, 3.0f);
-    const hbg::Vec3 cameraTarget =
-        skinnedScene ? hbg::Vec3(0.0f, 0.9f, 0.0f) : hbg::Vec3(0.0f, 0.0f, 0.0f);
+    const bool skinnedScene =
+        options.skinScene || options.animatedScene || options.animatedSparseScene;
+    const hbg::Vec3 cameraPosition = options.animatedSparseScene ? hbg::Vec3(0.0f, 0.0f, 4.5f)
+                                     : skinnedScene              ? hbg::Vec3(0.0f, 1.3f, 4.0f)
+                                     : options.referenceScene    ? hbg::Vec3(0.0f, 1.5f, 6.0f)
+                                                                 : hbg::Vec3(0.0f, 0.0f, 3.0f);
+    const hbg::Vec3 cameraTarget = options.animatedSparseScene ? hbg::Vec3(0.0f, 0.0f, 0.0f)
+                                   : skinnedScene              ? hbg::Vec3(0.0f, 0.9f, 0.0f)
+                                                               : hbg::Vec3(0.0f, 0.0f, 0.0f);
     cameraTransform.value =
         hbg::inverse(hbg::lookAtRH(cameraPosition, cameraTarget, hbg::Vec3(0.0f, 1.0f, 0.0f)));
     world.registry().emplace<hbn::components::LocalToWorld>(cameraEntity, cameraTransform);
@@ -668,7 +820,8 @@ int main(int argc, char** argv) {
     const entt::entity lightEntity = world.registry().create();
     hbn::Light light;
     const bool litReference = options.referenceScene || skinnedScene || options.morphScene ||
-                              options.animatedMorphScene || options.cookieScene;
+                              options.animatedMorphScene || options.cookieScene ||
+                              options.animatedSparseScene;
     const bool cookieLight = options.cookieScene;
     light.type = cookieLight ? hbn::LightType::Spot : hbn::LightType::Directional;
     light.color = litReference ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
@@ -793,7 +946,7 @@ int main(int argc, char** argv) {
 
     std::size_t animatedFrames = 0;
     for (int frame = 0; frame < options.frames; ++frame) {
-        if (options.animatedScene || options.animatedMorphScene) {
+        if (hasAnimation) {
             if (!animator.update(world, 1.0f / 60.0f, &error)) {
                 return shutdownFailure(device, bridge, window, error.c_str());
             }
@@ -813,9 +966,19 @@ int main(int argc, char** argv) {
         }
         window.pollEvents();
     }
-    if ((options.animatedScene || options.animatedMorphScene) &&
-        animatedFrames != static_cast<std::size_t>(options.frames)) {
+    if (hasAnimation && animatedFrames != static_cast<std::size_t>(options.frames)) {
         return shutdownFailure(device, bridge, window, "animation did not drive the render object");
+    }
+    if (options.animatedSparseScene) {
+        std::uint32_t maxInfluences = 0;
+        for (const hbg::asset::SkinInfluenceRange& range :
+             scene.meshes.front().skinInfluenceRanges) {
+            maxInfluences = std::max(maxInfluences, range.count);
+        }
+        if (animator.stats().bonesWritten < kAnimatedSparseBoneCount || maxInfluences <= 4) {
+            return shutdownFailure(device, bridge, window,
+                                   "sparse skin did not drive all bone influences");
+        }
     }
     if (options.animatedScene || options.animatedMorphScene) {
         bool morphUpdated = false;
@@ -842,15 +1005,16 @@ int main(int argc, char** argv) {
     std::printf("render smoke: scene=%s backend=%s frames=%llu opaqueInstances=%llu "
                 "ecsDrawSource=%d commands=%u ranges=%u compacted=%u gpuCompaction=%d "
                 "gpuDeformation=%d deformationDispatches=%u\n",
-                options.referenceScene       ? "reference"
-                : options.skinScene          ? "skin"
-                : options.animatedScene      ? "animated"
-                : options.animatedMorphScene ? "animated_morph"
-                : options.morphScene         ? "morph"
-                : options.cullingScene       ? "culling"
-                : options.cookieScene        ? "cookie"
-                : options.layerScene         ? "layers"
-                                             : "smoke",
+                options.referenceScene        ? "reference"
+                : options.skinScene           ? "skin"
+                : options.animatedScene       ? "animated"
+                : options.animatedMorphScene  ? "animated_morph"
+                : options.animatedSparseScene ? "animated_sparse"
+                : options.morphScene          ? "morph"
+                : options.cullingScene        ? "culling"
+                : options.cookieScene         ? "cookie"
+                : options.layerScene          ? "layers"
+                                              : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,
                 stats.ecsDrawCommands, stats.ecsDrawRanges, stats.ecsCompactedInstances,

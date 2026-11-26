@@ -126,14 +126,17 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 - `hbn.render.animated_morph_d3d11`：无 `SkinBinding` 的 morph-only cube，
   `AnimatorSystem` 仅推进 Clip、采样属性通道并写权重；校验 `BlendShapeWeights`
   经 compute pass 生效，并匹配 `hbn_render_animated_morph_d3d11.png` golden。
+- `hbn.render.animated_sparse_d3d11`：8 骨竖向条带，每顶点 8 个线性混合权重
+  （>4，走 sparse skin path）；运行时 Clip 驱动全部 joint，校验 8 骨写入、
+  GPU deformation 与 `hbn_render_animated_sparse_d3d11.png` golden。网格构造
+  对齐 ecs-graphics `ecs_render_smoke` 的 sparse12 场景（ranges + influences），
+  HBN golden 使用 8 骨/8 影响。
 
 待完成：
 
-1. 多骨骼/稀疏影响（>4）**动画**蒙皮 golden；当前 animated golden 为 1-bone
-   skin + 1 morph target。
-2. 动画过渡/混合；End 事件与多 clip 过渡待接。
-3. 根运动开关关闭路径与多循环边界。
-4. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
-5. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
-6. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
-7. 1000 个动画实例在预算内（GPU skin）。
+1. 动画过渡/混合；End 事件与多 clip 过渡待接。
+2. 根运动开关关闭路径与多循环边界。
+3. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
+4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
+5. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
+6. 1000 个动画实例在预算内（GPU skin）。

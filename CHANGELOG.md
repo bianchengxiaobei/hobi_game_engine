@@ -37,6 +37,9 @@ Keep a Changelog, and the project uses semantic versioning.
   Morph-only objects advance their clip, dispatch events, and sample property
   channels into `MorphWeights`/`BlendShapeWeights`; covered by a unit test and
   `hbn.render.animated_morph_d3d11` with its own golden.
+- Added `hbn.render.animated_sparse_d3d11`: eight animated bones drive a strip
+  whose vertices use eight blended influences each, exercising the sparse GPU
+  skin path and a dedicated golden.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

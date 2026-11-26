@@ -277,5 +277,17 @@ if(WIN32)
             RESOURCE_LOCK hbn_gpu
             SKIP_RETURN_CODE 77
             TIMEOUT 30)
+
+        set(hbn_animated_sparse_golden_d3d11
+            "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_animated_sparse_d3d11.png")
+        add_test(NAME hbn.render.animated_sparse_d3d11
+            COMMAND hbn_render_smoke --scene=animated_sparse --backend=d3d11 --frames=5
+                --screenshot=hbn_render_animated_sparse_d3d11.png
+                "--golden=${hbn_animated_sparse_golden_d3d11}")
+        set_tests_properties(hbn.render.animated_sparse_d3d11 PROPERTIES
+            LABELS "render;animation;skin"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30)
     endif()
 endif()

@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；全量 106/106、常规 66/66。
+  截图与 ecs-graphics reference 0-diff；全量 107/107、常规 66/66。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -241,6 +241,9 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - Morph-only：`AnimatorSystem` 不再要求 `SkinBinding`，仅有 `AnimationPlayer +
   MorphWeights` 的实体也会推进 Clip、派发事件并写权重；新增
   `hbn.render.animated_morph_d3d11` 与 `hbn_render_animated_morph_d3d11.png` golden。
+- 多骨/稀疏 skin：新增 8 骨条带场景，每顶点 8 个线性混合影响（>4），走
+  hbg sparse skin compute path；`hbn.render.animated_sparse_d3d11` 校验 8 骨写入、
+  deformation dispatch 与 `hbn_render_animated_sparse_d3d11.png` golden。
 - 动画事件：`AnimationClip::events` 暴露 marker；`AnimatorSystem` 跨帧/循环检测
   并 `enqueue` `AnimationEvent` 到 dispatcher，含首帧/循环边界去重。
 - 根运动：`animation::extractRootMotion` 计算根骨世界 delta；`applyRootMotion`
@@ -248,7 +251,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 动态 morph：`AnimationClip::properties/sampleProperty` 暴露 `.ab`
   `PropertyChannel`；`AnimatorSystem` 按 morph target 名或 `morph.<index>` 绑定，
   更新 `MorphWeights` 并同步 `hbg::ecs::BlendShapeWeights`。
-- 待完成：多骨骼/稀疏 skin golden、glTF weights 导入、过渡/End 事件、1000 实例预算。
+- 待完成：glTF weights 导入、过渡/End 事件、1000 实例预算。
 
 ## M6 相机与时间线（5 - 5.5 月）
 
