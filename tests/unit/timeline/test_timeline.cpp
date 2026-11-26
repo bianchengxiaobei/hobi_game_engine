@@ -139,6 +139,50 @@ constexpr std::string_view kHierarchyControlJson = R"json(
 }
 )json";
 
+constexpr std::string_view kNestedTimelineJson = R"json(
+{
+  "version": 1,
+  "name": "NestedTimelineTest",
+  "duration": 2.0,
+  "bindings": [],
+  "tracks": [],
+  "clips": [],
+  "markers": []
+}
+)json";
+
+constexpr std::string_view kNestedDirectorControlJson = R"json(
+{
+  "version": 1,
+  "name": "TimelineNestedDirectorTest",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "DirectorRoot", "kind": "gameObject" }
+  ],
+  "tracks": [
+    { "index": 0, "kind": "control", "name": "Control", "binding": 0, "clips": [0] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Control",
+      "start": 0.0,
+      "duration": 1.0,
+      "asset": {
+        "type": "control",
+        "active": false,
+        "updateParticle": false,
+        "updateDirector": true,
+        "updateTimeControl": false,
+        "searchHierarchy": true
+      }
+    }
+  ],
+  "markers": []
+}
+)json";
+
 constexpr std::string_view kAnimationJson = R"json(
 {
   "version": 1,
@@ -164,9 +208,9 @@ constexpr std::string_view kAnimationJson = R"json(
 }
 )json";
 
-hbn::asset::AssetGuid makeGuid() {
+hbn::asset::AssetGuid makeGuid(const std::uint8_t first = 0x91) {
     hbn::asset::AssetGuid guid;
-    guid.bytes[0] = 0x91;
+    guid.bytes[0] = first;
     guid.bytes[15] = 0x2c;
     return guid;
 }
@@ -399,6 +443,62 @@ TEST_CASE("timeline control track searches child time control targets") {
     CHECK(rootTime);
     CHECK(childTime);
     CHECK(grandchildTime);
+}
+
+TEST_CASE("timeline control track drives a nested director player") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid outerGuid = makeGuid(0x91);
+    const hbn::asset::AssetGuid nestedGuid = makeGuid(0x92);
+    std::string error;
+    REQUIRE(service.loadAsset(outerGuid,
+                              std::span<const std::byte>(reinterpret_cast<const std::byte*>(
+                                                             kNestedDirectorControlJson.data()),
+                                                         kNestedDirectorControlJson.size()),
+                              &error));
+    REQUIRE(service.loadAsset(
+        nestedGuid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kNestedTimelineJson.data()),
+                                   kNestedTimelineJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId root = world.commands().create({});
+    const hbn::PersistentId nested =
+        world.commands().create(root, [&world, nestedGuid](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = nestedGuid;
+            component.state = hbn::timeline::TimelinePlaybackState::Stopped;
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().create({}, [&world, outerGuid, root](const entt::entity entity) {
+        hbn::timeline::TimelinePlayer component;
+        component.asset = outerGuid;
+        component.state = hbn::timeline::TimelinePlaybackState::Playing;
+        component.bindings = {root};
+        world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+    });
+    world.commands().flush(world.registry());
+    world.registry()
+        .get_or_emplace<hbn::Children>(world.lookup(root))
+        .value.push_back(world.lookup(nested));
+
+    REQUIRE(service.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    const auto* nestedComponent =
+        world.registry().try_get<hbn::timeline::TimelinePlayer>(world.lookup(nested));
+    REQUIRE(nestedComponent != nullptr);
+    CHECK(nestedComponent->state == hbn::timeline::TimelinePlaybackState::Playing);
+    CHECK(std::abs(nestedComponent->time - 0.5) < 1e-5);
+
+    REQUIRE(service.update(world, 0.6f, &error));
+    CHECK(error.empty());
+    CHECK(nestedComponent->state == hbn::timeline::TimelinePlaybackState::Stopped);
+    CHECK(std::abs(nestedComponent->time) < 1e-5);
 }
 
 TEST_CASE("timeline animation track applies the decoded clip pose") {

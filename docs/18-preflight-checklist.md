@@ -105,7 +105,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 | openal-soft vcpkg | 动态/静态、EFX、HRTF、DLL 名称 | M7 |
 | 音频解码器 | WAV/OGG 选型（dr_wav/stb_vorbis）与许可 | M7 |
 | C# 宿主 | nethost/hostfxr 头文件位置、ALC 卸载实测、FlatBuffers C# 生成 | M9 |
-| Timeline 绑定 | 已实现 `PersistentId` 槽位、Animation Pose、Activation `Disabled`、Signal/Audio/Control 事件（含 TimeControl Start/SetTime/Stop 与 `searchHierarchy` 子层级）；真实音频、嵌套 Director/粒子与相机轨待 M7 | M6（部分） |
+| Timeline 绑定 | 已实现 `PersistentId` 槽位、Animation Pose、Activation `Disabled`、Signal/Audio/Control 事件（含 TimeControl Start/SetTime/Stop、`searchHierarchy` 子层级与嵌套 Director）；真实音频、Particle/Prefab 与相机轨待 M7 | M6（部分） |
 | 每实例动态 Skin | 已评估 1000×8 palette ≈512KiB/帧，动画空闲中位 0.48–0.65ms；绘制项 palette 偏移后置 | M5（已评估） |
 | Metal | 渲染器 `RendererType` 分支清单、shader profile、能力降级 | M9/M15 |
 | Parcel 导入器 | FBX/glTF 导入设置、材质映射与 hbg 材质差异 | M2 |

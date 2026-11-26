@@ -99,6 +99,8 @@ class RuntimeHooks {
     virtual void emitAudio(const TimelineAudioEvent& event) = 0;
     virtual void emitActivation(const TimelineActivationEvent& event) = 0;
     virtual void emitControl(const TimelineControlEvent& event) = 0;
+    virtual bool timelineDuration(asset::AssetGuid guid, double* duration) const = 0;
+    virtual void markDirectorControlled(PersistentId target) = 0;
     virtual void setActivation(PersistentId target, bool active) = 0;
     virtual void warn(const char* message) = 0;
 };
@@ -315,6 +317,108 @@ class SignalTarget final : public ::timeline::ISignalTarget {
     PersistentId target_{};
 };
 
+class DirectorTarget final : public ::timeline::IDirectorTarget {
+  public:
+    DirectorTarget(RuntimeHooks* hooks, const PersistentId entity)
+        : hooks_(hooks), entity_(entity) {}
+
+    void play() override {
+        hooks_->markDirectorControlled(entity_);
+        if (TimelinePlayer* component = get()) {
+            if (component->state != TimelinePlaybackState::Playing) {
+                component->state = TimelinePlaybackState::Playing;
+            }
+        }
+    }
+
+    void pause() override {
+        hooks_->markDirectorControlled(entity_);
+        if (TimelinePlayer* component = get()) {
+            if (component->state == TimelinePlaybackState::Playing) {
+                component->state = TimelinePlaybackState::Paused;
+            }
+        }
+    }
+
+    void stop() override {
+        hooks_->markDirectorControlled(entity_);
+        if (TimelinePlayer* component = get()) {
+            component->state = TimelinePlaybackState::Stopped;
+            component->time = 0.0;
+        }
+    }
+
+    void evaluate() override {}
+
+    void rebuildGraph() override {}
+
+    void setTime(const double time) override {
+        hooks_->markDirectorControlled(entity_);
+        if (TimelinePlayer* component = get(); component != nullptr && std::isfinite(time)) {
+            component->time = std::max(time, 0.0);
+        }
+    }
+
+    double time() const override {
+        const TimelinePlayer* component = get();
+        return component != nullptr ? component->time : 0.0;
+    }
+
+    double duration() const override {
+        const TimelinePlayer* component = get();
+        double value = 0.0;
+        if (component != nullptr && hooks_->timelineDuration(component->asset, &value)) {
+            return value;
+        }
+        return 0.0;
+    }
+
+    ::timeline::WrapMode wrapMode() const override {
+        const TimelinePlayer* component = get();
+        return component != nullptr && component->loop ? ::timeline::WrapMode::Loop
+                                                       : ::timeline::WrapMode::None;
+    }
+
+    bool isActiveAndEnabled() const override {
+        const TimelinePlayer* component = get();
+        if (component == nullptr) {
+            return false;
+        }
+        World& world = hooks_->world();
+        const entt::entity entity = world.lookup(entity_);
+        return entity != entt::null && world.registry().try_get<Disabled>(entity) == nullptr;
+    }
+
+    bool hasAsset() const override {
+        const TimelinePlayer* component = get();
+        double value = 0.0;
+        return component != nullptr && component->asset.valid() &&
+               hooks_->timelineDuration(component->asset, &value);
+    }
+
+    bool isPlaying() const override {
+        const TimelinePlayer* component = get();
+        return component != nullptr && component->state == TimelinePlaybackState::Playing;
+    }
+
+    void setSpeed(const float speed) override {
+        hooks_->markDirectorControlled(entity_);
+        if (TimelinePlayer* component = get()) {
+            component->speed = speed;
+        }
+    }
+
+  private:
+    TimelinePlayer* get() const {
+        World& world = hooks_->world();
+        const entt::entity entity = world.lookup(entity_);
+        return entity != entt::null ? world.registry().try_get<TimelinePlayer>(entity) : nullptr;
+    }
+
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId entity_{};
+};
+
 class TimeControlTarget final : public ::timeline::ITimeControl {
   public:
     TimeControlTarget(RuntimeHooks* hooks, const PersistentId player, const PersistentId target)
@@ -357,12 +461,17 @@ struct TargetSet {
     std::unique_ptr<ActivationTarget> activation;
     std::unique_ptr<SignalTarget> signal;
     std::unique_ptr<TimeControlTarget> timeControl;
+    std::unique_ptr<DirectorTarget> director;
     ::timeline::ISignalTarget* signalView = nullptr;
     ::timeline::ITimeControl* timeControlView = nullptr;
+    ::timeline::IDirectorTarget* directorView = nullptr;
     PersistentId owner{};
     std::vector<std::unique_ptr<TimeControlTarget>> childTimeControls;
     std::vector<::timeline::ITimeControl*> hierarchyTimeControlViews;
+    std::vector<std::unique_ptr<DirectorTarget>> childDirectors;
+    std::vector<::timeline::IDirectorTarget*> hierarchyDirectorViews;
     bool hierarchyTimeControlsBuilt = false;
+    bool hierarchyDirectorsBuilt = false;
 };
 
 class Host final : public ::timeline::ITimelineHost {
@@ -398,6 +507,12 @@ class Host final : public ::timeline::ITimelineHost {
                 set->timeControl = std::make_unique<TimeControlTarget>(hooks_, player_, target);
                 set->signalView = set->signal.get();
                 set->timeControlView = set->timeControl.get();
+                const entt::entity entity = world.lookup(target);
+                if (target != player_ && entity != entt::null &&
+                    world.registry().try_get<TimelinePlayer>(entity) != nullptr) {
+                    set->director = std::make_unique<DirectorTarget>(hooks_, target);
+                    set->directorView = set->director.get();
+                }
             }
             targets_.push_back(std::move(set));
         }
@@ -439,7 +554,10 @@ class Host final : public ::timeline::ITimelineHost {
 
     ::timeline::IParticleTarget* particleTarget(::timeline::BindingId) override { return nullptr; }
 
-    ::timeline::IDirectorTarget* directorTarget(::timeline::BindingId) override { return nullptr; }
+    ::timeline::IDirectorTarget* directorTarget(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        return set != nullptr ? set->directorView : nullptr;
+    }
 
     ::timeline::IPropertyTarget* propertyTarget(::timeline::BindingId) override { return nullptr; }
 
@@ -465,6 +583,25 @@ class Host final : public ::timeline::ITimelineHost {
             buildTimeControlHierarchy(*set);
         }
         return {set->hierarchyTimeControlViews.data(), set->hierarchyTimeControlViews.size()};
+    }
+
+    std::span<::timeline::IDirectorTarget* const>
+    directorTargetsInHierarchy(const ::timeline::BindingId id,
+                               const bool includeChildren) override {
+        TargetSet* set = target(id);
+        if (set == nullptr) {
+            return {};
+        }
+        if (!includeChildren) {
+            if (set->directorView == nullptr) {
+                return {};
+            }
+            return {&set->directorView, 1};
+        }
+        if (!set->hierarchyDirectorsBuilt) {
+            buildDirectorHierarchy(*set);
+        }
+        return {set->hierarchyDirectorViews.data(), set->hierarchyDirectorViews.size()};
     }
 
     std::span<::timeline::ISignalTarget* const>
@@ -498,14 +635,12 @@ class Host final : public ::timeline::ITimelineHost {
     void logWarning(const char* message) override { hooks_->warn(message); }
 
   private:
-    void buildTimeControlHierarchy(TargetSet& set) {
-        set.hierarchyTimeControlsBuilt = true;
-        set.hierarchyTimeControlViews.push_back(set.timeControlView);
-        if (world_ == nullptr || !set.owner.valid()) {
+    template <typename Fn> void visitHierarchy(const PersistentId owner, Fn&& visit) {
+        if (world_ == nullptr || !owner.valid()) {
             return;
         }
         entt::registry& registry = world_->registry();
-        const entt::entity root = world_->lookup(set.owner);
+        const entt::entity root = world_->lookup(owner);
         if (root == entt::null) {
             return;
         }
@@ -514,17 +649,10 @@ class Host final : public ::timeline::ITimelineHost {
         while (!stack.empty()) {
             const entt::entity entity = stack.back();
             stack.pop_back();
-            if (!visited.insert(entity).second) {
+            if (!registry.valid(entity) || !visited.insert(entity).second) {
                 continue;
             }
-            if (entity != root) {
-                const PersistentId id = world_->persistentId(entity);
-                if (id.valid()) {
-                    auto target = std::make_unique<TimeControlTarget>(hooks_, player_, id);
-                    set.hierarchyTimeControlViews.push_back(target.get());
-                    set.childTimeControls.push_back(std::move(target));
-                }
-            }
+            visit(entity, entity == root);
             const Children* children = registry.try_get<Children>(entity);
             if (children != nullptr) {
                 for (auto iterator = children->value.rbegin(); iterator != children->value.rend();
@@ -533,6 +661,46 @@ class Host final : public ::timeline::ITimelineHost {
                 }
             }
         }
+    }
+
+    void buildTimeControlHierarchy(TargetSet& set) {
+        set.hierarchyTimeControlsBuilt = true;
+        set.hierarchyTimeControlViews.push_back(set.timeControlView);
+        visitHierarchy(set.owner, [this, &set](const entt::entity entity, const bool isRoot) {
+            if (isRoot) {
+                return;
+            }
+            const PersistentId id = world_->persistentId(entity);
+            if (id.valid()) {
+                auto target = std::make_unique<TimeControlTarget>(hooks_, player_, id);
+                set.hierarchyTimeControlViews.push_back(target.get());
+                set.childTimeControls.push_back(std::move(target));
+            }
+        });
+    }
+
+    void buildDirectorHierarchy(TargetSet& set) {
+        set.hierarchyDirectorsBuilt = true;
+        if (set.directorView != nullptr) {
+            set.hierarchyDirectorViews.push_back(set.directorView);
+        }
+        const entt::entity playerEntity = world_ != nullptr ? world_->lookup(player_) : entt::null;
+        visitHierarchy(set.owner,
+                       [this, &set, playerEntity](const entt::entity entity, const bool isRoot) {
+                           if (isRoot || entity == playerEntity) {
+                               return;
+                           }
+                           if (world_->registry().try_get<TimelinePlayer>(entity) == nullptr) {
+                               return;
+                           }
+                           const PersistentId id = world_->persistentId(entity);
+                           if (!id.valid()) {
+                               return;
+                           }
+                           auto target = std::make_unique<DirectorTarget>(hooks_, id);
+                           set.hierarchyDirectorViews.push_back(target.get());
+                           set.childDirectors.push_back(std::move(target));
+                       });
     }
 
     TargetSet* target(const ::timeline::BindingId id) const {
@@ -604,6 +772,8 @@ class TimelineRuntime final
     void emitAudio(const TimelineAudioEvent& event) override;
     void emitActivation(const TimelineActivationEvent& event) override;
     void emitControl(const TimelineControlEvent& event) override;
+    bool timelineDuration(asset::AssetGuid guid, double* duration) const override;
+    void markDirectorControlled(PersistentId target) override;
     void setActivation(PersistentId target, bool active) override;
     void warn(const char* message) override;
 #endif
@@ -628,6 +798,7 @@ class TimelineRuntime final
     std::unordered_map<asset::AssetGuid, std::unique_ptr<AssetRecord>, GuidHash> assets_;
     std::unordered_map<std::uint64_t, std::unique_ptr<anim::Clip>> clips_;
     std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::AudioClip>> audioClips_;
+    std::unordered_set<PersistentId, PersistentIdHash> controlledDirectors_;
     std::unordered_map<PersistentId, PlayerEntry, PersistentIdHash> players_;
 #endif
 };
@@ -705,6 +876,24 @@ void TimelineRuntime::emitControl(const TimelineControlEvent& event) {
     controlEvents_.push_back(event);
     if (world_ != nullptr) {
         world_->events().enqueue(event);
+    }
+}
+
+bool TimelineRuntime::timelineDuration(const asset::AssetGuid guid, double* duration) const {
+    if (duration == nullptr) {
+        return false;
+    }
+    const auto found = assets_.find(guid);
+    if (found == assets_.end() || !found->second) {
+        return false;
+    }
+    *duration = found->second->asset.duration;
+    return true;
+}
+
+void TimelineRuntime::markDirectorControlled(const PersistentId target) {
+    if (target.valid()) {
+        controlledDirectors_.insert(target);
     }
 }
 
@@ -850,6 +1039,7 @@ bool TimelineRuntime::updatePlayer(const PersistentId id, TimelinePlayer& source
     }
     runtime.setSpeed(source.speed);
     runtime.setWrapMode(source.loop ? ::timeline::WrapMode::Loop : ::timeline::WrapMode::None);
+    const bool controlled = controlledDirectors_.contains(id);
 
     switch (source.state) {
     case TimelinePlaybackState::Stopped:
@@ -870,7 +1060,11 @@ bool TimelineRuntime::updatePlayer(const PersistentId id, TimelinePlayer& source
         if (runtime.state() != ::timeline::DirectorState::Playing) {
             runtime.play();
         }
-        runtime.update(dt);
+        if (controlled) {
+            runtime.evaluate();
+        } else {
+            runtime.update(dt);
+        }
         break;
     }
 
@@ -899,12 +1093,31 @@ bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
     stats_.players = 0;
 
 #if defined(HBN_HAS_TIMELINE)
+    controlledDirectors_.clear();
     const float delta = std::isfinite(dt) && dt > 0.0f ? dt : 0.0f;
     entt::registry& registry = world.registry();
     const auto view = registry.view<TimelinePlayer>();
+    const auto depth = [&registry](entt::entity entity) {
+        int value = 0;
+        std::unordered_set<entt::entity> visited;
+        while (entity != entt::null && registry.valid(entity) && visited.insert(entity).second) {
+            const Parent* parent = registry.try_get<Parent>(entity);
+            if (parent == nullptr || parent->value == entt::null) {
+                break;
+            }
+            entity = parent->value;
+            ++value;
+        }
+        return value;
+    };
+    std::vector<entt::entity> playerEntities(view.begin(), view.end());
+    std::stable_sort(playerEntities.begin(), playerEntities.end(),
+                     [&depth](const entt::entity lhs, const entt::entity rhs) {
+                         return depth(lhs) < depth(rhs);
+                     });
     std::unordered_set<PersistentId> seen;
-    seen.reserve(view.size());
-    for (const entt::entity entity : view) {
+    seen.reserve(playerEntities.size());
+    for (const entt::entity entity : playerEntities) {
         const PersistentId id = world.persistentId(entity);
         if (!id.valid()) {
             continue;
@@ -1023,6 +1236,7 @@ bool TimelineRuntime::setTime(World& world, const PersistentId player, const dou
 void TimelineRuntime::reset() noexcept {
 #if defined(HBN_HAS_TIMELINE)
     players_.clear();
+    controlledDirectors_.clear();
     assets_.clear();
     clips_.clear();
     audioClips_.clear();

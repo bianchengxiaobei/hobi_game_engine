@@ -289,7 +289,7 @@ ctest --test-dir "build/full-debug" -C Debug
 ```
 
 hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7.1 节传入缓存路径。
-`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量用例 133 个；常规
+`HBN_TIMELINE_ROOT` 必须同时设置 `HBN_ANIM_ROOT`。全量用例 134 个；常规
 `win-debug`/`win-release` 85 个（`hbn.input.smoke` 与 `hbn.integration.app_window`
 在无 insys/窗口时 skipped；skin/morph/cookie/culling/layer/animator 渲染测试只进入全量链）。
 `hbn_animation` 在无 `anim` target 时编译 stub；`hbn.animator.*` 单测仍构建，

@@ -28,8 +28,10 @@ Keep a Changelog, and the project uses semantic versioning.
   vectors and the world dispatcher. Control `updateTimeControl` reaches bound
   targets through `timeControlsInHierarchy()` and emits Start/SetTime/Stop;
   `searchHierarchy` walks `Children` depth-first into child targets.
+  `updateDirector` drives nested `TimelinePlayer` entities in the hierarchy.
   `hbn.timeline.*` covers marker frames, seek suppression, pause/speed,
-  activation cleanup, control hierarchy time, and animation playback.
+  activation cleanup, control hierarchy time, nested directors, and animation
+  playback.
 - Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable
