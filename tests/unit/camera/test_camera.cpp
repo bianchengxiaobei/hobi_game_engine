@@ -28,6 +28,14 @@ struct CameraFixture {
         });
     }
 
+    hbn::PersistentId addPoint(const hbn::Vec3 position) {
+        return world.commands().create({}, [this, position](const entt::entity entity) {
+            hbn::LocalTransform transform;
+            transform.position = position;
+            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+        });
+    }
+
     void flush() { world.commands().flush(world.registry()); }
 
     void setEnabled(const hbn::PersistentId id, const bool enabled) {
@@ -125,6 +133,44 @@ TEST_CASE("camera service exposes the active rig lens and view state") {
     CHECK(frame.aspect == doctest::Approx(2.0f));
     CHECK(frame.cullingMask == 0x1234U);
     CHECK(frame.clearColor.x == doctest::Approx(0.1f));
+}
+
+TEST_CASE("camera service follows and looks at target entities") {
+    CameraFixture fixture;
+    const hbn::PersistentId target = fixture.addPoint(hbn::Vec3{2.0f, 0.0f, 0.0f});
+    const hbn::PersistentId camera = fixture.addRig(0.0f, 10);
+    fixture.flush();
+    hbn::camera::CameraRig& rig =
+        fixture.world.registry().get<hbn::camera::CameraRig>(fixture.world.lookup(camera));
+    rig.followTarget = target;
+    rig.lookAtTarget = target;
+    rig.followOffset = hbn::Vec3{0.0f, 0.0f, 10.0f};
+    rig.lookAtOffset = hbn::Vec3{0.0f, 3.0f, 0.0f};
+    rig.followDamping = 0.0f;
+    fixture.service.setDefaultBlend(0.0f, hbn::camera::CameraBlendStyle::Cut);
+
+    fixture.step(0.0f);
+    CHECK(fixture.service.frame().hasCamera);
+    CHECK(fixture.service.frame().camera == camera);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(2.0f));
+    CHECK(fixture.service.frame().position.z == doctest::Approx(10.0f));
+    CHECK(std::abs(fixture.service.frame().rotation.x) > 1.0e-3f);
+    CHECK(std::abs(fixture.service.frame().rotation.z) < 1.0e-3f);
+
+    hbn::LocalTransform& targetTransform =
+        fixture.world.registry().get<hbn::LocalTransform>(fixture.world.lookup(target));
+    targetTransform.position = hbn::Vec3{4.0f, 0.0f, 0.0f};
+    fixture.step(0.0f);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(4.0f));
+
+    fixture.world.commands().destroy(target);
+    fixture.world.commands().flush(fixture.world.registry());
+    fixture.step(0.0f);
+    CHECK(fixture.service.frame().hasCamera);
+    CHECK(fixture.service.frame().camera == camera);
+    if (!hbn::camera::cinematicBlendingAvailable()) {
+        CHECK(fixture.service.frame().position.x == doctest::Approx(0.0f));
+    }
 }
 
 TEST_CASE("camera service removes destroyed rigs and resets") {

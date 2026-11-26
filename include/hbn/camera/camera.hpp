@@ -31,6 +31,13 @@ struct CameraRig {
     float dutchDegrees = 0.0f;
     std::uint32_t cullingMask = 0xffffffffU;
     Vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
+    // 单目标 follow/lookAt；目标需有 LocalTransform。CineRig 路径使用
+    // Follow/HardLookAt，无 CineRig 的 fallback 不做 damping。
+    PersistentId followTarget{};
+    PersistentId lookAtTarget{};
+    Vec3 followOffset{0.0f, 0.0f, -10.0f};
+    Vec3 lookAtOffset{};
+    float followDamping = 0.0f;
 };
 
 struct CameraFrame {

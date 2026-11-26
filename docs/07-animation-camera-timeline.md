@@ -172,9 +172,12 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 - 库：`com.unity.cinemachine/CineRig`，命名空间 `cinerig`，自带数学后端（native 或 glm）。
 - 已实现 `hbn_camera`：`hbn::camera::CameraRig` 组件定义 `enabled/priority`、
-  焦距/裁剪/正交/Dutch、clear color 与 culling mask；`CameraService` 按
+  焦距/裁剪/正交/Dutch、clear color 与 culling mask，以及单目标
+  `followTarget/lookAtTarget` + offset/damping；`CameraService` 按
   `PersistentId` 同步每个 rig，内部 `EntityWorldAdapter` 直接读写
   `LocalTransform`，`CameraOutputAdapter` 接收 CineRig `AppliedCamera`。
+  CineRig 路径配置 `Follow` body 与 `HardLookAt` aim；无 CineRig 的 fallback
+  也做同样的目标跟随/朝向求解，但暂不做 damping。
 - CineRig brain 由 service 持有，使用 LateUpdate 的 `manualUpdate(dt, frame)`；
   `setDefaultBlend()` 控制默认 `Cut/Linear/EaseInOut` 混合时长，CineRig 负责
   优先级队列与混合。输出 `CameraFrame` 包含 active camera ID/priority、世界
@@ -252,8 +255,9 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   对齐 ecs-graphics `ecs_render_smoke` 的 sparse12 场景（ranges + influences），
   HBN golden 使用 8 骨/8 影响。
 - `hbn.camera.*`：最高优先级 rig 选择、`Cut` 立即切换、2 秒 EaseInOut 混合中点、
-  活动 rig priority/镜头/clear color/culling mask/Dutch 输出、rig 销毁清理与
-  reset；无 CineRig 的标准链覆盖 fallback 选择与 Dutch 朝向。
+  活动 rig priority/镜头/clear color/culling mask/Dutch 输出、单目标
+  follow/lookAt（含 offset、目标移动与无 CineRig fallback）、rig 销毁清理与
+  reset；无 CineRig 的标准链覆盖 fallback 选择、跟随与 Dutch 朝向。
 - `hbn.asset.camera sync`（全量链）：CineRig `CameraFrame` 覆盖为 RenderScene
   首相机，校验透视/正交镜头、aspect、near/far、xmag/ymag、旋转矩阵、priority、
   clear color/culling mask，以及 `clearCameraFrame()` 后回退到 ECS 相机。
@@ -268,7 +272,8 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 待完成：
 
-1. CineRig procedural body/aim、target group、physics deocclusion 后置；
+1. 单目标 Follow/HardLookAt 已接入；CineRig target group、procedural body/aim、
+   physics deocclusion 后置；
    `render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
    `CameraRigSystem -> CameraSyncSystem` 的调度顺序）。
 2. Timeline：真实音频后端消费 audio 事件、Control 的 Particle target、Prefab

@@ -5,6 +5,8 @@
 
 #if defined(HBN_HAS_CINERIG)
 #include <cinerig/cinerig.hpp>
+#include <cinerig/components/follow.hpp>
+#include <cinerig/components/hard_look_at.hpp>
 #endif
 
 #include <algorithm>
@@ -42,6 +44,122 @@ Quat applyDutch(const Quat rotation, const float degrees) noexcept {
     return multiplyQuat(rotation, Quat{0.0f, 0.0f, -std::sin(half), std::cos(half)});
 }
 
+Quat normalizeQuat(Quat value) noexcept {
+    const float lengthSquared =
+        value.x * value.x + value.y * value.y + value.z * value.z + value.w * value.w;
+    if (!std::isfinite(lengthSquared) || lengthSquared <= 1.0e-12f) {
+        return Quat::identity();
+    }
+    const float inverseLength = 1.0f / std::sqrt(lengthSquared);
+    value.x *= inverseLength;
+    value.y *= inverseLength;
+    value.z *= inverseLength;
+    value.w *= inverseLength;
+    return value;
+}
+
+Vec3 addVec(const Vec3 lhs, const Vec3 rhs) noexcept {
+    return {lhs.x + rhs.x, lhs.y + rhs.y, lhs.z + rhs.z};
+}
+
+Vec3 scaleVec(const Vec3 value, const float scale) noexcept {
+    return {value.x * scale, value.y * scale, value.z * scale};
+}
+
+float dotVec(const Vec3 lhs, const Vec3 rhs) noexcept {
+    return lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z;
+}
+
+Vec3 crossVec(const Vec3 lhs, const Vec3 rhs) noexcept {
+    return {lhs.y * rhs.z - lhs.z * rhs.y, lhs.z * rhs.x - lhs.x * rhs.z,
+            lhs.x * rhs.y - lhs.y * rhs.x};
+}
+
+Vec3 normalizeVec(const Vec3 value) noexcept {
+    const float lengthSquared = dotVec(value, value);
+    if (!std::isfinite(lengthSquared) || lengthSquared <= 1.0e-12f) {
+        return {};
+    }
+    return scaleVec(value, 1.0f / std::sqrt(lengthSquared));
+}
+
+Vec3 rotateVec(const Quat rotation, const Vec3 value) noexcept {
+    const Quat q = normalizeQuat(rotation);
+    const Vec3 axis{q.x, q.y, q.z};
+    const Vec3 crossValue = crossVec(axis, value);
+    return addVec(addVec(value, scaleVec(crossValue, 2.0f * q.w)),
+                  scaleVec(crossVec(axis, crossValue), 2.0f));
+}
+
+Quat quatFromBasis(const Vec3 xAxis, const Vec3 yAxis, const Vec3 zAxis) noexcept {
+    const float m00 = xAxis.x;
+    const float m01 = yAxis.x;
+    const float m02 = zAxis.x;
+    const float m10 = xAxis.y;
+    const float m11 = yAxis.y;
+    const float m12 = zAxis.y;
+    const float m20 = xAxis.z;
+    const float m21 = yAxis.z;
+    const float m22 = zAxis.z;
+    const float trace = m00 + m11 + m22;
+    Quat result;
+    if (trace > 0.0f) {
+        const float scale = std::sqrt(trace + 1.0f) * 2.0f;
+        result.w = 0.25f * scale;
+        result.x = (m21 - m12) / scale;
+        result.y = (m02 - m20) / scale;
+        result.z = (m10 - m01) / scale;
+    } else if (m00 > m11 && m00 > m22) {
+        const float scale = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        result.w = (m21 - m12) / scale;
+        result.x = 0.25f * scale;
+        result.y = (m01 + m10) / scale;
+        result.z = (m02 + m20) / scale;
+    } else if (m11 > m22) {
+        const float scale = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        result.w = (m02 - m20) / scale;
+        result.x = (m01 + m10) / scale;
+        result.y = 0.25f * scale;
+        result.z = (m12 + m21) / scale;
+    } else {
+        const float scale = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        result.w = (m10 - m01) / scale;
+        result.x = (m02 + m20) / scale;
+        result.y = (m12 + m21) / scale;
+        result.z = 0.25f * scale;
+    }
+    return normalizeQuat(result);
+}
+
+Quat lookRotation(const Vec3 forward, const Vec3 up) noexcept {
+    if (dotVec(forward, forward) <= 1.0e-12f) {
+        return Quat::identity();
+    }
+    const Vec3 forwardDirection = normalizeVec(forward);
+    const Vec3 zAxis = scaleVec(forwardDirection, -1.0f);
+    Vec3 upDirection = normalizeVec(up);
+    if (dotVec(upDirection, upDirection) <= 1.0e-12f) {
+        upDirection = Vec3{0.0f, 1.0f, 0.0f};
+    }
+    Vec3 xAxis = crossVec(upDirection, zAxis);
+    if (dotVec(xAxis, xAxis) <= 1.0e-12f) {
+        const Vec3 fallback =
+            std::abs(forwardDirection.y) < 0.999f ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+        xAxis = crossVec(fallback, zAxis);
+    }
+    const Vec3 normalizedX = normalizeVec(xAxis);
+    const Vec3 yAxis = crossVec(zAxis, normalizedX);
+    return quatFromBasis(normalizedX, yAxis, zAxis);
+}
+
+const LocalTransform* targetTransform(World& world, const PersistentId target) {
+    if (!target.valid()) {
+        return nullptr;
+    }
+    const entt::entity entity = world.lookup(target);
+    return entity == entt::null ? nullptr : world.registry().try_get<LocalTransform>(entity);
+}
+
 #if defined(HBN_HAS_CINERIG)
 
 cinerig::math::Vec3 toCineRig(const Vec3 value) noexcept { return {value.x, value.y, value.z}; }
@@ -54,6 +172,51 @@ Vec3 fromCineRig(const cinerig::math::Vec3 value) noexcept { return {value.x, va
 
 Quat fromCineRig(const cinerig::math::Quat value) noexcept {
     return {value.x, value.y, value.z, value.w};
+}
+
+void configureTargets(cinerig::VirtualCamera& camera, const CameraRig& rig, World& world) {
+    const bool selfFollow =
+        rig.followTarget.valid() && rig.followTarget.value == camera.ownerEntity;
+    const bool selfLookAt =
+        rig.lookAtTarget.valid() && rig.lookAtTarget.value == camera.ownerEntity;
+    const bool wantFollow = !selfFollow && targetTransform(world, rig.followTarget) != nullptr;
+    const bool wantLookAt = !selfLookAt && targetTransform(world, rig.lookAtTarget) != nullptr;
+    auto* body = dynamic_cast<cinerig::Follow*>(camera.component(cinerig::Stage::Body));
+    auto* aim = dynamic_cast<cinerig::HardLookAt*>(camera.component(cinerig::Stage::Aim));
+    const bool bodyMatches = (body != nullptr) == wantFollow;
+    const bool aimMatches = (aim != nullptr) == wantLookAt;
+    if (!bodyMatches || !aimMatches) {
+        camera.pipeline().clear();
+        body = nullptr;
+        aim = nullptr;
+        if (wantFollow) {
+            body = static_cast<cinerig::Follow*>(
+                camera.pipeline().set(cinerig::Stage::Body, std::make_unique<cinerig::Follow>()));
+        }
+        if (wantLookAt) {
+            aim = static_cast<cinerig::HardLookAt*>(camera.pipeline().set(
+                cinerig::Stage::Aim, std::make_unique<cinerig::HardLookAt>()));
+        }
+    }
+
+    if (body != nullptr) {
+        const float damping =
+            std::isfinite(rig.followDamping) ? std::max(0.0f, rig.followDamping) : 0.0f;
+        body->followOffset = toCineRig(rig.followOffset);
+        body->trackerSettings.bindingMode = cinerig::BindingMode::WorldSpace;
+        body->trackerSettings.positionDamping = {damping, damping, damping};
+        body->trackerSettings.rotationDamping = {damping, damping, damping};
+        body->trackerSettings.validate();
+    }
+    if (aim != nullptr) {
+        aim->lookAtOffset = toCineRig(rig.lookAtOffset);
+    }
+
+    camera.targets.tracking =
+        wantFollow ? cinerig::TargetRef::entity(rig.followTarget.value) : cinerig::TargetRef{};
+    camera.targets.lookAt =
+        wantLookAt ? cinerig::TargetRef::entity(rig.lookAtTarget.value) : cinerig::TargetRef{};
+    camera.targets.customLookAt = wantLookAt;
 }
 
 cinerig::LensSettings toCineRigLens(const CameraRig& rig) {
@@ -300,6 +463,7 @@ bool CameraService::Impl::syncRigs(World& world, std::string* error) {
         camera->priority = cinerig::PrioritySettings(rig->priority);
         camera->lens = toCineRigLens(*rig);
         camera->lens.aspect = aspect_;
+        configureTargets(*camera, *rig, world);
         system_.setCameraEnabled(entry.camera, rig->enabled);
 #endif
     }
@@ -334,19 +498,47 @@ void CameraService::Impl::updateFallbackFrame(World& world) {
         return;
     }
 
-    const entt::entity entity = world.lookup(best->id);
-    const LocalTransform* transform =
-        entity == entt::null ? nullptr : world.registry().try_get<LocalTransform>(entity);
-    if (transform == nullptr) {
+    const LocalTransform* rigTransform = targetTransform(world, best->id);
+    const bool selfFollow = best->rig.followTarget == best->id;
+    const bool selfLookAt = best->rig.lookAtTarget == best->id;
+    const LocalTransform* followTransform =
+        selfFollow ? nullptr : targetTransform(world, best->rig.followTarget);
+    const LocalTransform* lookAtTransform =
+        selfLookAt ? nullptr : targetTransform(world, best->rig.lookAtTarget);
+    if (rigTransform == nullptr && followTransform == nullptr) {
         clearFrame();
         return;
+    }
+
+    Vec3 position{};
+    Quat rotation = Quat::identity();
+    if (followTransform != nullptr) {
+        position = addVec(followTransform->position,
+                          rotateVec(followTransform->rotation, best->rig.followOffset));
+        rotation = followTransform->rotation;
+    } else {
+        position = rigTransform->position;
+        rotation = rigTransform->rotation;
+    }
+    if (lookAtTransform != nullptr) {
+        const Vec3 lookAtPosition =
+            addVec(lookAtTransform->position,
+                   rotateVec(lookAtTransform->rotation, best->rig.lookAtOffset));
+        const Vec3 direction = {
+            lookAtPosition.x - position.x,
+            lookAtPosition.y - position.y,
+            lookAtPosition.z - position.z,
+        };
+        if (dotVec(direction, direction) > 1.0e-12f) {
+            rotation = lookRotation(direction, worldUp_);
+        }
     }
 
     frame_.hasCamera = true;
     frame_.camera = best->id;
     frame_.priority = best->rig.priority;
-    frame_.position = transform->position;
-    frame_.rotation = applyDutch(transform->rotation, best->rig.dutchDegrees);
+    frame_.position = position;
+    frame_.rotation = applyDutch(rotation, best->rig.dutchDegrees);
     frame_.fieldOfView = best->rig.fieldOfView;
     frame_.nearClip = best->rig.nearClip;
     frame_.farClip = best->rig.farClip;
