@@ -201,7 +201,8 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
     Audio/Control 写入 service 事件向量并 enqueue `entt::dispatcher`。
   - Control 轨的 `updateTimeControl` 通过 Host `timeControlsInHierarchy()` 接到
     绑定对象的 `ITimeControl`，产生 Start/SetTime/Stop 事件；`searchHierarchy`
-    子层级 target、嵌套 Director/Particle/Prefab target 后置。
+    为 true 时按 `Children` 深度优先把子层级 target 一并纳入。嵌套
+    Director/Particle/Prefab target 后置。
   - Audio 目前只发 `TimelineAudioEvent`（schedule/pause/volume 等），真实音频后端由
     M7 消费；专用相机轨仍待接入。
   - `TimelineSystem::update` 负责播放/暂停/seek/速度；seek 与 Unity 一致不触发
@@ -249,12 +250,12 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - `hbn.timeline.*`：JSON 的 Animation/Activation/Audio/Signal/Control 轨道、1.5s
   marker 触发、seek 不触发通知、pause 冻结、speed 缩放；解码 `.ab` 后 Pose 写入
   joint `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`，Control 轨
-  驱动绑定 target 的 Start/SetTime/Stop 事件。
+  驱动绑定 target 的 Start/SetTime/Stop，并验证 `searchHierarchy` 递归到孙对象。
 
 待完成：
 
 1. 根运动开关关闭路径与多循环边界。
 2. CineRig procedural body/aim、target group、physics deocclusion 后置；
    游戏循环中需要固定 `CameraRigSystem -> CameraSyncSystem` 的调度顺序。
-3. Timeline：真实音频后端消费 audio 事件、Control 子层级/嵌套 Director/Particle/
-   Prefab target 与专用相机轨；Video 轨道后置。
+3. Timeline：真实音频后端消费 audio 事件、Control 的嵌套 Director/Particle/Prefab
+   target 与专用相机轨；Video 轨道后置。

@@ -107,6 +107,38 @@ constexpr std::string_view kControlJson = R"json(
 }
 )json";
 
+constexpr std::string_view kHierarchyControlJson = R"json(
+{
+  "version": 1,
+  "name": "TimelineHierarchyControlTest",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "TimeControlRoot", "kind": "gameObject" }
+  ],
+  "tracks": [
+    { "index": 0, "kind": "control", "name": "Control", "binding": 0, "clips": [0] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Control",
+      "start": 0.0,
+      "duration": 1.0,
+      "asset": {
+        "type": "control",
+        "active": false,
+        "updateParticle": false,
+        "updateDirector": false,
+        "updateTimeControl": true,
+        "searchHierarchy": true
+      }
+    }
+  ],
+  "markers": []
+}
+)json";
+
 constexpr std::string_view kAnimationJson = R"json(
 {
   "version": 1,
@@ -276,6 +308,7 @@ TEST_CASE("timeline control track drives the bound time control target") {
     CHECK(error.empty());
 
     const hbn::PersistentId target = world.commands().create({});
+    const hbn::PersistentId child = world.commands().create(target);
     const hbn::PersistentId player =
         world.commands().create({}, [&world, guid, target](const entt::entity entity) {
             hbn::timeline::TimelinePlayer component;
@@ -285,6 +318,9 @@ TEST_CASE("timeline control track drives the bound time control target") {
             world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
         });
     world.commands().flush(world.registry());
+    world.registry()
+        .get_or_emplace<hbn::Children>(world.lookup(target))
+        .value.push_back(world.lookup(child));
 
     REQUIRE(service.update(world, 0.5f, &error));
     CHECK(error.empty());
@@ -308,6 +344,61 @@ TEST_CASE("timeline control track drives the bound time control target") {
         stopped = stopped || event.action == hbn::timeline::TimelineControlEvent::Action::Stop;
     }
     CHECK(stopped);
+}
+
+TEST_CASE("timeline control track searches child time control targets") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid guid = makeGuid();
+    std::string error;
+    REQUIRE(service.loadAsset(
+        guid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kHierarchyControlJson.data()),
+                                   kHierarchyControlJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId root = world.commands().create({});
+    const hbn::PersistentId child = world.commands().create(root);
+    const hbn::PersistentId grandchild = world.commands().create(child);
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, guid, root](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            component.bindings = {root};
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+    world.registry()
+        .get_or_emplace<hbn::Children>(world.lookup(root))
+        .value.push_back(world.lookup(child));
+    world.registry()
+        .get_or_emplace<hbn::Children>(world.lookup(child))
+        .value.push_back(world.lookup(grandchild));
+
+    REQUIRE(service.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    bool rootTime = false;
+    bool childTime = false;
+    bool grandchildTime = false;
+    for (const hbn::timeline::TimelineControlEvent& event : service.controlEvents()) {
+        CHECK(event.player == player);
+        if (event.action != hbn::timeline::TimelineControlEvent::Action::SetTime ||
+            std::abs(event.time - 0.5) >= 1e-5) {
+            continue;
+        }
+        rootTime = rootTime || event.target == root;
+        childTime = childTime || event.target == child;
+        grandchildTime = grandchildTime || event.target == grandchild;
+    }
+    CHECK(rootTime);
+    CHECK(childTime);
+    CHECK(grandchildTime);
 }
 
 TEST_CASE("timeline animation track applies the decoded clip pose") {

@@ -359,6 +359,10 @@ struct TargetSet {
     std::unique_ptr<TimeControlTarget> timeControl;
     ::timeline::ISignalTarget* signalView = nullptr;
     ::timeline::ITimeControl* timeControlView = nullptr;
+    PersistentId owner{};
+    std::vector<std::unique_ptr<TimeControlTarget>> childTimeControls;
+    std::vector<::timeline::ITimeControl*> hierarchyTimeControlViews;
+    bool hierarchyTimeControlsBuilt = false;
 };
 
 class Host final : public ::timeline::ITimelineHost {
@@ -367,8 +371,9 @@ class Host final : public ::timeline::ITimelineHost {
         defaultSignal_ = std::make_unique<SignalTarget>(hooks_, player_, player_);
     }
 
-    bool prepare(const ::timeline::TimelineAsset& asset,
-                 const std::vector<PersistentId>& bindings) {
+    bool prepare(const ::timeline::TimelineAsset& asset, const std::vector<PersistentId>& bindings,
+                 World& world) {
+        world_ = &world;
         targets_.clear();
         targets_.reserve(asset.bindings.size());
         for (std::size_t index = 0; index < asset.bindings.size(); ++index) {
@@ -377,6 +382,7 @@ class Host final : public ::timeline::ITimelineHost {
                 index < bindings.size() ? bindings[index] : PersistentId::invalid();
 
             auto set = std::make_unique<TargetSet>();
+            set->owner = target;
             if (target.valid()) {
                 if (binding.kind == ::timeline::BindingKind::Animation) {
                     auto animation = std::make_unique<AnimationTarget>(hooks_, target);
@@ -447,12 +453,18 @@ class Host final : public ::timeline::ITimelineHost {
     }
 
     std::span<::timeline::ITimeControl* const>
-    timeControlsInHierarchy(const ::timeline::BindingId id, bool) override {
+    timeControlsInHierarchy(const ::timeline::BindingId id, const bool includeChildren) override {
         TargetSet* set = target(id);
         if (set == nullptr || set->timeControlView == nullptr) {
             return {};
         }
-        return {&set->timeControlView, 1};
+        if (!includeChildren) {
+            return {&set->timeControlView, 1};
+        }
+        if (!set->hierarchyTimeControlsBuilt) {
+            buildTimeControlHierarchy(*set);
+        }
+        return {set->hierarchyTimeControlViews.data(), set->hierarchyTimeControlViews.size()};
     }
 
     std::span<::timeline::ISignalTarget* const>
@@ -486,6 +498,43 @@ class Host final : public ::timeline::ITimelineHost {
     void logWarning(const char* message) override { hooks_->warn(message); }
 
   private:
+    void buildTimeControlHierarchy(TargetSet& set) {
+        set.hierarchyTimeControlsBuilt = true;
+        set.hierarchyTimeControlViews.push_back(set.timeControlView);
+        if (world_ == nullptr || !set.owner.valid()) {
+            return;
+        }
+        entt::registry& registry = world_->registry();
+        const entt::entity root = world_->lookup(set.owner);
+        if (root == entt::null) {
+            return;
+        }
+        std::vector<entt::entity> stack{root};
+        std::unordered_set<entt::entity> visited;
+        while (!stack.empty()) {
+            const entt::entity entity = stack.back();
+            stack.pop_back();
+            if (!visited.insert(entity).second) {
+                continue;
+            }
+            if (entity != root) {
+                const PersistentId id = world_->persistentId(entity);
+                if (id.valid()) {
+                    auto target = std::make_unique<TimeControlTarget>(hooks_, player_, id);
+                    set.hierarchyTimeControlViews.push_back(target.get());
+                    set.childTimeControls.push_back(std::move(target));
+                }
+            }
+            const Children* children = registry.try_get<Children>(entity);
+            if (children != nullptr) {
+                for (auto iterator = children->value.rbegin(); iterator != children->value.rend();
+                     ++iterator) {
+                    stack.push_back(*iterator);
+                }
+            }
+        }
+    }
+
     TargetSet* target(const ::timeline::BindingId id) const {
         if (!id.valid() || id.index == 0 || static_cast<std::size_t>(id.index) > targets_.size()) {
             return nullptr;
@@ -495,6 +544,7 @@ class Host final : public ::timeline::ITimelineHost {
 
     RuntimeHooks* hooks_ = nullptr;
     PersistentId player_{};
+    World* world_ = nullptr;
     std::unique_ptr<SignalTarget> defaultSignal_;
     ::timeline::ISignalTarget* defaultSignalView_ = nullptr;
     std::vector<std::unique_ptr<TargetSet>> targets_;
@@ -764,7 +814,7 @@ bool TimelineRuntime::rebuildPlayer(const PersistentId id, const TimelinePlayer&
     entry.asset = &record.asset;
     entry.bindings = source.bindings;
     entry.host = std::make_unique<Host>(this, id);
-    if (!entry.host->prepare(record.asset, entry.bindings)) {
+    if (!entry.host->prepare(record.asset, entry.bindings, *world_)) {
         return false;
     }
 

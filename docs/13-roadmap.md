@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 132 个用例、常规 85 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 133 个用例、常规 85 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -298,10 +298,10 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   Animation 轨道从 `SkinBinding` 建骨架并把解码 `.ab` 的 Pose 写回 joint
   `LocalTransform`；Activation 通过 `CommandBuffer` 增删 `Disabled`；Signal/
   Audio/Control 产生事件并进入 `entt::dispatcher`；Control 轨经
-  `timeControlsInHierarchy()` 驱动绑定 target 的 Start/SetTime/Stop。
-  `hbn_timeline_tests` 覆盖 marker 帧、seek 不触发通知、暂停/速度、Control
-  与 Animation 轨道。
-- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、Control 子层级/嵌套
+  `timeControlsInHierarchy()` 驱动绑定 target 的 Start/SetTime/Stop，
+  `searchHierarchy` 会递归 `Children`。`hbn_timeline_tests` 覆盖 marker 帧、
+  seek 不触发通知、暂停/速度、Control 子层级与 Animation 轨道。
+- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、Control 的嵌套
   Director/Particle/Prefab target、专用相机轨；CineRig procedural body/aim、
   target group、physics deocclusion 后置。游戏循环需固定
   `CameraRigSystem -> CameraSyncSystem` 调度顺序。

@@ -26,9 +26,10 @@ Keep a Changelog, and the project uses semantic versioning.
   poses to joint `LocalTransform`; Activation queues `Disabled` changes through
   `CommandBuffer`; Signal, Audio, and Control emit typed events into service
   vectors and the world dispatcher. Control `updateTimeControl` reaches bound
-  targets through `timeControlsInHierarchy()` and emits Start/SetTime/Stop.
+  targets through `timeControlsInHierarchy()` and emits Start/SetTime/Stop;
+  `searchHierarchy` walks `Children` depth-first into child targets.
   `hbn.timeline.*` covers marker frames, seek suppression, pause/speed,
-  activation cleanup, control time, and animation playback.
+  activation cleanup, control hierarchy time, and animation playback.
 - Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable
