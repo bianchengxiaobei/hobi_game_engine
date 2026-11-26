@@ -179,6 +179,22 @@ struct AnimationClip::Impl {
 #endif
 };
 
+struct AnimationClip::Sampler::Impl {
+    const AnimationClip* owner = nullptr;
+#if defined(HBN_HAS_ANIM)
+    anim::Skeleton skeleton;
+    anim::Pose sampled;
+#endif
+};
+
+AnimationClip::Sampler::Sampler(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+AnimationClip::Sampler::~Sampler() = default;
+
+AnimationClip::Sampler::Sampler(Sampler&&) noexcept = default;
+
+AnimationClip::Sampler& AnimationClip::Sampler::operator=(Sampler&&) noexcept = default;
+
 AnimationClip::AnimationClip() : impl_(std::make_unique<Impl>()) {}
 
 AnimationClip::AnimationClip(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -273,33 +289,34 @@ std::span<const PropertyChannel> AnimationClip::properties() const noexcept {
     return std::span<const PropertyChannel>(impl_->properties);
 }
 
-bool AnimationClip::sample(const Skeleton& skeleton, const float time, Pose& pose,
-                           std::string* error) const {
+std::unique_ptr<AnimationClip::Sampler> AnimationClip::makeSampler(const Skeleton& skeleton,
+                                                                   std::string* error) const {
 #if !defined(HBN_HAS_ANIM)
     (void)skeleton;
-    (void)time;
-    (void)pose;
     fail(error, "animation runtime is unavailable");
-    return false;
+    return nullptr;
 #else
     if (!valid()) {
-        return fail(error, "animation clip is not decoded");
+        fail(error, "animation clip is not decoded");
+        return nullptr;
     }
     if (!skeleton.validate(error)) {
-        return false;
+        return nullptr;
     }
     if (impl_->clip->type != anim::ClipType::BoneLocal) {
-        return fail(error, "humanoid animation clips are not supported yet");
+        fail(error, "humanoid animation clips are not supported yet");
+        return nullptr;
     }
 
     try {
-        anim::Skeleton target;
-        target.reserve(skeleton.bones.size());
+        auto state = std::make_unique<Sampler::Impl>();
+        state->owner = this;
+        state->skeleton.reserve(skeleton.bones.size());
         for (std::size_t index = 0; index < skeleton.bones.size(); ++index) {
             const Bone& source = skeleton.bones[index];
             std::string name = source.name.empty() ? "bone" + std::to_string(index) : source.name;
             anim::StringId id = anim::hashString(name);
-            if (target.find(id) >= 0) {
+            if (state->skeleton.find(id) >= 0) {
                 name += "#" + std::to_string(index);
                 id = anim::hashString(name);
             }
@@ -314,14 +331,46 @@ bool AnimationClip::sample(const Skeleton& skeleton, const float time, Pose& pos
                 anim::Quat(source.rotation.w, source.rotation.x, source.rotation.y,
                            source.rotation.z),
                 anim::Vec3(source.scale.x, source.scale.y, source.scale.z));
-            if (target.addBone(id, source.parent, rest, inverseBind) < 0) {
-                return fail(error, "failed to build the animation skeleton");
+            if (state->skeleton.addBone(id, source.parent, rest, inverseBind) < 0) {
+                fail(error, "failed to build the animation skeleton");
+                return nullptr;
             }
         }
+        state->sampled.resizeLike(state->skeleton);
+        if (error != nullptr) {
+            error->clear();
+        }
+        return std::unique_ptr<Sampler>(new Sampler(std::move(state)));
+    } catch (const std::exception& exception) {
+        fail(error, exception.what());
+        return nullptr;
+    }
+#endif
+}
 
-        anim::Pose sampled;
-        sampled.resizeLike(target);
-        anim::sampleClip(*impl_->clip, time, target, nullptr, sampled);
+bool AnimationClip::sample(Sampler& sampler, const float time, Pose& pose,
+                           std::string* error) const {
+#if !defined(HBN_HAS_ANIM)
+    (void)sampler;
+    (void)time;
+    (void)pose;
+    fail(error, "animation runtime is unavailable");
+    return false;
+#else
+    if (!valid()) {
+        return fail(error, "animation clip is not decoded");
+    }
+    if (sampler.impl_ == nullptr || sampler.impl_->owner != this) {
+        return fail(error, "animation sampler does not belong to this clip");
+    }
+    if (impl_->clip->type != anim::ClipType::BoneLocal) {
+        return fail(error, "humanoid animation clips are not supported yet");
+    }
+
+    try {
+        anim::sampleClip(*impl_->clip, time, sampler.impl_->skeleton, nullptr,
+                         sampler.impl_->sampled);
+        const anim::Pose& sampled = sampler.impl_->sampled;
         pose.locals.resize(sampled.local.size());
         for (std::size_t index = 0; index < sampled.local.size(); ++index) {
             const anim::Transform& source = sampled.local[index];
@@ -341,6 +390,15 @@ bool AnimationClip::sample(const Skeleton& skeleton, const float time, Pose& pos
     }
     return true;
 #endif
+}
+
+bool AnimationClip::sample(const Skeleton& skeleton, const float time, Pose& pose,
+                           std::string* error) const {
+    std::unique_ptr<Sampler> sampler = makeSampler(skeleton, error);
+    if (sampler == nullptr) {
+        return false;
+    }
+    return sample(*sampler, time, pose, error);
 }
 
 bool AnimationClip::sampleProperty(const std::size_t index, const float time, float& value,

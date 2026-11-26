@@ -43,7 +43,16 @@ struct ClipRecord {
     bool failed = false;
 };
 
-std::string clipKey(const asset::AssetGuid& guid) { return guid.toHex(); }
+struct AssetGuidHash {
+    std::size_t operator()(const asset::AssetGuid& guid) const noexcept {
+        std::uint64_t hash = 1469598103934665603ull;
+        for (const std::uint8_t byte : guid.bytes) {
+            hash ^= byte;
+            hash *= 1099511628211ull;
+        }
+        return static_cast<std::size_t>(hash);
+    }
+};
 
 struct MorphBinding {
     std::size_t property = 0;
@@ -451,10 +460,20 @@ struct AnimatorSystem::Impl {
         bool active = false;
     };
 
+    struct SamplerEntry {
+        asset::AssetGuid guid{};
+        std::unique_ptr<animation::AnimationClip::Sampler> sampler;
+    };
+
     struct SkeletonCache {
         animation::Skeleton skeleton;
         std::vector<PersistentId> joints;
+        std::vector<entt::entity> jointEntities;
         animation::Pose previousPose;
+        animation::Pose sampledPose;
+        animation::Pose transitionPose;
+        animation::Pose layeredPose;
+        std::deque<SamplerEntry> samplers;
         std::deque<MorphBindingSet> morphBindings;
         std::vector<float> morphTargetValues;
         std::vector<float> morphSourceValues;
@@ -467,11 +486,38 @@ struct AnimatorSystem::Impl {
         TransitionCache transition;
         std::uint64_t frame = 0;
         std::uint64_t morphClipGeneration = 0;
+        std::uint64_t samplerGeneration = 0;
         float lastTime = 0.0f;
         bool hasPreviousPose = false;
         bool hasPreviousSample = false;
         bool applyRootMotion = false;
     };
+
+    animation::AnimationClip::Sampler* samplerFor(SkeletonCache& cache,
+                                                  const asset::AssetGuid& guid,
+                                                  const animation::AnimationClip& clip,
+                                                  const animation::Skeleton& skeleton,
+                                                  std::string* error) {
+        if (cache.samplerGeneration != clipGeneration) {
+            cache.samplers.clear();
+            cache.samplerGeneration = clipGeneration;
+        }
+        for (SamplerEntry& entry : cache.samplers) {
+            if (entry.guid == guid && entry.sampler != nullptr) {
+                return entry.sampler.get();
+            }
+        }
+        std::unique_ptr<animation::AnimationClip::Sampler> sampler =
+            clip.makeSampler(skeleton, error);
+        if (sampler == nullptr) {
+            return nullptr;
+        }
+        SamplerEntry entry;
+        entry.guid = guid;
+        entry.sampler = std::move(sampler);
+        cache.samplers.push_back(std::move(entry));
+        return cache.samplers.back().sampler.get();
+    }
 
     MorphBindingSet& morphBindingsFor(SkeletonCache& cache, const asset::AssetGuid& guid,
                                       const animation::AnimationClip& clip,
@@ -506,8 +552,7 @@ struct AnimatorSystem::Impl {
     ClipLoadStatus loadClip(const asset::AssetGuid& guid, animation::AnimationClip*& clip,
                             std::string& error) {
         clip = nullptr;
-        const std::string key = clipKey(guid);
-        auto found = clips.find(key);
+        auto found = clips.find(guid);
         if (found != clips.end()) {
             ClipRecord& record = found->second;
             if (record.clip != nullptr && record.clip->valid()) {
@@ -550,7 +595,7 @@ struct AnimatorSystem::Impl {
             return ClipLoadStatus::Missing;
         }
 
-        ClipRecord& record = clips[key];
+        ClipRecord& record = clips[guid];
         if (assets == nullptr) {
             record.error = "no asset service is attached";
             return ClipLoadStatus::Missing;
@@ -577,7 +622,7 @@ struct AnimatorSystem::Impl {
 
     asset::AssetService* assets = nullptr;
     AnimatorStats stats;
-    std::unordered_map<std::string, ClipRecord> clips;
+    std::unordered_map<asset::AssetGuid, ClipRecord, AssetGuidHash> clips;
     std::unordered_map<entt::entity, SkeletonCache> skeletons;
     std::uint64_t frame = 0;
     std::uint64_t clipGeneration = 0;
@@ -604,8 +649,7 @@ bool AnimatorSystem::setClip(asset::AssetGuid guid, std::unique_ptr<animation::A
         return fail(error, "animation clip is invalid");
     }
 
-    const std::string key = clipKey(guid);
-    auto found = impl_->clips.find(key);
+    auto found = impl_->clips.find(guid);
     if (found != impl_->clips.end()) {
         if (found->second.handle.valid() && impl_->assets != nullptr) {
             impl_->assets->release(found->second.handle);
@@ -614,7 +658,7 @@ bool AnimatorSystem::setClip(asset::AssetGuid guid, std::unique_ptr<animation::A
     }
     ClipRecord record;
     record.clip = std::move(clip);
-    impl_->clips.emplace(key, std::move(record));
+    impl_->clips.emplace(guid, std::move(record));
     ++impl_->clipGeneration;
     if (error != nullptr) {
         error->clear();
@@ -732,6 +776,10 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                     continue;
                 }
                 next.joints = binding->joints;
+                next.jointEntities.reserve(binding->joints.size());
+                for (const PersistentId joint : binding->joints) {
+                    next.jointEntities.push_back(world.lookup(joint));
+                }
             }
             next.frame = frame;
             if (cached != impl_->skeletons.end()) {
@@ -803,7 +851,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             finished && player.playing && dt != 0.0f && player.speed != 0.0f &&
             (player.speed > 0.0f ? previousTime < clip->duration() : previousTime > 0.0f);
 
-        animation::Pose pose;
+        animation::Pose& pose = cache->sampledPose;
         bool sourceReady = false;
         bool fadeComplete = false;
         float fadeWeight = 1.0f;
@@ -862,7 +910,9 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
         if (binding != nullptr) {
             std::string sampleError;
-            if (!clip->sample(skeleton, nextTime, pose, &sampleError)) {
+            animation::AnimationClip::Sampler* sampler =
+                impl_->samplerFor(*cache, guid, *clip, skeleton, &sampleError);
+            if (sampler == nullptr || !clip->sample(*sampler, nextTime, pose, &sampleError)) {
                 ++impl_->stats.failed;
                 noteError(&firstError, sampleError);
                 continue;
@@ -873,8 +923,11 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 continue;
             }
             if (transitionWasActive && sourceReady && !fadeComplete) {
-                animation::Pose sourcePose;
-                if (sourceClip->sample(skeleton, sourceNext, sourcePose, &sampleError) &&
+                animation::Pose& sourcePose = cache->transitionPose;
+                animation::AnimationClip::Sampler* sourceSampler =
+                    impl_->samplerFor(*cache, sourceGuid, *sourceClip, skeleton, &sampleError);
+                if (sourceSampler != nullptr &&
+                    sourceClip->sample(*sourceSampler, sourceNext, sourcePose, &sampleError) &&
                     sourcePose.matches(skeleton)) {
                     blendPose(sourcePose, pose, fadeWeight);
                 } else {
@@ -961,7 +1014,10 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             sample.additive = layer.additive;
             sample.boneMask = &layer.boneMask;
             if (binding != nullptr) {
-                if (!layerClip->sample(skeleton, layerStep.time, sample.pose, &layerError) ||
+                animation::AnimationClip::Sampler* layerSampler =
+                    impl_->samplerFor(*cache, layerGuid, *layerClip, skeleton, &layerError);
+                if (layerSampler == nullptr ||
+                    !layerClip->sample(*layerSampler, layerStep.time, sample.pose, &layerError) ||
                     !sample.pose.matches(skeleton)) {
                     ++impl_->stats.layerClipsSkipped;
                     continue;
@@ -974,7 +1030,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
 
         if (binding != nullptr) {
             const animation::Pose* writePose = &pose;
-            animation::Pose layeredPose;
+            animation::Pose& layeredPose = cache->layeredPose;
             if (!layerSamples.empty()) {
                 layeredPose = pose;
                 for (const LayerSample& sample : layerSamples) {
@@ -989,7 +1045,18 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
 
             bool wroteAll = true;
             for (std::size_t index = 0; index < writePose->locals.size(); ++index) {
-                const entt::entity jointEntity = world.lookup(binding->joints[index]);
+                entt::entity jointEntity =
+                    index < cache->jointEntities.size() ? cache->jointEntities[index] : entt::null;
+                if (jointEntity == entt::null || !registry.valid(jointEntity)) {
+                    if (index >= binding->joints.size()) {
+                        wroteAll = false;
+                        break;
+                    }
+                    jointEntity = world.lookup(binding->joints[index]);
+                    if (index < cache->jointEntities.size()) {
+                        cache->jointEntities[index] = jointEntity;
+                    }
+                }
                 LocalTransform* transform = registry.try_get<LocalTransform>(jointEntity);
                 if (jointEntity == entt::null || transform == nullptr) {
                     wroteAll = false;

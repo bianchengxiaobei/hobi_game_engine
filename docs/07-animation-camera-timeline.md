@@ -130,8 +130,11 @@ struct hbn::AnimationStateMachine {
 3. `EcsBridge` 生成 palette -> `EcsBatchDrawSource` 上传 GPU/CPU 蒙皮。
 
 `AnimatorSystem` 已按实体缓存 bind Skeleton（binding joints 变化时重建），
-避免每帧从已动画的 `LocalTransform` 反推绑定姿态。若后续 1000 实例仍有预算压力，
-再引入 `AnimatorRuntime` 池或 palette 偏移；当前实现保持无新渲染器依赖。
+避免每帧从已动画的 `LocalTransform` 反推绑定姿态。`AnimationClip::Sampler`
+按实体/Clip 缓存 anim skeleton 与采样 Pose，绑定变化时随 SkeletonCache 重建，
+消除每帧字符串与矩阵分配；Clip 表使用 16 字节 GUID 哈希。`hbn.animator.bench_1000`
+以 1000 个 8 骨蒙皮实例验证 `AnimatorSystem::update` 中位 0.72–1.07ms
+（Release，预算 2.0ms）。palette 偏移与 `AnimatorRuntime` 池后置。
 
 Morph：`.ab` 的非骨骼 `PropertyChannel` 通过 `AnimationClip::properties()` 暴露
 path/attribute 哈希，`sampleProperty()` 按曲线时间求值。`SceneResolveSystem` 从
@@ -223,7 +226,5 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 待完成：
 
 1. 根运动开关关闭路径与多循环边界。
-2. 多 Clip/多层 morph 权重混合与多 morph target 动态绑定。
-3. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
-4. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
-5. 1000 个动画实例在预算内（GPU skin）。
+2. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
+3. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。

@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 121 个用例、常规 80 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 122 个用例、常规 81 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -228,9 +228,10 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 当前进度（2026-11-26）：
 
 - 新增 `hbn_animation` 模块：`AnimationClip::decode` 解码 AnimancerCpp `.ab`
-  BoneLocal 数据，`Skeleton`/`Pose` 为引擎侧类型，`sample` 构建 anim skeleton
-  并输出局部 TRS；Humanoid clip 暂返回明确错误。无 AnimancerCpp 时模块以 stub
-  编译，单测覆盖解码、采样、非法骨架与空数据。
+  BoneLocal 数据，`Skeleton`/`Pose` 为引擎侧类型；`AnimationClip::Sampler`
+  缓存 anim skeleton 并输出局部 TRS，`AnimatorSystem` 按实体/Clip 复用；
+  Humanoid clip 暂返回明确错误。无 AnimancerCpp 时模块以 stub 编译，单测覆盖
+  解码、采样、非法骨架与空数据。
 - `hbn_scene::AnimatorSystem` 已接入：从 `SkinBinding` + joint 层级构造 Skeleton，
   按 GUID 加载 RawFile `.ab`（或 `decodeClip` 注入），推进播放时间并把 Pose 写回
   joint `LocalTransform`；渲染前调用 `updateLocalToWorld` 后现有 `EcsBridge`
@@ -262,7 +263,11 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   从 0 进入、source-only 淡出到 0；`layers` 的 morph 按层序 override/additive，
   层权重归零或移除时恢复基础值。绑定按 Clip GUID 缓存，在 `targetNames`/权重数量
   变化时重建，覆盖多 target 动态改名；单测覆盖跨 Clip、双 morph 层和 target 重绑定。
-- 待完成：1000 实例预算。
+- 1000 实例预算：新增 `hbn.animator.bench_1000`，1000 个 8 骨蒙皮实例在 Release
+  60 帧下仅计时 `AnimatorSystem::update`；本机空闲时中位 0.48–0.65ms，
+  低于 2.0ms 上限。`AnimationClip::Sampler` 与逐实体/逐 Clip sampler 缓存消除了
+  每帧重建 anim skeleton，Clip 表改用 16 字节 GUID 哈希避免字符串键分配；M5
+  验收项完成。
 
 ## M6 相机与时间线（5 - 5.5 月）
 

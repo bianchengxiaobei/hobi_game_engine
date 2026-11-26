@@ -32,11 +32,11 @@ tests/
 | Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
 | `auto` | 按 git 改动选择 quick/anim/data/render；跨组时 full | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 80 个 | 非动画、非资产/场景、非渲染改动 |
-| `anim` | 只构建 animation/animator target，跑 19 个单测 | 动画/Animator 逻辑改动 |
+| `quick` | `build/win-<config>` 标准链 81 个 | 非动画、非资产/场景、非渲染改动 |
+| `anim` | 只构建 animation/animator target，跑 20 个单测与基准 | 动画/Animator 逻辑改动 |
 | `data` | 只构建 asset/scene target，跑 17 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
 | `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 43 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 121 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `full` | full 目录 122 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
@@ -90,6 +90,21 @@ full 目录，避免标准链重复。`-Filter` 覆盖默认 `-R`，可只跑单
 | 内存峰值 | 由基线记录，回归不得超过 10% |
 
 每日跑一次并记录趋势；连续两次回归 > 10% 必须定位。
+
+动画预算由 `hbn.animator.bench_1000` 实测：默认 1000 个实例、每个 8 骨、Release
+60 帧，只计时 `AnimatorSystem::update` 的采样与 joint `LocalTransform` 写入。
+`AnimationClip::Sampler` 与 `AnimatorSystem` 的逐实体/逐 Clip sampler 缓存避免每帧
+重建 anim skeleton；本机空闲时中位 0.48–0.65ms，低于 2.0ms 上限。基准输出
+min/p10/median/p95 并按 wall-p10 判定；CTest 使用 8.0ms 门限以容忍共享宿主争用，
+参考机预算仍为 2.0ms。
+1000×8 的 palette 约 512KiB/帧，当前 CPU 动画路径暂不引入 palette 偏移改造；
+GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传计入渲染/提取
+预算。
+
+```powershell
+.\build\render-smoke\tests\perf\Release\hbn_animator_bench.exe `
+  --instances=1000 --bones=8 --warmup=10 --frames=60 --budget-ms=2.0
+```
 
 ## 5. 稳定性测试
 

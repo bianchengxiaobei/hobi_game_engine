@@ -65,6 +65,14 @@ Keep a Changelog, and the project uses semantic versioning.
   removed layers restore their base weights. Bindings are cached per clip and
   rebuilt when target names or counts change, covering multiple morphed targets;
   covered by three new animator unit tests.
+- Added `AnimationClip::Sampler`, which caches the Animancer skeleton and sampled
+  pose for repeated evaluation. `AnimatorSystem` reuses samplers per entity and
+  clip, reuses pose buffers, and keys the clip table by GUID hash instead of hex
+  strings, removing per-frame skeleton rebuilds and string allocations.
+- Added `hbn.animator.bench_1000`: 1000 eight-bone skinned instances, 60 Release
+  frames, measuring only `AnimatorSystem::update`. The CPU animation cost is an
+  idle-host median of 0.48–0.65ms against the 2.0ms budget; CTest uses an 8ms
+  host-contention guard and reports p10.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

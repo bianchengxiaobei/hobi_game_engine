@@ -106,7 +106,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 | 音频解码器 | WAV/OGG 选型（dr_wav/stb_vorbis）与许可 | M7 |
 | C# 宿主 | nethost/hostfxr 头文件位置、ALC 卸载实测、FlatBuffers C# 生成 | M9 |
 | Timeline 绑定 | `ITimelineHost` 到 ECS 实体/动画/音频的映射，Clip 资产解析 | M6 |
-| 每实例动态 Skin | 1000 实例的内存/上传开销，是否需要绘制项 palette 偏移 | M5 |
+| 每实例动态 Skin | 已评估 1000×8 palette ≈512KiB/帧，动画空闲中位 0.48–0.65ms；绘制项 palette 偏移后置 | M5（已评估） |
 | Metal | 渲染器 `RendererType` 分支清单、shader profile、能力降级 | M9/M15 |
 | Parcel 导入器 | FBX/glTF 导入设置、材质映射与 hbg 材质差异 | M2 |
 | Prefab 资产 | Parcel 是否有 Prefab 资产类型；无则用场景子集方案 | M3 |

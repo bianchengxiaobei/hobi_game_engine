@@ -88,6 +88,15 @@ TEST_CASE("animation clip decodes and samples a bone local clip") {
     CHECK(pose.locals[1].translation.y == doctest::Approx(2.0f));
     CHECK(pose.locals[1].translation.z == doctest::Approx(3.0f));
 
+    std::unique_ptr<hbn::animation::AnimationClip::Sampler> sampler =
+        decoded->makeSampler(target, &error);
+    REQUIRE(sampler != nullptr);
+    hbn::animation::Pose sampled;
+    REQUIRE(decoded->sample(*sampler, 0.25f, sampled, &error));
+    CHECK(sampled.locals[1].translation.x == doctest::Approx(2.5f));
+    REQUIRE(decoded->sample(*sampler, 0.75f, sampled, &error));
+    CHECK(sampled.locals[1].translation.x == doctest::Approx(7.5f));
+
     hbn::animation::Skeleton invalid;
     hbn::animation::Bone child;
     child.parent = 1;
@@ -95,6 +104,7 @@ TEST_CASE("animation clip decodes and samples a bone local clip") {
     CHECK_FALSE(invalid.validate(&error));
     CHECK_FALSE(decoded->sample(invalid, 0.0f, pose, &error));
     CHECK_FALSE(error.empty());
+    CHECK(decoded->makeSampler(invalid, &error) == nullptr);
 
     CHECK(hbn::animation::AnimationClip::decode({}, &error) == nullptr);
 #endif

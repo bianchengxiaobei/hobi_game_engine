@@ -69,11 +69,11 @@ Debug/Release 两套矩阵：
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/data/render
-.\tools\run-tests.ps1 -Mode quick      # 标准链 80 个；与动画/渲染无关的改动
-.\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator 19 个
+.\tools\run-tests.ps1 -Mode quick      # 标准链 81 个；与动画/渲染无关的改动
+.\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator 20 个
 .\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 17 个
 .\tools\run-tests.ps1 -Mode render     # render/scene/asset 43 个（含 GPU smoke）
-.\tools\run-tests.ps1 -Mode full       # full 121 个；跨模块/CMake/每日/CI
+.\tools\run-tests.ps1 -Mode full       # full 122 个；跨模块/CMake/每日/CI
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```

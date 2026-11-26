@@ -77,6 +77,28 @@ class AnimationClip {
     std::span<const Event> events() const noexcept;
     std::span<const PropertyChannel> properties() const noexcept;
 
+    class Sampler {
+      public:
+        ~Sampler();
+
+        Sampler(Sampler&&) noexcept;
+        Sampler& operator=(Sampler&&) noexcept;
+
+        Sampler(const Sampler&) = delete;
+        Sampler& operator=(const Sampler&) = delete;
+
+      private:
+        friend class AnimationClip;
+
+        struct Impl;
+        explicit Sampler(std::unique_ptr<Impl> impl);
+
+        std::unique_ptr<Impl> impl_;
+    };
+
+    std::unique_ptr<Sampler> makeSampler(const Skeleton& skeleton,
+                                         std::string* error = nullptr) const;
+    bool sample(Sampler& sampler, float time, Pose& pose, std::string* error = nullptr) const;
     bool sample(const Skeleton& skeleton, float time, Pose& pose,
                 std::string* error = nullptr) const;
     bool sampleProperty(std::size_t index, float time, float& value,

@@ -1,3 +1,25 @@
+if(TARGET hbn_scene AND TARGET hbn_animation)
+    add_executable(hbn_animator_bench animator_bench.cpp)
+    target_link_libraries(hbn_animator_bench PRIVATE hbn_scene hbn_animation)
+    hbn_set_engine_warnings(hbn_animator_bench)
+    hbn_set_runtime_library(hbn_animator_bench)
+    set_target_properties(hbn_animator_bench PROPERTIES FOLDER "tests")
+
+    if(TARGET anim)
+        target_compile_definitions(hbn_animator_bench PRIVATE HBN_HAS_ANIM=1)
+        target_link_libraries(hbn_animator_bench PRIVATE anim)
+    endif()
+
+    add_test(NAME hbn.animator.bench_1000
+        COMMAND hbn_animator_bench --instances=1000 --bones=8 --warmup=10
+            --frames=$<IF:$<CONFIG:Debug>,20,60>
+            --budget-ms=$<IF:$<CONFIG:Debug>,20.0,8.0>)
+    set_tests_properties(hbn.animator.bench_1000 PROPERTIES
+        LABELS "anim;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+endif()
+
 if(NOT WIN32 OR NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu OR
    NOT TARGET hbn_render)
     return()

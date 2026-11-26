@@ -150,8 +150,8 @@ switch ($Mode) {
         $testDir = $StdDir
     }
     "anim" {
-        # HBN_HAS_ANIM only exists in the full build; build just the two unit targets.
-        $buildTargets = @("hbn_animation_tests", "hbn_animator_tests")
+        # HBN_HAS_ANIM only exists in the full build; build just the animation targets.
+        $buildTargets = @("hbn_animation_tests", "hbn_animator_tests", "hbn_animator_bench")
         $testFilter = "^hbn\.(animation|animator)\."
     }
     "data" {
