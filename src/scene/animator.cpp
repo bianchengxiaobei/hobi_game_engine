@@ -38,6 +38,119 @@ struct ClipRecord {
 
 std::string clipKey(const asset::AssetGuid& guid) { return guid.toHex(); }
 
+Quat normalizeQuat(Quat value) {
+    const float lengthSquared =
+        value.x * value.x + value.y * value.y + value.z * value.z + value.w * value.w;
+    if (lengthSquared <= 1.0e-12f) {
+        return Quat::identity();
+    }
+    const float inverseLength = 1.0f / std::sqrt(lengthSquared);
+    value.x *= inverseLength;
+    value.y *= inverseLength;
+    value.z *= inverseLength;
+    value.w *= inverseLength;
+    return value;
+}
+
+Quat multiplyQuat(const Quat& lhs, const Quat& rhs) {
+    return Quat{
+        lhs.w * rhs.x + lhs.x * rhs.w + lhs.y * rhs.z - lhs.z * rhs.y,
+        lhs.w * rhs.y - lhs.x * rhs.z + lhs.y * rhs.w + lhs.z * rhs.x,
+        lhs.w * rhs.z + lhs.x * rhs.y - lhs.y * rhs.x + lhs.z * rhs.w,
+        lhs.w * rhs.w - lhs.x * rhs.x - lhs.y * rhs.y - lhs.z * rhs.z,
+    };
+}
+
+void fireClipEvents(World& world, const entt::entity entity, const asset::AssetGuid& clipGuid,
+                    const animation::AnimationClip& clip, float start, float end, float speed,
+                    bool includeStart, std::size_t& fired) {
+    const std::span<const animation::Event> markers = clip.events();
+    const float duration = clip.duration();
+    if (markers.empty() || duration <= 0.0f || speed == 0.0f || end == start) {
+        return;
+    }
+
+    const bool forward = speed > 0.0f;
+    const bool looping = clip.looping();
+    constexpr float kEpsilon = 1.0e-5f;
+    if (!looping) {
+        start = std::clamp(start, 0.0f, duration);
+        end = std::clamp(end, 0.0f, duration);
+    }
+
+    struct PendingEvent {
+        float at = 0.0f;
+        float normalizedTime = 0.0f;
+        std::uint64_t name = 0;
+    };
+    std::vector<PendingEvent> pending;
+    pending.reserve(markers.size());
+
+    for (const animation::Event& marker : markers) {
+        if (!std::isfinite(marker.normalizedTime) || marker.normalizedTime < 0.0f ||
+            marker.normalizedTime > 1.0f) {
+            continue;
+        }
+        const float at = marker.normalizedTime * duration;
+        if (!looping) {
+            const bool afterStart =
+                at > start + kEpsilon || (includeStart && at >= start - kEpsilon);
+            const bool beforeStart =
+                at < start - kEpsilon || (includeStart && at <= start + kEpsilon);
+            const bool crossed = forward ? (afterStart && at <= end + kEpsilon)
+                                         : (beforeStart && at >= end - kEpsilon);
+            if (crossed) {
+                pending.push_back(PendingEvent{at, marker.normalizedTime, marker.name});
+            }
+            continue;
+        }
+
+        if (forward) {
+            const double first = std::ceil((static_cast<double>(start) - at) / duration - 1.0e-6);
+            for (long long cycle = static_cast<long long>(first); pending.size() < 256; ++cycle) {
+                const double value =
+                    static_cast<double>(at) + static_cast<double>(cycle) * duration;
+                if (value > static_cast<double>(end) + kEpsilon) {
+                    break;
+                }
+                const bool afterStart =
+                    value > static_cast<double>(start) + kEpsilon ||
+                    (includeStart && value >= static_cast<double>(start) - kEpsilon);
+                if (afterStart) {
+                    pending.push_back(PendingEvent{static_cast<float>(value), marker.normalizedTime,
+                                                   marker.name});
+                }
+            }
+        } else {
+            const double last = std::floor((static_cast<double>(start) - at) / duration + 1.0e-6);
+            for (long long cycle = static_cast<long long>(last); pending.size() < 256; --cycle) {
+                const double value =
+                    static_cast<double>(at) + static_cast<double>(cycle) * duration;
+                if (value < static_cast<double>(end) - kEpsilon) {
+                    break;
+                }
+                const bool beforeStart =
+                    value < static_cast<double>(start) - kEpsilon ||
+                    (includeStart && value <= static_cast<double>(start) + kEpsilon);
+                if (beforeStart) {
+                    pending.push_back(PendingEvent{static_cast<float>(value), marker.normalizedTime,
+                                                   marker.name});
+                }
+            }
+        }
+    }
+
+    std::sort(pending.begin(), pending.end(),
+              [forward](const PendingEvent& lhs, const PendingEvent& rhs) {
+                  return forward ? lhs.at < rhs.at : lhs.at > rhs.at;
+              });
+    for (const PendingEvent& marker : pending) {
+        world.events().enqueue(
+            AnimationEvent{entity, clipGuid, marker.name, marker.normalizedTime, marker.at});
+        ++fired;
+    }
+}
+
 } // namespace
 
 bool buildSkeleton(World& world, const SkinBinding& binding, animation::Skeleton& skeleton,
@@ -111,7 +224,11 @@ struct AnimatorSystem::Impl {
     struct SkeletonCache {
         animation::Skeleton skeleton;
         std::vector<PersistentId> joints;
+        animation::Pose previousPose;
+        asset::AssetGuid activeClip{};
         std::uint64_t frame = 0;
+        bool hasPreviousPose = false;
+        bool applyRootMotion = false;
     };
 
     ClipLoadStatus loadClip(const asset::AssetGuid& guid, animation::AnimationClip*& clip,
@@ -329,8 +446,22 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
         }
         const animation::Skeleton& skeleton = cache->skeleton;
+        if (!(cache->activeClip == guid) || cache->applyRootMotion != player.applyRootMotion) {
+            cache->activeClip = guid;
+            cache->applyRootMotion = player.applyRootMotion;
+            cache->hasPreviousPose = false;
+        }
+        std::int32_t rootBone = -1;
+        for (std::size_t index = 0; index < skeleton.bones.size(); ++index) {
+            if (skeleton.bones[index].parent < 0) {
+                rootBone = static_cast<std::int32_t>(index);
+                break;
+            }
+        }
 
         const float duration = clip->duration();
+        const float previousTime = player.time;
+        const float rawEndTime = previousTime + dt * player.speed;
         float nextTime = player.time;
         if (player.playing) {
             nextTime += dt * player.speed;
@@ -367,6 +498,26 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             noteError(&firstError, "animation pose does not match the skin skeleton");
             continue;
         }
+        LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
+        if (player.applyRootMotion && ownerTransform != nullptr && player.playing && dt != 0.0f &&
+            cache->hasPreviousPose) {
+            animation::RootMotionDelta delta;
+            std::string rootMotionError;
+            if (!animation::extractRootMotion(skeleton, cache->previousPose, pose, delta, rootBone,
+                                              &rootMotionError)) {
+                ++impl_->stats.failed;
+                noteError(&firstError, rootMotionError);
+                continue;
+            }
+            if (delta.hasMotion) {
+                ownerTransform->position = Vec3{ownerTransform->position.x + delta.translation.x,
+                                                ownerTransform->position.y + delta.translation.y,
+                                                ownerTransform->position.z + delta.translation.z};
+                ownerTransform->rotation =
+                    normalizeQuat(multiplyQuat(ownerTransform->rotation, delta.rotation));
+                ++impl_->stats.rootMotionApplied;
+            }
+        }
 
         bool wroteAll = true;
         for (std::size_t index = 0; index < pose.locals.size(); ++index) {
@@ -377,15 +528,33 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 break;
             }
             const animation::Pose::Local& local = pose.locals[index];
-            transform->position = local.translation;
-            transform->rotation = local.rotation;
-            transform->scale = local.scale;
+            const bool stripRootMotion =
+                player.applyRootMotion && ownerTransform != nullptr && rootBone >= 0 &&
+                static_cast<std::size_t>(rootBone) == index && skeleton.bones[index].parent < 0;
+            if (stripRootMotion) {
+                transform->position = skeleton.bones[index].translation;
+                transform->rotation = skeleton.bones[index].rotation;
+                transform->scale = skeleton.bones[index].scale;
+            } else {
+                transform->position = local.translation;
+                transform->rotation = local.rotation;
+                transform->scale = local.scale;
+            }
         }
         if (!wroteAll) {
             ++impl_->stats.failed;
             noteError(&firstError, "skin joint disappeared while applying the animation pose");
             continue;
         }
+
+        if (player.playing && dt != 0.0f && player.speed != 0.0f) {
+            const float eventEnd = clip->looping() ? rawEndTime : nextTime;
+            fireClipEvents(world, entity, guid, *clip, previousTime, eventEnd, player.speed,
+                           !cache->hasPreviousPose, impl_->stats.eventsFired);
+        }
+
+        cache->previousPose = pose;
+        cache->hasPreviousPose = true;
 
         AnimationPlayer& mutablePlayer = registry.get<AnimationPlayer>(entity);
         mutablePlayer.time = nextTime;

@@ -18,6 +18,14 @@ Keep a Changelog, and the project uses semantic versioning.
   derives the dynamic skin palette after `updateLocalToWorld`.
 - Added `hbn.animator.*` unit coverage and `hbn.render.animated_d3d11`, which
   encodes a looping clip at runtime and verifies GPU deformation over five frames.
+- Animation events now flow from decoded `.ab` markers through
+  `AnimationClip::events()`; `AnimatorSystem` detects crossings across frames and
+  loops, de-duplicates boundary markers, and enqueues `AnimationEvent` through the
+  world dispatcher with the Animancer-compatible FNV-1a name hash.
+- Added `animation::extractRootMotion` and the `AnimationPlayer::applyRootMotion`
+  switch. Enabled root motion accumulates root-bone world delta onto the owner
+  `LocalTransform` and restores the top-level root joint to bind pose so skinning
+  does not apply the motion twice.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

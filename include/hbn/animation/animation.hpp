@@ -38,6 +38,21 @@ struct Pose {
     bool matches(const Skeleton& skeleton) const noexcept;
 };
 
+struct Event {
+    float normalizedTime = 0.0f;
+    std::uint64_t name = 0;
+};
+
+struct RootMotionDelta {
+    Vec3 translation{};
+    Quat rotation{};
+    bool hasMotion = false;
+};
+
+bool extractRootMotion(const Skeleton& skeleton, const Pose& previous, const Pose& current,
+                       RootMotionDelta& delta, std::int32_t rootBone = -1,
+                       std::string* error = nullptr);
+
 class AnimationClip {
   public:
     AnimationClip();
@@ -54,6 +69,7 @@ class AnimationClip {
     bool valid() const noexcept;
     float duration() const noexcept;
     bool looping() const noexcept;
+    std::span<const Event> events() const noexcept;
 
     bool sample(const Skeleton& skeleton, float time, Pose& pose,
                 std::string* error = nullptr) const;

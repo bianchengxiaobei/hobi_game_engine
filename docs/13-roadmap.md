@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；全量 103/103、常规 64/64。
+  截图与 ecs-graphics reference 0-diff；全量 104/104、常规 65/65。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重进入 M5。
@@ -237,7 +237,11 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   自动生成 skin palette。
 - 新增 `hbn.animator.*` 单测与 `hbn.render.animated_d3d11`：运行时编码 Clip、
   驱动单骨 skin，校验 GPU deformation 与 5 帧提交。
-- 待完成：动画 skin golden、动态 morph、根运动、事件派发与 1000 实例预算。
+- 动画事件：`AnimationClip::events` 暴露 marker；`AnimatorSystem` 跨帧/循环检测
+  并 `enqueue` `AnimationEvent` 到 dispatcher，含首帧/循环边界去重。
+- 根运动：`animation::extractRootMotion` 计算根骨世界 delta；`applyRootMotion`
+  开关把 delta 累加到 owner `LocalTransform`，并将顶层根骨局部姿势还原为 bind pose。
+- 待完成：动画 skin golden、动态 morph、过渡/End 事件、1000 实例预算。
 
 ## M6 相机与时间线（5 - 5.5 月）
 

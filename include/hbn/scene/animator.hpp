@@ -6,6 +6,8 @@
 #include <span>
 #include <string>
 
+#include <entt/entity/entity.hpp>
+
 #include <hbn/animation/animation.hpp>
 #include <hbn/asset/asset.hpp>
 
@@ -20,10 +22,20 @@ class AssetService;
 
 namespace scene {
 
+struct AnimationEvent {
+    entt::entity entity = entt::null;
+    asset::AssetGuid clip{};
+    std::uint64_t name = 0;
+    float normalizedTime = 0.0f;
+    float time = 0.0f;
+};
+
 struct AnimatorStats {
     std::size_t animators = 0;
     std::size_t sampled = 0;
     std::size_t bonesWritten = 0;
+    std::size_t eventsFired = 0;
+    std::size_t rootMotionApplied = 0;
     std::size_t missingClips = 0;
     std::size_t pendingClips = 0;
     std::size_t missingSkeletons = 0;

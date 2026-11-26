@@ -1,7 +1,10 @@
 #include <hbn/animation/animation.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <exception>
 #include <utility>
+#include <vector>
 
 #if defined(HBN_HAS_ANIM)
 #include <anim/clip/Clip.h>
@@ -21,7 +24,129 @@ bool fail(std::string* error, std::string message) {
     return false;
 }
 
+Quat normalizeQuat(Quat value) {
+    const float lengthSquared =
+        value.x * value.x + value.y * value.y + value.z * value.z + value.w * value.w;
+    if (lengthSquared <= 1.0e-12f) {
+        return Quat::identity();
+    }
+    const float inverseLength = 1.0f / std::sqrt(lengthSquared);
+    value.x *= inverseLength;
+    value.y *= inverseLength;
+    value.z *= inverseLength;
+    value.w *= inverseLength;
+    return value;
+}
+
+Quat multiplyQuat(const Quat& lhs, const Quat& rhs) {
+    return Quat{
+        lhs.w * rhs.x + lhs.x * rhs.w + lhs.y * rhs.z - lhs.z * rhs.y,
+        lhs.w * rhs.y - lhs.x * rhs.z + lhs.y * rhs.w + lhs.z * rhs.x,
+        lhs.w * rhs.z + lhs.x * rhs.y - lhs.y * rhs.x + lhs.z * rhs.w,
+        lhs.w * rhs.w - lhs.x * rhs.x - lhs.y * rhs.y - lhs.z * rhs.z,
+    };
+}
+
+Vec3 rotateVec(const Quat& rotation, const Vec3& value) {
+    const Vec3 q{rotation.x, rotation.y, rotation.z};
+    const Vec3 t{
+        2.0f * (q.y * value.z - q.z * value.y),
+        2.0f * (q.z * value.x - q.x * value.z),
+        2.0f * (q.x * value.y - q.y * value.x),
+    };
+    return Vec3{
+        value.x + rotation.w * t.x + q.y * t.z - q.z * t.y,
+        value.y + rotation.w * t.y + q.z * t.x - q.x * t.z,
+        value.z + rotation.w * t.z + q.x * t.y - q.y * t.x,
+    };
+}
+
+struct WorldTransform {
+    Vec3 translation{};
+    Quat rotation{};
+    Vec3 scale{1.0f, 1.0f, 1.0f};
+};
+
+WorldTransform compose(const WorldTransform& parent, const Pose::Local& local) {
+    const Vec3 scaledTranslation{
+        parent.scale.x * local.translation.x,
+        parent.scale.y * local.translation.y,
+        parent.scale.z * local.translation.z,
+    };
+    const Vec3 rotated = rotateVec(parent.rotation, scaledTranslation);
+    WorldTransform result;
+    result.translation = Vec3{parent.translation.x + rotated.x, parent.translation.y + rotated.y,
+                              parent.translation.z + rotated.z};
+    result.rotation = normalizeQuat(multiplyQuat(parent.rotation, local.rotation));
+    result.scale = Vec3{parent.scale.x * local.scale.x, parent.scale.y * local.scale.y,
+                        parent.scale.z * local.scale.z};
+    return result;
+}
+
+bool rootWorldTransform(const Skeleton& skeleton, const Pose& pose, std::int32_t rootBone,
+                        WorldTransform& result, std::string* error) {
+    if (!skeleton.validate(error)) {
+        return false;
+    }
+    if (!pose.matches(skeleton)) {
+        return fail(error, "animation pose does not match the skeleton");
+    }
+    if (rootBone < 0) {
+        for (std::size_t index = 0; index < skeleton.bones.size(); ++index) {
+            if (skeleton.bones[index].parent < 0) {
+                rootBone = static_cast<std::int32_t>(index);
+                break;
+            }
+        }
+    }
+    if (rootBone < 0 || static_cast<std::size_t>(rootBone) >= skeleton.bones.size()) {
+        return fail(error, "animation skeleton has no root bone");
+    }
+
+    std::vector<std::int32_t> chain;
+    for (std::int32_t index = rootBone; index >= 0;
+         index = skeleton.bones[static_cast<std::size_t>(index)].parent) {
+        chain.push_back(index);
+    }
+    std::reverse(chain.begin(), chain.end());
+    result = WorldTransform{};
+    result.rotation = Quat::identity();
+    for (const std::int32_t index : chain) {
+        result = compose(result, pose.locals[static_cast<std::size_t>(index)]);
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
 } // namespace
+
+bool extractRootMotion(const Skeleton& skeleton, const Pose& previous, const Pose& current,
+                       RootMotionDelta& delta, const std::int32_t rootBone, std::string* error) {
+    WorldTransform previousWorld;
+    WorldTransform currentWorld;
+    if (!rootWorldTransform(skeleton, previous, rootBone, previousWorld, error) ||
+        !rootWorldTransform(skeleton, current, rootBone, currentWorld, error)) {
+        delta = {};
+        return false;
+    }
+
+    delta.translation = Vec3{currentWorld.translation.x - previousWorld.translation.x,
+                             currentWorld.translation.y - previousWorld.translation.y,
+                             currentWorld.translation.z - previousWorld.translation.z};
+    const Quat inversePrevious{previousWorld.rotation.x * -1.0f, previousWorld.rotation.y * -1.0f,
+                               previousWorld.rotation.z * -1.0f, previousWorld.rotation.w};
+    delta.rotation = normalizeQuat(multiplyQuat(currentWorld.rotation, inversePrevious));
+    const float positionSquared = delta.translation.x * delta.translation.x +
+                                  delta.translation.y * delta.translation.y +
+                                  delta.translation.z * delta.translation.z;
+    delta.hasMotion = positionSquared > 1.0e-12f || std::abs(delta.rotation.w) < 1.0f - 1.0e-6f;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
 
 bool Skeleton::validate(std::string* error) const {
     if (bones.empty()) {
@@ -47,6 +172,7 @@ bool Pose::matches(const Skeleton& skeleton) const noexcept {
 }
 
 struct AnimationClip::Impl {
+    std::vector<Event> events;
 #if defined(HBN_HAS_ANIM)
     std::unique_ptr<anim::Clip> clip;
 #endif
@@ -89,6 +215,12 @@ std::unique_ptr<AnimationClip> AnimationClip::decode(const std::span<const std::
             return nullptr;
         }
         auto impl = std::make_unique<Impl>();
+        impl->events.reserve(decoded->markers.size());
+        for (const anim::EventMarker& marker : decoded->markers) {
+            if (std::isfinite(marker.normalizedTime)) {
+                impl->events.push_back(Event{marker.normalizedTime, marker.name});
+            }
+        }
         impl->clip = std::move(decoded);
         return std::unique_ptr<AnimationClip>(new AnimationClip(std::move(impl)));
     } catch (const std::exception& exception) {
@@ -120,6 +252,13 @@ bool AnimationClip::looping() const noexcept {
 #else
     return valid() && impl_->clip->looping;
 #endif
+}
+
+std::span<const Event> AnimationClip::events() const noexcept {
+    if (impl_ == nullptr) {
+        return {};
+    }
+    return std::span<const Event>(impl_->events);
 }
 
 bool AnimationClip::sample(const Skeleton& skeleton, const float time, Pose& pose,

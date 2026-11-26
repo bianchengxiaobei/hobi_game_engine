@@ -43,6 +43,12 @@ hbn::PersistentId createJoint(hbn::World& world, hbn::PersistentId parent, const
     return id;
 }
 
+struct AnimationEventRecorder {
+    std::vector<hbn::scene::AnimationEvent> events;
+
+    void onEvent(hbn::scene::AnimationEvent& event) { events.push_back(event); }
+};
+
 } // namespace
 
 TEST_CASE("animator samples a clip onto skin joint local transforms") {
@@ -84,12 +90,16 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
         anim::Keyframe{1.0f, 10.0f, 10.0f, 0.0f},
     };
     clip.channels.push_back(channel);
+    clip.markers.push_back(anim::EventMarker{0.5f, anim::hashString("Footstep")});
     const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
     REQUIRE_FALSE(bytes.empty());
     const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
                                           bytes.size());
 
     hbn::scene::AnimatorSystem animator;
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
     std::string error;
     REQUIRE(animator.decodeClip(guid, data, &error));
     CHECK(error.empty());
@@ -98,7 +108,13 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
     CHECK(animator.stats().animators == 1);
     CHECK(animator.stats().sampled == 1);
     CHECK(animator.stats().bonesWritten == 2);
+    CHECK(animator.stats().eventsFired == 1);
     CHECK(animator.stats().failed == 0);
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events[0].entity == world.lookup(renderableId));
+    CHECK(recorder.events[0].name == hbn::fnv1a64("Footstep"));
+    CHECK(recorder.events[0].normalizedTime == doctest::Approx(0.5f));
 
     const hbn::LocalTransform& hips =
         world.registry().get<hbn::LocalTransform>(world.lookup(childJoint));
@@ -110,6 +126,7 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
 
     REQUIRE(animator.update(world, 0.75f, &error));
     CHECK(hips.position.x == doctest::Approx(10.0f));
+    CHECK(animator.stats().eventsFired == 0);
     CHECK_FALSE(world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId)).playing);
     CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId)).time ==
           doctest::Approx(1.0f));
@@ -154,5 +171,62 @@ TEST_CASE("animator reports missing clips and rejects invalid skeletons") {
 
     invalid.joints = {joint};
     CHECK_FALSE(hbn::scene::buildSkeleton(world, invalid, skeleton, &error));
+#endif
+}
+
+TEST_CASE("animator applies root motion from the root bone") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid();
+
+    const hbn::PersistentId renderableId =
+        world.commands().create({}, [&world, joint, guid](const entt::entity entity) {
+            hbn::LocalTransform owner;
+            world.registry().emplace<hbn::LocalTransform>(entity, owner);
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            player.applyRootMotion = true;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    anim::Skeleton source;
+    REQUIRE(source.addBone(anim::hashString("Root"), -1, anim::Transform::identity()) >= 0);
+    anim::BoneLocalClip clip;
+    clip.length = 1.0f;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 10.0f},
+        anim::Keyframe{1.0f, 10.0f, 10.0f, 0.0f},
+    };
+    clip.channels.push_back(channel);
+    const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(bytes.empty());
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().rootMotionApplied == 0);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(renderableId)).position.x ==
+          doctest::Approx(0.0f));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().rootMotionApplied == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(renderableId)).position.x ==
+          doctest::Approx(5.0f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(0.0f));
 #endif
 }

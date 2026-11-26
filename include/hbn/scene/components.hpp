@@ -245,6 +245,7 @@ struct AnimationPlayer {
     float speed = 1.0f;
     float time = 0.0f;
     bool playing = true;
+    bool applyRootMotion = false;
 };
 
 struct MorphWeights {

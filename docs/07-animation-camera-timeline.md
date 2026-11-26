@@ -17,6 +17,7 @@ struct hbn::AnimationPlayer {
     float speed = 1.0f;
     float time = 0.0f;
     bool playing = true;              // 时间推进开关；仍会采样当前姿态
+    bool applyRootMotion = false;     // 提取并消费根骨 delta
 };
 ```
 
@@ -32,10 +33,16 @@ struct hbn::AnimationPlayer {
 4. 将 Pose 写回每根 joint 的 `LocalTransform`。随后调用
    `hbn::render::updateLocalToWorld`，渲染侧 `EcsBridge` 用 joint world 与
    `SkinBinding.inverseBindMatrices` 生成 palette。
+5. 遍历 `AnimationClip::events()`，把跨过的 marker 以 `AnimationEvent{entity, clip,
+   nameHash, normalizedTime, time}` 入队 `entt::dispatcher`；`fnv1a64` 与 Animancer
+   `hashString` 一致，名称哈希可在脚本侧比较。
+6. `applyRootMotion` 时用 `animation::extractRootMotion` 计算根骨世界 delta，累加到
+   owner `LocalTransform`，并把顶层根骨局部 TRS 还原到 bind pose，避免根运动在
+   skin 上重复应用。
 
 `glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
-`AnimationPlayer` 的 `clipIndex/speed/time/playing` 是运行时状态，不写入 Parcel
-场景文档；重新加载场景从第一个 Clip、time 0 开始。
+`AnimationPlayer` 的 `clipIndex/speed/time/playing/applyRootMotion` 是运行时状态，
+不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
 
 ## 3. 调色板与动态 skin
 
@@ -59,13 +66,13 @@ Clip 只覆盖骨骼 TRS。
 | 顺序 | 步骤 | 线程 |
 |---|---|---|
 | 1 | 脚本/状态机设置 `AnimationPlayer` 参数 | Main |
-| 2 | `AnimatorSystem::update` 采样并写 joint `LocalTransform` | Main（beta）；大场景可移 worker |
-| 3 | 消费根运动（待实现） | Main |
+| 2 | `AnimatorSystem::update` 采样、事件入队、根运动写 owner | Main（beta）；大场景可移 worker |
+| 3 | `world.endFrame` 派发动画事件 | Main |
 | 4 | `updateLocalToWorld` 更新层级 world 矩阵 | Main |
 | 5 | 写 morph 权重（待接入 morph clip） | Main |
 | 6 | 渲染提取与上传 | Main/渲染线程 |
 
-事件（脚步、命中）在动画求值后同步派发到 `entt::dispatcher`，脚本在下一帧读取。
+事件（脚步、命中）在动画求值后入队 `entt::dispatcher`，脚本在下一帧读取。
 
 ## 5. CineRig 相机
 
@@ -104,15 +111,15 @@ Clip 只覆盖骨骼 TRS。
 已通过：
 
 - `hbn.animator.*`：Clip 解码、BoneLocal 采样写回 joint `LocalTransform`、循环/截断、
-  缺失 Clip 与非法 skeleton 统计。
+  缺失 Clip 与非法 skeleton 统计、事件入队/去重、根运动 delta 与顶层根骨剥离。
 - `hbn.render.animated_d3d11`：运行时编码 `.ab`，`AnimatorSystem` 驱动 joint，
   `updateLocalToWorld` 后 GPU deformation 仍激活并完成 5 帧提交。
 
 待完成：
 
-1. 单骨骼/多骨骼/稀疏影响（>4）三类**动画**蒙皮 golden 截图。
-2. 动画过渡与事件：单元测试校验事件触发帧与次数。
-3. 根运动：开关两种模式下位移正确。
+1. 单骨骼/多骨骼/稀疏影响（>4）三类**动画**蒙皮 golden 截图（受外部 shader 产物限制）。
+2. 动画过渡/混合；事件目前按 marker 跨帧派发，End 事件与多 clip 过渡待接。
+3. 根运动开关两种模式（当前覆盖开启路径）与多循环边界。
 4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
 5. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
 6. 1000 个动画实例在预算内（GPU skin）。
