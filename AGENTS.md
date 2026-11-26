@@ -72,10 +72,10 @@ Debug/Release 两套矩阵：
 .\tools\run-tests.ps1 -Mode quick      # 标准链 89 个；与动画/相机/Timeline/渲染无关的改动
 .\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator 22 个
 .\tools\run-tests.ps1 -Mode camera     # 只构建并跑 camera 6 个（full/CineRig）
-.\tools\run-tests.ps1 -Mode timeline   # 只构建并跑 timeline 9 个（full/TimelineCpp）
+.\tools\run-tests.ps1 -Mode timeline   # 只构建并跑 timeline 10 个（full/TimelineCpp）
 .\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 18 个
 .\tools\run-tests.ps1 -Mode render     # render/scene/asset 44 个（含 GPU smoke）
-.\tools\run-tests.ps1 -Mode full       # full 140 个；跨模块/CMake/每日/CI
+.\tools\run-tests.ps1 -Mode full       # full 141 个；跨模块/CMake/每日/CI
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -216,6 +217,66 @@ constexpr std::string_view kPrefabControlJson = R"json(
 }
 )json";
 
+constexpr std::string_view kParticleControlJson = R"json(
+{
+  "version": 1,
+  "name": "TimelineParticleTest",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "ParticleRoot", "kind": "particle" }
+  ],
+  "tracks": [
+    { "index": 0, "kind": "control", "name": "Particles", "binding": 0, "clips": [0] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Burst",
+      "start": 0.0,
+      "duration": 1.0,
+      "asset": {
+        "type": "control",
+        "active": false,
+        "updateParticle": true,
+        "updateDirector": false,
+        "updateTimeControl": false,
+        "searchHierarchy": true
+      }
+    }
+  ],
+  "markers": []
+}
+)json";
+
+class MockParticleTarget final : public hbn::timeline::TimelineParticleTarget {
+  public:
+    void simulate(const double seconds, const bool restart, const bool fixedTimeStep) override {
+        ++simulateCalls;
+        restartSeen = restartSeen || restart;
+        fixedTimeStepSeen = fixedTimeStepSeen || fixedTimeStep;
+        timeValue += seconds;
+    }
+
+    void stop(const bool clear) override {
+        ++stopCalls;
+        if (clear) {
+            timeValue = 0.0;
+        }
+    }
+
+    void setRandomSeed(const std::uint32_t seed) override { randomSeed = seed; }
+    double duration() const override { return 1.0; }
+    bool looping() const override { return false; }
+    double time() const override { return timeValue; }
+
+    std::size_t simulateCalls = 0;
+    std::size_t stopCalls = 0;
+    std::uint32_t randomSeed = 0;
+    bool restartSeen = false;
+    bool fixedTimeStepSeen = false;
+    double timeValue = 0.0;
+};
 constexpr std::string_view kAnimationJson = R"json(
 {
   "version": 1,
@@ -532,6 +593,58 @@ TEST_CASE("timeline control track drives a nested director player") {
     CHECK(error.empty());
     CHECK(nestedComponent->state == hbn::timeline::TimelinePlaybackState::Stopped);
     CHECK(std::abs(nestedComponent->time) < 1e-5);
+}
+
+TEST_CASE("timeline control track drives a registered particle target") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid guid = makeGuid();
+    std::string error;
+    REQUIRE(service.loadAsset(
+        guid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kParticleControlJson.data()),
+                                   kParticleControlJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId root = world.commands().create({});
+    const hbn::PersistentId particleEntity = world.commands().create(root);
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, guid, root](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            component.bindings = {root};
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+    world.registry()
+        .get_or_emplace<hbn::Children>(world.lookup(root))
+        .value.push_back(world.lookup(particleEntity));
+
+    auto particle = std::make_shared<MockParticleTarget>();
+    REQUIRE(service.registerParticleTarget(particleEntity, particle, &error));
+    CHECK(error.empty());
+
+    REQUIRE(service.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    CHECK(particle->randomSeed != 0);
+    CHECK(particle->restartSeen);
+    CHECK(particle->simulateCalls >= 3);
+    CHECK(particle->timeValue == doctest::Approx(0.5).epsilon(1e-5));
+
+    REQUIRE(service.update(world, 0.1f, &error));
+    CHECK(error.empty());
+    CHECK(particle->timeValue == doctest::Approx(0.6).epsilon(1e-5));
+
+    const std::size_t simulateCalls = particle->simulateCalls;
+    service.unregisterParticleTarget(particleEntity);
+    REQUIRE(service.update(world, 0.1f, &error));
+    CHECK(particle->simulateCalls == simulateCalls);
 }
 
 TEST_CASE("timeline control track activates a pooled prefab instance") {

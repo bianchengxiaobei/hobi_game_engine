@@ -42,10 +42,12 @@ Keep a Changelog, and the project uses semantic versioning.
   `updateDirector` drives nested `TimelinePlayer` entities in the hierarchy.
   Prefab Control activates pre-instantiated roots registered through
   `registerPrefabInstance()` and returns them to the pool when the graph is
-  destroyed, without runtime entity creation.
+  destroyed, without runtime entity creation. Particle Control drives a
+  caller-provided `TimelineParticleTarget` through `registerParticleTarget()`
+  with TimelineCpp's incremental simulate/stop/seed semantics.
   `hbn.timeline.*` covers marker frames, seek suppression, pause/speed,
   activation cleanup, control hierarchy time, nested directors, prefab pooling,
-  and animation playback.
+  particle adapters, and animation playback.
 - Added the `hbn_animation` module with an opaque `AnimationClip` decoder for
   AnimancerCpp `.ab` bytes, HBN `Skeleton`/`Pose` types, and BoneLocal clip
   sampling. The module degrades to a clear error when AnimancerCpp is unavailable

@@ -209,7 +209,7 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 140 个用例、常规 89 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 141 个用例、常规 89 个。
 
 待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
 硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
@@ -308,11 +308,12 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `timeControlsInHierarchy()` 驱动绑定 target 的 Start/SetTime/Stop，
   `searchHierarchy` 会递归 `Children`；`updateDirector` 驱动子层级嵌套
   `TimelinePlayer`，父 player 先更新、被控 player 同帧只 evaluate。Prefab Control
-  通过 `registerPrefabInstance` 激活预实例化对象池，clip 退出时停用并归还。
+  通过 `registerPrefabInstance` 激活预实例化对象池，clip 退出时停用并归还；
+  Particle Control 通过 `registerParticleTarget` 调用外部粒子运行时。
   `hbn_timeline_tests` 覆盖 marker 帧、seek 不触发通知、暂停/速度、Control
-  子层级/嵌套 Director、prefab 池与 Animation 轨道。
-- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、Control 的
-  Particle target、Prefab 运行时资产生成/实例化、专用相机轨；实体/目标组
+  子层级/嵌套 Director、prefab 池、particle 适配器与 Animation 轨道。
+- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、真实粒子后端消费
+  particle 适配器、Prefab 运行时资产生成/实例化、专用相机轨；实体/目标组
   follow 已接入，CineRig procedural body/aim、physics deocclusion 后置。
   `render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
   `CameraRigSystem -> CameraSyncSystem` 顺序）。

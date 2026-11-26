@@ -90,6 +90,22 @@ struct TimelineServiceStats {
     std::size_t warnings = 0;
 };
 
+// Control 轨的粒子适配器；服务持有 shared_ptr，主线程调用。
+class TimelineParticleTarget {
+  public:
+    virtual ~TimelineParticleTarget() = default;
+
+    virtual void simulate(double seconds, bool restart, bool fixedTimeStep) = 0;
+    virtual void stop(bool clear) = 0;
+    virtual void setRandomSeed(std::uint32_t seed) = 0;
+    virtual double duration() const = 0;
+    virtual bool looping() const = 0;
+    virtual double time() const = 0;
+
+    virtual double maximumDeltaTime() const { return 1.0 / 3.0; }
+    virtual bool isActiveInHierarchy() const { return true; }
+};
+
 namespace detail {
 class TimelineRuntime;
 } // namespace detail
@@ -115,6 +131,13 @@ class TimelineService {
     // 激活/停用并在图销毁时归还，不会在运行时直接创建实体。
     bool registerPrefabInstance(std::string_view path, PersistentId instance,
                                 std::string* error = nullptr);
+
+    // Control 轨的 Particle target 适配器。真实粒子运行时由调用方实现；
+    // Timeline 只负责按 clip 时间调用 simulate/stop/seed。
+    bool registerParticleTarget(PersistentId target,
+                                std::shared_ptr<TimelineParticleTarget> particle,
+                                std::string* error = nullptr);
+    void unregisterParticleTarget(PersistentId target) noexcept;
 
     bool update(World& world, float dt, std::string* error = nullptr);
 

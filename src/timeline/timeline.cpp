@@ -102,6 +102,7 @@ class RuntimeHooks {
     virtual bool timelineDuration(asset::AssetGuid guid, double* duration) const = 0;
     virtual void markDirectorControlled(PersistentId target) = 0;
     virtual void setActivation(PersistentId target, bool active) = 0;
+    virtual ::timeline::IParticleTarget* particleTarget(PersistentId target) = 0;
     virtual void warn(const char* message) = 0;
 };
 
@@ -455,6 +456,49 @@ class TimeControlTarget final : public ::timeline::ITimeControl {
     PersistentId target_{};
 };
 
+class ParticleTargetAdapter final : public ::timeline::IParticleTarget {
+  public:
+    explicit ParticleTargetAdapter(TimelineParticleTarget* target) : target_(target) {}
+
+    void simulate(const double seconds, const bool restart, const bool fixedTimeStep) override {
+        if (active_ && target_ != nullptr) {
+            target_->simulate(seconds, restart, fixedTimeStep);
+        }
+    }
+
+    void stop(const bool clear) override {
+        if (active_ && target_ != nullptr) {
+            target_->stop(clear);
+        }
+    }
+
+    void setRandomSeed(const std::uint32_t seed) override {
+        if (active_ && target_ != nullptr) {
+            target_->setRandomSeed(seed);
+        }
+    }
+
+    double duration() const override {
+        return active_ && target_ != nullptr ? target_->duration() : 0.0;
+    }
+    bool looping() const override { return active_ && target_ != nullptr && target_->looping(); }
+    double time() const override { return active_ && target_ != nullptr ? target_->time() : 0.0; }
+
+    double maximumDeltaTime() const override {
+        return active_ && target_ != nullptr ? target_->maximumDeltaTime() : 1.0 / 3.0;
+    }
+
+    bool isActiveInHierarchy() const override {
+        return active_ && target_ != nullptr && target_->isActiveInHierarchy();
+    }
+
+    void deactivate() noexcept { active_ = false; }
+
+  private:
+    TimelineParticleTarget* target_ = nullptr;
+    bool active_ = true;
+};
+
 struct TargetSet {
     std::unique_ptr<AnimationTarget> animation;
     std::unique_ptr<AudioTarget> audio;
@@ -466,6 +510,8 @@ struct TargetSet {
     ::timeline::ITimeControl* timeControlView = nullptr;
     ::timeline::IDirectorTarget* directorView = nullptr;
     PersistentId owner{};
+    ::timeline::IParticleTarget* particleView = nullptr;
+    std::vector<::timeline::IParticleTarget*> particleHierarchyViews;
     std::vector<std::unique_ptr<TimeControlTarget>> childTimeControls;
     std::vector<::timeline::ITimeControl*> hierarchyTimeControlViews;
     std::vector<std::unique_ptr<DirectorTarget>> childDirectors;
@@ -482,6 +528,11 @@ struct PrefabInstance {
     std::string path;
     PersistentId root{};
     std::unique_ptr<ActivationTarget> activation;
+};
+
+struct ParticleTargetEntry {
+    std::shared_ptr<TimelineParticleTarget> target;
+    std::unique_ptr<ParticleTargetAdapter> adapter;
 };
 
 class Host final : public ::timeline::ITimelineHost {
@@ -566,7 +617,41 @@ class Host final : public ::timeline::ITimelineHost {
         return set != nullptr ? set->activation.get() : nullptr;
     }
 
-    ::timeline::IParticleTarget* particleTarget(::timeline::BindingId) override { return nullptr; }
+    ::timeline::IParticleTarget* particleTarget(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        if (set == nullptr) {
+            return nullptr;
+        }
+        set->particleView = hooks_->particleTarget(set->owner);
+        return set->particleView;
+    }
+
+    std::span<::timeline::IParticleTarget* const>
+    particleTargetsInHierarchy(const ::timeline::BindingId id,
+                               const bool includeChildren) override {
+        TargetSet* set = target(id);
+        if (set == nullptr) {
+            return {};
+        }
+        if (!includeChildren) {
+            set->particleView = hooks_->particleTarget(set->owner);
+            if (set->particleView == nullptr) {
+                return {};
+            }
+            return {&set->particleView, 1};
+        }
+        set->particleHierarchyViews.clear();
+        visitHierarchy(set->owner, [this, &set](const entt::entity entity, const bool) {
+            const PersistentId targetId =
+                world_ != nullptr ? world_->persistentId(entity) : PersistentId::invalid();
+            if (targetId.valid()) {
+                if (::timeline::IParticleTarget* particle = hooks_->particleTarget(targetId)) {
+                    set->particleHierarchyViews.push_back(particle);
+                }
+            }
+        });
+        return {set->particleHierarchyViews.data(), set->particleHierarchyViews.size()};
+    }
 
     ::timeline::IDirectorTarget* directorTarget(const ::timeline::BindingId id) override {
         TargetSet* set = target(id);
@@ -844,6 +929,10 @@ class TimelineRuntime final
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error);
     bool registerPrefabInstance(std::string_view path, PersistentId instance, std::string* error);
+    bool registerParticleTarget(PersistentId target,
+                                std::shared_ptr<TimelineParticleTarget> particle,
+                                std::string* error);
+    void unregisterParticleTarget(PersistentId target) noexcept;
     bool update(World& world, float dt, std::string* error);
     bool play(World& world, PersistentId player);
     bool pause(World& world, PersistentId player);
@@ -873,6 +962,7 @@ class TimelineRuntime final
     bool timelineDuration(asset::AssetGuid guid, double* duration) const override;
     void markDirectorControlled(PersistentId target) override;
     void setActivation(PersistentId target, bool active) override;
+    ::timeline::IParticleTarget* particleTarget(PersistentId target) override;
     void warn(const char* message) override;
 #endif
 
@@ -897,6 +987,8 @@ class TimelineRuntime final
     std::unordered_map<std::uint64_t, std::unique_ptr<anim::Clip>> clips_;
     std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::AudioClip>> audioClips_;
     std::unordered_set<PersistentId, PersistentIdHash> controlledDirectors_;
+    std::unordered_map<PersistentId, ParticleTargetEntry, PersistentIdHash> particleTargets_;
+    std::vector<ParticleTargetEntry> retiredParticleTargets_;
     std::unordered_map<PersistentId, PlayerEntry, PersistentIdHash> players_;
     std::shared_ptr<PrefabPools> pools_;
 #endif
@@ -1018,6 +1110,11 @@ void TimelineRuntime::setActivation(const PersistentId target, const bool active
     });
 }
 
+::timeline::IParticleTarget* TimelineRuntime::particleTarget(const PersistentId target) {
+    const auto found = particleTargets_.find(target);
+    return found != particleTargets_.end() ? found->second.adapter.get() : nullptr;
+}
+
 void TimelineRuntime::warn(const char* message) {
     ++stats_.warnings;
     if (message != nullptr) {
@@ -1053,6 +1150,45 @@ bool TimelineRuntime::registerPrefabInstance(const std::string_view path,
     return true;
 }
 
+bool TimelineRuntime::registerParticleTarget(const PersistentId target,
+                                             std::shared_ptr<TimelineParticleTarget> particle,
+                                             std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (!target.valid()) {
+        if (error != nullptr) {
+            *error = "particle target id is invalid";
+        }
+        return false;
+    }
+    if (particle == nullptr) {
+        if (error != nullptr) {
+            *error = "particle target is null";
+        }
+        return false;
+    }
+    if (particleTargets_.contains(target)) {
+        if (error != nullptr) {
+            *error = "particle target is already registered";
+        }
+        return false;
+    }
+    auto adapter = std::make_unique<ParticleTargetAdapter>(particle.get());
+    particleTargets_.emplace(target, ParticleTargetEntry{std::move(particle), std::move(adapter)});
+    return true;
+}
+
+void TimelineRuntime::unregisterParticleTarget(const PersistentId target) noexcept {
+    const auto found = particleTargets_.find(target);
+    if (found == particleTargets_.end()) {
+        return;
+    }
+    found->second.adapter->deactivate();
+    retiredParticleTargets_.push_back(std::move(found->second));
+    particleTargets_.erase(found);
+}
+
 #endif
 
 #if !defined(HBN_HAS_TIMELINE)
@@ -1065,6 +1201,19 @@ bool TimelineRuntime::registerPrefabInstance(const std::string_view path,
     }
     return false;
 }
+
+bool TimelineRuntime::registerParticleTarget(const PersistentId target,
+                                             std::shared_ptr<TimelineParticleTarget> particle,
+                                             std::string* error) {
+    (void)target;
+    (void)particle;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+}
+
+void TimelineRuntime::unregisterParticleTarget(const PersistentId target) noexcept { (void)target; }
 #endif
 
 bool TimelineRuntime::loadAsset(const asset::AssetGuid guid, const std::span<const std::byte> json,
@@ -1383,6 +1532,8 @@ void TimelineRuntime::reset() noexcept {
     assets_.clear();
     clips_.clear();
     audioClips_.clear();
+    particleTargets_.clear();
+    retiredParticleTargets_.clear();
     pools_->instances.clear();
 #endif
     world_ = nullptr;
@@ -1413,6 +1564,16 @@ bool TimelineService::loadAnimationClip(const std::string_view path,
 bool TimelineService::registerPrefabInstance(const std::string_view path,
                                              const PersistentId instance, std::string* error) {
     return impl_->registerPrefabInstance(path, instance, error);
+}
+
+bool TimelineService::registerParticleTarget(const PersistentId target,
+                                             std::shared_ptr<TimelineParticleTarget> particle,
+                                             std::string* error) {
+    return impl_->registerParticleTarget(target, std::move(particle), error);
+}
+
+void TimelineService::unregisterParticleTarget(const PersistentId target) noexcept {
+    impl_->unregisterParticleTarget(target);
 }
 
 bool TimelineService::update(World& world, const float dt, std::string* error) {
