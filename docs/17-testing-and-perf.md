@@ -29,22 +29,28 @@ tests/
 
 `tools/run-tests.ps1` 按改动选择测试范围，避免每次改动都跑全部 GPU smoke：
 
-| Mode | 内容 | 使用场景 |
+| Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
-| `auto` | 按 git 改动选择 quick/anim/render | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 77 个 | 非渲染、非动画改动 |
-| `anim` | 标准链 + `hbn.animation`/`hbn.animator`/animated render | 动画/Animator 改动 |
-| `render` | 标准链 + full 链 render/scene/asset | 渲染、golden、SceneResolve 改动 |
-| `full` | 标准链 + full 118 个 | 提交前、每日、CI |
+| `auto` | 按 git 改动选择 quick/anim/data/render；跨组时 full | 日常默认 |
+| `quick` | `build/win-<config>` 标准链 77 个 | 非动画、非资产/场景、非渲染改动 |
+| `anim` | 只构建 animation/animator target，跑 16 个单测 | 动画/Animator 逻辑改动 |
+| `data` | 只构建 asset/scene target，跑 17 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
+| `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 43 个含 GPU smoke | 渲染、golden、渲染集成改动 |
+| `full` | full 目录 118 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
-.\tools\run-tests.ps1 -Mode anim -Config Release
+.\tools\run-tests.ps1 -Mode anim
+.\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
+.\tools\run-tests.ps1 -Mode render -Filter "^hbn\.render\.animated"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```
 
-仅文档改动不跑测试；`-Config Debug` 切 Debug，`-SkipBuild` 跳过构建。完整
-Debug/Release 矩阵仍由 CI 和每日任务覆盖。
+`anim`/`data`/`render` 只构建各自 target，不再先跑标准链再跑 full；`full` 直接跑
+full 目录，避免标准链重复。`-Filter` 覆盖默认 `-R`，可只跑单个测试。仅文档改动
+不跑测试；`-Config Debug` 切 Debug，`-SkipBuild` 跳过构建。开发迭代选一套配置即可，
+完整 Debug/Release 矩阵由 CI 和每日任务覆盖。纯动画逻辑改动不需要跑 GPU smoke；
+需要验证 animated golden 时用 `-Mode render -Filter "^hbn\.render\.animated"`。
 
 ## 3. Golden 策略
 

@@ -27,14 +27,16 @@ ctest --preset win-debug
 .\build\win-debug\tests\integration\Debug\hbn_min.exe --smoke
 ```
 
-Release 使用同名 `win-release` preset 与 `Release` 配置。日常按改动分层测试：
+Release 使用同名 `win-release` preset 与 `Release` 配置。日常只跑相关测试组：
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
-.\tools\run-tests.ps1 -Mode full   # 提交前/每日
+.\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
+.\tools\run-tests.ps1 -Mode full   # 跨模块/CMake/每日/CI
 ```
 
-全量模块构建、`hobi_new_game` 和 CI 命令见
+`auto` 按改动选择 `quick/anim/data/render`，只构建必要 target；`full` 不必每个
+功能都跑。全量模块构建、`hobi_new_game` 和 CI 命令见
 [docs/11-platform-build-deps.md](docs/11-platform-build-deps.md)。
 
 ## 文档索引

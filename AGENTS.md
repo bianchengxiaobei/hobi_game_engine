@@ -64,19 +64,25 @@ ctest --preset win-debug
 全量模块链使用 `docs/11` 8.2 节的 root 参数与 `build/full-debug`；CI 使用
 `.github/workflows/ci.yml`。
 
-日常按改动分层测试，不要每次跑完整 GPU smoke：
+日常开发只跑当前改动相关组，不要每个功能都跑 `full`，也不要每次都同时跑
+Debug/Release 两套矩阵：
 
 ```powershell
-.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选择 quick/anim/render
-.\tools\run-tests.ps1 -Mode quick      # win 标准链 77 个，渲染无关改动
-.\tools\run-tests.ps1 -Mode anim       # 标准链 + animation/animator/animated golden
-.\tools\run-tests.ps1 -Mode render     # 标准链 + full render/scene/asset
-.\tools\run-tests.ps1 -Mode full       # 提交前/每日：标准链 + full 118
+.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/data/render
+.\tools\run-tests.ps1 -Mode quick      # 标准链 77 个；与动画/渲染无关的改动
+.\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator 16 个
+.\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 17 个
+.\tools\run-tests.ps1 -Mode render     # render/scene/asset 43 个（含 GPU smoke）
+.\tools\run-tests.ps1 -Mode full       # full 118 个；跨模块/CMake/每日/CI
+.\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```
 
-`-Config Debug` 切换 Debug，`-SkipBuild` 只跑已构建测试。`auto` 在仅文档改动时不跑
-测试；渲染/组件改动至少跑 `render`。完整 `full` 留给提交前、每日或 CI。
+`anim`/`data`/`render` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
+直接跑 full 目录，避免重复。`-Filter` 覆盖 `-R`，用于只跑单个测试。`-Config`
+默认 Release，开发迭代选一套配置即可；Debug/Release 矩阵由 CI/每日任务覆盖。
+`full` 只在跨模块改动、CMake/依赖变更、每日任务或发布前使用；提交前一般跑
+相关组即可。
 
 ## 提交约定
 

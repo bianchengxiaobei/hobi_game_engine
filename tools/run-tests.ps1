@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("auto", "quick", "anim", "render", "full")]
+    [ValidateSet("auto", "quick", "anim", "data", "render", "full")]
     [string]$Mode = "auto",
     [ValidateSet("Debug", "Release")]
     [string]$Config = "Release",
+    [string]$Filter = "",
     [switch]$SkipBuild,
     [switch]$DryRun
 )
@@ -69,39 +70,65 @@ function Select-Mode {
     Write-Host "changed files:"
     $nonDocs | ForEach-Object { Write-Host "  $_" }
 
-    if ($nonDocs | Where-Object {
-            $_ -match "(^tests[\\/](integration|golden)[\\/]|^src[\\/]render[\\/]|^include[\\/]hbn[\\/]render[\\/]|^include[\\/]hbn[\\/]components[\\/]|^src[\\/]scene[\\/](scene_resolve|render_sync)\.cpp$)"
-        }) {
-        return "render"
+    if ($nonDocs | Where-Object { $_ -match "(CMakeLists\.txt$|^cmake[\\/]|^\.github[\\/]|^tests[\\/]perf[\\/])" }) {
+        return "full"
     }
     if ($nonDocs | Where-Object {
-            $_ -match "(^src[\\/]animation[\\/]|^include[\\/]hbn[\\/]animation[\\/]|^src[\\/]scene[\\/]animator\.cpp$|^include[\\/]hbn[\\/]scene[\\/](animator\.hpp|components\.hpp)$|^tests[\\/]unit[\\/](animation|animator)[\\/])"
-        }) {
-        return "anim"
-    }
-    if ($nonDocs | Where-Object {
-            $_ -match "(CMakeLists\.txt$|^cmake[\\/])"
+            $_ -match "^tests[\\/]integration[\\/]" -and $_ -notmatch "render_smoke\.cpp$"
         }) {
         return "full"
+    }
+
+    $modes = @()
+    if ($nonDocs | Where-Object {
+            $_ -match "(^tests[\\/](golden)[\\/]|^tests[\\/]integration[\\/]render_smoke\.cpp$|^tests[\\/]unit[\\/]render[\\/]|^src[\\/]render[\\/]|^include[\\/]hbn[\\/]render[\\/]|^include[\\/]hbn[\\/]components[\\/]|^src[\\/]scene[\\/]render_sync\.cpp$)"
+        }) {
+        $modes += "render"
+    }
+    if ($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]animation[\\/]|^include[\\/]hbn[\\/]animation[\\/]|^src[\\/]scene[\\/]animator\.cpp$|^include[\\/]hbn[\\/]scene[\\/]animator\.hpp$|^include[\\/]hbn[\\/]scene[\\/]components\.hpp$|^tests[\\/]unit[\\/](animation|animator)[\\/])"
+        }) {
+        $modes += "anim"
+    }
+    if ($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]asset[\\/]|^include[\\/]hbn[\\/]asset[\\/]|^src[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.cpp$|^include[\\/]hbn[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.hpp$|^tests[\\/]unit[\\/](asset|scene)[\\/]|^tests[\\/]fixtures[\\/])"
+        }) {
+        $modes += "data"
+    }
+
+    if ($modes.Count -gt 1) {
+        Write-Host "change spans multiple test groups; using full mode"
+        return "full"
+    }
+    if ($modes.Count -eq 1) {
+        return $modes[0]
     }
     return "quick"
 }
 
 function Build-Config {
-    param([string]$Directory, [string]$Label)
+    param([string]$Directory, [string]$Label, [string[]]$Targets = @())
     if ($SkipBuild) {
         return
     }
     Require-BuildDir $Directory
-    Invoke-Tool "cmake" @("--build", $Directory, "--config", $Label)
+    $arguments = @("--build", $Directory, "--config", $Label)
+    if ($Targets.Count -gt 0) {
+        $arguments += "--target"
+        $arguments += $Targets
+    }
+    Invoke-Tool "cmake" $arguments
 }
 
 function Test-Config {
-    param([string]$Directory, [string]$Label, [string]$Filter)
+    param([string]$Directory, [string]$Label, [string]$Filter = "", [string]$Exclude = "")
     Require-BuildDir $Directory
     $arguments = @("--test-dir", $Directory, "-C", $Label, "--output-on-failure")
     if ($Filter) {
         $arguments += @("-R", $Filter)
+    }
+    if ($Exclude) {
+        $arguments += @("-E", $Exclude)
     }
     Invoke-Tool "ctest" $arguments
 }
@@ -112,26 +139,53 @@ if ($Mode -eq "auto") {
 if ($Mode -eq "none") {
     return
 }
-Write-Host "test mode: $Mode ($Config)"
 
-$fullModes = @("anim", "render", "full")
-$needFull = $fullModes -contains $Mode
-
-Build-Config $StdDir $Config
-if ($needFull) {
-    Build-Config $FullDir $Config
-}
-
-Test-Config $StdDir $Config ""
+$testDir = $FullDir
+$buildTargets = @()
+$testFilter = ""
+$testExclude = ""
 
 switch ($Mode) {
+    "quick" {
+        $testDir = $StdDir
+    }
     "anim" {
-        Test-Config $FullDir $Config "hbn\.(animation|animator)|hbn\.render\.animated"
+        # HBN_HAS_ANIM only exists in the full build; build just the two unit targets.
+        $buildTargets = @("hbn_animation_tests", "hbn_animator_tests")
+        $testFilter = "^hbn\.(animation|animator)\."
+    }
+    "data" {
+        $buildTargets = @("hbn_asset_tests", "hbn_scene_tests")
+        $testFilter = "^hbn\.(asset|scene)\."
+        $testExclude = "^hbn\.asset\.sample_pack_create$"
     }
     "render" {
-        Test-Config $FullDir $Config "hbn\.(render|scene|asset|animation|animator)"
+        $buildTargets = @("hbn_render_tests", "hbn_scene_tests", "hbn_asset_tests", "hbn_render_smoke")
+        $testFilter = "^hbn\.(render|scene|asset)\."
+        $testExclude = "bench_|sample_pack_create"
     }
     "full" {
-        Test-Config $FullDir $Config ""
+        # The full build already contains the standard suite; do not run it twice.
     }
 }
+
+if ($Filter) {
+    $testFilter = $Filter
+    $testExclude = ""
+}
+
+Write-Host "test mode: $Mode ($Config)"
+if ($buildTargets.Count -gt 0) {
+    Write-Host "build targets: $($buildTargets -join ', ')"
+} else {
+    Write-Host "build targets: all"
+}
+if ($testFilter) {
+    Write-Host "test filter: $testFilter"
+}
+if ($testExclude) {
+    Write-Host "test exclude: $testExclude"
+}
+
+Build-Config $testDir $Config $buildTargets
+Test-Config $testDir $Config $testFilter $testExclude
