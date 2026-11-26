@@ -45,6 +45,23 @@ std::vector<std::uint8_t> encodePositionClip(const float x, const float length =
     return anim::encodeClip(clip);
 }
 
+std::vector<std::uint8_t> encodeMarkerPositionClip(const float x, const float markerNormalized,
+                                                   const std::uint64_t marker,
+                                                   const float length = 1.0f) {
+    anim::BoneLocalClip clip;
+    clip.length = length;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, x, 0.0f, 0.0f},
+        anim::Keyframe{length, x, 0.0f, 0.0f},
+    };
+    clip.channels.push_back(channel);
+    clip.markers.push_back(anim::EventMarker{markerNormalized, marker});
+    return anim::encodeClip(clip);
+}
+
 std::vector<std::uint8_t> encodeTwoBonePositionClip(const float rootX, const float childX,
                                                     const float length = 1.0f) {
     anim::BoneLocalClip clip;
@@ -656,6 +673,150 @@ TEST_CASE("animator fades layer weights") {
     REQUIRE(animator.update(world, 0.25f, &error));
     CHECK(animator.stats().layerWeightFades == 0);
     CHECK(player.layers[0].weight == doctest::Approx(1.0f));
+#endif
+}
+
+TEST_CASE("animator transitions state machine states on end") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0xa1);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0xa2);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, firstGuid, secondGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationStateMachine machine;
+            hbn::AnimationStateTransition transition;
+            transition.from = 0;
+            transition.to = 1;
+            transition.trigger = hbn::AnimationStateTrigger::End;
+            transition.fadeDuration = 0.5f;
+            machine.transitions.push_back(transition);
+            world.registry().emplace<hbn::AnimationStateMachine>(entity, std::move(machine));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> firstBytes = encodePositionClip(10.0f, 0.5f);
+    const std::vector<std::uint8_t> secondBytes = encodePositionClip(30.0f, 0.5f);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
+    std::string error;
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+
+    REQUIRE(animator.update(world, 0.5f, &error));
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    hbn::AnimationStateMachine& machine =
+        world.registry().get<hbn::AnimationStateMachine>(world.lookup(renderableId));
+    CHECK(animator.stats().stateTransitions == 1);
+    CHECK(animator.stats().endEventsFired == 1);
+    CHECK(machine.state == 1);
+    CHECK(player.clipIndex == 1);
+    CHECK(player.time == doctest::Approx(0.0f));
+    CHECK(player.playing);
+    CHECK(player.fadeDuration == doctest::Approx(0.5f));
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events[0].clip == firstGuid);
+    CHECK(recorder.events[0].kind == hbn::scene::AnimationEventKind::End);
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0f));
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().transitionsCompleted == 1);
+    CHECK(animator.stats().endEventsFired == 1);
+    CHECK_FALSE(player.playing);
+    CHECK(player.time == doctest::Approx(0.5f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(30.0f));
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 2);
+    CHECK(recorder.events[1].clip == secondGuid);
+    CHECK(recorder.events[1].kind == hbn::scene::AnimationEventKind::End);
+#endif
+}
+
+TEST_CASE("animator transitions state machine states on a marker") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0xb1);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0xb2);
+    const hbn::PersistentId renderableId = world.commands().create(
+        {}, [&world, joint, firstGuid, secondGuid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationStateMachine machine;
+            hbn::AnimationStateTransition transition;
+            transition.from = 0;
+            transition.to = 1;
+            transition.trigger = hbn::AnimationStateTrigger::Marker;
+            transition.marker = hbn::fnv1a64("Hit");
+            machine.transitions.push_back(transition);
+            world.registry().emplace<hbn::AnimationStateMachine>(entity, std::move(machine));
+        });
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> firstBytes =
+        encodeMarkerPositionClip(10.0f, 0.5f, hbn::fnv1a64("Hit"));
+    const std::vector<std::uint8_t> secondBytes = encodePositionClip(50.0f);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(renderableId));
+    CHECK(animator.stats().stateTransitions == 0);
+    CHECK(player.clipIndex == 0);
+    CHECK(player.time == doctest::Approx(0.25f));
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().stateTransitions == 1);
+    CHECK(animator.stats().eventsFired == 1);
+    CHECK(player.clipIndex == 1);
+    CHECK(player.time == doctest::Approx(0.0f));
+    CHECK(player.playing);
+    CHECK(world.registry().get<hbn::AnimationStateMachine>(world.lookup(renderableId)).state == 1);
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().stateTransitions == 0);
+    CHECK(player.clipIndex == 1);
+    CHECK(player.time == doctest::Approx(0.25f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(50.0f));
 #endif
 }
 

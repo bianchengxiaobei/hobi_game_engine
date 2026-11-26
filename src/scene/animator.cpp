@@ -251,7 +251,8 @@ ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float t
 
 void fireClipEvents(World& world, const entt::entity entity, const asset::AssetGuid& clipGuid,
                     const animation::AnimationClip& clip, float start, float end, float speed,
-                    bool includeStart, std::size_t& fired) {
+                    bool includeStart, std::size_t& fired,
+                    std::vector<std::uint64_t>* firedMarkers) {
     const std::span<const animation::Event> markers = clip.events();
     const float duration = clip.duration();
     if (markers.empty() || duration <= 0.0f || speed == 0.0f || end == start) {
@@ -336,7 +337,26 @@ void fireClipEvents(World& world, const entt::entity entity, const asset::AssetG
         world.events().enqueue(
             AnimationEvent{entity, clipGuid, marker.name, marker.normalizedTime, marker.at});
         ++fired;
+        if (firedMarkers != nullptr) {
+            firedMarkers->push_back(marker.name);
+        }
     }
+}
+
+const AnimationStateTransition* findStateTransition(const AnimationStateMachine& machine,
+                                                    const std::int32_t from,
+                                                    const AnimationStateTrigger trigger,
+                                                    const std::uint64_t marker) {
+    for (const AnimationStateTransition& transition : machine.transitions) {
+        if (transition.from != from || transition.trigger != trigger) {
+            continue;
+        }
+        if (trigger == AnimationStateTrigger::Marker && transition.marker != marker) {
+            continue;
+        }
+        return &transition;
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -598,6 +618,21 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         if (player.clips.empty()) {
             ++impl_->stats.missingClips;
             continue;
+        }
+        AnimationStateMachine* machine = registry.try_get<AnimationStateMachine>(entity);
+        const bool stateMachineActive = machine != nullptr && machine->enabled;
+        if (stateMachineActive) {
+            if (machine->state < 0 ||
+                static_cast<std::size_t>(machine->state) >= player.clips.size()) {
+                ++impl_->stats.failed;
+                noteError(&firstError, "animation state machine state is out of range");
+                continue;
+            }
+            if (player.clipIndex != machine->state) {
+                player.clipIndex = machine->state;
+                player.time = 0.0f;
+                player.playing = true;
+            }
         }
         if (player.clipIndex < 0 ||
             static_cast<std::size_t>(player.clipIndex) >= player.clips.size()) {
@@ -951,17 +986,21 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
         }
 
+        std::vector<std::uint64_t> firedMarkers;
         if (player.playing && dt != 0.0f && player.speed != 0.0f) {
             if (sourceSampled) {
                 const float sourceEventEnd = sourceClip->looping() ? sourceRawEnd : sourceNext;
                 fireClipEvents(world, entity, cache->transition.fromClip, *sourceClip, sourceStart,
-                               sourceEventEnd, player.speed, false, impl_->stats.eventsFired);
+                               sourceEventEnd, player.speed, false, impl_->stats.eventsFired,
+                               nullptr);
             }
             const float eventEnd = clip->looping() ? rawEndTime : nextTime;
             fireClipEvents(world, entity, guid, *clip, previousTime, eventEnd, player.speed,
-                           !cache->hasPreviousSample, impl_->stats.eventsFired);
+                           !cache->hasPreviousSample, impl_->stats.eventsFired,
+                           stateMachineActive ? &firedMarkers : nullptr);
             if (reachedNewEnd && !clip->looping()) {
-                const bool sequence = player.sequenceMode != AnimationSequenceMode::Single;
+                const bool sequence =
+                    !stateMachineActive && player.sequenceMode != AnimationSequenceMode::Single;
                 const bool sequenceBoundary =
                     static_cast<std::size_t>(player.clipIndex) + 1 >= player.clips.size();
                 if (!sequence || sequenceBoundary) {
@@ -981,8 +1020,46 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         cache->lastTime = nextTime;
 
         player.time = nextTime;
+        bool stateTransitioned = false;
+        if (stateMachineActive) {
+            const AnimationStateTransition* selected = nullptr;
+            for (const std::uint64_t marker : firedMarkers) {
+                selected = findStateTransition(*machine, player.clipIndex,
+                                               AnimationStateTrigger::Marker, marker);
+                if (selected != nullptr) {
+                    break;
+                }
+            }
+            if (selected == nullptr && reachedNewEnd && !clip->looping()) {
+                selected =
+                    findStateTransition(*machine, player.clipIndex, AnimationStateTrigger::End, 0);
+            }
+            if (selected != nullptr) {
+                if (selected->to < 0 ||
+                    static_cast<std::size_t>(selected->to) >= player.clips.size()) {
+                    ++impl_->stats.failed;
+                    noteError(&firstError, "animation state transition target is out of range");
+                } else {
+                    const std::int32_t target = selected->to;
+                    machine->state = target;
+                    player.clipIndex = target;
+                    player.time = 0.0f;
+                    player.playing = true;
+                    player.fadeDuration = selected->fadeDuration;
+                    player.fadeMode = selected->fadeMode;
+                    player.fadeCurve = selected->fadeCurve;
+                    stateTransitioned = true;
+                    ++impl_->stats.stateTransitions;
+                    if (player.clips[static_cast<std::size_t>(target)] == guid) {
+                        cache->hasPreviousPose = false;
+                        cache->hasPreviousSample = false;
+                        cache->activeClip = guid;
+                    }
+                }
+            }
+        }
         bool sequenceAdvanced = false;
-        if (reachedNewEnd && !clip->looping() &&
+        if (!stateMachineActive && reachedNewEnd && !clip->looping() &&
             player.sequenceMode != AnimationSequenceMode::Single) {
             const std::size_t index = static_cast<std::size_t>(player.clipIndex);
             const bool hasNext = index + 1 < player.clips.size();
@@ -1000,7 +1077,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 }
             }
         }
-        if (finished && !sequenceAdvanced) {
+        if (finished && !sequenceAdvanced && !stateTransitioned) {
             player.playing = false;
         }
         ++impl_->stats.sampled;

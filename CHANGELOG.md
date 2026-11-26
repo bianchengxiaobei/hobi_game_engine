@@ -52,6 +52,9 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added `AnimationLayer` override/additive layers with per-bone masks; layer
   times advance independently and blend on top of the base pose. Layer weights
   fade toward `targetWeight` at `fadeSpeed` units per second.
+- Added `AnimationStateMachine` with End and marker-hash transitions. State
+  changes restart the target clip and apply the transition's fade settings;
+  state machines take precedence over sequence playback.
 - `CameraSyncSystem` now preserves ordered `CameraViewState` data (clear color,
   culling mask, priority), and `RenderSubmitSystem::setCameraCullingMask` feeds the
   active camera mask into `EcsBridge`. The bridge filters opaque, transparent, and

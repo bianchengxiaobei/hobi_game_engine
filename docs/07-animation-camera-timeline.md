@@ -35,6 +35,24 @@ struct hbn::AnimationPlayer {
     bool playing = true;              // 时间推进开关；仍会采样当前姿态
     bool applyRootMotion = false;     // 提取并消费根骨 delta
 };
+
+enum class hbn::AnimationStateTrigger : std::uint8_t { End, Marker };
+
+struct hbn::AnimationStateTransition {
+    std::int32_t from = 0;            // player.clips / state 索引
+    std::int32_t to = 0;
+    AnimationStateTrigger trigger = AnimationStateTrigger::End;
+    std::uint64_t marker = 0;         // Marker 触发时的 fnv1a64 哈希
+    float fadeDuration = 0.0f;
+    AnimationFadeMode fadeMode = AnimationFadeMode::FixedSpeed;
+    AnimationFadeCurve fadeCurve = nullptr;
+};
+
+struct hbn::AnimationStateMachine {
+    std::vector<AnimationStateTransition> transitions; // 第一条匹配项生效
+    std::int32_t state = 0;
+    bool enabled = true;
+};
 ```
 
 `hbn::scene::AnimatorSystem` 处理 `AnimationPlayer + SkinBinding` 实体：
@@ -81,13 +99,20 @@ struct hbn::AnimationPlayer {
     不依赖基础 Clip 的 `playing` 状态。层不参与基础 Clip 的 root motion、morph、
     marker/End 事件，且 `applyRootMotion` 时顶层根骨会写回 bind pose，因此层对
     根骨的修改不生效。
+11. `AnimationStateMachine.enabled` 时以 `state` 作为 `player.clips` 索引并接管
+    播放：每帧顶部同步 `player.clipIndex/time/playing`；基础 Clip 结束触发第一条
+    `End` 转移，基础 Clip 跨过的 marker 按时间顺序触发 `Marker` 转移（哈希匹配），
+    marker 优先于同一帧的 End。转移设置目标 state/clip、time 0、playing 及转移的
+    `fadeDuration/fadeMode/fadeCurve`；End 事件仍照常派发，状态机优先于
+    `sequenceMode`。无效 state/target 计入 `failed`。
 
 `glm` 只允许出现在 `hbn_animation` 内部；公共头与组件中不得出现 glm 类型。
 `AnimationPlayer` 的
 `clipIndex/speed/time/fadeDuration/fadeMode/fadeCurve/sequenceMode/layers/playing/applyRootMotion`
-是运行时状态，不写入 Parcel 场景文档；重新加载场景从第一个 Clip、time 0 开始。
+以及 `AnimationStateMachine.state` 是运行时状态，不写入 Parcel 场景文档；
+重新加载场景从第一个 Clip、time 0 开始。
 `AnimatorStats` 额外暴露
-`transitionsStarted/transitionsCompleted/sequenceAdvances/layersSampled/layerBonesBlended/layerWeightFades/layerClipsSkipped/endEventsFired`
+`transitionsStarted/transitionsCompleted/sequenceAdvances/stateTransitions/layersSampled/layerBonesBlended/layerWeightFades/layerClipsSkipped/endEventsFired`
 供测试与状态机观测。
 
 ## 3. 调色板与动态 skin
@@ -169,8 +194,8 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
   `clipIndex + fadeDuration` 的 50% 交叉淡化姿态断言、NormalizedFromStart 的
   时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重、非循环 Clip
   的 End 事件只触发一次，`sequenceMode=Once/Loop` 的自动推进、跨 Clip
-  淡化与序列边界 End 抑制，以及带 `boneMask` 的 override/additive 层与层权重
-  `fadeSpeed` 淡化。
+  淡化与序列边界 End 抑制、带 `boneMask` 的 override/additive 层与层权重
+  `fadeSpeed` 淡化，以及状态机 End/Marker 转移与跨 Clip 淡化。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -185,9 +210,8 @@ morph-only 实例各计一次，`bonesWritten` 仅累计 skin joint 写入。
 
 待完成：
 
-1. 状态机（已支持多层 override/additive、骨遮罩与层权重淡入淡出）。
-2. 根运动开关关闭路径与多循环边界。
-3. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
-4. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
-5. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
-6. 1000 个动画实例在预算内（GPU skin）。
+1. 根运动开关关闭路径与多循环边界。
+2. glTF morph weights 导入、多轨道权重混合与多 morph target 名称绑定。
+3. CineRig：两个虚拟相机按优先级/混合时间切换，输出与参考实现一致。
+4. Timeline：动画 + 信号 + 音频三类轨道在指定帧触发，暂停/缩放行为正确。
+5. 1000 个动画实例在预算内（GPU skin）。

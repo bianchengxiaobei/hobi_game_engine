@@ -267,6 +267,24 @@ struct AnimationLayer {
     std::vector<float> boneMask;
 };
 
+enum class AnimationStateTrigger : std::uint8_t { End, Marker };
+
+struct AnimationStateTransition {
+    std::int32_t from = 0;
+    std::int32_t to = 0;
+    AnimationStateTrigger trigger = AnimationStateTrigger::End;
+    std::uint64_t marker = 0;
+    float fadeDuration = 0.0f;
+    AnimationFadeMode fadeMode = AnimationFadeMode::FixedSpeed;
+    AnimationFadeCurve fadeCurve = nullptr;
+};
+
+struct AnimationStateMachine {
+    std::vector<AnimationStateTransition> transitions;
+    std::int32_t state = 0;
+    bool enabled = true;
+};
+
 struct AnimationPlayer {
     std::vector<asset::AssetGuid> clips;
     std::vector<AnimationLayer> layers;
