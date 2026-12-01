@@ -7,7 +7,108 @@ ECS 改动）。相对上游的关键差异：
 
 - `ForwardRenderer::setDrawSource(const EcsDrawSource*)`、ECS 命令路径、GPU compaction、间接绘制；
 - ECS 遮挡（Hi-Z）与拾取（pick readback）；
-- 没有 `vfx/` 目录（VFX 后置从 hdrp-bgfx 移植）。
+- ecs-graphics fork 没有 hdrp-bgfx 的 `vfx/` 目录；D036 批准 B2 后，`hbn_vfx`
+  的 GPU 提交改走统一 `VfxGpuBackend` 接口，ecs-graphics 侧通过有界
+  `ExternalVfxPass` 接入共享 hdrp-bgfx VFX runtime/adapter，CPU 便携后端保持不变（D030）。
+
+后端选择按 D029/D036：`HBN_ECS_ROOT` 非空时使用上述 ecs-graphics fork，并按
+`VfxGpuBackend` 适配 GPU VFX；`HBN_ECS_ROOT` 为空时，`HBN_HDRP_AUTO`（默认 ON）自动探测 `E:\Learn\hdrp-bgfx`；
+也可显式设 `HBN_HDRP_ROOT`，或以 `-DHBN_HDRP_AUTO=OFF` 关闭。启用后由
+`cmake/HdrpBgfx.cmake` 以 `EXCLUDE_FROM_ALL` 引入该仓库，`hbn_render` 定义
+`HBN_HAS_HDRP` 并链接 `hbg_app`。两者都为空才回落到 render stub。
+
+hdrp-bgfx 适配当前是**降级路径**（2026-11-30 落地）：
+
+- 已接通 `RenderDevice` 的设备/窗口/`ForwardRenderer`/截图/能力查询，`render()`
+  直接消费 hdrp 原生 `hbg::render::RenderScene`；
+- 已接通 `CameraSyncSystem`/`LightSyncSystem` 与 `hbn::render::updateLocalToWorld`
+  的 hdrp 分支：世界矩阵写入引擎自有 `hbn::WorldTransform`，相机/灯光映射到
+  hdrp `RenderScene`（clear color/culling mask/priority 已映射，priority 由排序后的
+  相机列表首项生效）；
+- 已接通 Parcel 资源到 hdrp asset 的映射：`RenderAssetRegistry` 在 hdrp 路径
+  物化 texture/material/mesh（含 skin 顶点与影响、morph targets），
+  `SceneResolveSystem` 按 `MeshRenderer` + `WorldTransform` 生成 `RenderObject`
+  并写入 `scene.objects`（obj 重叠清除后重建，更新 `bounds`），把 `MorphWeights`
+  写入 `RenderObject::morphWeights`（hdrp CPU morph）；对有 `SkinBinding` 的实体
+  生成 `scene.skins`（joint 节点 + inverseBindMatrices）并设置
+  `RenderObject::skinIndex`，joint 世界矩阵来自 `hbn::WorldTransform`；
+- 已接通 camera clear color：`CameraSyncSystem` 写入 hdrp `Camera::clearColor`，
+  `RenderDevice::render` 调 `ForwardRenderer::setClearColor`（hdrp 上游补丁）；
+- 已接通 camera culling mask：`Camera::cullingMask` 传入 `DrawListDesc`，
+  `DrawList::build` 按 `RenderObject::layer` 过滤；`SceneResolveSystem` 从引擎
+  `Layer` 组件写入 `RenderObject::layer`（hdrp 上游补丁）；
+- 已接通 MeshRenderer 阴影开关：`castShadows/receiveShadows` 写入
+  `RenderObject::shadowCastingMode/receiveShadows`，`DrawList::build` 对
+  `ShadowCastingMode::Off` 剔除 ShadowCaster pass；
+- 已接通 Decal/ReflectionProbe/LocalFogVolume：`SceneResolveSystem` 的 hdrp 与
+  ecs-graphics 分支都从引擎组件生成 `scene.decals/probes/localFogVolumes`，
+  贴图 GUID 经 `RenderAssetRegistry::imageIndex` 映射为渲染器图像下标；
+- hdrp 初始化时启用 `supportVolumetrics`/`supportLightLayers` 与 volumetric fog
+  settings（全局 `meanFreePath=1e5` 以避免额外雾霾），local fog volume 会实际合成；
+  decal 仍需 deferred 路径（当前 hdrp 使用 ForwardOnly，暂不渲染）；
+- 新增 `hbn::scene::applySceneSettings(RenderDevice&, const SceneSettings&)`：
+  将 pipeline/frame/postprocess/shadow/volumetric fog 设置映射到 hdrp
+  `ForwardRenderer`（`RenderDevice::forwardRenderer()` 提供后端句柄）；frame 位全零时
+  保留 hdrp Camera 默认值；
+- 已接通场景拾取：hdrp 路径在 `RenderDevice::render` 内按相机反投影做 CPU raycast
+  （AABB + 三角形），结果映射到 `RenderScene::objects` 下标并走 `RenderPickResult`；
+- 已接通 RmlUi UI pass：`UiRenderer` 的 hbg 实现在 hdrp 路径同样启用，UI program
+  取自 hdrp shader pack 的 `ui`（imgui 着色器），layer/filter 复用现有嵌入着色器，
+  在 `RenderDevice::render` 的 `bgfx::frame` 前提交；
+- 已接通 editor app：hdrp 分支补齐宿主所需的 `Window::glfwWindow`、
+  `RenderScene::{meshIds,materialIds,imageIds,assetRevision}`、
+  `RenderObject::{shadowCastingMode,receiveShadows}` 与 `DebugUI` 的 docking/editor panel API，
+  `hobi_editor` 在 hdrp 下可构建并跑 `hbn.editor.shell_smoke`；
+- 已接通 hdrp GPU skinning：`RenderDeviceConfig::gpuDeformation` /
+  `setGpuDeformationEnabled` 映射到 `ForwardRenderer::setGpuSkinningEnabled`，
+  `RenderFrameStats::{gpuDeformation,deformationDispatches}` 反映 compute dispatch；
+  hdrp 的 morph 仍走 CPU；
+- ECS 绘制源是 ecs-graphics 专用加速路径，hdrp 降级路径按设计不移植：`EcsBridge`
+  为空实现，`RenderSubmitSystem` 直接提交 `scene.objects`，由 hdrp `DrawList`
+  批处理；`RenderFrameStats::ecsDrawSource` 在 hdrp 下恒为 false；
+- `HBN_HAS_HBG` 只在 ecs-graphics 路径定义，因此 `hbn_scene`/`hbn_asset` 的
+  Parcel 渲染解析在 hdrp 路径按既有 stub 分支降级；`HBN_HAS_HBG_MATH` 在 hdrp
+  路径指向 hdrp 的 `core/math.h`，统一 `Vec3/Mat4` 类型；
+- 为可嵌入宿主，hdrp-bgfx 上游做了最小改动：复用宿主 GLFW target、尊重预置的
+  `HBG_IMGUI_DIR`、`vfx/CMakeLists.txt` 用相对路径定位 adapter 源码与 shader root；
+  另加 `render::Camera::{clearColor,cullingMask}`、`ForwardRenderer::setClearColor`、
+  `DrawListDesc::cullingMask`、`RenderObject::{layer,shadowCastingMode,receiveShadows}`、
+  `Window::glfwWindow`、`RenderScene` 资源 id 字段及 `DebugUI` 的 docking/editor panel 接口；
+  补全 hdrp VFX runtime 的 `prepareActiveIndirect` output-cache 参数/调用，修复该分支编译；
+  增加 VFX 实例 handle（create/update/destroy/playback）、`VfxInstance` 世界矩阵与资产缓存；
+  并修复 `RenderGraph::releasePool` 对已失效 framebuffer 的重复销毁警告及透明/颜色金字塔 pass 的
+  未完成闭合。
+
+### 1.1 GPU VFX 双后端（D036）
+
+`hbn_vfx` 只保留一份 VFX 资产/仿真/生命周期/播放/实体绑定代码。GPU 提交抽象为
+`VfxGpuBackend`：hdrp-bgfx backend 包装现有 `ForwardRenderer::createVfxInstance`
+等接口；ecs-graphics backend 复用 hdrp-bgfx VFX runtime/adapter，并通过
+`ForwardRenderer` 的 `ExternalVfxPass` 回调提供 scene color/depth 与相机数据。
+`.vfxb` 资产、实例 world transform、播放控制和失败回退由上层统一处理；backend
+只负责创建/更新/销毁 GPU 实例与重载资产。两个后端已落地并分别跑
+`hbn.vfx.*_gpu_d3d11` 与游戏 GPU 截图测试；ECS 当前只接 unlit 输出，
+需要 lighting/shadow 的 effect 仍应使用 HDRP。改动记录到
+`patches/0003-ecs-gpu-vfx.md`。
+
+### 1.1 大世界双后端（D031）
+
+大世界渲染特性（地形/水/植被/HLOD）按 D031 在 ecs-graphics 与 hdrp-bgfx 双后端
+一等公民，不沿用 D029 的跳过逻辑。分两层：
+
+- **Tier 1（双端通用）**：地形 baked albedo/normal atlas、水面标准透明材质、
+  植被合并 chunk 网格、HLOD 合并代理，全部走现有 mesh/material 路径；
+  两套后端无需自定义 pass 即可一致工作。
+- **Tier 2（双端增强）**：地形分层 splat shader、水面平面反射/折射/水下、
+  植被风与 GPU instancing、HLOD impostor；必须两套后端同时实现并各跑 golden，
+  缺失时按 `docs/23-large-world.md` §3.6 的能力矩阵降级（`RenderDevice::worldCapabilities()`
+  为规划接口）。
+
+`EcsDrawSource` 仍不向 hdrp 移植；大世界基线用合并 chunk/代理控制对象数，
+使两套后端在相同资产下可比。按 D032，大世界 LW1 提前自动 cell 分区
+（`hbn_world_bake --partition`），LW3 提前轻量纹理驻留（mip 级上传 + 显存预算）；
+完整 per-mip IO/虚拟纹理仍属 `docs/16` 第 12 项。为大世界特性修改 ecs-graphics fork 时，
+补丁记录到 `patches/` 并同步本文与 `docs/23-large-world.md` 的能力矩阵。
 
 已有目标：`hbg_core`、`hbg_gfx`、`hbg_shader`、`hbg_imgui`、`hbg_asset`、`hbg_app`。
 引擎只链接这些库，不复制渲染器源码。
@@ -24,7 +125,8 @@ submesh 材质、skin weights/morph、占位资源），并提供 GUID→Mesh/Ma
 索引与单/多 submesh mesh view 查询；M4 已在其上接入 ECS 绘制源。
 
 M4 当前进度（2026-11-25）：`hbn_render` 已落地基础 ECS 链路。`updateLocalToWorld`
-按 `Parent` 根到叶组合 `LocalTransform` 的 TRS，写入 `hbn::components::LocalToWorld`；
+按 `Parent` 根到叶组合 `LocalTransform` 的 TRS，写入 `hbn::components::LocalToWorld`，
+并调用 `LODSystem` 刷新 `LODRange`/`LODGroupWorldReferencePoint`；
 `EcsBridge` 持有 `RenderWorld`、`InstanceStore`、`BatchTable` 与 `EcsBatchBuilder`，
 通过 `hbg::ecs_render::extractAll` 提取后重建 batch，并通过 `setRenderScene` 后暴露
 `hbg::render::EcsDrawSource`。绘制源按 submesh 输出 opaque persistent DrawItem 与
@@ -80,9 +182,10 @@ skin 截图分别以 `tests/golden/hbn_render_skin_d3d11.png`、`_vulkan.png` �
 （clear color/culling mask/priority）；`RenderSubmitSystem::setCameraCullingMask`
 把 active camera mask 交给 `EcsBridge`，后者在生成 opaque/transparent/deform
 DrawItem 前按 `RenderFilterSettings.layer` 过滤，默认全 1 mask 走快速路径，部分
-mask 下 layer >=32 视为不可见。Camera clear color 仅完成 ECS 到 view state 的同步；
-当前固定 commit 的 `ForwardRenderer` 场景 clear 仍硬编码为 `0x101018ff`，实际换色
-需要 renderer 提供 clear API，HBN 不以假数据标记为已完成。GPU 模式下必须先清除
+mask 下 layer >=32 视为不可见。`hbn::Camera::clearColor` 经 `CameraSyncSystem` 写入
+`hbg::render::Camera`，`RenderDevice` 每帧把 active camera clear 交给
+`ForwardRenderer::setClearColor`，场景 clear pass 使用该值；`hbn.render.scene_pick_d3d11`
+同时覆盖这条路径。GPU 模式下必须先清除
 draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
 `ResourceManager`。
 
@@ -95,10 +198,12 @@ draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
 | 场景描述 | `hbg::render::RenderScene`（网格/材质/纹理/灯/相机/decal/probe/fog） | `RenderService::scene()` |
 | 帧渲染 | `hbg::render::ForwardRenderer::render(scene, w, h, time)` | `RenderSubmitSystem` |
 | 阴影开关 | `hbg::render::ForwardRenderer::setShadowsEnabled` | `RenderDevice::setShadowsEnabled` |
-| GPU deformation | `ForwardRenderer::setSkinComputeEnabled` + `EcsDrawSource` deformation | `RenderDeviceConfig::gpuDeformation` / `setGpuDeformationEnabled` |
+| GPU deformation | ecs: `setSkinComputeEnabled` + `EcsDrawSource`；hdrp: `setGpuSkinningEnabled` + `scene.skins` | `RenderDeviceConfig::gpuDeformation` / `setGpuDeformationEnabled` |
 | Light cookie/IES | `RenderAssetRegistry::lightCookie/lightIes` + `LightSyncSystem::setAssetRegistry` | `hbn::Light.cookie/ies` -> baked `hbg::render::Light` samples |
-| Camera layer culling | `CameraSyncSystem::activeCamera` + `RenderSubmitSystem::setCameraCullingMask` | `EcsBridge` filters `RenderFilterSettings.layer` into DrawItems |
-| ECS 绘制源 | `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource` | `hbn::render::EcsBridge` |
+| Decal / Probe / LocalFog | `SceneResolveSystem`（两个后端）+ `RenderAssetRegistry::imageIndex` | `hbn::Decal/ReflectionProbe/LocalFogVolume` -> `scene.{decals,probes,localFogVolumes}` |
+| Sprite | 两个后端 `RenderScene::sprites` + 专用 `Sprites` pass（opaque 后、transparent 前）；共享 9-slice/tiled quad builder | `SpriteResolveSystem` / 编辑器 preview -> `buildSpriteGeometry` -> `hbg::render::Sprite` |
+| Camera layer culling | ecs: `CameraSyncSystem::activeCamera` + `RenderSubmitSystem::setCameraCullingMask`；hdrp: `Camera::cullingMask` + `RenderObject::layer` | `EcsBridge` filters `RenderFilterSettings.layer`; hdrp `DrawList::build` filters by layer |
+| ECS 绘制源 | ecs-graphics: `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource`；hdrp: 不移植，直接提交 `scene.objects` | `hbn::render::EcsBridge` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
 | 截图/回读 | `bgfx::requestScreenShot`/`bgfx::readTexture` | `RenderDevice::requestScreenshot` |
 | Shader | `hbg::shader::ShaderLibrary` + manifest | `hbn::render::ShaderPacks` |
@@ -199,7 +304,42 @@ struct RenderCapabilities {
 6. UI 合成（RmlUi）
 7. Debug overlay（ImGui）
 
-VFX 后置插入在不透明之后、透明之前。
+VFX 后置插入在不透明之后、透明之前（hdrp-bgfx 使用原生 VFX pass；ecs-graphics
+通过 `ExternalVfxPass` 复用共享 VFX runtime，当前 unlit 输出）。`hbn_vfx` 的
+A/P1 便携后端不依赖该 pass：`VfxSimulation`
+驱动共享软边 billboard sprite 批处理（所有 emitter 共用程序化图像，按图像与
+排序键批量提交；不再为每粒子建实体，也不再为每 emitter 建 mesh/material）。
+颜色/大小/alpha/发射/寿命曲线、camera-facing billboard、`sortingLayer/order/
+rendererPriority` 和统一 unlit 规范已生效。便携 sprite pass 现在显式读取
+read-only scene depth，按原 `hdrp-bgfx/vfx` 的 `softParticleFunction` 公式做
+world/view depth fade；ecs-graphics 与 hdrp-bgfx 共用同一 softDistance
+语义（默认 0.1，Inspector/C#/Timeline 可配；0 关闭深度 fade），普通
+SpriteRenderer 的 `softDistance=0` 保持原 shader 路径。ecs-graphics
+侧的 read-only depth attachment 是 D033 授权的最小 fork 补丁，见
+`patches/0002-vfx-soft-sprite-depth.md`。`VfxEmitter` 已随场景/Prefab 序列化（VFX metadata v2，仍读取 v1；
+新增 softDistance），进入编辑器 Inspector、C#
+`Vfx` API，并与 Timeline `CpuParticleTarget` 共用 `VfxSimulation`。
+`hbn.vfx.ecs_d3d11` / `hbn.vfx.hdrp_d3d11` 已做截图颜色校验。便携模拟尊重
+`playOnAwake`；一次性 `duration` 结束后只停止发射，存活粒子继续老化。B1 阶段 hdrp 后端在
+`VfxEmitter.assetPath` 非空时通过 `ForwardRenderer` 的实例 handle 动态创建/更新/销毁
+effect，由上述 pass 执行 `.vfxb` GPU 效果；支持运行时 spawn/despawn、播放控制、
+完整世界矩阵、`VfxProperty` 覆盖和缺失资产回退。`hbn.vfx.hdrp_gpu_d3d11` 已用
+`minimal_unlit.vfxb` 验证像素、暂停/恢复/重播/单步和动态实例数量。相对
+`.vfxb` 路径会按 `VfxSystem::setAssetRoot` 指定的包资产根解析，打包运行不必
+依赖进程当前目录。
+
+便携 effect asset 使用 `.vfx.json`（D034）：顶层字段与 `VfxEffectDesc` 对齐，
+曲线字段为 `{time,value}` 数组或 `{"keys":[...]}`，颜色曲线为 `{time,color}`；
+每类最多 8 个 key 且时间升序。`VfxSystem` 从 asset root 解析 `.vfx.json`，覆盖
+内联 effect；文件缺失或非法时回退内联 effect 并只警告一次。`.vfxb` 仍只用于
+hdrp GPU 路径，不会被当作便携资产加载。
+
+编辑器预览也复用同一便携路径：`hobi_editor` 每帧对 preview registry 调用一次
+`VfxSystem`，用 `setCameraBasis` 对齐视口相机，然后把 `RenderScene::sprites`
+按 preview image offset 合入编辑器场景；无需 ECS `Camera` 组件。HDRP 编辑器
+会把 `RenderDevice` 传入 `VfxSystem::update`，assetPath 为 `.vfxb` 时可创建
+GPU 实例；ECS 后端走便携 sprite。PIE 启停会重置 VFX runtime，避免编辑 World 与 play World 之间
+残留粒子状态。
 
 ## 7. 相机与视图
 
@@ -213,7 +353,8 @@ VFX 后置插入在不透明之后、透明之前。
 - 纹理格式跟随 hdrp：RGBA8/BGRA8/RGBA16F/RGBA32F/BC1/BC3/BC5/BC7；ASTC 后置。
 - 纹理/缓冲分配统一走 `hbg::gfx::ResourceManager` 与 `ecs_render::GpuAllocator`。
 - GPU 内存预算与纹理流送后置；beta 记录峰值到诊断面板。
-- 热重载：shader pack 支持重建；VFX 热重载后置。
+- 热重载：shader pack 支持重建；hdrp VFX 资产可经 `reloadGpuAsset` 重载，CPU
+  emitter 参数随组件/场景重载生效；专用 VFX 编辑器热编辑后置。
 
 ## 9. 调试与验证
 
@@ -229,6 +370,18 @@ VFX 后置插入在不透明之后、透明之前。
   `tests/golden/ecs_graphics_reference_vulkan.png` 0 字节差异；基线由原
   `ecs_render_smoke --mode=reference` 生成。
   跨驱动容差 runner 仍后置，当前同机同驱动要求逐字节一致。
+- hdrp 后端冒烟：`hbn_hdrp_render_smoke`（仅在 `HBN_HAS_HDRP` 且无 `ecs_core`
+  时构建）用 hdrp 原生 `RenderScene` 提交一个立方体 + Sliced/Tiled sprite +
+  相机 + 方向光，渲染 2 帧并校验 320x180 PNG 截图、pick、skin 与
+  `tests/golden/hbn_hdrp_sprite_d3d11.png`。单跑：
+  `ctest --test-dir build\hdrp-adapter -C Release -R hbn.render.hdrp_smoke_d3d11`
+  （CTest 注入 `HBN_INPUT_ROOT`；直接运行 exe 时需手动设置）。
+- hdrp 场景同步冒烟：`hbn.scene.hdrp_sync` 覆盖 `hbn::WorldTransform` 写入与
+  `CameraSyncSystem`/`LightSyncSystem` 的 hdrp 映射，不依赖 GPU。
+- hdrp 资产映射用例：在 `HBN_PARCEL_ROOT` 的 hdrp 构建中运行
+  `hbn_asset_tests --test-case="render asset registry materializes a packaged scene"`，
+  覆盖 Parcel mesh/material/texture → hdrp asset、`resolveMeshView` 与
+  hdrp `SceneResolveSystem` 的 `RenderObject` 生成。
 - 性能：Tracy zone `render/*`；每帧统计 draw call、批次数、实例数、剔除数。
 
 ## 10. 验收

@@ -55,6 +55,8 @@ jobs:
       - name: Check generated module manifest
         run: python tools/check_modules.py --manifest build/ci/generated/hbn_modules/modules.json
       - name: Build
+        env:
+          CL: /FS
         run: cmake --build --preset ci --parallel 4
       - name: Test
         run: ctest --preset ci

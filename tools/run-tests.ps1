@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("auto", "quick", "anim", "camera", "timeline", "data", "render", "full")]
+    [ValidateSet("auto", "quick", "anim", "camera", "timeline", "vfx", "data", "render", "ui", "editor", "full")]
     [string]$Mode = "auto",
     [ValidateSet("Debug", "Release")]
     [string]$Config = "Release",
@@ -10,6 +10,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($env:CL -notmatch '(^|\s)/FS(\s|$)') {
+    $env:CL = "$env:CL /FS".Trim()
+}
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $StdDir = Join-Path $RepoRoot "build\win-$($Config.ToLowerInvariant())"
 $FullDir = Join-Path $RepoRoot "build\render-smoke"
@@ -70,8 +73,23 @@ function Select-Mode {
     Write-Host "changed files:"
     $nonDocs | ForEach-Object { Write-Host "  $_" }
 
-    if ($nonDocs | Where-Object { $_ -match "(CMakeLists\.txt$|^cmake[\\/]|^\.github[\\/]|^tests[\\/]perf[\\/])" }) {
+    $editorChanges = @($nonDocs | Where-Object {
+            $_ -match "(^editor[\\/]|^src[\\/]editor[\\/]|^include[\\/]hbn[\\/]editor[\\/]|^tests[\\/]unit[\\/]editor[\\/])"
+        })
+    if ($editorChanges.Count -eq $nonDocs.Count) {
+        return "editor"
+    }
+
+    if ($nonDocs | Where-Object {
+            $_ -match "(CMakeLists\.txt$|^cmake[\\/]|^\.github[\\/]|^tests[\\/]perf[\\/]|^src[\\/]input[\\/]|^include[\\/]hbn[\\/]input[\\/])"
+        }) {
         return "full"
+    }
+    $uiChanges = @($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]ui[\\/]|^include[\\/]hbn[\\/]ui[\\/]|^tests[\\/]unit[\\/]ui[\\/]|^tests[\\/]integration[\\/]ui_(smoke\.cpp|pixel\.png)$|^src[\\/]render[\\/]ui_renderer\.cpp$|^include[\\/]hbn[\\/]render[\\/]ui_renderer\.hpp$)"
+        })
+    if ($uiChanges.Count -eq $nonDocs.Count) {
+        return "ui"
     }
     if ($nonDocs | Where-Object {
             $_ -match "^tests[\\/]integration[\\/]" -and $_ -notmatch "render_smoke\.cpp$"
@@ -81,7 +99,7 @@ function Select-Mode {
 
     $modes = @()
     if ($nonDocs | Where-Object {
-            $_ -match "(^tests[\\/](golden)[\\/]|^tests[\\/]integration[\\/]render_smoke\.cpp$|^tests[\\/]unit[\\/]render[\\/]|^src[\\/]render[\\/]|^include[\\/]hbn[\\/]render[\\/]|^include[\\/]hbn[\\/]components[\\/]|^src[\\/]scene[\\/]render_sync\.cpp$)"
+            $_ -match "(^tests[\\/](golden)[\\/]|^tests[\\/]integration[\\/](render_smoke|ui_smoke)\.cpp$|^tests[\\/]unit[\\/](render|ui)[\\/]|^src[\\/](render|ui)[\\/]|^include[\\/]hbn[\\/](render|ui)[\\/]|^include[\\/]hbn[\\/]components[\\/]|^src[\\/]scene[\\/]render_sync\.cpp$)"
         }) {
         $modes += "render"
     }
@@ -99,6 +117,11 @@ function Select-Mode {
             $_ -match "(^src[\\/]timeline[\\/]|^include[\\/]hbn[\\/]timeline[\\/]|^tests[\\/]unit[\\/]timeline[\\/])"
         }) {
         $modes += "timeline"
+    }
+    if ($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]vfx[\\/]|^include[\\/]hbn[\\/]vfx[\\/]|^tests[\\/]unit[\\/]vfx[\\/])"
+        }) {
+        $modes += "vfx"
     }
     if ($nonDocs | Where-Object {
             $_ -match "(^src[\\/]asset[\\/]|^include[\\/]hbn[\\/]asset[\\/]|^src[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.cpp$|^include[\\/]hbn[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.hpp$|^tests[\\/]unit[\\/](asset|scene)[\\/]|^tests[\\/]fixtures[\\/])"
@@ -172,15 +195,27 @@ switch ($Mode) {
         $buildTargets = @("hbn_timeline_tests")
         $testFilter = "^hbn\.timeline\."
     }
+    "vfx" {
+        $buildTargets = @("hbn_vfx_tests", "hbn_vfx_smoke")
+        $testFilter = "^hbn\.vfx\."
+    }
     "data" {
         $buildTargets = @("hbn_asset_tests", "hbn_scene_tests")
         $testFilter = "^hbn\.(asset|scene)\."
         $testExclude = "^hbn\.asset\.sample_pack_create$"
     }
     "render" {
-        $buildTargets = @("hbn_render_tests", "hbn_scene_tests", "hbn_asset_tests", "hbn_render_smoke")
-        $testFilter = "^hbn\.(render|scene|asset)\."
+        $buildTargets = @("hbn_render_tests", "hbn_scene_tests", "hbn_asset_tests", "hbn_render_smoke", "hbn_render_pick_smoke", "hbn_ui_tests", "hbn_ui_smoke")
+        $testFilter = "^hbn\.(render|scene|asset|ui)\."
         $testExclude = "bench_|sample_pack_create"
+    }
+    "ui" {
+        $buildTargets = @("hbn_ui_tests", "hbn_ui_smoke")
+        $testFilter = "^hbn\.ui\."
+    }
+    "editor" {
+        $buildTargets = @("hbn_editor_tests", "hobi_editor", "hbn_packager")
+        $testFilter = "^hbn\.editor\."
     }
     "full" {
         # The full build already contains the standard suite; do not run it twice.

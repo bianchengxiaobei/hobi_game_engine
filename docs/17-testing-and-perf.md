@@ -31,40 +31,74 @@ tests/
 
 | Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
-| `auto` | 按 git 改动选择 quick/anim/camera/timeline/data/render；跨组时 full | 日常默认 |
-| `quick` | `build/win-<config>` 标准链 89 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
+| `auto` | 按 git 改动选择 quick/anim/camera/timeline/audio/data/render/ui/editor；跨组时 full | 日常默认 |
+| `quick` | `build/win-<config>` 标准链 170 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
 | `anim` | 只构建 animation/animator target，跑 22 个单测与基准 | 动画/Animator 逻辑改动 |
-| `camera` | 只构建 camera target，跑 6 个单测 | CineRig、相机优先级/混合、follow/lookAt、target group、输出改动 |
-| `timeline` | 只构建 timeline target，跑 10 个单测 | Timeline JSON、轨道绑定、暂停/速度/Control 改动 |
-| `data` | 只构建 asset/scene target，跑 18 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
-| `render` | 构建 render/scene/asset target + `hbn_render_smoke`，跑 44 个含 GPU smoke | 渲染、golden、渲染集成改动 |
-| `full` | full 目录 141 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
+| `camera` | 只构建 camera target，跑 8 个单测 | CineRig、相机优先级/混合、follow/lookAt、third-person body/aim、target group、deocclusion、输出改动 |
+| `timeline` | 只构建 timeline target，跑 13 个单测 | Timeline JSON、轨道绑定、暂停/速度/Control、prefab source、camera track 改动 |
+| `audio` | 只构建 audio target，跑 14 个单测 | OpenAL/WAV/OGG、Timeline audio 事件、总线、遮挡 resolver、ECS AudioSystem 改动 |
+| `data` | 只构建 asset/scene target，跑 25 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
+| `render` | 构建 render/scene/asset/UI target + `hbn_render_smoke`/`hbn_ui_tests`/`hbn_ui_smoke`，跑 render/scene/asset/UI 过滤集（含 GPU smoke） | 渲染、golden、渲染集成改动 |
+| `ui` | 只构建 `hbn_ui_tests`/`hbn_ui_smoke`，跑 `hbn.ui.*` 10 个 | UI-only 改动；不跑 `render_smoke` |
+| `editor` | 只构建 `hbn_editor_tests`/`hobi_editor`，跑 `hbn.editor.*` 63 个单测 + shell/sprite smoke（共 65 个） | 编辑器模块/壳改动；不跑 `render_smoke`/`ui_smoke` |
+| `full` | full 目录 259 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
 .\tools\run-tests.ps1 -Mode anim
 .\tools\run-tests.ps1 -Mode camera
 .\tools\run-tests.ps1 -Mode timeline
+.\tools\run-tests.ps1 -Mode audio
+.\tools\run-tests.ps1 -Mode ui
+.\tools\run-tests.ps1 -Mode editor
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode render -Filter "^hbn\.render\.animated"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```
 
-`anim`/`camera`/`timeline`/`data`/`render` 只构建各自 target，不再先跑标准链再跑 full；`full` 直接跑
+`anim`/`camera`/`timeline`/`audio`/`data`/`render`/`ui`/`editor` 只构建各自 target，不再先跑标准链再跑 full；`full` 直接跑
 full 目录，避免标准链重复。`-Filter` 覆盖默认 `-R`，可只跑单个测试。仅文档改动
 不跑测试；`-Config Debug` 切 Debug，`-SkipBuild` 跳过构建。开发迭代选一套配置即可，
-完整 Debug/Release 矩阵由 CI 和每日任务覆盖。纯动画逻辑改动不需要跑 GPU smoke；
+完整 Debug/Release 矩阵由 CI 和每日任务覆盖。`tools/run-tests.ps1`、`tools/release.ps1`
+和 Windows CI 构建都会给 MSVC 加上 `/FS`，避免共享源码目录并行编译时 PDB 写冲突。纯动画逻辑改动不需要跑 GPU smoke；
 需要验证 animated golden 时用 `-Mode render -Filter "^hbn\.render\.animated"`。
+未改动渲染模块（`src/render`/`include/hbn/render`、scene render sync、
+camera → render 接线、render golden/GPU smoke 等）时，不跑 `render_smoke`、
+`-Mode render` 或 render-smoke 全量测试；音频、动画、Timeline、资产逻辑等按
+对应 mode 验证即可。
+
+**编辑器改动**（`editor/`、`src/editor`、`include/hbn/editor`、`tests/unit/editor`）只跑 `-Mode editor`，即 `hbn_editor_tests` + `hobi_editor` 与 `hbn.editor.*`（63 个单测 + shell/sprite smoke，共 65 个）；不要跑 `-Mode render`、`render_smoke` 或 `ui_smoke`。`-Mode auto` 将纯编辑器改动识别为 `editor`。
+
+**UI-only 改动**（`src/ui`、`include/hbn/ui`、`tests/unit/ui`、
+`tests/integration/ui_smoke.cpp`、`ui_pixel.png`、`ui_renderer.*`、`tests/golden/hbn_ui_smoke_d3d11.png`、`tests/golden/hbn_ui_effects_d3d11.png`）只跑
+`-Mode ui`，即 `hbn_ui_tests` + `hbn_ui_smoke` 的 `hbn.ui.*`（10 个）；不要跑
+`-Mode render` 或 `render_smoke`。`-Mode auto` 将纯 UI 改动识别为 `ui`。
+
+**视频模块**默认 `HBN_ENABLE_VIDEO=OFF`，V0 不接入默认测试链。打开该开关后
+构建 `hbn_video_tests`，跑 `hbn.video.*`；`hbn.contract.video_matrix` 在 ON/OFF
+两种配置下检查 `modules.json` 与 `hbn_video` target 是否一致。V1 接入
+`-Mode video` 后再加入按改动自动选择。
 
 ## 3. Golden 策略
 
 - 每个渲染改动至少覆盖：D3D11 与 Vulkan 各一张截图。
 - 参考图来源于 `ecs-graphics` baseline；同后端要求 0 像素差异。
-- 跨平台/跨驱动允许容差（默认 0.1% 像素、单通道差 <= 2），但必须在报告中说明。
+- 跨平台/跨驱动允许容差（默认差异像素 <= 0.1%、单通道差 <= 2）；UI CTest 已启用，参考图仍默认逐字节。容差结果需在报告中说明。
 - 固定：分辨率、相机、时间、随机种子、shader 版本、驱动版本。
 - 失败产物保存实际图、diff 图、场景与参数，便于复现。
-- Windows 有两类已接入基线：
+- Windows 已接入以下基线：
   - `tests/golden/hbn_render_smoke.png`：HBN 自生成 ECS cube 冒烟，D3D11/Vulkan 共用。
+  - `tests/golden/hbn_ui_smoke_d3d11.png`：RmlUi 10 文档、字体/图片/CSS transform/opacity layer
+    的 640x360 D3D11 基线，`hbn.ui.render_d3d11` 默认按单通道 <=2、差异像素
+    <=0.1% 比较。
+  - `tests/golden/hbn_ui_effects_d3d11.png`：color matrix、blur、drop-shadow、
+    clip mask 与 box-shadow 基线，`hbn.ui.render_effects_d3d11` 使用相同容差。
+  - `tests/golden/hbn_render_sprite_nine_slice.png`：ECS sprite Sliced/Tiled 场景，
+    D3D11/Vulkan 共用基线；`hbn.render.sprite_nine_slice_d3d11` 与
+    `hbn.render.sprite_nine_slice_vulkan` 逐字节比较。
+  - `tests/golden/hbn_hdrp_sprite_d3d11.png`：HDRP/D3D11 的 sprite + cube 组合基线，
+    `hbn.render.hdrp_smoke_d3d11` 逐字节比较；该测试同时覆盖 pick/skin/sprite。
+    CTest 已注入 `HBN_INPUT_ROOT`；直接运行 exe 时需手动设置。
   - `tests/golden/ecs_graphics_reference_d3d11.png` 与 `_vulkan.png`：用原工具生成
     3-cube lit reference：
     ```powershell
@@ -74,7 +108,7 @@ full 目录，避免标准链重复。`-Filter` 覆盖默认 `-R`，可只跑单
     ```
     当前两后端均为 3339B，SHA256
     `8ADE6E1F86955E9A93F135B35D127F1D9D8E3610BC69B605485F68455AEB5A39`。
-  - `hbn.render.reference_*` 复现同场景并逐字节比较；跨驱动容差 runner 仍后置。
+  - `hbn.render.reference_*` 复现同场景并仍逐字节比较；UI smoke 已接入可配置容差 runner。
 
 ## 4. 性能门禁
 
@@ -113,19 +147,33 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
 ## 5. 稳定性测试
 
 - 示例工程连续运行 1 小时：无崩溃、无持续增长（每小时 < 1MB 视为稳定）。
-  空场景循环可用 `tools/soak.ps1 -Frames 216000 -SampleSeconds 60` 记录进程内存曲线；
-  该命令按 60 FPS realtime 运行约 1 小时。
+  空场景/资产场景循环可用 `tools/soak.ps1 -Frames 216000 -SampleSeconds 60`
+  记录进程内存曲线；资产场景追加 `-AssetRoot <package> -Package hbn_sample`，
+  无音频压测追加 `-ExtraArgs "--no-audio"`。5 分钟资产场景回归已确认默认
+  Tracy gate 下 PrivateMemory 增长约 0.1MB（<1MB）。按用户 2026-11-28 要求，
+  1 小时墙钟 soak 先跳过；发布前可按需再执行。
 - PIE 进入/退出 10 次：实体数、资产句柄、脚本实例回到基线。
-- 资产加载/卸载 1000 次：`LeakReport` 为空。
+- 资产加载/卸载 1000 次：`LeakReport` 为空。`asset service loads a packaged raw
+  asset` 已覆盖 1000 次 load/release 循环，每 100 次校验 `handleCount=0` 与
+  Parcel `LeakReport` 为空；`AssetService` 复用已释放槽位，避免 entries 随循环增长。
 - 窗口 resize/最小化/焦点切换 100 次：无崩溃、无渲染错误。
 - 热重载脚本 50 次：无 ALC 泄漏、无实体丢失。
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
-- Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 经
+- Windows 渲染冒烟：`hbn.render.smoke_d3d11` / `hbn.render.smoke_vulkan` 创建设备并清屏；
   `RenderDevice`/`RenderSubmitSystem` 正向渲染一个 ECS cube，相机与灯光由
   `CameraSyncSystem`/`LightSyncSystem` 写入，校验 GPU 实例缓冲、`opaqueInstances=1`、
   `ecsDrawSource=true` 与 `RenderCapabilities` 字段；最后一帧写出 640x360 PNG，校验
   PNG 签名、尺寸、非空，并与 `tests/golden/hbn_render_smoke.png` 逐字节比较；无
   GPU/窗口时以 77 退出并标记 skipped。
+- GPU 场景点选：`hbn.render.scene_pick_d3d11` 用单 cube `RenderScene` 请求中心点
+  pick，校验 `RenderDevice::requestPick` 的 pick pass/readback 返回 slot 0；同时覆盖
+  camera `clearColor` 的渲染路径。无设备时 77 skipped。
+- Sprite 双后端：`hbn.render.sprite_nine_slice_d3d11` / `_vulkan` 用程序化
+  16x16 RGBA 纹理生成 Sliced + Tiled 两个 actor，校验
+  `opaqueInstances=1`、`ecsDrawSource=true` 与 640x360 截图，并共用
+  `tests/golden/hbn_render_sprite_nine_slice.png` 逐字节比较。
+  `hbn.render.hdrp_smoke_d3d11` 在 HDRP 降级路径渲染同一 Sliced/Tiled sprite
+  （另有 cube/pick/skin 负载），匹配 `tests/golden/hbn_hdrp_sprite_d3d11.png`。
 - ECS reference：`hbn.render.reference_d3d11` / `hbn.render.reference_vulkan` 以
   `--scene=reference --frames=5` 复现原 `ecs-graphics` reference 的 3-cube lit 场景，
   校验 `opaqueInstances=3`、`liveEntities=3`，并与原工具生成的 640x360 截图逐字节
@@ -176,18 +224,43 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   覆盖，以及 `clearCameraFrame()` 回退。
 - CineRig：`hbn.camera.*` 覆盖启用/优先级选择、`Cut` 立即切换、默认 2 秒
   EaseInOut 混合中点位置、活动 rig 的 priority/透视/正交镜头、Dutch 朝向与
-  clear color/culling mask 输出、rig 销毁清理和 service reset；无 CineRig
-  的标准链使用最高优先级 fallback 与相同 Dutch 规则。
+  clear color/culling mask 输出、实体/目标组 follow/lookAt、`ThirdPersonFollow`
+  body 与 `ThirdPersonAim` procedural aim 在 CineRig/fallback 两条路径上的切换、
+  通过 `CameraOcclusionQuery` 的 deocclusion、rig 销毁清理和 service reset；
+  无 CineRig 的标准链使用最高优先级 fallback 与相同 Dutch 规则，并覆盖
+  third-person 近似求解；`hbn.scene.scene occlusion query casts against collider
+  bounds` 校验碰撞体 AABB、层级变换、layer/ignore 与 sphere cast。
 - Timeline：`hbn.timeline.*` 用 JSON 资产覆盖 Animation/Activation/Audio/Signal/
   Control 轨道，校验 marker 在 1.5s 触发、seek 不触发 marker、pause 冻结时间、
   speed 缩放时间，以及解码 `.ab` 后 Animation 轨道把 Pose 写入 joint
   `LocalTransform`；同时校验 Activation 命令缓冲在 `endFrame` 移除 `Disabled`，
   Control 轨向绑定 target 与 `searchHierarchy` 子/孙对象发送 Start/SetTime/Stop，
   验证父 Control 轨把嵌套 `TimelinePlayer` 同步到 clip 时间，并覆盖预实例化
-  prefab 池与注册的 particle target 适配器。
+  prefab 池、运行时 prefab source、注册的 particle target 适配器与 CPU 粒子模拟；
+  `HBN.CameraTrack` 校验相机位置/旋转/镜头参数写入及退出恢复。
+- Audio：`hbn.audio.*` 用内存/临时文件 WAV 与 OGG fixture 校验 OpenAL 后端初始化、
+  PCM/Vorbis 解码、clip/voice 生命周期、Master/Music 总线增益、
+  clip/file/memory WAV/OGG streaming、后台 `StreamDecoder` 解码队列与
+  包级 archive raw WAV range streaming 与 asset stream 错误路径、HRTF/EFX 能力报告、
+  per-bus reverb preset 过渡、
+  low-pass 设置、逐 voice 遮挡增益/低通、listener AABB environment zone 选择/过渡与
+  ECS `AudioReverbZone` 发布，以及 Schedule/Volume/Stop Timeline
+  事件映射；新用例覆盖 ECS `AudioSource`/`AudioListener` 的层级位置同步、
+  `playOnAwake`、priority/距离虚拟队列、低优先级 voice 抢占、语音上限、组件移除
+  回收与 `AudioSystem::setOcclusionResolver` 的 source 遮挡插值；游戏主循环把
+  `SceneOcclusionQuery` 接为 resolver；无音频设备时仍保留
+  逻辑 voice。
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
+- 编辑器核心/壳：`hbn.editor.*` 63 个单测 + `hbn.editor.shell_smoke`/`hbn.editor.sprite_editor_smoke`，覆盖有界控制台、严重级别过滤、编译器输出分行、层级深度/Children 顺序/选择/过滤/折叠展开/启用切换/委托点击、LocalTransform 位置/旋转/缩放读写与组件增删、Euler/四元数往返、绕轴旋转、向量旋转、有限值校验、Name/Layer/Disabled 元数据、Script/MeshRenderer（含材质）/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider（含 Double Sided 与 MeshCollisionSettings 持久化）/CompoundCollider（parts 读写与 Collider 互斥）/Joint/WheeledVehicle（含调参字段）/Ragdoll/Animation/Morph 组件读写、命令栈 Undo/Redo/上限、场景快照命令 Undo/Redo、视口相机轨道/缩放/聚焦/按选中相机对齐、相机射线/AABB 拾取、CommandBuffer 实体增删/递归删除、实体浅拷贝、层级改父级/环检测/同父级排序、PIE 独立 World 快照（无 Parcel 走不可用错误路径）、场景快照捕获/恢复（同 World 重载与 ID 保留）、场景序列化保留 Children 同父级顺序及 ImGui 编辑器壳初始化、Package 命令构建/成功/失败/未配置/实际调用 packager、资产 manifest 大小写过滤、依赖树循环保护、地面射线、MeshAsset 插入场景、`.vfx.json` 扫描与 VfxEffectAsset 插入 VfxEmitter、`.hbnprefab` 扫描与 PrefabAsset 拖入场景、内存 Prefab 创建/实例化、独立 Prefab World 编辑后保存回模板、实例属性 Apply/Revert、组件增删同步、实例子实体增删 Apply、完整实例重建、嵌套模板 GUID 刷新、嵌套实例属性 Apply/Revert 与 Q/MeshRenderer/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/Ragdoll/Animation/Morph 编辑壳、Q 框选、GPU 场景点选（CPU 回退）、Script 属性编辑/增删、组件增删、层级折叠与启用切换；SpriteSheet v5 二次纹理/骨骼/Atlas、数据 provider/module、默认 sprite 资产；PIE 脚本域通过 `ScriptUpdateSystem` 手动 tick，壳与 `--script-class/--script-assembly` 冒烟已验证。GPU 场景点选由 `hbn.render.scene_pick_d3d11` 覆盖；ImGui 编辑器壳随 `hbn.editor.shell_smoke` 初始化；编辑器资产加载/场景合并已用 sample package 手动跑通。
+- C# 脚本：`hbn.script.*` 共 25 个单测 + `game_runtime`/`compile_runtime` 两个进程级 smoke，启动 hostfxr/nethost 后加载
+  collectible ALC 中的测试程序集，校验类型发现、稳定 ScriptTypeInfo ID、`[ScriptField]` 字段名称/类型、Create/Update/Destroy 生命周期、managed Time 的 dt/frame/elapsed 去重推进、Input snapshot 的 move/jump/fire/frame 读取、Scene.Load 回调路径、Assets.Exists、Audio.Play、Ui.SetText/SetVisible、Physics.Raycast/force/impulse/velocity、Physics.CreateVehicle 每轮/引擎/差速器/防倾杆调参参数与 host ABI v3 握手、Character.Create/Move/State 回调路径、State 的 Vec2/Vec4/Entity 捕获与恢复。
+  连续异常隔离与禁用、热重载 State 保留、坏程序集回滚、FlatBuffers PropertyBag
+  类型 roundtrip、场景 `hbn::Script` 组件创建/禁用/移除生命周期（含 synthetic/non-CSharp 过滤）、World scheduler 挂载/卸载、项目加载后 failed class 重试、场景 ScriptProperty 初始化 managed State、State 到原生 FlatBuffers `ScriptState.blob` 捕获/恢复、managed Entity transform/Exists/Destroy、组件 Get/Set/Has、script watcher/hot reload、game CLI 脚本编译触发与加载、实例数校验，以及 1000 实例 OnUpdate
+  中位约 0.05ms（Release 预算 1.5ms）。托管 `Hobi.Scripting` 程序集由 CMake
+  `dotnet build` 生成；dotnet/nethost 不可用时 `hbn_script_csharp` 仍以空后端构建，
+  脚本测试不注册。
 - 1M 静态基准：`hbn.render.bench_static_d3d11` / `hbn.render.bench_static_vulkan`
   在 Release 跑 60 帧、Debug 跑 20 帧；Release 创建 1M 实体、前 100k 组成可见网格，
   Debug 降为 200k。场景与 `ecs_render_smoke --ecs-bench` 对齐：lit default 材质、
@@ -200,41 +273,116 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   Release 60 帧中位：D3D11 1.57–2.31ms、Vulkan 2.32–2.45ms（宿主负载敏感）；同场景
   forward reference 中位 2.803/2.888ms。D3D11 仍有偶发 p95 尖峰（约 13–33ms，宿主
   相关），不计入中位门禁。
+- 1080p60 综合基准：`hbn.render.bench_composite_d3d11` 在 1920x1080 下组合
+  1M 静态实体（100k 可见、99 条 draw command）与 10 个 RmlUi 文档，Release 跑
+  60 帧，CPU/GPU 中位均按 16.6ms 门禁，并校验 UI layer/composite 与 draw 提交。
+  本机 Release 中位约 CPU 2.88ms / GPU 2.82ms；静态动画/独立 UI 基准仍分别覆盖
+  1000x8 骨与 10 文档 0.8ms 预算。
+- Tracy：`hbn_profile` 接口 target 为 app/world/asset/render/UI 打开
+  `TRACY_ENABLE` 并链接 `TracyClient`；`FrameLoop` 设置主线程名、present 后发
+  `FrameMark`，并覆盖 poll/input/world/present zone；`World`/`SystemScheduler`、
+  `AssetService`/`RenderAssetRegistry`、`UiService`、`AssetScene` 与
+  `RenderDevice::render` 均有命名 zone。TracyClient 使用 Windows delay-load，
+  默认 `HBN_TRACY` 未设置时所有 zone 关闭且不加载 DLL，避免无 profiler 时
+  Tracy 后台内存增长；需要采集时设 `HBN_TRACY=1`（或由 Diagnostics 开启）。
+  `AssetService::updateStats()` 记录最近/最大 update 毫秒与次数，
+  `AssetService.UpdateMs` plot 可直接对照 2.0ms 资产流式预算；游戏主循环在
+  asset scene ready 时输出 `asset_updates`/`max_asset_service_ms` 与总
+  `max_scene_update_ms`。`hbn.integration.game_assets` 传入
+  `--vfx-effect=effects/minimal.vfx.json --vfx-expect-particles=1`
+  `--asset-budget-ms=2.0 --max-scene-update-ms=8.0`；2.0ms 是参考机目标，
+  8.0ms 是共享宿主 CI 的防退化阈值，超过时游戏以非零码失败。
 - 相机/灯同步：`hbn.asset.camera sync writes prioritized ECS cameras into the render
   scene` 校验 priority 排序、变换/投影字段和缺失 `LocalToWorld` 跳过；
   `hbn.asset.camera pipeline updates rigs before syncing the render scene` 校验
   rig → override → scene 顺序及销毁回退；`hbn.asset.light sync writes ECS lights
   into the render scene` 校验类型、区域/阴影参数、名称、世界矩阵与缺失变换跳过，
   并验证空 World 清空场景列表。
+- 示例冒烟：`hbn.example.hello_cube` 以 `--headless --frames=3 --no-audio` 启动
+  `examples/hello-cube`，在无 GPU 环境校验 `hello_cube` Parcel Mesh/Material、WAV/RML raw 资产加载、RenderScene 构建与 C++/managed 脚本路径；
+  窗口渲染、Parcel WAV 与 RmlUi HUD 由本机手动运行覆盖。
 - 全量链接冒烟：`hbn.integration.game_loop` 启动 `hobi_new_game --headless --frames=3`，
   链接 Parcel/insys/anim/timeline/cinerig 后运行空场景循环。
 - 帧循环冒烟：`hbn.integration.frame_loop` 验证 3 帧、BeginFrame..EndFrame 顺序与
   present 回调；`hbn.integration.app_window` 在窗口模式下验证 input snapshot。
-- 输入冒烟：`hbn.input.smoke` 建立 insys Move/Jump/Fire 快照，注入 W/D/Space 验证移动归一化与跳跃按下/释放；无 insys/窗口时以 77 跳过。
+- 输入冒烟：`hbn.input.smoke` 建立 insys Move/Jump/Fire 快照，注入 W/D/Space 验证移动归一化、跳跃按下/释放与 `InputUiFrame` 按键状态；设置 UI 键盘捕获后验证 Move 被清零，无 insys/窗口时以 77 跳过。
+- UI 渲染冒烟：`hbn.ui.render_d3d11` 断言 RmlUi geometry 到达 GPU，并用 2x2 PNG
+  验证 `createTextureFromEncoded`、文档 `<img>` 的 `LoadTexture` 路径与 CSS transform；
+  文档面板使用 `filter: opacity(0.6)` 覆盖离屏 layer、预乘合成与 filter 句柄
+  （断言 `layerPushes`/`layerComposites`）。默认显示 10 个文档并输出 GPU 时间
+  中位数/p95，支持 `--width/--height/--documents/--frames/--warmup/--budget-ms`；
+  `--warmup` 排除首帧上传/编译噪声，`--budget-ms` 按中位数判定超预算。
+  1080p 10 文档 D3D11 本机中位数约 `0.75–0.79ms`（p95 受呈现节流影响，不作
+  硬断言）；截图失败以 77 跳过，并校验 PNG 签名/尺寸后与
+  `tests/golden/hbn_ui_smoke_d3d11.png` 按默认容差比较。
+- UI effects 冒烟：`hbn.ui.render_effects_d3d11` 使用 `--effects` 加载
+  `opacity/grayscale/drop-shadow`、`box-shadow`、`border-radius`、
+  `overflow:hidden` 与 horizontal/vertical `mask-image`，断言
+  `filterPasses`/`maskImages`/`clipMasks`/额外纹理，并与
+  `tests/golden/hbn_ui_effects_d3d11.png` 按默认容差比较。两个 UI CTest 默认
+  传入 `--golden-tolerance=2 --golden-max-diff-percent=0.1`；前者是单通道绝对差
+  上限（0–255），后者是允许的差异像素百分比。未传入任一参数时仍保持 PNG
+  字节逐字节比较。`--golden-tolerance`/`--golden-max-diff-percent` 必须配合
+  `--golden` 使用，PNG 解码由 bimg 完成。filter shader 变更后用
+  `py -3 tools/compile-ui-filter-shaders.py --shaderc <shaderc> --bgfx-include <bgfx>/src`
+  重建内嵌 DXBC/SPIR-V。手动验证命令：
+
+```powershell
+hbn_ui_smoke --width=1920 --height=1080 --documents=10 `
+  --frames=40 --warmup=10 --budget-ms=0.8
+```
+
+- UI 数据绑定与点击：`hbn.ui.*` 覆盖 `bindData`/`setData` 与 `data-model="hbn"` 的
+  `{{ title }}` 表达式更新、缺失变量返回 false，表单控件 `value`/`setValue`，以及容器内最近 id 元素的委托点击分发。
 - 窗口状态：`hbn.platform.window_state` 验证 minimize/restore 与 resize/takeResized。
 - 资产服务：`hbn.asset.*` 覆盖空 manifest 生命周期、缺失资产、Parcel pack 生成的
-  RawFile 异步加载/字节读取/释放、损坏 bundle 失败路径与 `Leaks()`；无 Parcel 时验证
-  stub 错误路径。
+  RawFile 异步加载/字节读取/释放、`AssetService::openRaw()` range 读取与边界错误、
+  损坏 bundle 失败路径与 `Leaks()`；无 Parcel 时验证 stub 错误路径。
+- 包级音频 range：`hbn.asset.audio streams WAV from packaged archive ranges` 打包
+  archive raw WAV，经 `RawFileReader` 读取 RIFF header，并由
+  `AudioService::playAssetStream()` 从 package range 解码，校验 Asset stream 的
+  采样率/声道/时长/decodedFrames 与退出零泄漏。
 - 资产材质化：packed Mesh/Texture/Material 加载到 `RenderAssetRegistry`，校验
   texture→material index 重映射、Mesh submesh material、skin weights、morph target、
   GUID→stable id、assetRevision、占位资源和 clear；材质纹理依赖由
   `addMaterialAsync` 排队并自动加载，测试同时测量主线程 service/registry 更新
   并断言单帧 `< 2ms`（本地约 `0.435ms`）。无 hbg 时验证错误路径。
-- 示例资产：`hbn.asset.sample_pack_create` 生成 Mesh/Material/Texture Parcel 包；
-  `hbn.integration.game_assets` 让 `hobi_new_game` 加载并注册到 RenderScene，
-  在 BeginFrame 更新，校验场景计数与退出零泄漏；`hbn_render_smoke` 每帧经
+- 场景驱动 VFX：`hbn.integration.game_scene_vfx` 以 `--scene=scenes/minimal.hbnscene`
+  启动 `hobi_new_game`；示例包由 fixture 通过 `SceneWriter` 生成包含 Camera 与
+  VfxEmitter 的 `.hbnscene`，游戏用 `SceneLoader` 实例化并校验粒子数与 mesh 对象。
+- 游戏渲染入口：`hbn.integration.game_vfx_render` 以 `--window --render` 启动
+  `hobi_new_game`，用同一 `.hbnscene` 实例化相机/VFX，经 AssetScene 把示例
+  mesh `RenderObject` 与 VFX billboard 渲染到同一 RenderScene，并校验
+  `--screenshot` 文件写入；`--expect-scene-objects=1` 断言 mesh 实例存在。
+  GPU 不可用时返回 77 跳过。同一 CTest 在 ECS 与 HDRP 构建中运行；HDRP 构建
+  需设置 `HBN_INPUT_ROOT` 才能创建窗口，已用 HDRP/D3D12 实际出图验证。
+- 打包：`hbn.packager.package_game` 将 `hobi_new_game`、运行时 DLL、示例资产和
+  managed 脚本复制到临时输出目录并生成 `package.json`/`run.bat`；
+  `hbn.packager.run_packaged_game` 从输出目录启动 `run.bat`，校验资产场景与
+  包内 `.vfx.json` 便携 VFX 粒子与 `CounterScript` 实例。
+- 示例渲染：`hbn.integration.game_vfx_render` 只验证 game render/VFX 接线；
+  不替换现有 render/VFX GPU smoke 的 golden 覆盖。
+- 示例资产：`hbn.asset.sample_pack_create` 生成 Mesh/Material/Texture Parcel 包和
+  `effects/minimal.vfx.json`；`hbn.integration.game_assets` 让 `hobi_new_game`
+  加载并注册到 RenderScene；首个 Mesh 还注册为 `RenderObject`，用
+  `--expect-scene-objects=1` 校验。在 BeginFrame 更新，并用 `--vfx-effect` 在
+  Update 模拟便携 VFX，校验粒子数、场景计数与退出零泄漏；`hbn_render_smoke` 每帧经
   `CameraPipeline` 同步相机，无 rig 时回退 ECS 相机；`hbn.camera.*` 同步覆盖实体
-  follow/lookAt、CineRig 加权目标组与无 CineRig 的 fallback。
-- 场景加载：`hbn.scene.*` 验证 15 类 Parcel 组件映射、名称/层级/变换、PersistentId
-  分配器预留、损坏组件整体回滚，以及损坏 Parcel 场景字节的失败路径；
+  follow/lookAt、CineRig 加权目标组、third-person body/aim 与 occlusion query，
+  以及无 CineRig 的 fallback。
+- 物理：`hbn.physics.*` 验证 Jolt 动态箱体落到静态地面、动态 Transform 写回、组件移除销毁 body、sensor 接触事件、layer/mask 与 ignore 的射线查询（含表面法线）、施力/冲量/角冲量与线/角速度读写、Jolt CharacterVirtual 坠落/行走/teleport/地面状态，Fixed/Hinge/Distance 约束的创建、统计与销毁、ECS `Joint` 的自动创建/移除、场景/Prefab 往返与实体引用重映射、Ragdoll 骨骼物理组件/约束的构建与清理（含 C# callback 参数）、ECS `Ragdoll` 自动创建/配置更新/移除与 Prefab 骨骼引用重映射、WheeledVehicle 创建/输入/销毁、转向角对横摆的影响、刹车扭矩对减速的影响（含 C# callback 每轮调参与引擎/差速器/防倾杆参数与 ECS `WheeledVehicle` 自动同步/移除）、双面 Mesh 的反面射线命中与薄墙两侧动态箱体阻挡、Mesh Collision Settings 场景往返与 SceneResolve 携带、CompoundCollider 多 part 单 body 坠落/接触与单形状 Collider 优先级、ConvexHull 落地与退化输入 Box fallback、离线凸分解预算/sidecar roundtrip/过期 source 拒绝与 CompoundCollider 运行时装载、Mesh Collider 烘焙三角形网格落到动态箱体，以及 ECS `CharacterController` 的自动创建/移动/Transform 写回/组件移除清理和动画根运动暂存消费；`hbn.animator.*` 的根运动用例覆盖直接 Transform 写回及有 `CharacterController` 时的暂存路径。`script physics api delegates raycast and rigid body operations` 覆盖 C# `Physics.Raycast`、force/impulse/torque、velocity 读写、joint create/has/destroy、Character create/move/state/teleport/destroy 和 host callback 参数。
+- 场景加载：`hbn.scene.*` 验证 24 类 Parcel 组件映射、名称/层级/变换、PersistentId
+  分配器预留、CharacterController/Joint/WheeledVehicle/Ragdoll/CompoundCollider 场景/Prefab 往返、Joint/WheeledVehicle/Ragdoll 实体引用重映射、损坏组件整体回滚，以及损坏 Parcel 场景字节的失败路径；
   `hbn.asset.asset service loads a packaged scene through the scene loader` 覆盖
   `AssetKind::Scene` 异步加载后实例化到 World。
 - 场景设置：`hbn.asset.scene settings load and map packaged assets` 打包 5 类设置资产并
   经 GUID 异步加载，校验 pipeline/frame/postprocess/shadow/volumetric fog 映射、
   frame bit 查询、无引用默认 profile 和缺失设置资产失败路径。
 - 场景写回：`hbn.scene.scene writer round trips a world` 验证 World→SceneData→编码→
-  解码→World 后实体数、名称、层级、变换和组件值一致；`hbn.scene.scene envelope
-  migrates older format versions` 验证 0→1 迁移链及未来版本拒绝。
+  解码→World 后实体数、名称、层级、变换和组件值一致，并校验 `AudioReverbZone`
+  与 AudioSource 的 bus/priority/occlusion 通过原生 `AudioSourceMixComponent` /
+  `AudioReverbZoneComponent` 往返（旧 `HBN.Audio.*` Script 仍可加载）；
+  `hbn.scene.scene envelope migrates older format versions` 验证 0→1 迁移链及未来版本拒绝；`hbn.scene.scene save preserves prefab sources` 验证 HBNS `PrefabSource` 元数据保存/恢复。
 - 原子保存：`hbn.scene.scene writer saves atomically and preserves the previous file`
   验证临时文件写入/替换、二次覆盖、替换失败时旧文件与目录内容不变；平台测试覆盖
   `IFileSystem::replaceFile/removeFile`。
@@ -243,15 +391,17 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   `hbn.render.ECS bridge extracts renderables and rebuilds batches` 校验 RenderWorld
   提取、batch 分配和实体移除后的重建；
   `hbn.render.ECS bridge draw source exposes batched draw items` 校验 opaque batch 的
-  DrawItem、共享实例缓冲和 transparent 逐实例展开；
+  DrawItem、共享实例缓冲和 transparent 逐实例展开。
   `hbn.render.ECS bridge draw source emits every mesh submesh` 校验多 submesh 独立
   material/index range 与 opaque/transparent 混合拆分。
 - 场景解析：`hbn.asset.render asset registry materializes a packaged scene` 同时验证
   `SceneResolveSystem` 写入 `MaterialMeshInfo`/`RenderBounds`/`RenderFilterSettings`、
-  全部 submesh 材质解析、未注册材质跳过，以及移除 `MeshRenderer` 后组件清理。
+  全部 submesh 材质解析、未注册材质跳过，以及移除 `MeshRenderer` 后组件清理；
+  `hbn.asset.render asset registry truncates scene sprites` 验证 `sceneSpriteCount`
+  与 `truncateSceneSprites` 的边界行为，供游戏侧逐帧 VFX sprite 截断使用。
 - Prefab：`hbn.scene.prefab instantiates a template world repeatedly` 连续实例化 100 个
   三实体 Prefab，校验 300 个实体、100 个根、ID 唯一、层级/变换/Skin 重映射和
-  `PrefabSource`；`hbn.scene.prefab extracts a subtree and rejects invalid parents`
+  `PrefabSource`；`hbn.scene.prefab encodes and decodes a template` 验证 HBPF 保存/恢复；`hbn.scene.prefab preserves nested prefab sources through encode and decode` 验证 v2 嵌套来源表与直接/延迟实例化；`hbn.scene.prefab applies and reverts nested instance overrides` 验证按层级匹配的嵌套属性 Apply/Revert；`hbn.scene.prefab queues command-buffer instantiation` 验证延迟命令缓冲路径；`hbn.scene.prefab extracts a subtree and rejects invalid parents`
   校验子树提取、目标父节点和非法父节点零残留。
 - 最小引擎冒烟：`hbn.integration.min_smoke` 运行 `hbn_min --smoke`，验证 CommandBuffer
   创建/销毁与 `PersistentId` 查找。
@@ -268,7 +418,15 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
 | 全部 | clang-format、clang-tidy（bugprone/performance） | 引擎自有代码 |
 | 全部 | 平台宏泄漏、依赖边界脚本 | 每次提交 |
 
-## 7. CI 任务与预算
+## 7. 发布演练
+
+`tools/release.ps1` 已在 `build/render-smoke` 上跑通：全量 `259/259`、sample
+资产打包、包内 headless 冒烟、PDB 收集、发布 ZIP 与
+`SHA256SUMS`/`release-manifest.json` 生成。Windows 发布构建使用
+`HBN_MSVC_DEBUG_INFO=ON`（默认），并给 `hobi_new_game` 加 `/DEBUG:FULL`；
+干净机器和 1 小时 soak 步骤见 `docs/19-release-rehearsal.md`。
+
+## 8. CI 任务与预算
 
 | Job | 预计时长 | 必过 |
 |---|---|---|
@@ -280,17 +438,34 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
 | perf | 30min | 每日（后置） |
 | fuzz | 2h | 每周（后置） |
 
-## 8. 失败处理
+## 9. 失败处理
 
 - 主分支红：30 分钟内回滚或修复，不允许带红合并。
 - Golden 差异：先判断是否为预期改动；预期改动需更新 reference 并在 PR 说明。
 - 性能回归：先定位系统级 zone，再定位数据结构；禁止直接放宽阈值。
 - 不稳定测试：标记 `flaky` 并限期修复；不得长期跳过。
 
-## 9. 完成定义（测试部分）
+## 10. 完成定义（测试部分）
 
 1. 新逻辑有对应单元测试。
 2. 模块变更通过契约测试与禁用矩阵。
 3. 渲染变更附 golden 证据。
 4. 性能相关变更附 Tracy/基准数据。
 5. 不引入新的不稳定测试。
+
+## 11. VFX 便携预览与测试
+
+VFX 便携后端当前单测为 12 个用例 / 117 个断言（含显式相机 basis、父层级 world transform、softDistance、`.vfx.json` 解析/文件加载、playOnAwake 与一次性 duration 生命周期覆盖）；
+`hbn.vfx.ecs_d3d11`、`hbn.vfx.ecs_soft_d3d11` 与 hdrp CPU/GPU/soft smoke 继续独立运行；
+hdrp GPU 用例使用相对 `.vfxb` 和 asset root 验证包内路径。编辑器视口预览的
+应用级 smoke 受外部渲染器 WIP shader manifest 影响，恢复后应补截图证据。
+
+软粒子像素证据（只跑 VFX 相关 smoke）：
+
+```powershell
+.\build\render-smoke\tests\integration\Debug\hbn_vfx_smoke.exe --occluder --screenshot=build/soft_ecs_on.png
+.\build\render-smoke\tests\integration\Debug\hbn_vfx_smoke.exe --occluder --soft-off --screenshot=build/soft_ecs_off.png
+```
+
+同命令在 `build/hdrp-adapter/tests/integration/Debug/hbn_hdrp_vfx_smoke.exe`
+验证 hdrp CPU 便携路径；ECS/HDRP soft-on center green 明显低于 soft-off。
