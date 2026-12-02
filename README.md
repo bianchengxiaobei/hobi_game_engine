@@ -34,11 +34,12 @@ Release 使用同名 `win-release` preset 与 `Release` 配置。日常只跑相
 ```powershell
 .\tools\run-tests.ps1 -Mode auto
 .\tools\run-tests.ps1 -Mode ui     # 只跑 hbn.ui.*，不跑 render_smoke
+.\tools\run-tests.ps1 -Mode video  # 需 HBN_ENABLE_VIDEO=ON
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode full   # 跨模块/CMake/每日/CI
 ```
 
-`auto` 按改动选择 `quick/anim/data/render/ui`，只构建必要 target；UI-only 改动
+`auto` 按改动选择 `quick/anim/data/render/ui/video`，只构建必要 target；UI-only 改动
 走 `ui`，不跑 `render_smoke`；`full` 不必每个
 功能都跑。全量模块构建、`hobi_new_game` 和 CI 命令见
 [docs/11-platform-build-deps.md](docs/11-platform-build-deps.md)。
@@ -49,7 +50,7 @@ Release 使用同名 `win-release` preset 与 `Release` 配置。日常只跑相
 |---|---|
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更与 M0 已知限制 |
 | [docs/00-vision-and-scope.md](docs/00-vision-and-scope.md) | 定位、beta 范围与砍线、非目标、成功标准 |
-| [docs/01-decisions.md](docs/01-decisions.md) | 决策记录（D001-D032），实现时不得擅自推翻 |
+| [docs/01-decisions.md](docs/01-decisions.md) | 决策记录（D001-D042），实现时不得擅自推翻 |
 | [docs/02-architecture.md](docs/02-architecture.md) | 分层、World 模型、阶段、线程、目录、依赖规则 |
 | [docs/03-modules-and-plugins.md](docs/03-modules-and-plugins.md) | 模块契约、服务、静态模块与 DLL 插件 ABI |
 | [docs/04-ecs-world.md](docs/04-ecs-world.md) | 组件分层、系统表、实体标识、命令缓冲、存档 |
@@ -72,8 +73,13 @@ Release 使用同名 `win-release` preset 与 `Release` 配置。日常只跑相
 | [docs/21-script-api.md](docs/21-script-api.md) | C# 脚本生命周期、Entity/服务 API、热重载 |
 | [docs/22-editor-manual.md](docs/22-editor-manual.md) | 编辑器面板、快捷键、PIE、资产/Prefab/打包 |
 | [docs/23-large-world.md](docs/23-large-world.md) | 大世界规划：世界分区/流式、HLOD、地形、植被、水、cell 编辑与 LW 阶段 |
-| [docs/26-sprite-pipeline.md](docs/26-sprite-pipeline.md) | `.spritesheet` v5 格式、Sprite Editor 操作、draw mode、限制与双后端截图回归 |
-| [docs/27-video.md](docs/27-video.md) | 视频模块规划：FFmpeg/VP9/Opus、双后端 GPU YUV、字幕、Timeline；V0 骨架已落地 |
+| [docs/26-sprite-pipeline.md](docs/26-sprite-pipeline.md) | `.spritesheet` v7 格式、Skin 控制网格、Sprite Mask、Sprite Editor 操作、draw mode、限制与双后端截图回归 |
+| [docs/29-sprite-advanced-roadmap.md](docs/29-sprite-advanced-roadmap.md) | Sprite 深化：S1 Atlas、S2 secondary/`_AlphaTex`、S3 CPU 骨骼蒙皮、S4A Sprite Mask、S4B Box2D 2D 物理与 C# API 已落地 |
+| [docs/30-mod-sandbox-security.md](docs/30-mod-sandbox-security.md) | V3 进程外 Mod 沙箱安全评审：威胁模型、IPC/Job Object/Windows 隔离、验收与待决 |
+| [docs/31-physics2d.md](docs/31-physics2d.md) | S4B 独立 Box2D 2D 物理：组件、sprite 形状、层掩码、sensor、关节、C# API、数据格式与限制 |
+| [docs/34-planar-light.md](docs/34-planar-light.md) | 2D 光照（PlanarLight）：4 blend style、cookie、法线、阴影、体积光、sorting/light layer、双后端与全数据链路 |
+| [docs/35-ai-scripting.md](docs/35-ai-scripting.md) | AI 脚本快速开始：Nav/BehaviorTree C# API、ScriptAction 自定义节点、示例与打包 |
+| [docs/27-video.md](docs/27-video.md) | 视频模块：FFmpeg/VP9/Opus 解码、AVIO/probe/帧队列/seek/loop、PCM/A-V 同步、fullscreen+surface GPU YUV；V5d 已落地，surface/fullscreen golden、字幕/overlay、HBN.VideoTrack、Scene/Prefab、编辑器 Inspector、C# Video API 与 raw 打包已完成 |
 | [AGENTS.md](AGENTS.md) | 实现期编码代理规则与完成定义 |
 
 ## 关键约束

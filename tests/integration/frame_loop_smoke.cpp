@@ -23,7 +23,18 @@ int main() {
     }
 
     int presented = 0;
+    int preFrameCount = 0;
+    int postFrameCount = 0;
+    std::vector<int> frameOrder;
     loop.setPresentCallback([&presented] { ++presented; });
+    loop.setPreFrameCallback([&preFrameCount, &frameOrder] {
+        ++preFrameCount;
+        frameOrder.push_back(0);
+    });
+    loop.setPostFrameCallback([&postFrameCount, &frameOrder] {
+        ++postFrameCount;
+        frameOrder.push_back(1);
+    });
     if (loop.run() != 0) {
         std::fprintf(stderr, "frame loop run failed\n");
         return 2;
@@ -32,6 +43,16 @@ int main() {
     if (presented != 3 || loop.time().frameIndex() != 3) {
         std::fprintf(stderr, "frame loop counters are wrong\n");
         return 3;
+    }
+    if (preFrameCount != 3 || postFrameCount != 3 || frameOrder.size() != 6) {
+        std::fprintf(stderr, "frame callbacks did not run per frame\n");
+        return 7;
+    }
+    for (std::size_t index = 0; index < frameOrder.size(); ++index) {
+        if (frameOrder[index] != static_cast<int>(index % 2)) {
+            std::fprintf(stderr, "frame callback order is wrong\n");
+            return 8;
+        }
     }
     if (phases.size() != static_cast<std::size_t>(hbn::kFramePhaseCount) * 3) {
         std::fprintf(stderr, "frame loop phase count is wrong\n");

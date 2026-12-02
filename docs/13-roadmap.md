@@ -1,4 +1,4 @@
-# 13 路线图（单人，12 个月 beta）
+﻿# 13 路线图（单人，12 个月 beta）
 
 月份按 4 周计；每月末有验收门。任何里程碑超期 2 周触发 `docs/15-risks.md` 的砍线规则。
 
@@ -70,7 +70,17 @@
 - 打包示例场景的异步纹理依赖帧实测主线程更新 `0.435ms`，测试门槛 `< 2ms`。
 - `hobi_new_game` 已接入 `AssetScene`：加载打包的示例 Mesh/Material/Texture，注册到
   RenderScene，BeginFrame 流式更新，退出释放句柄；`hbn.integration.game_assets`
-  覆盖示例资产全量加载、场景计数与零泄漏。
+  覆盖示例资产全量加载、场景计数与零泄漏。包内 `.vfx.json` 可通过
+  `--vfx-effect` 创建便携 `VfxSystem` runtime，在 Update 阶段模拟并将 billboard
+  sprites 追加到同一 RenderScene；`--scene` 解码包内 `.hbnscene`，经
+  `SceneLoader` 实例化 Camera/MeshRenderer/VfxEmitter，再由 `SceneResolveSystem`
+  生成 RenderObject 并走同一 runtime；`--vfx-expect-particles` 用于包内冒烟断言。
+  `--window --render` 复用 FrameLoop 原生窗口初始化 `RenderDevice`，AssetScene
+  内部相机同步到 RenderScene，并在 present 后渲染/`--screenshot` 输出；场景
+  Mesh 经 `SceneResolveSystem` 注册为 `RenderObject`，与便携 VFX billboard 同帧
+  出图。`hbn.integration.game_render_pixels` 解码截图并校验 mesh/VFX 像素覆盖，
+  ECS/D3D12 与 HDRP/D3D12 均已验证。HDRP 游戏侧也会把 `RenderDevice` 传给
+  `VfxSystem`，场景/CLI 的 `.vfxb` 走 GPU 实例路径，`--vfx-expect-gpu` 断言。
 
 验收：
 
@@ -90,7 +100,8 @@
 - 新增 `hbn_scene` 与 `SceneLoader`：Parcel `SceneEntityRecord`/`ComponentChunk` 映射为
   `Name`/`Parent`/`Children`/`LocalTransform`/`Layer`/`Disabled` 及 Camera、Light、
   MeshRenderer、Decal、ReflectionProbe、LocalFogVolume、Audio、RigidBody、Collider、
-  Script、AnimationPlayer、SkinBinding、MorphWeights；15 类标准组件全部映射。
+  Script、AnimationPlayer、SkinBinding、MorphWeights、CharacterController、Joint、
+  WheeledVehicle、Ragdoll、MeshCollisionSettings、CompoundCollider；24 类标准组件全部映射。
 - 场景实体沿用 Parcel `SceneEntityId` 作为 `PersistentId`；加载完成后推进 ID 分配器，
   层级按场景顺序构建，缺失父节点/重复 ID/环/组件解码失败均回滚已创建实体。
 - `SceneData` 使用 pimpl 隔离 Parcel；`SceneLoader::decode` 解析 Parcel 二进制，
@@ -100,7 +111,7 @@
   字段与校验对齐 Parcel `settings_bridge.cpp`，枚举值对齐 `hdrp-bgfx`；无引用时使用
   引擎默认 profile，缺失/类型错误/校验失败均走失败路径。
 - 新增 `SceneWriter`：按 `PersistentId` 遍历 World，写回实体记录、名称/层级/变换/
-  layer/flags 和 14 类场景组件；`SceneWriter::encode` 生成带 `HBNS` 版本头的引擎场景
+  layer/flags 和全部场景组件；`SceneWriter::encode` 生成带 `HBNS` 版本头的引擎场景
   封装，`SceneLoader::decode` 同时兼容原始 Parcel 场景字节。
 - 新增 `SceneWriter::save` 原子写：先写 `<path>.tmp`，成功后经
   `IFileSystem::replaceFile` 原子替换目标；写入/替换失败清理临时文件并保留旧档。
@@ -108,7 +119,8 @@
   `kSceneFormatVersion` 当前为 1，旧版本封装在 Parcel 解码前逐级迁移，缺失迁移或
   版本过高会报错。
 - 新增 `Prefab`：从 `SceneData` 提取根实体子树到独立 staging `World`，实例化时克隆
-  全部实体/组件、重新分配 `PersistentId`、重映射 Skin 关节与层级，并写入
+  全部实体/组件、重新分配 `PersistentId`、重映射 Skin 关节/Joint connected/
+  WheeledVehicle chassis/Ragdoll bones 与层级，并写入
   `PrefabSource{guid, sourceId, root}`；支持指定目标父节点与根局部变换。
 - 测试覆盖完整组件映射、层级/变换、ID 预留、损坏组件回滚、损坏场景字节、Parcel
   打包 SceneAsset 的异步加载、5 类场景设置资产加载与映射、World 往返保存/重新加载、
@@ -209,10 +221,10 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   多 submesh draw source、skin palette、GPU skin/morph deformation、视锥/compaction、
   相机/灯同步、Camera view state 与 layer culling mask、cookie/IES 资产采样、
   Capability 默认状态、1M 静态基准、正向渲染提交、skin/morph/cookie/culling/layer
-  截图与 ecs-graphics reference 0-diff；当前全量 141 个用例、常规 89 个。
+  截图与 ecs-graphics reference 0-diff；当前全量 259 个用例、常规 170 个。
 
-待完成：Camera clear color 的 renderer 消费接口（当前 `ForwardRenderer` 场景 clear
-硬编码，HBN 已同步 `CameraViewState`）；动态动画驱动的 skin/morph 权重已在 M5 接入。
+Camera clear color 的 renderer 消费接口已接入（active camera → `ForwardRenderer::setClearColor`）；
+GPU 场景点选已接入；动态动画驱动的 skin/morph 权重已在 M5 接入。
 
 ## M5 动画（4 - 5 月）
 
@@ -225,13 +237,14 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 
 - 蒙皮/morph golden 通过；1000 实例在预算内；根运动开关正确。
 
-当前进度（2026-11-26）：
+当前进度（2026-11-27）：
 
 - 新增 `hbn_animation` 模块：`AnimationClip::decode` 解码 AnimancerCpp `.ab`
   BoneLocal 数据，`Skeleton`/`Pose` 为引擎侧类型；`AnimationClip::Sampler`
   缓存 anim skeleton 并输出局部 TRS，`AnimatorSystem` 按实体/Clip 复用；
   Humanoid clip 暂返回明确错误。无 AnimancerCpp 时模块以 stub 编译，单测覆盖
-  解码、采样、非法骨架与空数据。
+  解码、采样、非法骨架与空数据。高级能力（IK/混合树/动画图/人形重定向/压缩流式/LOD）
+  规划见 `docs/24-animation-advanced.md`。
 - `hbn_scene::AnimatorSystem` 已接入：从 `SkinBinding` + joint 层级构造 Skeleton，
   按 GUID 加载 RawFile `.ab`（或 `decodeClip` 注入），推进播放时间并把 Pose 写回
   joint `LocalTransform`；渲染前调用 `updateLocalToWorld` 后现有 `EcsBridge`
@@ -270,6 +283,33 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   低于 2.0ms 上限。`AnimationClip::Sampler` 与逐实体/逐 Clip sampler 缓存消除了
   每帧重建 anim skeleton，Clip 表改用 16 字节 GUID 哈希避免字符串键分配；M5
   验收项完成。
+- Animator ECS/热路径：Clip 指针按 generation 缓存（`setClip`/`clearClips` 失效）、
+  layer/event scratch 复用、skeleton cache reserve；新增缓存失效单测。
+- 1D/2D 混合树核心：新增 `AnimationBlendTree`（Linear1D、Directional/Cartesian
+  2D、相位同步、端点/未排序阈值、dominant 事件、冲突校验）；已接 layers、
+  dominant root motion、morph、scene metadata v3、Prefab/deferred 与编辑器
+  Inspector；8 条混合树单测。
+- IK 核心：新增两骨 IK 求解器、`AnimationRig`/手/脚/头部 look-at IK 组件、
+  ground query 注入与 hand/foot/look-at animator 接线；IK 组件已接入 scene
+  metadata v3、Prefab/deferred 与编辑器 Inspector；look-at 已接 body/eyes 权重与
+  clampWeight，脚部已接 ground normal/target rotation 与 hipOffset；IK 增加
+  `AnimationIKIssue`、ground query/miss 统计与 `setIKChainBudget()`；root-motion
+  回归覆盖 IK 不污染 raw previous pose；animator 组 41、scene 32 个用例通过。
+- 离线人形重定向第一批：新增 `hbn_anim_retarget`（`.ab`/`.anim` → 目标
+  BoneLocal `.ab`），支持 1.35x 自动缩放、缺失目标骨回退、固定帧解码验证、
+  目标 skeleton/manifest sidecar、`--validate` 复核与 CLI；`HBN_BUILD_ANIM_RETARGET`
+  默认开启，`anim_retarget` 组 5 个用例通过。
+- 离线动画压缩第一批：新增 `hbn_anim_compress`（`.abh` v1 + keyframe reduction、
+  FNV-1a hash、epsilon 验证、decompress/info、可选 chunk 表），并接入
+  `AnimationClip::decode` 自动识别/拼接；流式 LRU、异步 worker 与每帧安装预算
+  已接入，时间/TRS 量化仍待做。
+- Animator LRU 第一批：`setClipCacheBudget` 按 decoded memory/clip 数淘汰空闲
+  Clip，`AnimationPlayer.clips` 引用会 pinning 驻留，新增
+  `residentClips/streamingBytes/evictedClips/decodeMs` 统计；
+  `AnimationClip::decodeAsync()` 与 `AnimatorSystem::decodeClipAsync()` 已接入
+  decode worker future 队列与 update 轮询，AssetService RawFile ready 路径复用该
+  队列，`setDecodeWorkerCount()` 可调整 worker 数，`setDecodeBudget()` 限制每次
+  update 安装的完成结果数；跨系统引用计数仍待做。
 
 ## M6 相机与时间线（5 - 5.5 月）
 
@@ -282,18 +322,23 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 
 - 虚拟相机切换/混合正确；Timeline 轨道事件在指定帧触发；暂停/缩放正确。
 
-当前进度（2026-11-26）：
+当前进度（2026-11-27）：
 
 - `hbn_camera` 模块已落地：`CameraRig` 定义优先级、焦距/裁剪/正交/Dutch、
   clear color 与 culling mask；`CameraService` 在 LateUpdate 同步 rig，使用
   CineRig brain 完成优先级选择与默认混合，输出 `CameraFrame`（世界位置/朝向、
   镜头、aspect、clear color、culling mask、active camera ID/priority）；单个
   `followTarget/lookAtTarget`（实体或 `CameraTargetGroup`）通过 `Follow` body
-  与 `HardLookAt` aim 接入，目标组支持 Center/Average 与 Manual/Average。
+  与 `HardLookAt` aim 接入，也可切换 `ThirdPersonFollow` body 与
+  `ThirdPersonAim` procedural aim，目标组支持 Center/Average 与 Manual/Average；
+  `occlusionEnabled` 等参数通过 `CameraOcclusionQuery` 驱动 CineRig `Deoccluder`；
+  `scene::SceneOcclusionQuery` 提供基于 `Collider` AABB 的物理 provider，
+  `CameraPipeline` 默认接线。
 - CineRig 缺失时降级为最高优先级 rig 直出，fallback 同样应用 Dutch，并在 HBN
-  侧求解普通实体目标跟随与 lookAt（不做 damping，不计算目标组）；
-  `hbn_camera_tests` 覆盖 Cut 切换、2 秒 EaseInOut 混合、镜头/视图输出、实体
-  follow/lookAt、CineRig 目标组、rig/目标组销毁与 reset。
+  侧求解普通实体目标跟随与 lookAt，且近似处理 third-person body/procedural
+  aim（不做 damping、碰撞与目标组计算）；`hbn_camera_tests` 覆盖 Cut 切换、
+  2 秒 EaseInOut 混合、镜头/视图输出、实体 follow/lookAt、CineRig 目标组、
+  third-person body/procedural aim、occlusion query deocclusion、rig/目标组销毁与 reset。
 - `CameraSyncSystem::setCameraFrame()` 已接线：CineRig 帧成为
   `scene.cameras.front()`/`cameraStates()[0]`，ForwardRenderer 使用其实际 view，
   ECS `Camera` 保留为次级视图；`hbn.asset.camera sync` 覆盖覆盖帧、镜头矩阵与
@@ -308,44 +353,123 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
   `timeControlsInHierarchy()` 驱动绑定 target 的 Start/SetTime/Stop，
   `searchHierarchy` 会递归 `Children`；`updateDirector` 驱动子层级嵌套
   `TimelinePlayer`，父 player 先更新、被控 player 同帧只 evaluate。Prefab Control
-  通过 `registerPrefabInstance` 激活预实例化对象池，clip 退出时停用并归还；
-  Particle Control 通过 `registerParticleTarget` 调用外部粒子运行时。
+  通过 `registerPrefabInstance` 激活预实例化对象池，池为空时可用
+  `registerPrefabSource` 在运行时创建实例；clip 退出时停用并归还/销毁；
+  Particle Control 通过 `registerParticleTarget` 调用外部粒子运行时，内置
+  `CpuParticleTarget` 提供确定性 CPU 模拟；`PrefabAssetSource` 从 Parcel 场景
+  资产加载 prefab；`HBN.CameraTrack` 驱动绑定 CameraRig 并在 clip 退出时恢复。
   `hbn_timeline_tests` 覆盖 marker 帧、seek 不触发通知、暂停/速度、Control
-  子层级/嵌套 Director、prefab 池、particle 适配器与 Animation 轨道。
-- 待完成：真实音频后端消费 `TimelineAudioEvent`（M7）、真实粒子后端消费
-  particle 适配器、Prefab 运行时资产生成/实例化、专用相机轨；实体/目标组
-  follow 已接入，CineRig procedural body/aim、physics deocclusion 后置。
-  `render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
-  `CameraRigSystem -> CameraSyncSystem` 顺序）。
+  子层级/嵌套 Director、prefab 池与运行时 source、`PrefabAssetSource`、CPU 粒子、
+  camera track 与 Animation 轨道。
+- `hbn_audio` 模块已落地：OpenAL 后端、内存/文件/资产增量 WAV/OGG 解码（后台 `StreamDecoder`）、clip/voice
+  生命周期、3D listener、总线增益、HRTF 请求、per-bus EFX reverb
+  preset/crossfade、per-bus low-pass、逐 voice occlusion resolver
+  （`AudioSource` occlusion 字段与 `AudioSystem::setOcclusionResolver`）、
+  listener AABB environment zone、`AudioReverbZone` ECS 发布、原生 Parcel
+  `AudioSourceMixComponent`/`AudioReverbZoneComponent`（`HBN.Audio.*` Script
+  仅作 legacy fallback）、`AudioSystem`（`AudioSource`/`AudioListener`、层级位置同步、
+  优先级/距离虚拟队列与低优先级 voice 抢占）与 `TimelineAudioEvent` 消费；
+  游戏主循环已接入 `SceneOcclusionQuery` 遮挡 resolver，无设备时保留逻辑 voice。
+- M6 在 ecs-graphics 后端完成：Parcel 包级 range streaming、实体/目标组 follow、
+  CineRig procedural body/aim、`CameraOcclusionQuery` deocclusion、物理 provider、
+  prefab 资产加载器、专用相机轨与 CPU 粒子已接入。D030 的 A/P1 阶段已落地共享
+  billboard sprite 批处理、曲线/排序/unlit、场景/Prefab/编辑器/C# 与 Timeline
+  共用 CPU 模拟；B1 已接 hdrp `.vfxb` GPU 路径；B2 按 D036 落地：
+  ecs/hdrp GPU 提交共用 `VfxGpuBackend`，上层 VFX 逻辑只维护一份，ECS 通过
+  `ExternalVfxPass` 接入共享 VFX runtime（当前 unlit 输出）；ECS `vfx_smoke`
+  已覆盖 GPU reload、playback、动态 spawn/despawn 与缺失资产回退。
+  编辑器视口已接一次/帧的 `VfxSystem` 预览与 `setCameraBasis` 视口相机对齐；
+  便携 sprite pass 已在 ecs/hdrp 双后端接入 scene-depth 软粒子（D033）。
+  `render_smoke` 与 `hobi_new_game` 场景/VFX 会话已接入 `CameraPipeline`，固定
+  `CameraRigSystem -> CameraFrame -> RenderScene` 顺序；游戏 VFX world 每帧同步，
+  无 rig 时回退场景 `Camera`。
 
 ## M7 音频与 UI（5.5 - 6.5 月）
 
 交付：
 
-- openal 后端、AudioSource/Listener、总线、流式、语音上限。
-- RmlUi 渲染接口、文档加载、输入路由、字体与本地化基础。
+- openal 后端、WAV/OGG/Timeline 音频事件、AudioSource/Listener `AudioSystem` 与
+  总线、优先级/距离队列、低优先级 voice 抢占、clip/file/memory/asset 增量
+  streaming、OGG、HRTF 请求、per-bus EFX reverb preset/crossfade、low-pass、
+  逐 voice 遮挡 resolver、服务级 environment zone、ECS `AudioReverbZone`、原生
+  Parcel `AudioSourceMixComponent`/`AudioReverbZoneComponent` 与包级 raw range
+  streaming 已落地。
+- RmlUi 渲染接口、文档加载、输入路由、字体与本地化基础：已落地 `hbn_ui`
+  `UiService`、RmlUi geometry/texture/scissor pass（view 4095）、主/fallback 字体、
+  平铺 JSON 本地化与 `data-l10n`；`InputService::uiFrame` 已接 insys 鼠标/键盘
+  文本与手柄虚拟导航，UI 捕获会阻断游戏输入；PNG/JPEG 等编码图片经 bimg 解码
+  后上传为 RGBA8；CSS transform 已通过 `SetTransform` 矩阵应用到顶点；`hbn`
+  数据模型字符串绑定已接入。CSS layer 使用全屏 RGBA8 离屏 target 与预乘 alpha
+  合成；opacity/brightness/color-matrix/blur/drop-shadow filter、clip mask、
+  `mask-image` 与 box-shadow 的 `SaveLayerAsTexture` 已接入；layer target 共享
+  D24S8 stencil，内容写入全尺寸 layer 后在 composite 阶段应用 scissor。1080p 10 文档 GPU 中位约
+  `0.75–0.79ms`，已提供 `--warmup/--budget-ms` 验证入口。基础与 effects 截图
+  分别与 `hbn_ui_smoke_d3d11.png`/`hbn_ui_effects_d3d11.png` 按单通道 <=2、
+  差异像素 <=0.1% 的容差比较；容差 runner 支持显式关闭以回到字节比较。
 
 验收：
 
-- 3D 定位/总线/静音正确；中英混排与 DPI 正确；UI pass < 0.8ms。
+- 3D 定位/总线/静音正确；中英混排与 DPI 正确；1080p 10 文档 UI pass
+  GPU 中位 < 0.8ms（p95 仅诊断）。
 
-## M8 线程与性能（6.5 - 7 月）
+## M8 线程与性能（6.5 - 7 月，完成；1 小时 soak 按用户跳过）
 
 交付：
 
-- Parcel ThreadPool 升级评估；流式加载预算；Tracy 关键 zone。
-- 1M 场景、动画、脚本、UI 的帧预算达标。
+- Parcel ThreadPool 升级评估；流式加载预算（cell 内实体/时间切片、驻留 cell
+  上限、bake 每 cell 上限、`StreamingStats` 与 Tracy plot）；Tracy 关键 zone（已接入
+  `hbn_profile`、主线程名/`FrameMark` 与帧、World、Asset、UI、Render device
+  zone；`AssetService::updateStats()` 已输出 last/max update 毫秒；
+  `--asset-budget-ms`/`--max-scene-update-ms` 已接入 game asset scene，CI
+  以 8ms 防退化、参考机目标 2ms）。TracyClient 在 Windows 使用 delay-load，
+  `HBN_TRACY` 未设置时 zone 关闭且不加载 DLL；需要采集时显式设 `HBN_TRACY=1`。
+- ThreadPool 评估：Parcel 当前 `ThreadPool` 已支持硬件并发度（默认 0 自动、上限
+  64）、延迟任务、取消与 OS 线程命名，暂不 fork 升级；游戏 asset scene 保持
+  1 worker 以限制流式内存/卡顿，后续用采样包和多 worker 压测决定。
+- 通用 fork-join Job 系统（`hbn::jobs`，core）：POD/SoA 数组的 `parallelFor`，
+  调用线程参与并 join；未初始化即内联，`HBN_ENABLE_JOBS=OFF` 编译为内联，
+  `initializeFromEnvironment()` 读取 `HBN_JOBS=off` 关闭。首个消费者为地形 chunk
+  网格生成（结果与串行逐字节一致，
+  `hbn.terrain.terrain chunk mesh is identical with parallel jobs`）；第二个消费者为
+  VFX/Timeline 的 `VfxSimulation` 粒子积分：粒子数达到 16384 才进入 `parallelFor`，
+  发射、删除和 GPU 提交仍串行，串行/并行逐粒子结果一致；基准
+  `hbn_jobs_bench` 与 `hbn_vfx_particles_bench` 只校验结果一致与粗预算，不作为
+  加速比门槛。ECS 仍单线程，不引入 Job 图。游戏与编辑器入口已通过
+  `initializeFromEnvironment()` 接线，`HBN_JOBS=off` 可在运行期关闭。
+
+- 资产稳定性：1000 次 load/release 循环已纳入 asset 测试，检查零 active handle
+  与空 `LeakReport`；同时修复 Parcel `OperationScheduler` 完成操作未从
+  `scheduled_` 移除导致复用地址的新操作被跳过的问题。
+- 进程级 soak：`tools/soak.ps1` 支持资产包与 `--no-audio` 参数；默认 Tracy gate
+  下 5 分钟资产场景 PrivateMemory 增长约 0.1MB（<1MB）。按用户 2026-11-28 要求，
+  1 小时墙钟 soak 先跳过；以 5 分钟资产场景与 1000 次 load/release 作为当前证据。
+- 1080p60 综合基准：`hbn.render.bench_composite_d3d11` 组合 1M 静态实体与 10 个
+  RmlUi 文档，CPU/GPU 中位约 2.88/2.82ms（预算 16.6ms）；动画 1000x8 骨与
+  独立 UI 预算由现有基准覆盖。脚本预算归入 M9。
 
 验收：
 
 - 参考场景 1080p60；加载无 > 2ms 卡顿；内存无持续增长。
 
-## M9 C# 脚本（7 - 8.5 月）
+## M9 C# 脚本（7 - 8.5 月，完成）
 
 交付：
 
 - hostfxr/ALC/FlatBuffers、托管 API、类型注册、PropertyBag。
 - 热重载与失败回滚；编辑器脚本编译触发。
+
+已接入：原生 FlatBuffers `PropertyBag`、ECS `Script`/`ScriptState` 与
+`ScriptUpdateSystem`、managed Entity transform/Exists/Destroy、managed `Time`
+（DeltaTime/UnscaledDeltaTime/Elapsed/Frame）、`Input` snapshot、`Scene.Load`
+与 `Assets.Exists`/`Audio.Play`/`Ui.SetText/SetVisible` 回调、
+`ScriptService::types()/typeId()` 稳定 FNV1a 类型元数据、场景 ScriptProperty
+初始化 State、State 快照到 `ScriptState.blob` 并从 blob 恢复、game CLI 脚本运行时、
+manifest 生成的组件 Get/Set/Has（LocalTransform/Layer/Camera）、`ScriptCompiler`
+dotnet build 触发与错误采集、轮询 watcher + `ScriptHotReloadController` 及
+build/reload/total 毫秒统计、`hobi_editor` ImGui 编辑器壳 + 可点击层级/可编辑变换
+检查器/变换 Undo-Redo/相机轨道缩放聚焦/PIE 独立 World 快照与 play World 脚本 tick
+ImGui 壳；MeshRenderer 资产网格桥接、GPU 场景点选与 ImGui 编辑器面板已接。`[ScriptField]`/`[ScriptState]`
+字段元数据已接入，M9 功能完成。
 
 验收：
 
@@ -359,6 +483,12 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - PIE（第二 World）、Undo/Redo、选择与拾取。
 - 基础 Prefab 编辑；打包面板与 CLI 打包器。
 
+已接入编辑器内存 Prefab 创建与 CommandBuffer 实例化（Create/Instantiate prefab，纳入 Undo）；Prefab `.hbnprefab` 保存/加载、资产浏览器 PrefabAsset 扫描/拖拽实例化与独立 Prefab World 编辑（Edit/Exit prefab）已接；实例属性 Apply/Revert、组件增删同步、实例子实体增删 Apply、完整实例重建、嵌套 PrefabSource 保存/实例化保留、按 GUID 的嵌套模板刷新、场景内 HBNS `PrefabSource` 元数据、嵌套实例属性 Apply/Revert、Q 选择工具、MeshRenderer/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/Joint/WheeledVehicle/Ragdoll/Animation/Morph 检查器、基于 manifest 资产的 MeshRenderer 真实网格/材质与 submesh 覆盖预览、GPU 场景点选（CPU 回退）、Q 框选、Script 属性编辑/增删、组件增删、层级折叠、启用切换、New scene、View camera、Camera per-view clear color、ImGui 主菜单与 Viewport/Panels/Inspector 停靠、多选 AABB 线框、C# Tools 声明式 UI 原型（nethost + JSON + collectible ALC 热重载 + 实体列表选择 + Name/Disabled/Transform/MeshRenderer/SpriteRenderer/Camera/Light/AudioSource/RigidBody/Collider/RigidBody2D/Collider2D/Joint2D/Joint/CharacterController/WheeledVehicle/Ragdoll/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/Morph/Animation/BlendTree/IK/CompoundCollider/VideoPlayer/Script/SpriteMask/VfxEmitter 编辑 + Components 增删）已接。
+
+已接入 `hbn_packager` CLI：复制运行时 DLL、Parcel 资产和可选 managed 脚本，
+生成自包含 `package.json`/`run.bat`；编辑器 Package 面板已接入并调用该 CLI；
+Parcel manifest 资产浏览器（列表/过滤/选择/递归依赖树、MeshAsset/PrefabAsset 按钮与拖拽插入场景）已接。
+
 验收：
 
 - `docs/10-editor.md` 验收清单全部通过；PIE 10 次无泄漏；打包产物可独立运行。
@@ -371,6 +501,16 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 - 文档：快速开始、构建、脚本 API、编辑器手册。
 - 崩溃收集与符号；发布流程演练。
 
+本机完成：`tools/release.ps1` 完成构建/全量测试/示例资产打包/包内冒烟/PDB
+符号/发布 ZIP/SHA-256/发布清单的发布演练，并把构建出的 hello-cube 示例包并入清单；MSVC 优化构建默认生成 PDB，
+`hobi_new_game` 使用 `/DEBUG:FULL`；干净机器与 1 小时 soak 的执行手册在
+`docs/19-release-rehearsal.md`。`examples/hello-cube` 已提供 RenderScene/相机/灯光、
+managed SpinScript、Parcel WAV 音频与 RmlUi HUD，并支持窗口与 GPU-free headless 自检；
+示例已通过 `AssetService`/`RenderAssetRegistry` 加载 `hello_cube` Parcel Mesh/Material，
+并通过 `openRaw` 加载 WAV/RML；可用 `examples/hello-cube/package.ps1` 打成自包含 zip；
+用户文档已补 `docs/20-quick-start.md`、`docs/21-script-api.md`、`docs/22-editor-manual.md`；
+`HBN_USE_LOCAL_DEPS=OFF` 的全 fetch 干净构建已完成 259/259；按用户要求，干净机器验证与 1 小时 soak 本轮暂缓。
+
 验收：
 
 - 干净机器按文档构建成功；示例工程 1 小时稳定；release 包可运行。
@@ -378,6 +518,78 @@ M3 验收已满足；Prefab 属性覆盖与嵌套后置到编辑器阶段。
 ## M12 缓冲（11.5 - 12 月）
 
 - 修复、性能、文档、发布；不接新功能。
+
+## 后 Beta：大世界（规划）
+
+`docs/16` 第 3-6 项（地形、水、植被、HLOD/世界分区、场景流式）已开始规划，不改变
+beta 里程碑。大世界渲染按 D031 在 ecs-graphics 与 hdrp-bgfx 双后端一等公民；
+按 D032，自动 cell 分区提前到 LW1、轻量纹理驻留提前到 LW3。
+模块、数据格式、LW0-LW6 阶段、验收与待决项见 `docs/23-large-world.md`。
+
+## 后 Beta：AI 与导航（规划）
+
+`docs/16` 第 11 项（Recast/Detour、NavAgent、BehaviorTree.CPP 行为树）已开始
+规划，不改变 beta 里程碑。按 D035：导航用 `recastnavigation`，行为树用
+`BehaviorTree.CPP` 4.10，AI 组件扩展 Parcel type 25+，感知归应用层、不进引擎。
+模块、数据格式、AI0-AI5 阶段、验收与待决项见 `docs/25-ai-navigation.md`。
+导航 tile 复用 `docs/23` 的 cell/slot 流式生命周期。
+
+当前进度（2026-12-02）：AI0 spike 完成（Recast/Detour、BehaviorTree.CPP、
+Parcel 探针、CharacterController）；AI1 已落地 Parcel type 25-27、引擎
+`NavAgent`/`NavMeshVolume`/`BehaviorTreeAgent` 与 SceneLoader/SceneWriter/
+Prefab 往返；AI2 已落地 `hbn_nav` 单 tile 构建/查询、`NavMeshService` 与
+`NavAgentSystem`（5 用例/46 断言通过），独立 `hbn_nav_bake` CLI 已构建并
+通过 `--demo`，AI3 流式/DetourCrowd 仍待补；AI4 `hbn_ai` 已实现
+BehaviorTree.CPP XML/JSON、内置节点、黑板与输出队列（8 用例/49 断言通过）；
+AI5 已生成 C# `NavAgent`/`NavMeshVolume` 组件与 `Nav` helper，编辑器支持
+AI 组件 Add/Remove、字段编辑、`--navmesh` navmesh 边线与选中 agent 路径
+overlay，以及 BT 黑板/节点调试面板，`hobi_editor` 已编译并完成
+`--frames=2 --navmesh`、`--pie` 与 `--pie-cycles=10` 冒烟；`hbn_packager` 已校验 `.hbnnav`/`.hbnbt` 并新增 AI 资产集成测试，打包编辑器可加载 `.hbnnav` 与场景 `.hbnbt`；C# AI 黑板、ScriptAction 自定义节点与 Nav.SamplePosition/IsPathPending/Warp 已接入（host ABI v6）；新增 200/1000 agent、路径查询、600 帧 soak、1 km² 烘焙与峰值 working set 基准；NAV/AI 关闭矩阵 contract 与 `hbn_min` smoke 通过。
+
+## 后 Beta：视频（V1-V3b 解码/音频/全屏+surface GPU）
+
+`docs/16` 第 2 项（FFmpeg/VP9/Opus、YUV shader、字幕、Timeline 视频轨）按
+D008/D038 规划，不改变 beta 里程碑。V1 直接做 ecs-graphics 与 hdrp-bgfx
+双后端 GPU YUV，范围含全屏、场景内、音频、WebVTT 与 Timeline；FFmpeg 用
+vcpkg 默认动态库，运行时只允许 VP9/Opus/WebM。模块边界、阶段、补丁与验收
+见 `docs/27-video.md`；V0 骨架、V1 VP9 解码/AVIO/probe/帧队列/seek/loop/EOF、
+V2 Opus/PCM/A-V 同步、V3a fullscreen GPU YUV 与 V3b ecs/hdrp surface pass
+已落地，`HBN_ENABLE_VIDEO` 默认 OFF，surface/fullscreen golden、WebVTT/SRT 字幕/UI overlay、HBN.VideoTrack、Scene/Prefab 往返、编辑器 Inspector、C# Video API 与 raw 打包已落地。
+
+## 后 Beta：Sprite 深化（S1-S4B 核心已落地）
+
+当前 S1/S2/S3/S4A 已落地（v7 skin、v6 atlas、Parcel v5 page/skin cook、
+secondary image slots、`_AlphaTex` 内置 alpha mask、CPU 控制网格蒙皮、
+Sprite Mask stencil interaction）；S4B 的独立 Box2D 2D 物理已落地：
+`RigidBody2D`/`Collider2D`/`Joint2D`、场景/Prefab 往返、sprite physicsShape
+烘焙、层掩码、sensor、raycast 和 joint。2D Inspector 与 C# `Physics2D`
+API 已接入。数据格式、跨仓库边界、验收和待决项见
+`docs/29-sprite-advanced-roadmap.md`，实现细节见 `docs/31-physics2d.md`。
+
+## 后 Beta：2D 光照（PlanarLight，规划）
+
+按 D047 在 ecs-graphics 与 hdrp-bgfx 双后端实现 Sprite 2D 光照：Freeform/Sprite/
+Point/Global、4 个 blend style、Sprite/Point cookie、2D 法线贴图、投影/self/软阴影、
+体积光/体积阴影、精确 sorting layer 与 light layer，以及 Parcel/Scene/Prefab/Editor/C#
+全链路。代码使用 `PlanarLight`/`PlanarShadowCaster`/`PlanarLightStyle` 等独立命名，
+不复制参考实现源码或资源。范围、渲染 run 管线、entt 缓存、任务清单和验收见
+`docs/34-planar-light.md`。
+
+## 后 Beta：CLI 化与 AI 开发接入（规划）
+
+按 D046，新增 `hobi_cli`（JSON/JSONL、`schema --json`）、`hbn_editor::SceneDocument`/
+`EditorCommandService` 与 `hbn_session` 运行时组合层；`hobi_new_game`、编辑器 PIE、
+`hobi_cli run` 共用完整场景运行时，并接入完整 Parcel import/pack 与 `package`/
+`release` 流水线。规划、任务清单与验收见 `docs/32-cli-and-ai.md`；P0/P1 先交付
+2 周纵切（项目创建、批量场景编辑、脚本构建、运行截图），P2-P4 再补全运行时、
+资产、打包发布和编辑器 Console。
+
+## 物理基础（已完成，进阶后置）
+
+`hbn_physics` 已接入 Jolt Physics 5.6：RigidBody/Collider 同步、动态 Transform
+写回、Box/Sphere/Capsule 碰撞、layer/mask、sensor 接触事件、射线/表面法线查询、施力/冲量/角冲量与线/角速度读写、Fixed/Hinge/Distance 原生约束；C# `Physics.Raycast`/force/impulse/velocity、joint 创建/查询/销毁与 `Character` API 已接入；Jolt `CharacterVirtual` 角色控制器已提供原生 API、C# API、ECS `CharacterController`
+自动同步、动画根运动驱动与场景/Prefab/编辑器接入；游戏 FixedUpdate 与编辑器 PIE
+已接线；约束场景/Prefab/编辑器接入完成；`Ragdoll` ECS 组件已接入场景/Prefab（type 21）、自动创建/更新/移除、骨骼引用重映射与编辑器检查器/层级生成，底层 `createRagdoll/destroyRagdoll` 仍提供原生/ECS 构建 API 与 C# API；Jolt WheeledVehicle 已提供底盘约束创建/销毁、油门/转向/刹车输入、统计与 C# API，并支持每轮最大转向角/刹车/手刹/悬挂频率/阻尼/轮胎摩擦及引擎曲线/怠速/最高 RPM、差速器分配、防倾杆调参；`WheeledVehicle` ECS 组件已接入场景/Prefab、自动同步 Jolt 约束与编辑器检查器；`Mesh` 碰撞由 SceneResolve 从 MeshRenderer 资产烘焙到 `MeshCollision`，物理侧使用 Jolt `MeshShape`（无烘焙数据时回退 Box）；`MeshCollisionSettings`（type 22）支持双面碰撞、双面射线与预留 `convex`/`walkable`，双面通过复制反向绕序三角形实现；`CompoundCollider`（type 24）支持 Box/Sphere/Capsule/ConvexHull 局部 part，物理侧生成单个 Jolt `StaticCompoundShape` 并为每个 part 使用 `RotatedTranslatedShape`，场景/Prefab/编辑器 parts 文本与增删已接入；`ColliderShape::ConvexHull` 从 `MeshCollision` 顶点构建 Jolt `ConvexHullShape`，退化输入回退 Box 并累计 `convexHullFallbacks`；离线 `hbn_convex_decomposer` 生成 `.hbnconvex` sidecar，运行时校验 source hash/settings 后写入 `CompoundCollider`，step 内不做分解。
 
 ## 依赖关系
 
@@ -391,7 +603,9 @@ M8 横跨 M4-M7
 ## 砍线顺序（从先砍到后砍）
 
 1. Timeline（保留 CineRig）。
-2. 音频遮挡/HRTF（保留基础 3D）。
+2. 原生 Parcel audio zone/occlusion 组件已落地（`AudioSourceMixComponent`/
+   `AudioReverbZoneComponent`；保留基础 3D、HRTF、reverb preset、low-pass、
+   服务级 AABB zone 与 ECS `AudioReverbZone`）。
 3. 编辑器 Prefab 编辑（保留实例化）。
 4. 脚本热重载的 UI 提示（保留 CLI 触发）。
 5. VFX（已后置）。

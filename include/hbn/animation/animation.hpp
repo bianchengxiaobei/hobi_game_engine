@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <span>
 #include <string>
@@ -68,14 +69,24 @@ class AnimationClip {
     AnimationClip(AnimationClip&&) noexcept;
     AnimationClip& operator=(AnimationClip&&) noexcept;
 
+    struct DecodeResult {
+        std::unique_ptr<AnimationClip> clip;
+        std::string error;
+        double decodeMs = 0.0;
+    };
+
     static std::unique_ptr<AnimationClip> decode(std::span<const std::byte> bytes,
                                                  std::string* error = nullptr);
+    // Runs decode on a worker and owns the input bytes until completion.
+    static std::future<DecodeResult> decodeAsync(std::vector<std::byte> bytes);
 
     bool valid() const noexcept;
     float duration() const noexcept;
     bool looping() const noexcept;
     std::span<const Event> events() const noexcept;
     std::span<const PropertyChannel> properties() const noexcept;
+    // Approximate decoded residency including keyframe buffers.
+    std::size_t memoryBytes() const noexcept;
 
     class Sampler {
       public:

@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include <doctest/doctest.h>
@@ -10,6 +11,27 @@
 #include <hbn/world/world.hpp>
 
 namespace {
+
+class MockOcclusionQuery final : public hbn::camera::CameraOcclusionQuery {
+  public:
+    bool raycast(hbn::Vec3, hbn::Vec3, float, std::uint32_t, hbn::PersistentId,
+                 hbn::camera::CameraOcclusionHit*) const override {
+        return false;
+    }
+
+    bool sphereCast(hbn::Vec3, hbn::Vec3, float, float, std::uint32_t, hbn::PersistentId,
+                    hbn::camera::CameraOcclusionHit* hit) const override {
+        ++sphereCastCalls;
+        if (hit != nullptr) {
+            hit->point = hbn::Vec3{0.0f, 0.0f, 5.0f};
+            hit->normal = hbn::Vec3{0.0f, 0.0f, -1.0f};
+            hit->distance = 5.0f;
+        }
+        return true;
+    }
+
+    mutable std::size_t sphereCastCalls = 0;
+};
 
 struct CameraFixture {
     hbn::World world;
@@ -216,6 +238,74 @@ TEST_CASE("camera service follows a target group") {
     fixture.step(0.0f);
     CHECK(fixture.service.stats().targetGroups == 0);
     CHECK(fixture.service.frame().hasCamera);
+}
+
+TEST_CASE("camera service drives a third-person body and procedural aim") {
+    CameraFixture fixture;
+    const hbn::PersistentId target = fixture.addPoint(hbn::Vec3{2.0f, 0.0f, 0.0f});
+    const hbn::PersistentId camera = fixture.addRig(0.0f, 10);
+    fixture.flush();
+    hbn::camera::CameraRig& rig =
+        fixture.world.registry().get<hbn::camera::CameraRig>(fixture.world.lookup(camera));
+    rig.followTarget = target;
+    rig.bodyMode = hbn::camera::CameraBodyMode::ThirdPersonFollow;
+    rig.aimMode = hbn::camera::CameraAimMode::ThirdPersonAim;
+    rig.thirdPersonShoulderOffset = hbn::Vec3{};
+    rig.thirdPersonDamping = hbn::Vec3{};
+    rig.thirdPersonVerticalArmLength = 0.0f;
+    rig.thirdPersonCameraSide = 1.0f;
+    rig.thirdPersonCameraDistance = 3.0f;
+    fixture.service.setDefaultBlend(0.0f, hbn::camera::CameraBlendStyle::Cut);
+
+    fixture.step(0.0f);
+    CHECK(fixture.service.frame().hasCamera);
+    CHECK(fixture.service.frame().camera == camera);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(2.0f));
+    CHECK(fixture.service.frame().position.y == doctest::Approx(0.0f));
+    CHECK(fixture.service.frame().position.z == doctest::Approx(3.0f));
+    CHECK(std::abs(fixture.service.frame().rotation.x) < 1.0e-3f);
+    CHECK(std::abs(fixture.service.frame().rotation.y) < 1.0e-3f);
+    CHECK(std::abs(fixture.service.frame().rotation.z) < 1.0e-3f);
+    CHECK(std::abs(fixture.service.frame().rotation.w) > 0.999f);
+
+    rig.bodyMode = hbn::camera::CameraBodyMode::Follow;
+    rig.aimMode = hbn::camera::CameraAimMode::HardLookAt;
+    rig.followOffset = hbn::Vec3{0.0f, 0.0f, 10.0f};
+    rig.followDamping = 0.0f;
+    fixture.step(0.0f);
+    CHECK(fixture.service.frame().position.x == doctest::Approx(2.0f));
+    CHECK(fixture.service.frame().position.z == doctest::Approx(10.0f));
+}
+
+TEST_CASE("camera service deoccludes the view through its occlusion query") {
+    if (!hbn::camera::cinematicBlendingAvailable()) {
+        return;
+    }
+
+    CameraFixture fixture;
+    const hbn::PersistentId target = fixture.addPoint(hbn::Vec3{0.0f, 0.0f, 0.0f});
+    const hbn::PersistentId camera = fixture.addRig(0.0f, 10);
+    fixture.flush();
+    hbn::LocalTransform& cameraTransform =
+        fixture.world.registry().get<hbn::LocalTransform>(fixture.world.lookup(camera));
+    cameraTransform.position = hbn::Vec3{0.0f, 0.0f, 10.0f};
+    hbn::camera::CameraRig& rig =
+        fixture.world.registry().get<hbn::camera::CameraRig>(fixture.world.lookup(camera));
+    rig.lookAtTarget = target;
+    rig.occlusionEnabled = true;
+    rig.occlusionDamping = 0.0f;
+    rig.occlusionDampingWhenOccluded = 0.0f;
+    auto query = std::make_shared<MockOcclusionQuery>();
+    fixture.service.setOcclusionQuery(query);
+    fixture.service.setDefaultBlend(0.0f, hbn::camera::CameraBlendStyle::Cut);
+
+    fixture.step(0.1f);
+    fixture.step(0.1f);
+    CHECK(query->sphereCastCalls > 0);
+    CHECK(fixture.service.frame().hasCamera);
+    CHECK(fixture.service.frame().camera == camera);
+    CHECK(fixture.service.frame().position.z < 9.0f);
+    CHECK(fixture.service.frame().position.z > 0.0f);
 }
 
 TEST_CASE("camera service removes destroyed rigs and resets") {

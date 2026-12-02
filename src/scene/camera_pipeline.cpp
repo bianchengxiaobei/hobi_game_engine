@@ -1,5 +1,6 @@
 #include <hbn/scene/camera_pipeline.hpp>
 
+#include <hbn/scene/occlusion_query.hpp>
 #include <hbn/world/world.hpp>
 
 namespace hbn::scene {
@@ -10,6 +11,11 @@ CameraPipeline::~CameraPipeline() = default;
 
 bool CameraPipeline::update(World& world, hbg::render::RenderScene& scene, const float dt,
                             std::string* error) {
+    if (!occlusion_ || occlusionWorld_ != &world) {
+        occlusion_ = std::make_shared<SceneOcclusionQuery>(world);
+        occlusionWorld_ = &world;
+    }
+    service_.setOcclusionQuery(occlusion_);
     std::string cameraError;
     if (!rigs_.update(world, dt, &cameraError)) {
         if (error != nullptr) {
@@ -43,6 +49,8 @@ const CameraSyncSystem& CameraPipeline::sync() const noexcept { return sync_; }
 void CameraPipeline::reset() noexcept {
     service_.reset();
     sync_.reset();
+    occlusion_.reset();
+    occlusionWorld_ = nullptr;
 }
 
 } // namespace hbn::scene

@@ -33,11 +33,15 @@ class FrameLoop {
     void shutdown();
 
     void setPresentCallback(std::function<void()> callback);
+    void setPreFrameCallback(std::function<void()> callback);
+    void setPostFrameCallback(std::function<void()> callback);
     bool step(double realDeltaSeconds);
     int run();
 
     bool initialized() const noexcept;
     bool running() const noexcept;
+    // Native window handle for render backends; null in headless mode.
+    void* nativeWindowHandle() const noexcept;
     TimeService& time() noexcept;
     const TimeService& time() const noexcept;
     InputSnapshot inputSnapshot() const noexcept;
@@ -49,6 +53,8 @@ class FrameLoop {
     TimeService time_;
     FrameLoopConfig config_;
     std::function<void()> present_;
+    std::function<void()> preFrame_;
+    std::function<void()> postFrame_;
     int frameCount_ = 0;
     bool initialized_ = false;
     bool running_ = false;

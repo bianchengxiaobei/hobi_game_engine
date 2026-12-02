@@ -1,0 +1,25 @@
+<rml>
+<head>
+    <style>
+        body {
+            font-family: SegoeUI;
+            font-size: 18px;
+            color: #f0f0f0;
+            background: #202028;
+        }
+        #title {
+            display: block;
+            font-size: 24px;
+            margin: 16px;
+        }
+        #body {
+            display: block;
+            margin: 16px;
+        }
+    </style>
+</head>
+<body>
+    <div id="title" data-l10n="title">Fallback title</div>
+    <div id="body" data-l10n="body">Fallback body</div>
+</body>
+</rml>

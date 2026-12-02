@@ -19,9 +19,55 @@ add_test(NAME hbn.platform.headless COMMAND hbn_platform_smoke --headless)
 set_tests_properties(hbn.platform.headless PROPERTIES LABELS platform)
 
 if(WIN32)
+    find_package(spdlog CONFIG REQUIRED)
+    add_executable(hbn_sandbox_echo_child sandbox_echo_child.cpp)
+    target_include_directories(hbn_sandbox_echo_child PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(hbn_sandbox_echo_child PRIVATE hbn_core spdlog::spdlog)
+    hbn_set_engine_warnings(hbn_sandbox_echo_child)
+    hbn_set_runtime_library(hbn_sandbox_echo_child)
+    set_target_properties(hbn_sandbox_echo_child PROPERTIES FOLDER "tests" EXCLUDE_FROM_ALL TRUE)
+    target_compile_definitions(hbn_platform_tests PRIVATE
+        HBN_SANDBOX_ECHO_CHILD="$<TARGET_FILE:hbn_sandbox_echo_child>")
+    add_dependencies(hbn_platform_tests hbn_sandbox_echo_child)
+
+    add_executable(hbn_sandbox_shm_child sandbox_shm_child.cpp)
+    target_include_directories(hbn_sandbox_shm_child PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    hbn_set_engine_warnings(hbn_sandbox_shm_child)
+    set_target_properties(hbn_sandbox_shm_child PROPERTIES
+        FOLDER "tests"
+        EXCLUDE_FROM_ALL TRUE
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(hbn_platform_tests PRIVATE
+        HBN_SANDBOX_SHM_CHILD="$<TARGET_FILE:hbn_sandbox_shm_child>")
+    add_dependencies(hbn_platform_tests hbn_sandbox_shm_child)
+
+    add_executable(hbn_sandbox_probe_child sandbox_probe_child.cpp)
+    target_link_libraries(hbn_sandbox_probe_child PRIVATE ws2_32)
+    hbn_set_engine_warnings(hbn_sandbox_probe_child)
+    set_target_properties(hbn_sandbox_probe_child PROPERTIES
+        FOLDER "tests"
+        EXCLUDE_FROM_ALL TRUE
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(hbn_platform_tests PRIVATE
+        HBN_SANDBOX_PROBE_CHILD="$<TARGET_FILE:hbn_sandbox_probe_child>")
+    add_dependencies(hbn_platform_tests hbn_sandbox_probe_child)
+
+    add_executable(hbn_sandbox_ipc_child sandbox_ipc_child.cpp)
+    target_include_directories(hbn_sandbox_ipc_child PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    hbn_set_engine_warnings(hbn_sandbox_ipc_child)
+    set_target_properties(hbn_sandbox_ipc_child PROPERTIES
+        FOLDER "tests"
+        EXCLUDE_FROM_ALL TRUE
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_definitions(hbn_platform_tests PRIVATE
+        HBN_SANDBOX_IPC_CHILD="$<TARGET_FILE:hbn_sandbox_ipc_child>")
+    add_dependencies(hbn_platform_tests hbn_sandbox_ipc_child)
+
     add_test(NAME hbn.platform.window COMMAND hbn_platform_smoke --frames=2)
     set_tests_properties(hbn.platform.window PROPERTIES LABELS "platform;window")
 
     add_test(NAME hbn.platform.window_state COMMAND hbn_platform_smoke --state-test)
     set_tests_properties(hbn.platform.window_state PROPERTIES LABELS "platform;window")
+
+    target_link_libraries(hbn_platform_tests PRIVATE ws2_32)
 endif()

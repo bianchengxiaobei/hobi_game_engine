@@ -56,7 +56,7 @@ hdrp-bgfx 适配当前是**降级路径**（2026-11-30 落地）：
   取自 hdrp shader pack 的 `ui`（imgui 着色器），layer/filter 复用现有嵌入着色器，
   在 `RenderDevice::render` 的 `bgfx::frame` 前提交；
 - 已接通 editor app：hdrp 分支补齐宿主所需的 `Window::glfwWindow`、
-  `RenderScene::{meshIds,materialIds,imageIds,assetRevision}`、
+  `RenderScene::{meshIds,materialIds,imageIds,imageRevisions,assetRevision}`、
   `RenderObject::{shadowCastingMode,receiveShadows}` 与 `DebugUI` 的 docking/editor panel API，
   `hobi_editor` 在 hdrp 下可构建并跑 `hbn.editor.shell_smoke`；
 - 已接通 hdrp GPU skinning：`RenderDeviceConfig::gpuDeformation` /
@@ -98,7 +98,20 @@ hdrp-bgfx 适配当前是**降级路径**（2026-11-30 落地）：
 
 - **Tier 1（双端通用）**：地形 baked albedo/normal atlas、水面标准透明材质、
   植被合并 chunk 网格、HLOD 合并代理，全部走现有 mesh/material 路径；
-  两套后端无需自定义 pass 即可一致工作。
+  两套后端无需自定义 pass 即可一致工作。Tier 1 地形 atlas 的初始上传与
+  `imageRevisions` 驱动的槽位重传已由 `hbn_terrain_render_smoke` 在 ECS
+  D3D11/Vulkan 与 HDRP D3D11 验证；同一 smoke 还校验 chunk 移除后
+  `meshReleases`/`textureReleases` 增加，确认双端 asset update 实际销毁旧 GPU
+  buffer（HDRP `MaterialSystem::sync()` 按 `meshIds`/`materialIds` 同步并重建
+  bindless 资源，`patches/0009`）。双端混合 LOD 接缝另由
+  `hbn_terrain_lod_render_smoke` 覆盖：相邻 chunk 以 LOD0/LOD1 渲染并反转 LOD，
+  沿接缝投影扫像素确认无 clear color 漏出，并以
+  `tests/golden/hbn_terrain_lod.png` 做容差 golden 对比；
+  `hbn_terrain_character_render_smoke` 再用 CharacterController 在
+  `HeightFieldCollider` 上行走 180 帧，验证地形+角色碰撞的最终帧与后端 golden。
+  D032 轻量 mip 驻留由 `hbn_asset::TextureResidencyService` 选择目标 mip，
+  `RenderAssetRegistry` 将其写入 `ImageAsset` 并递增 revision；ECS/HDRP 都通过
+  原有 image update 路径在主线程重建纹理，地形 atlas 按 chunk 距离与 cell 预算降 mip。
 - **Tier 2（双端增强）**：地形分层 splat shader、水面平面反射/折射/水下、
   植被风与 GPU instancing、HLOD impostor；必须两套后端同时实现并各跑 golden，
   缺失时按 `docs/23-large-world.md` §3.6 的能力矩阵降级（`RenderDevice::worldCapabilities()`
@@ -201,7 +214,7 @@ draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
 | GPU deformation | ecs: `setSkinComputeEnabled` + `EcsDrawSource`；hdrp: `setGpuSkinningEnabled` + `scene.skins` | `RenderDeviceConfig::gpuDeformation` / `setGpuDeformationEnabled` |
 | Light cookie/IES | `RenderAssetRegistry::lightCookie/lightIes` + `LightSyncSystem::setAssetRegistry` | `hbn::Light.cookie/ies` -> baked `hbg::render::Light` samples |
 | Decal / Probe / LocalFog | `SceneResolveSystem`（两个后端）+ `RenderAssetRegistry::imageIndex` | `hbn::Decal/ReflectionProbe/LocalFogVolume` -> `scene.{decals,probes,localFogVolumes}` |
-| Sprite | 两个后端 `RenderScene::sprites` + 专用 `Sprites` pass（opaque 后、transparent 前）；共享 9-slice/tiled quad builder | `SpriteResolveSystem` / 编辑器 preview -> `buildSpriteGeometry` -> `hbg::render::Sprite` |
+| Sprite | 两个后端 `RenderScene::sprites` + 专用 `Sprites` pass（opaque 后、transparent 前）；共享 9-slice/tiled quad builder；每 sprite 最多 8 个 secondary image slot，`_AlphaTex` 固定 slot 0；可选 CPU 蒙皮四角 world-space 顶点；S4A mask source/stencil interaction | `SpriteResolveSystem` / 编辑器 preview -> `buildSpriteGeometry` + `sprite_skin` -> `hbg::render::Sprite` |
 | Camera layer culling | ecs: `CameraSyncSystem::activeCamera` + `RenderSubmitSystem::setCameraCullingMask`；hdrp: `Camera::cullingMask` + `RenderObject::layer` | `EcsBridge` filters `RenderFilterSettings.layer`; hdrp `DrawList::build` filters by layer |
 | ECS 绘制源 | ecs-graphics: `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource`；hdrp: 不移植，直接提交 `scene.objects` | `hbn::render::EcsBridge` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
@@ -314,6 +327,18 @@ rendererPriority` 和统一 unlit 规范已生效。便携 sprite pass 现在显
 read-only scene depth，按原 `hdrp-bgfx/vfx` 的 `softParticleFunction` 公式做
 world/view depth fade；ecs-graphics 与 hdrp-bgfx 共用同一 softDistance
 语义（默认 0.1，Inspector/C#/Timeline 可配；0 关闭深度 fade），普通
+Sprite Mask（S4A）使用 `hbg::render::Sprite::maskSource` 与
+`maskMode/maskDepth`。存在 mask source 时，Sprites pass 将 depth/stencil attachment
+从只读改为可写，并在 pass 起始清 stencil；source 经 alpha clip 后 `INCRSAT`，
+普通 sprite 用 `LEQUAL/GREATER` 测试累计覆盖数（最多 4 层）。多个匹配 mask 为交集；
+无 mask 的 scene 保持只读 depth/stencil，普通 sprite golden 0-diff。Mask scene
+不绑定 soft-depth sampler，避免同一 depth 同时作为写 attachment 与 SRV。
+
+Sprite CPU 蒙皮由 Hobi 在提交前完成；`Sprite.customGeometry=true` 时
+`vertices[4]` 直接作为 world-space 四角，`world/pivot/size` 只参与排序和常规
+fallback，因此没有新增 shader 分支。无 skin sprite 的 `customGeometry=false`，
+输出与旧路径/旧 golden 一致。
+
 SpriteRenderer 的 `softDistance=0` 保持原 shader 路径。ecs-graphics
 侧的 read-only depth attachment 是 D033 授权的最小 fork 补丁，见
 `patches/0002-vfx-soft-sprite-depth.md`。`VfxEmitter` 已随场景/Prefab 序列化（VFX metadata v2，仍读取 v1；
@@ -354,7 +379,7 @@ GPU 实例；ECS 后端走便携 sprite。PIE 启停会重置 VFX runtime，避�
 - 纹理/缓冲分配统一走 `hbg::gfx::ResourceManager` 与 `ecs_render::GpuAllocator`。
 - GPU 内存预算与纹理流送后置；beta 记录峰值到诊断面板。
 - 热重载：shader pack 支持重建；hdrp VFX 资产可经 `reloadGpuAsset` 重载，CPU
-  emitter 参数随组件/场景重载生效；专用 VFX 编辑器热编辑后置。
+  emitter 参数随组件/场景重载生效；独立 VFX Asset Editor 已支持 `.vfx.json` 字段/曲线编辑、校验、保存与 CPU 预览，GPU 热重载仍走 `reloadGpuAsset`。
 
 ## 9. 调试与验证
 

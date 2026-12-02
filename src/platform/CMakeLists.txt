@@ -9,5 +9,5 @@ hbn_module_add(hbn_platform
 hbn_platform_add_backend_sources(hbn_platform)
 
 if(WIN32)
-    target_link_libraries(hbn_platform PRIVATE glfw dbghelp)
+    target_link_libraries(hbn_platform PRIVATE glfw dbghelp userenv)
 endif()

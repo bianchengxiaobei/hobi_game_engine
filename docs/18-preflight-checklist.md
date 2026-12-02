@@ -28,7 +28,7 @@
 | 相机库 | `CameraSystem(IEntityWorld&, IPhysicsWorld*, ISplineProvider*)`，`lateUpdate(dt)` | `include/cinerig/runtime/camera_system.hpp` |
 | 输入库 | `insys::backend::Runtime` 可独立使用；`GlfwBackend::initialize(GLFWwindow*, Runtime&, Manager&)` | `insys/backend/runtime.h`、`glfw_backend.h` |
 | .NET | 已安装 8.0.34 运行时与 9.x SDK，可编译/运行 net8.0 脚本 | `dotnet --list-runtimes` |
-| vcpkg | `E:\Dev\vcpkg`；baseline `3cd21e48`；首批 12 个直接依赖已安装到 `build/win-debug/vcpkg_installed` | `vcpkg.json`、`vcpkg-configuration.json`、`cmake --preset win-debug` |
+| vcpkg | `E:\Dev\vcpkg`；baseline `3cd21e48`；首批直接依赖已安装到 `build/win-debug/vcpkg_installed`；ffmpeg 9.0.2#1 已加入 manifest，ON 配置需完成 vcpkg 安装或设置 `HBN_FFMPEG_ROOT` | `vcpkg.json`、`vcpkg-configuration.json`、`cmake --preset win-debug` |
 | ImGui 停靠 | vendored `v1.92.8-docking`（commit `b61e563`）；`hbg_imgui` + `hbg_app` Debug 编译通过 | `third_party/imgui`、`renderer/CMakeLists.txt:120` |
 | GLFW 单份 | 渲染器仅在没有 `glfw` target 时获取；insys 仅在无 target 时 find_package；vcpkg override 固定 3.4#1 | `renderer/cmake/Dependencies.cmake:47`、`insys/CMakeLists.txt:167`、`vcpkg.json` |
 | insys 后端库 | GLFW 后端与 RmlUi UI 库由 `INSYS_BUILD_BACKENDS` 控制，不再被 `INSYS_BUILD_DEMO` 连带关闭 | `insys/CMakeLists.txt:10,166` |
@@ -45,8 +45,9 @@
 - 渲染器已改为 `HBG_IMGUI_DIR` cache 变量；配置时传
   `-DHBG_IMGUI_DIR=E:/Learn/hobi_new/third_party/imgui`，未设置时才回退到 bgfx 自带版本。
 - 验证：`hbg_imgui` 与 `hbg_app` 在 Debug 下编译通过（2026-11-23），无需改 DebugUI 代码。
-- 编辑器启动时设置 `io.ConfigFlags |= ImGuiConfigFlags_DockingEnable`，并用
-  `ImGui::DockSpaceOverViewport` 建立主停靠区；渲染器自身的调试面板仍保持普通窗口。
+- 编辑器启动时启用 `ImGuiConfigFlags_DockingEnable`，用 `ImGui::DockSpace`
+  在工作区下方建立主停靠区，布局保存到 `editor-layout.ini`；渲染器自身的调试面板
+  仍保持普通窗口。
 - 一个进程只链接这一份 ImGui。
 
 ### 2.2 GLFW 单份（已落地并验证）
@@ -101,16 +102,16 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 
 | 项 | 要确认什么 | 影响里程碑 |
 |---|---|---|
-| RmlUi 渲染接口 | 6.3 的 `Rml::RenderInterface` 签名、纹理/scissor、sRGB | M7 |
-| openal-soft vcpkg | 动态/静态、EFX、HRTF、DLL 名称 | M7 |
-| 音频解码器 | WAV/OGG 选型（dr_wav/stb_vorbis）与许可 | M7 |
-| C# 宿主 | nethost/hostfxr 头文件位置、ALC 卸载实测、FlatBuffers C# 生成 | M9 |
-| Timeline 绑定 | 已实现 `PersistentId` 槽位、Animation Pose、Activation `Disabled`、Signal/Audio/Control 事件（含 TimeControl Start/SetTime/Stop、`searchHierarchy` 子层级、嵌套 Director、预实例化 prefab 池与 particle 适配器）；`CameraPipeline` 已接入 `render_smoke`；真实音频、真实粒子后端、Prefab 运行时实例化与相机轨待 M7 | M6（部分） |
+| RmlUi 渲染接口 | 6.3 的 `Rml::RenderInterface` 已实现 geometry/字体纹理/图片纹理/scissor/transform + UI pass（view 4095）；`InputService::uiFrame` 已接鼠标/键盘文本/手柄虚拟导航与捕获阻断；1080p 10 文档 GPU 中位约 0.75–0.79ms；PNG 截图 golden、离屏 layer、opacity/brightness/color-matrix/blur/drop-shadow filter、clip mask、mask-image 与 box-shadow 已接入；PNG 容差 runner（单通道 <=2、差异像素 <=0.1%）已接入 | M7（部分） |
+| openal-soft vcpkg | 已接入 OpenAL 设备/3D/WAV/OGG 解码、HRTF 请求、per-bus EFX reverb preset/crossfade/low-pass、逐 voice 遮挡 resolver、服务级 listener AABB environment zone、ECS `AudioReverbZone` 发布、原生 Parcel `AudioSourceMixComponent`/`AudioReverbZoneComponent` 与 archive raw WAV range streaming；`HBN.Audio.*` Script 保留为 legacy fallback | M7（部分） |
+| 音频解码器 | WAV 内置 RIFF PCM/float、OGG 内置 `stb_vorbis`；clip/file/memory/asset 增量流式与后台 `StreamDecoder` 已落地 | M7（部分） |
+| C# 宿主 | nethost/hostfxr 头文件位置、ALC 卸载实测、FlatBuffers C# 生成、PropertyBag managed bridge | M9 |
+| Timeline 绑定 | 已实现 `PersistentId` 槽位、Animation Pose、Activation `Disabled`、Signal/Audio/Control 事件（含 TimeControl Start/SetTime/Stop、`searchHierarchy` 子层级、嵌套 Director、预实例化 prefab 池/运行时 source 与 particle 适配器）、`PrefabAssetSource`、`CpuParticleTarget` 与 `HBN.CameraTrack`；`CameraPipeline` 已接入 `render_smoke`，CineRig procedural body/aim 与 `SceneOcclusionQuery` 物理 provider 已接入；OpenAL `AudioService` 消费 Timeline audio 事件；音频总线/ECS AudioSystem 与游戏主循环接线已完成，文件/资产后台增量音频解码、HRTF/EFX reverb preset/crossfade/low-pass、逐 voice 遮挡 resolver、服务级 environment zone、ECS `AudioReverbZone` 与原生 Parcel `AudioSourceMixComponent`/`AudioReverbZoneComponent` 已接入，游戏主循环已接 `SceneOcclusionQuery`；包级 raw range streaming 已接入；GPU 粒子/VFX 按 D029/D036 在 hdrp-bgfx 与 ecs-graphics 双后端启用；D030 的 hbn_vfx CPU 便携后端两套渲染器共用，A/P1 已改共享 billboard sprite 批处理、曲线/排序/unlit、场景/Prefab 序列化、编辑器 Inspector、C# `Vfx` API 与 Timeline 共用模拟；B1 hdrp `.vfxb` GPU 路径已接；B2 ecs `.vfxb` 通过 `ExternalVfxPass` 接共享 VFX runtime（当前 unlit），双后端都有 GPU 截图/像素测试，ECS `vfx_smoke` 覆盖 reload/playback/spawn/despawn 与缺失资产回退；便携 `.vfx.json` 可用 `gpuAsset` 指向 `.vfxb` companion（双后端 `*_gpu_json_d3d11` 与游戏 `game_gpu_json` 覆盖）；编辑器视口已接一次/帧 `VfxSystem` 预览与视口相机 basis 覆盖；便携 sprite pass 已双后端接入 scene-depth 软粒子（D033，补丁 0002） | M6（ecs 后端完成） |
 | 每实例动态 Skin | 已评估 1000×8 palette ≈512KiB/帧，动画空闲中位 0.48–0.65ms；绘制项 palette 偏移后置 | M5（已评估） |
 | Metal | 渲染器 `RendererType` 分支清单、shader profile、能力降级 | M9/M15 |
 | Parcel 导入器 | FBX/glTF 导入设置、材质映射与 hbg 材质差异 | M2 |
 | Prefab 资产 | Parcel 是否有 Prefab 资产类型；无则用场景子集方案 | M3 |
-| 本地化 | RmlUi 数据绑定与字体 fallback 的具体 API | M7 |
+| 本地化 | `hbn_l10n` 的 catalog/平铺表/fallback/占位符与跨语言校验已实现；`UiService` 已接 attach/自动 `data-l10n`/refresh/setLocalizedText；编辑器已有 `tr()`/`editor/l10n/zh-Hans.json`、系统语言/`editor-settings.ini`/CJK 字体回退与可见文案接入，game 与运行时语言切换尚未接线；见 `docs/33-localization.md` | M7（部分） |
 
 ## 4. 许可证缺口（开源前必须补）
 
@@ -213,4 +214,6 @@ set(TIMELINE_BUILD_TESTS OFF)
 1. hdrp-bgfx 仍有 90 个未提交文件；仅作上游参考/VFX 来源，公开前处理。
 2. 模块 LICENSE/公告文件、hdrp-bgfx 处理与剩余模块库化加固；引擎仓库已初始化。
 3. Parcel→hbg 适配层（Materializer/SettingsMapper/ShaderPackBuilder）按 fork API 实现（M2）。
-4. RmlUi 渲染接口、C# 宿主、Metal、每实例 Skin 性能（第 3 节）。
+4. C# 宿主、Metal、每实例 Skin 性能（第 3 节）；RmlUi 截图容差 runner（layer、
+   opacity/color-matrix/blur/drop-shadow、clip mask、mask-image、box-shadow 与
+   1080p UI 预算）已完成。

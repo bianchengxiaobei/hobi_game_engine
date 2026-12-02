@@ -4,7 +4,10 @@ param(
     [int]$SampleSeconds = 60,
     [int]$WarmupSeconds = 5,
     [string]$Configuration = "Debug",
-    [double]$MaxGrowthMB = 1.0
+    [double]$MaxGrowthMB = 1.0,
+    [string]$AssetRoot = "",
+    [string]$Package = "hbn_sample",
+    [string[]]$ExtraArgs = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,8 +25,15 @@ if (-not $Executable -or -not (Test-Path -LiteralPath $Executable)) {
     throw "soak executable not found: $Executable"
 }
 
+$arguments = @("--headless", "--realtime", "--frames=$Frames")
+if ($AssetRoot) {
+    $arguments += "--assets-root=$AssetRoot"
+    $arguments += "--package=$Package"
+}
+$arguments += $ExtraArgs
+
 $process = Start-Process -FilePath $Executable `
-    -ArgumentList @("--headless", "--realtime", "--frames=$Frames") `
+    -ArgumentList $arguments `
     -PassThru
 
 $samples = @()

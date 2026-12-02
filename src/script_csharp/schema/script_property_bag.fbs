@@ -1,0 +1,50 @@
+namespace hbn.script.schema;
+
+struct Vec2 {
+  x:float;
+  y:float;
+}
+
+struct Vec3 {
+  x:float;
+  y:float;
+  z:float;
+}
+
+struct Vec4 {
+  x:float;
+  y:float;
+  z:float;
+  w:float;
+}
+
+enum PropertyKind : byte {
+  Int,
+  Float,
+  Bool,
+  String,
+  Vec3,
+  Entity,
+  Asset,
+  Vec2,
+  Vec4
+}
+
+table PropertyEntry {
+  name:string (required);
+  kind:PropertyKind = Int;
+  int_value:long;
+  float_value:double;
+  bool_value:bool;
+  string_value:string;
+  vec3_value:Vec3;
+  ref_value:ulong;
+  vec2_value:Vec2;
+  vec4_value:Vec4;
+}
+
+table PropertyBag {
+  entries:[PropertyEntry];
+}
+
+root_type PropertyBag;

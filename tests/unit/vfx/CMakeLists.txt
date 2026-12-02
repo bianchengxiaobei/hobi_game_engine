@@ -1,0 +1,20 @@
+if(NOT TARGET hbn_vfx)
+    return()
+endif()
+if(NOT TARGET hbg_app AND NOT TARGET ecs_core)
+    return()
+endif()
+
+find_package(doctest CONFIG REQUIRED)
+include("${doctest_DIR}/doctest.cmake")
+
+add_executable(hbn_vfx_tests test_vfx.cpp)
+target_link_libraries(hbn_vfx_tests PRIVATE hbn_vfx hbn_render doctest::doctest)
+if(TARGET hbg_vfx_adapter AND NOT HBN_HAS_HDRP)
+    target_compile_definitions(hbn_vfx_tests PRIVATE HBN_HAS_ECS_VFX=1)
+endif()
+hbn_set_engine_warnings(hbn_vfx_tests)
+hbn_set_runtime_library(hbn_vfx_tests)
+set_target_properties(hbn_vfx_tests PROPERTIES FOLDER "tests")
+
+doctest_discover_tests(hbn_vfx_tests TEST_PREFIX "hbn.vfx.")

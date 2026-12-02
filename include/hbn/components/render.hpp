@@ -14,6 +14,7 @@ using hbg::ecs::DepthSortedTag;
 using hbg::ecs::DisableRendering;
 using hbg::ecs::FrozenRenderSceneTag;
 using hbg::ecs::LocalToWorld;
+using hbg::ecs::LODGroupWorldReferencePoint;
 using hbg::ecs::LODRange;
 using hbg::ecs::LODWorldReferencePoint;
 using hbg::ecs::MaterialMeshInfo;

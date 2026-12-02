@@ -10,7 +10,7 @@ class World;
 
 struct RenderService;
 struct AssetService;
-struct AudioService;
+class AudioService;
 struct UiService;
 struct InputService;
 struct PlatformService;

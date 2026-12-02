@@ -1,0 +1,17 @@
+{
+  "name": "minimal-gpu-companion",
+  "gpuAsset": "minimal_unlit.vfxb",
+  "emissionRate": 64.0,
+  "lifetime": 2.0,
+  "startSpeed": 0.0,
+  "gravity": [0.0, 0.0, 0.0],
+  "size": 1.0,
+  "duration": 10.0,
+  "looping": true,
+  "maxParticles": 64,
+  "seed": 7,
+  "color": [1.0, 0.5, 0.25, 1.0],
+  "softParticles": false,
+  "softDistance": 0.0,
+  "unlit": true
+}

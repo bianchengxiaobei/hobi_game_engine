@@ -1,0 +1,8 @@
+add_executable(hbn_packager main.cpp)
+hbn_set_engine_warnings(hbn_packager)
+hbn_set_runtime_library(hbn_packager)
+if(TARGET hbn_streaming)
+    target_link_libraries(hbn_packager PRIVATE hbn_streaming)
+    target_compile_definitions(hbn_packager PRIVATE HBN_PACKAGER_HAS_STREAMING=1)
+endif()
+set_target_properties(hbn_packager PROPERTIES FOLDER "tools")

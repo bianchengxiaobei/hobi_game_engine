@@ -1,6 +1,8 @@
+#include <hbn/animation/abh_format.hpp>
 #include <hbn/animation/animation.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <exception>
 #include <utility>
@@ -23,6 +25,73 @@ bool fail(std::string* error, std::string message) {
     }
     return false;
 }
+
+#if defined(HBN_HAS_ANIM)
+std::size_t curveMemoryBytes(const anim::Curve& curve) {
+    return sizeof(anim::Curve) + curve.keys.capacity() * sizeof(anim::Keyframe);
+}
+
+std::size_t clipMemoryBytes(const anim::Clip& clip) {
+    std::size_t bytes = sizeof(anim::Clip);
+    bytes += clip.markers.capacity() * sizeof(anim::EventMarker);
+    bytes += clip.properties.capacity() * sizeof(anim::PropertyChannel);
+    for (const anim::PropertyChannel& property : clip.properties) {
+        bytes += curveMemoryBytes(property.curve);
+    }
+    if (clip.type == anim::ClipType::BoneLocal) {
+        const auto& bone = static_cast<const anim::BoneLocalClip&>(clip);
+        bytes += bone.channels.capacity() * sizeof(anim::BoneChannel);
+        for (const anim::BoneChannel& channel : bone.channels) {
+            for (const anim::Curve& curve : channel.position) {
+                bytes += curveMemoryBytes(curve);
+            }
+            for (const anim::Curve& curve : channel.rotation) {
+                bytes += curveMemoryBytes(curve);
+            }
+            for (const anim::Curve& curve : channel.scale) {
+                bytes += curveMemoryBytes(curve);
+            }
+        }
+    } else if (clip.type == anim::ClipType::HumanoidMuscle) {
+        const auto& humanoid = static_cast<const anim::HumanoidClip&>(clip);
+        bytes += humanoid.muscles.capacity() * sizeof(anim::Curve);
+        for (const anim::Curve& curve : humanoid.muscles) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.rootT) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.rootQ) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.leftFootT) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.rightFootT) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.leftFootQ) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.rightFootQ) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.leftHandT) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.rightHandT) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.leftHandQ) {
+            bytes += curveMemoryBytes(curve);
+        }
+        for (const anim::Curve& curve : humanoid.rightHandQ) {
+            bytes += curveMemoryBytes(curve);
+        }
+    }
+    return bytes;
+}
+#endif
 
 Quat normalizeQuat(Quat value) {
     const float lengthSquared =
@@ -174,6 +243,7 @@ bool Pose::matches(const Skeleton& skeleton) const noexcept {
 struct AnimationClip::Impl {
     std::vector<Event> events;
     std::vector<PropertyChannel> properties;
+    std::size_t memoryBytes = 0;
 #if defined(HBN_HAS_ANIM)
     std::unique_ptr<anim::Clip> clip;
 #endif
@@ -221,10 +291,47 @@ std::unique_ptr<AnimationClip> AnimationClip::decode(const std::span<const std::
     }
 
     try {
-        std::unique_ptr<anim::Clip> decoded =
-            anim::decodeClip(anim::Span<const std::uint8_t>(
-                                 reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()),
-                             error);
+        std::span<const std::byte> payload = bytes;
+        std::vector<std::byte> assembledPayload;
+        if (abh::hasMagic(bytes)) {
+            abh::Header header;
+            std::string headerError;
+            if (!abh::decodeHeader(bytes, header, headerError)) {
+                fail(error, headerError);
+                return nullptr;
+            }
+            if (header.payloadBytes > static_cast<std::uint64_t>(bytes.size() - abh::kHeaderSize)) {
+                fail(error, "compressed animation payload is truncated");
+                return nullptr;
+            }
+            if ((header.flags & ~abh::kFlagChunkedPayload) != 0) {
+                fail(error, "unsupported animation compression flags");
+                return nullptr;
+            }
+            payload =
+                bytes.subspan(abh::kHeaderSize, static_cast<std::size_t>(header.payloadBytes));
+            if (abh::hashBytes(payload) != header.payloadHash) {
+                fail(error, "compressed animation payload hash mismatch");
+                return nullptr;
+            }
+            if ((header.flags & abh::kFlagChunkedPayload) != 0) {
+                std::string chunkError;
+                std::vector<std::byte> assembled = abh::assembleChunkedPayload(payload, chunkError);
+                if (assembled.empty()) {
+                    if (chunkError.empty()) {
+                        chunkError = "compressed animation chunk table is invalid";
+                    }
+                    fail(error, chunkError);
+                    return nullptr;
+                }
+                assembledPayload = std::move(assembled);
+                payload = assembledPayload;
+            }
+        }
+        std::unique_ptr<anim::Clip> decoded = anim::decodeClip(
+            anim::Span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(payload.data()),
+                                           payload.size()),
+            error);
         if (!decoded) {
             if (error != nullptr && error->empty()) {
                 *error = "animation clip decode failed";
@@ -242,6 +349,7 @@ std::unique_ptr<AnimationClip> AnimationClip::decode(const std::span<const std::
         for (const anim::PropertyChannel& property : decoded->properties) {
             impl->properties.push_back(PropertyChannel{property.path, property.attribute});
         }
+        impl->memoryBytes = clipMemoryBytes(*decoded);
         impl->clip = std::move(decoded);
         return std::unique_ptr<AnimationClip>(new AnimationClip(std::move(impl)));
     } catch (const std::exception& exception) {
@@ -249,6 +357,18 @@ std::unique_ptr<AnimationClip> AnimationClip::decode(const std::span<const std::
         return nullptr;
     }
 #endif
+}
+
+std::future<AnimationClip::DecodeResult> AnimationClip::decodeAsync(std::vector<std::byte> bytes) {
+    return std::async(std::launch::async, [bytes = std::move(bytes)]() mutable -> DecodeResult {
+        DecodeResult result;
+        const auto start = std::chrono::steady_clock::now();
+        result.clip = decode(bytes, &result.error);
+        result.decodeMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                .count();
+        return result;
+    });
 }
 
 bool AnimationClip::valid() const noexcept {
@@ -287,6 +407,10 @@ std::span<const PropertyChannel> AnimationClip::properties() const noexcept {
         return {};
     }
     return std::span<const PropertyChannel>(impl_->properties);
+}
+
+std::size_t AnimationClip::memoryBytes() const noexcept {
+    return impl_ != nullptr ? impl_->memoryBytes : 0;
 }
 
 std::unique_ptr<AnimationClip::Sampler> AnimationClip::makeSampler(const Skeleton& skeleton,

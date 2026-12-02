@@ -64,27 +64,116 @@ ctest --preset win-debug
 全量模块链使用 `docs/11` 8.2 节的 root 参数与 `build/full-debug`；CI 使用
 `.github/workflows/ci.yml`。
 
+**多 AI 并行时不要直接用下面的共享目录命令**；用 `-Agent <name> -Ninja`，见文末
+「多 AI 并行开发（同一工作区）」。`anim/camera/timeline/audio/ai` 走 CPU lane，
+不配置/构建 renderer，适合在 `E:/Learn/ecs-graphics` 被其他 agent 改动时使用。
+
 日常开发只跑当前改动相关组，不要每个功能都跑 `full`，也不要每次都同时跑
 Debug/Release 两套矩阵：
 
 ```powershell
-.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/camera/timeline/data/render
-.\tools\run-tests.ps1 -Mode quick      # 标准链 89 个；与动画/相机/Timeline/渲染无关的改动
-.\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator 22 个
-.\tools\run-tests.ps1 -Mode camera     # 只构建并跑 camera 6 个（full/CineRig）
-.\tools\run-tests.ps1 -Mode timeline   # 只构建并跑 timeline 10 个（full/TimelineCpp）
-.\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 18 个
-.\tools\run-tests.ps1 -Mode render     # render/scene/asset 44 个（含 GPU smoke）
-.\tools\run-tests.ps1 -Mode full       # full 141 个；跨模块/CMake/每日/CI
+.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/camera/timeline/vfx/audio/data/render/ui/editor/cli/video/ai
+.\tools\run-tests.ps1 -Mode quick      # 标准链 170 个；与动画/相机/Timeline/渲染无关的改动
+.\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator/anim_retarget/anim_compress 56 个
+.\tools\run-tests.ps1 -Mode camera     # 只构建并跑 camera 8 个（full/CineRig）
+.\tools\run-tests.ps1 -Mode timeline   # 只构建并跑 timeline 14 个（full/TimelineCpp）
+.\tools\run-tests.ps1 -Mode vfx        # 只构建并跑 hbn.vfx.*（hbn_vfx_tests）
+.\tools\run-tests.ps1 -Mode audio      # 只构建并跑 audio 14 个（full/OpenAL）
+.\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 55 个
+.\tools\run-tests.ps1 -Mode render     # render/scene/asset/UI + video surface smoke（含 GPU smoke）
+.\tools\run-tests.ps1 -Mode ui         # 只构建 hbn_ui_tests/hbn_ui_smoke，跑 hbn.ui.* 11 个
+.\tools\run-tests.ps1 -Mode editor     # 只构建 hbn_editor_tests/hbn_editor_l10n_tests/hobi_editor，跑 hbn.editor.*
+.\tools\run-tests.ps1 -Mode cli        # 构建 hobi_cli/hbn_editor_tests/hbn_session_tests，跑 CLI、command service 与 session
+.\tools\run-tests.ps1 -Mode video      # 只构建 hbn_video_tests；需 HBN_ENABLE_VIDEO=ON 的 build 目录
+.\tools\run-tests.ps1 -Mode ai         # 构建 nav/ai 单测、nav_bake、ai_nav_bench；需 NAV/AI=ON
+.\tools\run-tests.ps1 -Mode full       # full 260 个；跨模块/CMake/每日/CI
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode auto -DryRun
+py -3 tools\gen_csharp.py --check  # 验证 C# 组件生成物未过期
+.\tools\release.ps1 -BuildDir build\win-release -Version 0.9.0  # M11 发布演练
 ```
 
-`anim`/`camera`/`timeline`/`data`/`render` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
+发布构建必须保留 `HBN_MSVC_DEBUG_INFO=ON`（默认）并收集同版本 PDB；完整步骤见
+`docs/19-release-rehearsal.md`。
+
+编辑器改动（`editor/`、`src/editor`、`include/hbn/editor`、`tests/unit/editor`）只跑
+`-Mode editor`，不跑 render_smoke 或全量渲染测试。CLI/session 改动（`tools/hobi_cli`、`tools/hobi.ps1`、
+`tests/integration/cli_smoke.cmake`、`src/session`、`include/hbn/session`、`tests/unit/session`）跑
+`-Mode cli`，不跑 render_smoke。
+`anim`/`camera`/`timeline`/`data`/`render`/`ui`/`editor`/`cli`/`video`/`ai` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
 直接跑 full 目录，避免重复。`-Filter` 覆盖 `-R`，用于只跑单个测试。`-Config`
 默认 Release，开发迭代选一套配置即可；Debug/Release 矩阵由 CI/每日任务覆盖。
 `full` 只在跨模块改动、CMake/依赖变更、每日任务或发布前使用；提交前一般跑
 相关组即可。
+
+未改动渲染模块（`src/render`/`include/hbn/render`、scene render sync、
+camera → render 接线、render golden/GPU smoke 等）时，不跑 `render_smoke`、
+`-Mode render` 或 render-smoke 全量测试；音频、动画、Timeline、资产逻辑等按
+对应 mode 验证即可（用户约定，2026-11-27）。
+
+**UI-only 改动**（`src/ui`、`include/hbn/ui`、`tests/unit/ui`、
+`tests/integration/ui_smoke.cpp`、`ui_pixel.png`、`ui_renderer.*`、`tests/golden/hbn_ui_smoke_d3d11.png`、`tests/golden/hbn_ui_effects_d3d11.png`）只跑
+`-Mode ui`，即 `hbn_ui_tests` + `hbn_ui_smoke` 的 `hbn.ui.*`（11 个）；
+**不要跑 `-Mode render` 或 `render_smoke`**（用户约定，2026-11-27）。
+`-Mode auto` 会将纯 UI 改动识别为 `ui`。
+
+**Video-only 改动**（`src/video`、`include/hbn/video`、
+`include/hbn/scene/video_components.hpp`、`tests/unit/video`、
+`tests/fixtures/video`）只跑 `-Mode video -Agent <name>`；agent 模式使用
+`agent-video` preset（已带 `HBN_ENABLE_VIDEO=ON`），不要给 `build/win-*` 加 `-D`。
+V1 不涉及渲染链，不跑 `render_smoke`。
+
+**AI/nav 改动**（`src/ai`、`src/nav`、`include/hbn/ai`、`include/hbn/nav`、
+`include/hbn/scene/ai_components.hpp`、`tools/nav_bake`、`tests/unit/{ai,nav}`、
+`tests/integration/packager_ai_assets.cmake`）只跑 `-Mode ai -Agent <name>`；
+`agent-ai` preset 已带 `HBN_ENABLE_NAV=ON HBN_ENABLE_AI=ON HBN_BUILD_NAV_BAKE=ON`。
+
+## 多 AI 并行开发（同一工作区）
+
+同一 checkout 有多个 AI 改不同模块时，禁止共用 `build/win-*`、`build/render-smoke`、
+`build/full-debug`。每个 AI 用唯一 `-Agent` 名字（不同会话不要复用）；也可以在
+shell 里设置 `$env:HBN_AGENT=<name>` 后省略 `-Agent`。`run-tests.ps1` 会创建
+`build/agents/<agent>/<lane>`（VS）或 `build/agents/<agent>/ninja-<lane>`（Ninja），
+并通过 `agent-*` preset 固定 lane 选项，不再向共享 cache 传 `-D`。
+
+```powershell
+# 每个 AI 会话开始先设唯一名字，之后省略 -Agent
+$env:HBN_AGENT = "alice"
+.\tools\run-tests.ps1 -Mode camera -Ninja                   # CPU lane，不构建 renderer
+.\tools\run-tests.ps1 -Mode vfx -Ninja                      # renderer lane
+.\tools\run-tests.ps1 -Mode ai -Ninja                       # CPU lane
+.\tools\run-tests.ps1 -Mode auto -Scope src/camera,include/hbn/camera
+```
+
+等价写法：`.\tools\run-tests.ps1 -Agent alice -Mode camera -Ninja`。`-Agent` 名字
+不同会话不要复用；`-Ninja` 使用 sccache，建议作为默认。在 CodeMaker/opencode
+会话里，未指定 `-Agent` 且未设置 `HBN_AGENT` 时会自动使用 `opencode-<OPENCODE_PID>`，
+所以 agent 直接调用现有命令也会落进自己的 build 目录。
+
+- lane 分组：`anim/camera/timeline/audio` -> `cpu`（不配置/构建 renderer）；
+  `ai` -> `ai`（不配置/构建 renderer）；`quick/data/render/ui/editor/vfx` -> `base`；
+  `video` -> `video`；`full` -> `full`。`quick` 仍构建标准链全部 target（目录已隔离），
+  `full` 构建 `all`；其余 lane 只构建各自 target 列表。
+- CPU lane 不依赖 `ecs-graphics`/`hdrp-bgfx`，在外部渲染器仓库被其他 agent 改动时
+  仍可构建；改渲染/VFX/UI/editor/data/quick 时才需要 `base`/`video`/`full` lane。
+  渲染器 lane 使用共享的 `E:/Learn/ecs-graphics`；如果另一个 agent 正在改该仓库，
+  先等它可编译或改用 CPU lane，不要在 agent 目录里改外部渲染器。
+- `agent-*` preset 使用共享 `build/vcpkg_installed`（`VCPKG_MANIFEST_INSTALL=OFF`），
+  首次缺失时从 `build/render-smoke/vcpkg_installed` 播种；不要在 agent 目录里再跑
+  `vcpkg install`，否则会卡在 `E:\Dev\vcpkg\buildtrees\vcpkg-running.lock`。
+  `vcpkg.json`/`deps.lock.json` 变更时由构建基建负责人更新共享树，agent 只消费。
+- `-Ninja` 会初始化 VS 环境并启用 sccache（`build/_sccache`）。VS generator 不支持
+  compiler launcher，所以默认 VS lane 不使用 sccache；需要缓存时加 `-Ninja`。
+  Ninja lane 切换 `-Config` 需要加 `-Reconfigure`（同一目录按 build type 复用）。
+- 不要用 `-Agent` 或 `-BuildDir` 指向 `build/win-*`/`render-smoke`/`full-debug`；
+  `Assert-LaneCache` 会在 lane 标志不符时直接报错并提示换目录。旧 agent 目录
+  （例如 CPU split 前的 `ai`/`base`）标志不匹配时，用 `-Reset` 重建当前 lane，或换名。
+- 旧 agent 如果仍调用 `tools/run-tests.ps1`，无需改命令，会自动使用
+  `opencode-<PID>`/`HBN_AGENT`；仍直接跑 `cmake --preset win-*` 的会话必须改为
+  `run-tests.ps1 -Agent`，否则继续共享目录。
+- 同一工作区下 A 的 build 仍会看到 B 的未提交改动，共享 `core/scene/asset` 头时
+  尤其明显；每个 feature 完成后尽快按 scope 提交，GPU 测试不要跨 agent 并发跑。
+- `win-debug`/`win-release`/`ci` 保留给人与 CI；agent 模式不会修改它们。
 
 ## 提交约定
 

@@ -88,9 +88,16 @@ private:
 | Main | registry 读写、系统执行、bgfx 调用、脚本执行 | 阻塞等待 worker 超 1 帧 |
 | bgfx render | 后端提交/交换 | 引擎代码直接访问 |
 | Worker pool（Parcel ThreadPool 升级前先用现有实现） | 资产解码、动画采样、剔除分块、视频解码(后置) | 出现 entt 类型、调用 bgfx、访问 World |
+| `hbn::jobs`（core，应用入口初始化） | POD/SoA 数组的 fork-join `parallelFor`（地形 chunk、VFX 粒子积分）；调用线程参与并 join | 回调内出现 entt/World/bgfx/资产句柄；回调内嵌套并行或 shutdown |
 | Streaming | Parcel OperationScheduler，每帧 2-4ms 预算 | 同上 |
 
 数据交换只通过：命令队列（worker -> main）、只读快照（main -> worker）、双缓冲 SoA。
+
+`hbn::jobs` 只在显式初始化时创建 worker（`workerThreads` 含调用线程，0 取
+`hardware_concurrency`，clamp [1,64]）；未调用 `initialize()` 时全部内联执行；
+`HBN_ENABLE_JOBS=OFF` 编译为内联。游戏与编辑器入口已调用
+`initializeFromEnvironment()`，运行期可用 `HBN_JOBS=off` 关闭。当前消费者是地形
+chunk 网格生成；ECS 仍只在主线程访问，系统调度保持顺序执行，不引入 Job 图。
 
 ## 6. 实体标识
 
@@ -111,9 +118,9 @@ hobi_new/
   patches/          对子模块的补丁记录
   src/
     core/ platform/ world/ plugin/ reflection/ components/ systems/
-    input/ asset/ scene/ render/ anim/ camera/ timeline/ audio/ ui/
+    input/ asset/ scene/ render/ anim/ camera/ timeline/ vfx/ audio/ ui/
     script/ editor/ diagnostics/ save/ l10n/ net/ ai/
-    vfx/ terrain/ water/ vegetation/ video/      （后置模块占位）
+    terrain/ water/ vegetation/ video/            （后置模块占位）
     app/
   include/hbn/<module>/     各模块公共头
   game/                     示例游戏

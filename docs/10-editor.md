@@ -1,29 +1,32 @@
-# 10 编辑器
+﻿# 10 编辑器
 
 ## 1. 形态
 
 - 单进程 ImGui 编辑器（RmlUi 只用于运行时 UI）；与运行时共享 `hbn::World` 类型与模块，但 **PIE 使用独立 World**。
 - 依赖：`imgui` + `imgui_docking`（本地已有）；gizmo 使用 vendored ImGuizmo（MIT）或自研最小实现。
 - 编辑器作为可选模块 `hbn_editor`，发布运行时构建可关闭。
+- 编辑器 UI 文案：`editor/l10n/zh-Hans.json` + `hbn::editor::tr()`；启动语言按 `--editor-language` → 工作目录 `editor-settings.ini` → 系统语言解析，缺表/缺 key 回退英文；CJK 字体按 `--editor-font` → 内置候选 → 系统字体加载，失败回退英文。
 - 当前已落地 `EditorConsole`（有界日志/过滤）和 `ScriptBuildPanel`（编译按钮模型、watch、
   build output/error），以及 `hobi_editor` ImGui 窗口壳：显示脚本编译按钮、状态和
   build output/error。层级列表（名称/父子深度/点击选择）和可编辑 LocalTransform 检查器
-  （位置/旋转/缩放、数值校验和四元数归一化，支持 LocalTransform 组件增删，以及 Name/Layer/Disabled 元数据、Script 组件类/启用状态与 properties（含属性增删）、MeshRenderer（含材质 GUID/submesh slot 覆盖预览）/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/WheeledVehicle/Ragdoll/Animation/Morph/VfxEmitter（含曲线端点、softDistance、排序与播放参数）属性，并从已加载类型列表快速选择 Script 类、按类型增删 Camera/Light/MeshRenderer/Script/Audio/Decal/Probe/Fog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/WheeledVehicle/Ragdoll/Animation/Morph 组件）、`EditorCommandStack` 快照式编辑 Undo/Redo，以及窗口键盘/文本到
+  （位置/旋转/缩放、数值校验和四元数归一化，支持 LocalTransform 组件增删，以及 Name/Layer/Disabled 元数据、Script 组件类/启用状态与 properties（含属性增删）、MeshRenderer（含材质 GUID/submesh slot 覆盖预览）/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/RigidBody2D/Collider2D/Joint2D/WheeledVehicle/Ragdoll/Animation/Morph/VfxEmitter（含曲线端点、softDistance、排序与播放参数）属性，并从已加载类型列表快速选择 Script 类、按类型增删 Camera/Light/MeshRenderer/Script/Audio/Decal/Probe/Fog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/RigidBody2D/Collider2D/Joint2D/WheeledVehicle/Ragdoll/Animation/Morph 组件）、`EditorCommandStack` 快照式编辑 Undo/Redo，以及窗口键盘/文本到
   ImGui 的输入路由、`EditorViewportCamera` 轨道/缩放/聚焦选中，以及
   `EditorPieSession` 的独立 play World 快照（依赖 Parcel SceneWriter/SceneLoader）已接入 ImGui 壳；
   无 Parcel 时 Play 返回明确错误。PIE 激活时脚本在 play World 中运行（可选
   `--script-class` 挂载到 Player，`--script-assembly` 预载程序集），Transform 改动直接反映到
   预览；停止 PIE 清除脚本 World 指针。编辑器已切为右侧面板 + 左侧 3D 视图；配置 `--assets-root` 后加载 manifest 中的材质/网格，带
   `MeshRenderer` 且已加载资产的实体直接绘制真实网格并应用实例材质；`MeshRenderer` 资产未解析时保留 RenderScene 立方体代理；没有 `MeshRenderer`/`SpriteRenderer` 的空实体不再绘制代理网格，选中时只显示 AABB/gizmo；选中实际网格时叠加橙色 AABB 线框，视口显示 20×20 地面网格和实体/GO/opaque 统计，平移/缩放实时同步；检查器可读写 MeshRenderer（mesh GUID/阴影/排序/光照层，支持
-  从资产浏览器选中 MeshAsset 回填）以及 Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/WheeledVehicle（含每轮转向/刹车/悬挂/轮胎与引擎/差速器/防倾杆调参）/Ragdoll/Animation/Morph 的核心参数，以及 Mesh Collider 的 Double Sided、CompoundCollider parts 文本编辑/增删与材质/层设置；GPU 场景点选已接入，编辑器面板全部由 ImGui 绘制。
+  从资产浏览器选中 MeshAsset 回填）以及 Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/RigidBody2D/Collider2D/Joint2D/WheeledVehicle（含每轮转向/刹车/悬挂/轮胎与引擎/差速器/防倾杆调参）/Ragdoll/Animation/Morph 的核心参数，以及 Mesh Collider 的 Double Sided、CompoundCollider parts 文本编辑/增删与材质/层设置；GPU 场景点选已接入，编辑器面板全部由 ImGui 绘制。
   层级按 Parent/Children 深度优先展示（无 Children 顺序时按 PersistentId），支持大小写不敏感过滤（保留匹配项祖先作为上下文）、树节点折叠/展开、[on]/[off] 启用切换与 Expand all/Collapse all、同父级 Up/Down 排序和拖拽改父级/拖到空白处回到根级，并通过环检测拒绝非法层级；Shift/Ctrl+点击行或视口对象可累加/移除选择，Multi 开关启用后普通点击也可切换，Ctrl+A 全选；所有选中对象显示独立 AABB 线框；Delete/Duplicate 对全部选择生效，多选 gizmo 位于选择中心并对全部选择做平移/旋转/缩放，检查器编辑主选择；当前视口支持 View camera 按选中 Camera 的世界朝向对齐并同步 FOV；鼠标
   右键（或 W/E/R 下左键）拖拽轨道/滚轮缩放，并对所有预览对象做 GPU 场景点选（CPU 回退）同步层级选择；选中实体显示世界坐标 X/Y/Z 变换 gizmo，W/E/R 切换移动/旋转/缩放，拖拽轴手柄沿轴操作并作为一个 Undo 步骤提交；New scene 清空场景并重建 Scene/Player 根；Add/Delete/Duplicate 通过
   `EditorEntityOps` 和 CommandBuffer 增删/浅拷贝实体（Delete 递归删除子节点；增删/浅拷贝/重挂/组件/变换编辑均可 Undo/Redo，PIE 激活时暂停）。
 - Sprite：`SpriteAsset` 可从资产浏览器拖入场景生成带 `Name`/`LocalTransform`/`SpriteRenderer`
   的实体；Inspector 可编辑 sprite GUID、color、flip、alpha clip/cutoff、sorting layer/order、
   renderer priority、light layer mask、阴影、`size`、draw mode（Simple/Sliced/Tiled）、
-  tile mode（Continuous/Adaptive）与 sort point（Center/Pivot），并从选中 `SpriteAsset`
-  回填 GUID；Inspector 同时显示所选 sprite 的 9-slice border 数值和 L/B/R/T 预览线。视口
+  tile mode（Continuous/Adaptive）、sort point（Center/Pivot）与 mask interaction
+  （None/Inside/Outside），并从选中 `SpriteAsset` 回填 GUID；Inspector 同时显示所选
+  sprite 的 9-slice border 数值和 L/B/R/T 预览线。SpriteMask 组件可编辑 sprite GUID、
+  alpha cutoff、front/back range 与 enabled；存在 mask source 时该实体不直接显示。视口
   preview 通过 `RenderAssetRegistry::addSpriteAsync` 加载纹理，并用共享
   `hbn::scene::buildSpriteGeometry` 生成与运行时相同的 9-slice/tiled quads，写入
   `RenderScene::sprites`，与运行时共用 sorting/UV/alpha clip 语义。
@@ -34,29 +37,35 @@
   Grid By Cell Size/Grid By Cell Count 切片、Apply/Revert、Undo/Redo，以及 `.spritesheet`
   保存。Polygon 工具提供 Outline/Physics 两种闭合轮廓：画布点击添加顶点、拖拽移动、
   右键或面板按钮删除，`Use rect` 生成矩形物理形状，`Clear` 清空；轮廓使用 sprite
-  局部归一化坐标并随 `.spritesheet` v5 保存。Secondary Textures 面板可添加/删除
-  最多 8 个 name + texture path 条目，名字唯一并拒绝 `_MainTex`/`_AlphaTex`。
+  局部归一化坐标并随 `.spritesheet` v7 保存。Secondary Textures 面板可添加/删除
+  最多 8 个 name + texture path 条目，名字唯一；拒绝 `_MainTex`，允许唯一
+  `_AlphaTex` 作为内置 alpha mask。
   Bones 面板按 sprite 维护最多 256 根骨骼，可添加根/子骨骼、编辑 name/parent/
   local position/rotation/length、删除叶节点；画布绘制骨骼并支持 Bone 工具拖拽
-  head、右键删除。Atlas 面板可配置 page max size/padding、Pack 并预览分页 rect。
-  Secondary Texture/Bone/Atlas 编辑均随 Undo/Redo/Apply/Revert 保存。
+  head、右键删除。Skin 面板设置控制网格 columns/rows、Auto weight/Clear，
+  显示控制点数量和每点影响数；权重保存为 top-left 行主序控制网格。
+  Atlas 面板可配置 mode/page max size/padding、Pack 并预览分页 rect；mode
+  控制 Parcel cook。Secondary Texture/Bone/Skin/Atlas 编辑均随
+  Undo/Redo/Apply/Revert 保存。
   `hbn::editor::SpriteSheetDocument`/`EditorSpriteEditor` 保持纯 C++，JSON 往返、
-  切片、模型编辑和命令历史可单测。完整操作说明和 `.spritesheet` v5 字段见
+  切片、模型编辑和命令历史可单测。完整操作说明和 `.spritesheet` v7 字段见
   `docs/26-sprite-pipeline.md`。
 - Sprite Editor 扩展底座：`SpriteEditorDataProvider` 抽象出文档读写、sprite rect、
   apply/revert 与按 id 取子 provider；`SpriteSheetDataProvider` 同时实现
   `SpriteSecondaryTextureDataProvider`、`SpriteBoneDataProvider`
-  （id `bones`）和 `SpriteAtlasDataProvider`（id `atlas`）。`SpriteEditorModule`/`SpriteEditorModuleRegistry`
+  （id `bones`）和 `SpriteAtlasDataProvider`（id `atlas`）。Skin 面板直接通过
+  `EditorSpriteEditor` 的 skin 编辑接口保存；独立 skin provider 尚未抽出。`SpriteEditorModule`/`SpriteEditorModuleRegistry`
   提供模块注册、依赖数据校验、激活/停用与 apply/revert 生命周期，测试可用自定义
   module 注册，不依赖 ImGui。绘制和现有内置工具仍由编辑器窗口负责。
 - 默认 Sprite 资产：Assets 面板 `Create Sprite` 菜单生成
   Square/Circle/Capsule/Hexagon Flat-Top/9-Sliced、Static Sprite、Dynamic Sprite、
-  Sprite Mask 的 `.tga` + `.spritesheet` v5 源资产；自动写入匹配的 outline/physics
+  Sprite Mask 的 `.tga` + `.spritesheet` v7 源资产；自动写入匹配的 outline/physics
   shape，9-Sliced 写 16px border，Sprite Mask 不写 physics shape。Static/Dynamic/
-  Mask 当前是源资产模板，2D 物理对象和运行时遮罩接入留到后续里程碑；同名文件
-  自动追加数字后缀而不覆盖。
+  Mask 是源资产模板；运行时 SpriteMask 与 2D 物理组件/Inspector 已接入，Dynamic
+  模板仍需手动添加 `RigidBody2D`/`Collider2D`（或让 Collider2D 使用 Sprite 形状）；
+  同名文件自动追加数字后缀而不覆盖。
 - ImGui 壳：编辑器初始化 `hbg::DebugUI`，启用 `ImGuiConfigFlags_DockingEnable`；主菜单栏、工具栏、Hierarchy/Scene/Assets/Console 页签、Viewport 与 Inspector 全部由 ImGui 绘制并可停靠，布局保存到 `editor-layout.ini`，`View -> Reset layout` 重建默认布局；F1 仍可打开 hdrp-bgfx 调试面板。HBG/ecs-graphics 构建中，Viewport 通过 `RenderDevice::setViewportRenderTarget` 渲染到独立 RGBA8 纹理，并用 `DebugUI::setExternalTexture` 在 ImGui 中显示；缩放/停靠时按窗口内容区域重建渲染目标。该路径依赖 ecs-graphics checkout 中的 `ForwardRenderer::setBackbufferTarget`、`PostProcessChain::addFinalPass` 目标纹理参数和 `DebugUI::setExternalTexture`。HDRP 回退构建仍使用整窗渲染，不创建可停靠 Viewport。
-- C# 声明式 UI 原型：`Hobi.Editor.UI` 通过 nethost 加载，`EditorUi.Build(IntPtr, IntPtr, int)` 返回 UTF-8 JSON；编辑器解析 `title/sections/rows` 并绘制 ImGui。`C# Tools` 与 Panels 同组停靠，按钮复用现有 editor action id；当前每次编辑 C# 后需重启编辑器，未实现热重载。
+- C# 声明式 UI 原型：`Hobi.Editor.UI.Bootstrap` 通过 nethost 加载，并在可回收 `AssemblyLoadContext` 中从字节加载 `Hobi.Editor.UI`；`EditorUi.BuildModel` 返回 UTF-8 JSON，编辑器解析 `title/sections/rows` 并绘制 ImGui。`C# Tools` 与 Panels 同组停靠，内容在独立子窗口内滚动，按钮复用现有 editor action id；`selectable` 行使用 `hierarchy-<PersistentId>` 命令，经 `EditorUiStore::clickElement` 复用现有 hierarchy 委托选择实体；`input`/`checkbox`/`vec2`/`vec3`/`select`/`entity`/`hidden` 行把控件值保存在 `EditorUiStore`，首次同步后保留用户编辑，面板/实体变更刷新时清除缓存并在下一帧重新读取。C# context 通过 `attachedComponents`/`addComponentTypes` 暴露已挂载与可用组件；`apply-entity-csharp` 读取 `entity-name`/`entity-disabled` 并经 `EditorInspector::applyMetadata` 写回实体（保留 layer），`apply-csharp-transform` 读取 `csharp-position/rotation/scale-*` 并经 `EditorInspector::apply` 写回 LocalTransform（进入 Undo），`apply-csharp-mesh-renderer` 把 `csharp-mesh-*`/`csharp-mesh-sorting-*`/`csharp-mesh-light-layer` 复制到现有 MeshRenderer 字段后复用 `apply-mesh-renderer`（含 Undo），`apply-csharp-sprite-renderer` 同理复用 `apply-sprite-renderer`；`asset` 行的 `Pick...` 弹出带搜索框（按 address/path/type 不区分大小写过滤）且按 `assetType` 过滤的资产列表并回填 GUID，`csharp-mesh-material-from-asset` 追加资产浏览器当前 Material 选择，`apply-csharp-camera`/`apply-csharp-light` 分别把 Camera/Light 字段复制到现有 `camera-*`/`light-*` 后复用 `apply-camera`/`apply-light`（含 Undo），`AudioSource` 的 `apply-csharp-audio-source` 同样把 clip/bus/priority/volume/pitch/loop/awake/spatial/distance/rolloff 复制到 `audio-*` 后复用 `apply-audio-source`（含 Undo），`apply-csharp-rigidbody`/`apply-csharp-collider` 把运动/质量/阻尼/重力/约束/插值与形状/尺寸/中心/trigger/摩擦/弹性/layer/mask 复制到 `rb-*`/`collider-*` 后复用 `apply-rigidbody`/`apply-collider`（含 Undo），`apply-csharp-vfx-emitter` 把效果/资产路径、发射/生命周期/速度/重力/尺寸/持续时间、粒子上限/seed、颜色与曲线、soft/unlit/播放、GPU desc 与排序复制到 `vfx-*` 后复用 `apply-vfx-emitter`（含 Undo），`csharp-vfx-from-asset` 从资产浏览器当前 VfxEffectAsset 回填路径，`entity` 行用层级实体下拉写回 PersistentId（`Joint2D` 的 connected 使用），`apply-csharp-rigidbody2d`/`apply-csharp-collider2d`/`apply-csharp-joint2d` 把 2D 运动/碰撞体/关节字段复制到 `rb2-*`/`collider2-*`/`joint2-*` 后复用对应 `apply-*2d`（含 Undo），`apply-csharp-joint` 把 connected/kind/anchors/axis/limits 复制到 `joint-*` 后复用 `apply-joint`（含 Undo），`apply-csharp-character-controller` 把 radius/height/mass/strength/slope/mask/gravity 复制到 `character-*` 后复用 `apply-character-controller`（含 Undo），`apply-csharp-wheeled-vehicle` 把 chassis/up/forward/引擎/差速/防倾杆/torque curve/wheels 复制到 `vehicle-*` 后复用 `apply-wheeled-vehicle`（含 Undo），`apply-csharp-ragdoll` 读取隐藏的 bone count 和每根骨骼的 entity/parent/anchor/radius/half-height/mass，格式化为 `ragdoll-bones` 后复用 `apply-ragdoll`（含 Undo），C# 的 Generate from hierarchy 直接复用 `generate-ragdoll`，`apply-csharp-audio-listener`/`apply-csharp-audio-reverb` 把 enabled/preset/priority/transition/half extents 复制到 `listener-*`/`reverb-*` 后复用 `apply-audio-listener`/`apply-audio-reverb`（含 Undo），`apply-csharp-decal` 把 albedo/position/rotation/size/color/opacity/layer/channel 复制到 `decal-*` 后复用 `apply-decal`（含 Undo），`apply-csharp-reflection-probe` 把 image/position/rotation/box extents/blend distance/intensity 复制到 `probe-*` 后复用 `apply-reflection-probe`（含 Undo），`apply-csharp-local-fog` 把 shape/falloff/center/rotation/size/albedo/mean free path/anisotropy/distance fade/mask 复制到 `fog-*` 后复用 `apply-local-fog`（含 Undo），`apply-csharp-morph` 把 weights 复制到 `morph-weights` 后复用 `apply-morph`（含 Undo），`apply-csharp-animation` 把 playing/root motion/clip index/speed/time/fade duration/fade mode/sequence mode 复制到 `animation-*` 后复用 `apply-animation`（含 Undo），`apply-csharp-blend-tree` 把 enabled/sync/mode/parameters/samples 复制到 `blend-tree-*` 后复用 `apply-blend-tree`（含 Undo），`apply-csharp-animation-ik` 把 rig/foot/hand/look-at 的 present、targets、weights 与地面参数复制到 `ik-*` 后复用 `apply-animation-ik`（含 Undo），`apply-csharp-compound` 把 trigger/friction/restitution/layer/mask/parts 复制到 `compound-*` 后复用 `apply-compound`（含 Undo），`apply-csharp-video-player` 把 asset/subtitle/clip、播放标志、volume/speed、render/aspect/surface、排序与后处理复制到 `video-*` 后复用 `apply-video-player`（含 Undo），`apply-csharp-script` 把 class/enabled 复制到 `script-*` 后复用 `apply-script`，`apply-csharp-script-properties` 按序号复制 `csharp-script-prop-*` 后复用 `apply-script-properties`，新增/删除属性复用 `add-script-property`/`remove-script-property`（均含 Undo），`apply-csharp-sprite-mask` 把 sprite/cutoff/front/back/enabled 复制到 `sprite-mask-*` 后复用 `apply-sprite-mask`（含 Undo），`csharp-add-component`/`csharp-remove-component` 复用 `EditorInspector::addComponent/removeComponent` 与现有 Undo 快照。编辑器每 250ms 轮询 UI 程序集时间戳，构建成功后自动卸载旧 ALC 并加载新程序集；加载失败保留旧 UI 并在面板/日志显示错误。Bootstrap 自身变更仍需重启编辑器。
 - 启动示例：`hobi_editor --script-project=... --script-output-dir=...`
   `--script-runtime-config=... --script-bootstrap=... --script-watch`；PIE 冒烟可用
   `--script-assembly=... --script-class=... --pie --frames=N`。打包面板用
@@ -79,9 +88,26 @@
   root，并把 `RenderDevice` 传入 update；hdrp 后端可直接创建 `.vfxb` GPU 实例，
   ecs 后端仍走便携 sprite 路径。Inspector 的 assetPath 支持 `.vfxb` 与
   `.vfx.json`，后者按便携 effect asset 加载；Assets 面板会扫描 asset root 下的
-  `.vfx.json`，选中后显示 effect 名称/发射率/寿命/粒子上限/时长或解析错误，并可用
+  `.vfx.json`，选中后显示 effect 名称/发射率/寿命/粒子上限/时长、可选 GPU
+  companion 路径或解析错误，并可用
   `Use selected VFX asset` 填入相对 assetPath，或直接 Add/drag 到场景生成带
-  `assetPath` 的 VfxEmitter。
+  `assetPath` 的 VfxEmitter。`Save as VFX asset` 把当前 VfxEmitter 的完整 effect
+  写到 `<assets-root>/effects/<sanitized-name>.vfx.json`，并把 emitter 的
+  `assetPath` 更新为这个相对路径；原 emitter 的 `.vfxb` 或 `.vfx.json`
+  companion 会保留到新资产的 `gpuAsset`。Assets 面板的 `VFX Editor`（或
+  `.vfx.json` 的双击/右键菜单）打开独立 VFX Asset Editor：编辑 effect 字段、
+  GPU companion 与全部生命周期曲线，带 CPU 粒子预览、校验、Save/Revert/Reload。
+  曲线支持图形化 key 拖拽/点击新增/右键删除，编辑支持 Undo/Redo（Ctrl+Z / Ctrl+Y）；
+  支持 New 空白 effect、Save As、Copy JSON；曲线提供 `0->1` / `1->0` / 常量 / 清空预设，
+  颜色提供 white/fade-out 预设；关闭/新建窗口时若有未保存修改会弹出 Save/Discard/Cancel 确认。
+  `Preview in Viewport` 在隔离 World 中创建临时 emitter，把当前 effect 同步到主 Viewport：
+  有 `.vfxb` companion 时走 GPU 后端，否则走 CPU sprite fallback，关闭编辑器时自动回收；
+  VFX 窗口预览区直接显示主 Viewport texture（无 Viewport texture 时回退 CPU 预览）；
+  `isolate` 可临时隐藏主 Viewport 场景物体，只观察预览 VFX；GPU Companion
+  输入框会显示解析后的路径，缺失时以错误色提示。保存后的资产可用
+  `Assign to Selection` 直接写回当前选中 VfxEmitter 的 `assetPath`/effect；
+  `Reload GPU` 可热重载 `.vfxb` companion；`Audit Asset Root` 扫描 asset root 下
+  所有 `.vfx.json`，汇总解析错误和缺失 companion。
 
 ## 2. 面板（beta）
 
@@ -91,18 +117,21 @@
 | 检查器 | `entt::meta` 自动生成控件；组件增删；资产引用选择器 | meta/ComponentBinder |
 | 视口 | 渲染结果纹理、相机选择、gizmo、网格/线框/统计叠加 | RenderService |
 | 资产浏览器 | Parcel manifest 列表、搜索、选择、递归依赖树、MeshAsset 按钮/拖拽添加、`.hbnprefab` 扫描/PrefabAsset 实例化；SpriteSheet 子 Sprite 按 `source#id` 分组；Texture/Sheet 可打开 Sprite Editor；`Create Sprite` 生成默认源资产 | AssetService |
-| Sprite Editor | 纹理画布缩放/平移/网格、rect/pivot/border 编辑、Outline/Physics 多边形顶点增删改、Secondary Textures 编辑、Bones 编辑与画布拖拽、Atlas 设置/Pack/分页预览、Grid 切片、Undo/Redo、Apply/Revert、保存 `.spritesheet` v5；数据 provider/module 扩展接口 | EditorSpriteEditor |
-| SpriteRenderer Inspector | draw mode、size、tile mode、sort point、9-slice border 数值与预览、运行时几何预览 | EditorInspector |
+| Sprite Editor | 纹理画布缩放/平移/网格、rect/pivot/border 编辑、Outline/Physics 多边形顶点增删改、Secondary Textures 编辑、Bones 编辑与画布拖拽、Skin 控制网格/Auto weight/Clear、Atlas 模式/设置/Pack/分页预览、Grid 切片、Undo/Redo、Apply/Revert、保存 `.spritesheet` v7；数据 provider/module 扩展接口 | EditorSpriteEditor |
+| SpriteRenderer / SpriteMask Inspector | draw mode、size、tile mode、sort point、mask interaction、9-slice border 数值与预览、运行时几何预览；SpriteMask cutoff/range/enabled | EditorInspector |
+| RigidBody2D / Collider2D / Joint2D Inspector | motion/mass/gravity/damping/fixed rotation；Box/Circle/Capsule/Polygon/Edge/Sprite、size/radius/offset/points、trigger/material/layer/mask；Distance/Revolute/Prismatic/Weld、anchors/limits/motor/spring | EditorInspector |
 | 控制台 | 分级日志、过滤、堆栈 | Diagnostics |
 | 统计 | 帧时间、draw call、批次数、实例数、内存、资产加载队列 | RenderService/AssetService |
 | 打包 | 选择输出目录，调用 `hbn_packager` 并显示结果 | 编辑器 Package 面板已接 |
-| 插件（规划） | 插件列表/状态/启用/加载/卸载/热重载/错误与泄漏报告 | `docs/28`；未实现 |
+| 插件（V1/V2） | 插件列表/状态/启停/加载/卸载/热重载/错误、配额、看门狗、泄漏与 DLL 引用状态 | `docs/28`；V3 进程外沙箱需安全评审（`docs/30`） |
 | 设置 | 渲染质量、音频设备、脚本项目路径 | 配置 schema |
 
 ## 3. PIE（Play In Editor）
 
 1. 进入：克隆编辑 World（实体 + 组件 + 资产引用）到运行 World；启动脚本域；切输入焦点到视口。
 2. 运行：编辑器 UI 仍可查看统计，但默认不修改运行 World；断点式暂停可后置。
+   PIE 每帧依次 step Jolt 3D 与 Box2D 2D physics；`HBN_ENABLE_PHYSICS2D=OFF`
+   时只运行 3D。
 3. 停止：销毁运行 World；恢复编辑 World；脚本域卸载；资产引用还原。
 4. 克隆策略：beta 采用深拷贝组件（POD/容器），资产句柄共享；不复制外部资源。
 5. 失败：PIE 启动失败保留编辑 World 并弹出错误。
@@ -112,7 +141,7 @@
 - 命令栈，统一 `EditorCommand{ undo(), redo() }`；变换使用直接写回命令，结构/组件编辑使用
   `EditorSceneSnapshot` 快照命令（保留 PersistentId）；Prefab 创建/实例化与独立 Prefab World 编辑已接（内存模板/staging World，命令缓冲；切换模式时清空历史）。
   结构变更经 CommandBuffer 立即 flush（编辑期）。
-- 支持：变换、Name/Layer/Disabled/Script/MeshRenderer（含材质 GUID/submesh slot 覆盖预览）/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/WheeledVehicle/Ragdoll/Animation/Morph/VfxEmitter 修改、实体创建/递归删除/浅拷贝/改父级/同父级排序。
+- 支持：变换、Name/Layer/Disabled/Script/MeshRenderer（含材质 GUID/submesh slot 覆盖预览）/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/RigidBody2D/Collider2D/Joint2D/WheeledVehicle/Ragdoll/Animation/Morph/VfxEmitter 修改、实体创建/递归删除/浅拷贝/改父级/同父级排序。
 - 上限 200 条；超限丢弃最旧；加载场景时清空。
 - 与 PIE 隔离：PIE 激活时暂停 Undo/Redo，PIE 中的修改不进入编辑 Undo 栈。
 

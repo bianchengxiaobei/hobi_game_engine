@@ -5,12 +5,44 @@
 #include <string>
 #include <vector>
 
+#include <hbn/scene/scene_loader.hpp>
+
 namespace hbn::scene::detail {
 
 inline constexpr std::size_t kSceneEnvelopeHeaderSize = 24;
 
-std::vector<std::byte> wrapScenePayload(std::span<const std::byte> payload);
+std::vector<std::byte> wrapScenePayload(std::span<const std::byte> payload,
+                                        std::span<const std::byte> metadata = {});
 bool unwrapScenePayload(std::span<const std::byte> bytes, std::vector<std::byte>& payload,
-                        std::string* error);
+                        std::vector<std::byte>& metadata, std::string* error);
+std::vector<std::byte> encodePrefabSourceMetadata(std::span<const ScenePrefabSourceRecord> sources);
+bool decodePrefabSourceMetadata(std::span<const std::byte> metadata,
+                                std::vector<ScenePrefabSourceRecord>& out, std::string* error);
+std::vector<std::byte> encodeVfxEmitterMetadata(std::span<const SceneVfxEmitterRecord> emitters);
+bool decodeVfxEmitterMetadata(std::span<const std::byte> metadata,
+                              std::vector<SceneVfxEmitterRecord>& out, std::string* error);
+std::vector<std::byte>
+encodeAnimationBlendTreeMetadata(std::span<const SceneAnimationBlendTreeRecord> blendTrees);
+bool decodeAnimationBlendTreeMetadata(std::span<const std::byte> metadata,
+                                      std::vector<SceneAnimationBlendTreeRecord>& out,
+                                      std::string* error);
+std::vector<std::byte> encodeAnimationIKMetadata(std::span<const SceneAnimationIKRecord> iks);
+bool decodeAnimationIKMetadata(std::span<const std::byte> metadata,
+                               std::vector<SceneAnimationIKRecord>& out, std::string* error);
+std::vector<std::byte> encodeVideoPlayerMetadata(std::span<const SceneVideoPlayerRecord> players);
+bool decodeVideoPlayerMetadata(std::span<const std::byte> metadata,
+                               std::vector<SceneVideoPlayerRecord>& out, std::string* error);
+std::vector<std::byte>
+encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
+                    std::span<const SceneVfxEmitterRecord> emitters,
+                    std::span<const SceneAnimationBlendTreeRecord> blendTrees,
+                    std::span<const SceneAnimationIKRecord> iks,
+                    std::span<const SceneVideoPlayerRecord> videoPlayers);
+bool decodeSceneMetadata(std::span<const std::byte> metadata,
+                         std::vector<ScenePrefabSourceRecord>& prefabs,
+                         std::vector<SceneVfxEmitterRecord>& emitters,
+                         std::vector<SceneAnimationBlendTreeRecord>& blendTrees,
+                         std::vector<SceneAnimationIKRecord>& iks,
+                         std::vector<SceneVideoPlayerRecord>& videoPlayers, std::string* error);
 
 } // namespace hbn::scene::detail

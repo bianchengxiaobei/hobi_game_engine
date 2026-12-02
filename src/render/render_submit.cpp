@@ -31,6 +31,11 @@ bool RenderSubmitSystem::submit(World& world, const hbg::render::RenderScene& sc
         return fail(error, "render submit system is not initialized");
     }
 
+#if defined(HBN_HAS_HDRP) && !defined(HBN_HAS_HBG)
+    (void)world;
+    (void)scene_;
+    return device_->render(scene, width, height, time, error);
+#else
     if (scene_ != &scene) {
         bridge_->setRenderScene(&scene);
         scene_ = &scene;
@@ -49,6 +54,7 @@ bool RenderSubmitSystem::submit(World& world, const hbg::render::RenderScene& sc
 
     device_->setDrawSource(source);
     return device_->render(scene, width, height, time, error);
+#endif
 }
 
 const RenderFrameStats& RenderSubmitSystem::stats() const noexcept {

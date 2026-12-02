@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <hbn/input/ui_input_frame.hpp>
 #include <memory>
 #include <string>
 
@@ -38,7 +39,14 @@ struct InputService {
     bool initialized() const noexcept;
     void update(double deltaTime);
     InputSnapshot snapshot() const;
+    InputUiFrame uiFrame();
     bool injectKey(char key, bool down);
+
+    /// Applies the current UI capture state to subsequent snapshots.
+    void setUiCapture(bool pointer, bool keyboard, bool text);
+    bool uiCapturesPointer() const noexcept;
+    bool uiCapturesKeyboard() const noexcept;
+    bool uiCapturesText() const noexcept;
 
   private:
     struct Impl;

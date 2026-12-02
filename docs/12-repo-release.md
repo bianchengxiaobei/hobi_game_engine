@@ -1,16 +1,18 @@
 # 12 仓库、许可证与发布
 
-## 1. 仓库现状（核实日期 2026-11-23）
+发布演练、符号收集与干净机器验证见 `docs/19-release-rehearsal.md`。
+
+## 1. 仓库现状（核实日期 2026-11-30）
 
 | 本地目录 | git | 远端 | 远端 HEAD | 本地状态 |
 |---|---|---|---|---|
-| `E:\Learn\ecs-graphics` | 有 | origin 已配置 | `ecs_bgfx_render.git` main = `ca3f9c2` | 与远端一致，工作区干净 |
-| `E:\Learn\Parcel` | 有 | origin 已配置 | `resource_manager.git` main = `b066cfc` | 与远端一致，工作区干净 |
+| `E:\Learn\ecs-graphics` | 有 | origin 已配置 | `ecs_bgfx_render.git` main = `31483f1` | 与远端一致；GPU pick/clear/docking 与 shader pack 已提交 |
+| `E:\Learn\Parcel` | 有 | origin 已配置 | `resource_manager.git` main = `4c7a0cf` | 与远端一致，工作区干净 |
 | `E:\Learn\hdrp-bgfx` | 有 | `render_bgfx.git` master | `be1ed57` | 与远端一致，90 个未提交文件 |
 | `E:\Learn\InputSystem\CppInputSystem` | 有（父仓库 `E:\Learn\InputSystem`） | `input_system.git` main | `ed714d8` | 发布树含 `INSYS_BUILD_BACKENDS`；父仓库为 Unity fork |
 | `E:\Learn\AnimancerPro\AnimancerCpp` | 有（父仓库 `E:\Learn\AnimancerPro`） | `hobi_animator` main | `0b33e8e` | 父仓库 master `d19d582`；`AnimancerCpp/` 与发布树 0 diff |
 | `E:\Learn\com.unity.cinemachine\CineRig` | 有（父仓库 `E:\Learn\com.unity.cinemachine`） | `cine_camera` main | `0a642ab` | 父仓库 main `59603d3`；`CineRig/` 与发布树 0 diff |
-| `E:\Learn\TimelineCpp` | 有 | origin 已配置 | `hobo_timeline.git` main = `92a68e2` | 与远端一致，工作区干净 |
+| `E:\Learn\TimelineCpp` | 有 | origin 已配置 | `hobo_timeline.git` main = `3d1302a` | 与远端一致，工作区干净 |
 | `E:\Learn\hobi_new` | 有 | 待建 | - | 已初始化；初始提交 `13b3b15`，LFS 已启用，vendored imgui 已入库 |
 
 结论：模块仓库已止血；剩余为 hdrp-bgfx 分批提交、LICENSE/公告文件、引擎仓库初始化。
@@ -23,7 +25,7 @@
 cd E:\Learn\ecs-graphics
 git log --oneline -5
 git status
-# 已推送至 ca3f9c2（含 scene streaming）；后续按批次继续提交
+# 已推送至 31483f1（含 scene streaming/reflection probe、GPU pick/clear/docking 与 shader pack）
 ```
 
 建议提交批次：
@@ -40,7 +42,7 @@ git status
 cd E:\Learn\Parcel
 git log --oneline -4
 git status
-# 已推送 f48f388..b066cfc；后续按批次继续提交
+# 已推送 f48f388..4c7a0cf；后续按批次继续提交
 ```
 
 禁止重新 `git init` 或强推覆盖远端历史。
@@ -59,7 +61,7 @@ git status
 | `CppInputSystem` | `E:\Learn\InputSystem`（Unity fork，`develop 79858c25c`） | `input_system.git` main `ed714d8` | 已发布 `INSYS_BUILD_BACKENDS`；发布树与本地代码一致 |
 | `AnimancerCpp` | `E:\Learn\AnimancerPro`（master `d19d582`） | `hobi_animator` main `0b33e8e` | 本地子树与发布树 0 diff，无需操作 |
 | `CineRig` | `E:\Learn\com.unity.cinemachine`（main `59603d3`） | `cine_camera` main `0a642ab` | 本地子树与发布树 0 diff，无需操作 |
-| `TimelineCpp` | `E:\Learn\TimelineCpp` | `hobo_timeline.git` main `92a68e2` | 已推送，工作区干净，无需操作 |
+| `TimelineCpp` | `E:\Learn\TimelineCpp` | `hobo_timeline.git` main `3d1302a` | 已推送，工作区干净，无需操作 |
 
 注意：
 
@@ -101,8 +103,13 @@ git status
 | FFmpeg（后置） | LGPL-2.1+ | 动态链接、禁 GPL 组件、附 notices；H.264 单独评估 |
 | bgfx/bimg/bx | BSD-2 | 保留版权声明 |
 | entt / glm / spdlog / tracy / RmlUi / sol2 / doctest | MIT/BSD | notices |
+| Jolt Physics | MIT | notices；运行时 Jolt.dll 动态链接 |
+| Box2D | MIT | notices；可选 2D 物理，运行时 box2d.dll 动态链接 |
 | flatbuffers | Apache-2.0 | notices + 专利条款 |
-| recastnavigation | zlib | notices（后置） |
+| recastnavigation | zlib | notices；PRIVATE 静态链接（vcpkg，后 Beta AI 导航） |
+| behaviortree-cpp | MIT | notices；PRIVATE 链接（vcpkg，后 Beta 行为树） |
+| minitrace | MIT | notices；behaviortree-cpp 传递依赖 |
+| tinyxml2 | zlib | notices；behaviortree-cpp 传递依赖 |
 | kcp | MIT | notices |
 | Python / .NET | PSF / MIT | 运行时分发说明 |
 
@@ -144,5 +151,5 @@ IP 审计要求：
 ## 7. 备份与恢复
 
 - 所有模块每日推送远端；本地 `E:\Learn` 不是唯一副本。
-- 关键生成物（shader pack、golden）进 LFS 或 CI 产物存储。
+- `ecs-graphics` 的预编译 shader pack（`renderer/shaders/build.zip`）随仓库发布，确保 fetch 构建不依赖本机 shader 编译。
 - 每季度验证一次「干净机器克隆 + 构建 + 跑示例」。

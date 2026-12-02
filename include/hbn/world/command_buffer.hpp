@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -26,6 +27,11 @@ class CommandBuffer {
 
     PersistentId create(PersistentId parent = PersistentId::invalid(),
                         std::function<void(entt::entity)> init = {});
+    // Queues an entity with a caller-provided id. The id must be unique at
+    // flush time; a duplicate is skipped. Intended for cell-scoped streaming
+    // ids that must survive scene reloads.
+    PersistentId createWithId(PersistentId id, PersistentId parent = PersistentId::invalid(),
+                              std::function<void(entt::entity)> init = {});
 
     void destroy(entt::entity entity);
     void destroy(PersistentId id);
@@ -48,10 +54,14 @@ class CommandBuffer {
     }
 
     void withComponent(entt::entity entity, std::function<void(entt::entity)> fn);
+    void withComponent(PersistentId id, std::function<void(entt::entity)> fn);
 
     void flush(entt::registry& registry);
 
     std::size_t pending() const noexcept;
+    // Number of completed flushes. Systems that queue deferred structural
+    // changes can use this to observe when those changes became visible.
+    std::uint64_t flushCount() const noexcept { return flushCount_; }
     void clear() noexcept;
 
   private:
@@ -59,6 +69,7 @@ class CommandBuffer {
 
     std::vector<Command> commands_;
     PersistentIdAllocator allocator_;
+    std::uint64_t flushCount_ = 0;
 };
 
 } // namespace hbn

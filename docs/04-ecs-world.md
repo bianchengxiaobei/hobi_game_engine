@@ -38,20 +38,40 @@
 | 组件 | 字段（摘要） | 解析产物 |
 |---|---|---|
 | `hbn::MeshRenderer` | `AssetGuid mesh; std::vector<AssetGuid> materials; std::vector<int32_t> submeshMaterials` | `MaterialMeshInfo`、`RenderBounds`、`RenderFilterSettings` |
+| `hbn::SpriteRenderer` | sprite GUID / color/flip/alpha clip/cutoff / sorting / size / draw mode / tile mode / sort point / maskInteraction | `SpriteResolveSystem` 生成 `RenderScene::sprites`；S4A mask interaction |
+| `hbn::SpriteMask` | sprite GUID / alpha cutoff / front-back range / enabled | `SpriteResolveSystem` 生成不显示的 mask source，并计算 sprite stencil depth |
 | `hbn::Light` | 类型/颜色/强度/范围/阴影/层/Ies/Cookie | `render::RenderScene` 灯光项 |
 | `hbn::Camera` | 投影/视场/裁剪/优先级/清除色 | 相机服务 + `ViewRequest` |
 | `hbn::Decal` | 材质/尺寸/淡出 | `RenderScene` decal |
 | `hbn::ReflectionProbe` | 盒体/分辨率/混合 | `RenderScene` probe |
 | `hbn::LocalFogVolume` | 盒体/密度/颜色 | `RenderScene` fog volume |
-| `hbn::AudioSource` | clip GUID/音量/循环/空间化/总线 | 音频服务实例 |
+| `hbn::AudioSource` | clip GUID/音量/循环/空间化/总线/优先级 | 音频服务实例 |
 | `hbn::AudioListener` | tag | 音频监听器 |
-| `hbn::Collider` | 形状占位 | beta 不参与物理 |
-| `hbn::Script` | `ScriptTypeId type; uint32_t slot` | 脚本服务实例 |
+| `hbn::AudioReverbZone` | half extents/preset/priority/transition/enabled | 音频 environment zone |
+| `hbn::RigidBody` | motionType/mass/drag/gravity/constraints/interpolation；constraints bit0-2 冻结平移 X/Y/Z，bit3-5 冻结旋转 X/Y/Z | `PhysicsWorld` 刚体、施力/冲量与速度读写 |
+| `hbn::Collider` | box/sphere/capsule/mesh/convex hull、center/trigger/friction/restitution/layer/mask（Jolt group/mask 8-bit）；Mesh/ConvexHull 由 SceneResolve 烘焙 `MeshCollision`，退化/缺失时回退 box；SpriteRenderer + Mesh 时 `SpriteResolveSystem` 从 `SpriteView::physicsShape` 烘焙局部 XY 平面、双面 `MeshCollision`（Jolt 无独立 2D shape，使用 planar MeshShape） | Jolt body + 射线查询；凸包 fallback 计入 `PhysicsStats::convexHullFallbacks` |
+| `hbn::CompoundCollider` | parts（Box/Sphere/Capsule/ConvexHull、局部 center/rotation/size、hull vertices）、revision、trigger/friction/restitution/layer/mask；与单形状 `Collider` 二选一，同时存在时物理侧优先使用复合形状 | Jolt StaticCompoundShapeSettings（每个 part 为 RotatedTranslatedShape） |
+| `hbn::CharacterController` | radius/height/mass/maxStrength/maxSlopeAngle/velocity/rootMotion*/mask/useGravity | Jolt CharacterVirtual；step 自动创建、移动并写回 `LocalTransform`，消费动画根运动暂存 |
+| `hbn::Joint` | connected/kind/anchorA/anchorB/axis/limits | `PhysicsWorld` Fixed/Hinge/Distance 约束；step 自动同步 |
+| `hbn::RigidBody2D` | motionType/mass/gravityScale/linearDamping/angularDamping/fixedRotation/enabled | `Physics2DWorld` Box2D 刚体；FixedUpdate 写回 Dynamic Transform |
+| `hbn::Collider2D` | Box/Circle/Capsule/Polygon/Edge/Sprite、size/radius/offset/points/trigger/friction/restitution/layer/mask/enabled | Box2D fixture；Sprite 使用 `MeshCollision` 的三角形（sprite physicsShape 烘焙），缺失回退 rect |
+| `hbn::Joint2D` | connected/kind/anchorA/anchorB/axis/length/limits/motor/frequency/damping/collideConnected/enabled | `Physics2DWorld` Distance/Revolute/Prismatic/Weld 约束；Scene/Prefab 重映射 connected |
+| `hbn::Ragdoll` | bones(entity/parent/anchor/radius/halfHeight/mass)/layer/mask/useGravity/active | `PhysicsWorld` 自动创建/更新/移除 Dynamic 胶囊骨骼与 Distance 约束；场景/Prefab/编辑器持久化，Prefab 重映射骨骼引用 |
+| `hbn::Script` | language/script GUID/className/moduleName/enabled/properties（场景授权组件） | `ScriptUpdateSystem` 运行时 binding map |
+| `hbn::NavAgent` | agentType/radius/height/speed/acceleration/angularSpeed/stoppingDistance/areaMask/avoidance/enabled；destination/destinationSet 为运行时字段 | 后 Beta `hbn_nav::NavAgentSystem` |
+| `hbn::NavMeshVolume` | center/extents/agentType/area/includeLayers/excludeLayers/source/enabled | 后 Beta `hbn_world_bake --navmesh` + `hbn_nav` |
+| `hbn::BehaviorTreeAgent` | `.hbnbt` asset GUID/tickInterval/enabled/blackboard 初值 | 后 Beta `hbn_ai::BehaviorTreeService` |
 | `hbn::Animator` | `uint32_t slot; AssetGuid controller` | 动画服务实例 |
 | `hbn::CameraRig` | `uint64_t virtualCameraId` | CineRig 虚拟相机 |
 | `hbn::TimelinePlayer` | `uint32_t slot; AssetGuid timeline` | Timeline 播放器 |
 
-约束：桥组件只存资产引用与配置，不存运行时指针；解析由系统完成并可重入（热重载/重新导入）。
+约束：桥组件只存资产引用与配置，不存运行时指针；解析由系统完成并可重入（热重载/重新导入）。物理 query/施力接口作用于已由 `PhysicsWorld::step` 同步的 body；同帧新建的 `Collider` 需先完成一次 step。`CharacterController` 的配置已随 Parcel 场景/Prefab 持久化，`velocity` 与 `rootMotion*` 是运行时状态不保存；带该组件时 `AnimatorSystem` 的根运动暂存到 `rootMotionTranslation/rootMotionRotation`，由下一次 `PhysicsWorld::step` 消费。`Joint` 的配置已随 Parcel 场景/Prefab 持久化，Prefab 实例化/Apply/Revert 会重映射 `connected` 实体引用；编辑器 Inspector 支持 Joint 属性增删与编辑。`Ragdoll` 的配置已随 Parcel 场景/Prefab 持久化，Prefab 实例化/Apply/Revert 会重映射每个 bone 的 `entity`/`parent` 引用；`PhysicsWorld::step` 首次遇到活动组件时调用 `createRagdoll`，配置变化时先 destroy 再在下一帧 create，组件移除或 `active=false` 时自动清理，`PhysicsStats::ragdolls` 报告活动数量。底层 `hbn::physics::createRagdoll` 仍可通过 `RagdollConfig` 在既有骨骼实体上排队添加 Dynamic `RigidBody`/Capsule `Collider` 和 Distance `Joint`，`destroyRagdoll` 按同一配置清理；调用方需在下一次 `World::endFrame` 后 step 物理。`ColliderShape::Mesh` 不直接序列化顶点：`SceneResolveSystem` 从 `MeshRenderer.mesh` 对应的渲染网格生成运行时 `MeshCollision`，并携带持久化的 `MeshCollisionSettings`（`doubleSided`、预留 `convex`/`walkable`）；物理侧使用 Jolt `MeshShape`（无烘焙数据时回退 Box），`doubleSided` 通过复制反向绕序三角形实现两侧实体碰撞，射线查询统一使用 `CollideWithBackFaces`。`CompoundCollider` 由多个局部 Box/Sphere/Capsule/ConvexHull part 组成，物理侧生成一个 Jolt `StaticCompoundShape`，每个 part 使用 `RotatedTranslatedShape` 包装局部 center/rotation；存在 `CompoundCollider` 时忽略同实体的单形状 `Collider`，避免重复创建 body。`ColliderShape::ConvexHull` 从 `MeshCollision.vertices` 构建 Jolt `ConvexHullShape`，对少于 4 点、共面/退化或缺失烘焙数据回退 Box 并累加 `convexHullFallbacks`；`CompoundPartShape::ConvexHull` 使用 part 自带 local vertices。离线凸分解通过 `hbn_convex_decomposer` 生成 `.hbnconvex` sidecar，运行时由 `applyConvexDecompositionSidecar` 在加载阶段校验 source hash/settings 后写入 `CompoundCollider`，物理 step 不做分解。`PhysicsWorld::createVehicle` 以已有 Dynamic 底盘 body 创建 Jolt `WheeledVehicle`，`setVehicleInput` 驱动油门/转向/刹车，`destroyVehicle` 清理约束和 step listener；车身仍由常规 ECS `RigidBody`/`Collider` 同步。`WheeledVehicle` 组件随 Parcel 场景/Prefab 持久化，Prefab 重映射 `chassis`，`PhysicsWorld::step` 自动创建/更新/移除车辆约束；配置包含每轮最大转向角（度）、刹车/手刹扭矩、悬挂频率/阻尼、轮胎摩擦，以及引擎扭矩曲线/怠速/最高转速、左右差速器扭矩分配和按轮对自动生成的防倾杆；编辑器 Inspector 可编辑底盘、朝向、引擎/传动/轮组参数。
+
+2D 物理由独立 `Physics2DWorld` 同步：没有 `RigidBody2D` 的 `Collider2D` 视为 Static；
+`Collider2DShape::Sprite`（或只有 `RigidBody2D` 的 SpriteRenderer）复用
+`SpriteResolveSystem` 从 `SpriteView::physicsShape` 烘焙的 `MeshCollision`，每个
+三角形生成一个 Box2D fixture，缺失时回退 rect。同一实体不应同时创建 Jolt 与
+Box2D body；2D 层 category 使用 Box2D 64-bit 低位，mask 保留 32-bit。
 
 M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索引查询写入
 `MaterialMeshInfo`、`RenderBounds` 和 `RenderFilterSettings`，资产未就绪时跳过；
@@ -66,12 +86,13 @@ M4 已落地 `SceneResolveSystem`：通过 `RenderAssetRegistry` 的 GUID→索�
 | 阶段 | 系统 | Read | Write | 说明 |
 |---|---|---|---|---|
 | BeginFrame | `InputSystem` | - | `InputSnapshot`(ctx) | insys 轮询、action 求值 |
-| FixedUpdate | `FixedStepSystem` | - | - | 物理占位；固定步长上限 8 |
+| FixedUpdate | `PhysicsWorld`（game/PIE） | `LocalTransform`、`RigidBody`、`Collider`/`CompoundCollider` | `LocalTransform` | Jolt 刚体与射线；固定步长上限 8 |
+| FixedUpdate | `Physics2DWorld`（game，可选） | `LocalTransform`、`RigidBody2D`、`Collider2D`、`Joint2D` | `LocalTransform` | Box2D 2D 刚体/碰撞/关节；与 Jolt body 不共用实体 |
 | Update | `TimelineSystem` | `TimelinePlayer` | 动画/相机/音频指令 | 驱动轨道 |
 | Update | `ScriptUpdateSystem` | `Script` | 经脚本 API | C# 主线程执行 |
 | Update | `AnimatorSystem` | `AnimationPlayer`、`SkinBinding`、`MorphWeights` | `LocalTransform`、`MorphWeights`、`BlendShapeWeights`、`AnimationEvent` | Clip 采样、事件、根运动、morph |
 | Update | `SceneResolveSystem` | `MeshRenderer`、`Light`、`Camera` 等 | 对应渲染组件/服务 | 异步资产结果合入 |
-| Update | `AudioSystem` | `AudioSource`、`LocalToWorld` | 音频服务 | 逻辑提交；DSP 独立时钟 |
+| Update | `AudioSystem` | `AudioSource`、`AudioListener`、`AudioReverbZone`、`LocalTransform` | 音频服务 | 逻辑提交；DSP 独立时钟 |
 | PreTransform | `HierarchySystem` | `Parent`、`Children`、`DirtyTransform` | `Children`、排序缓存 | 确定传播顺序 |
 | PreTransform | `TransformSystem` | `LocalTransform`、`Parent` | `LocalToWorld` | 根到叶遍历 |
 | PreTransform | `MotionSystem` | `LocalToWorld` | `PreviousLocalToWorld` | 运动矢量 |
@@ -95,6 +116,9 @@ public:
     PersistentId allocateId() noexcept;
     PersistentId create(PersistentId parent = PersistentId::invalid(),
                         std::function<void(entt::entity)> init = {});
+    PersistentId createWithId(PersistentId id,
+                              PersistentId parent = PersistentId::invalid(),
+                              std::function<void(entt::entity)> init = {});
 
     void destroy(entt::entity);
     void destroy(PersistentId);
@@ -106,6 +130,7 @@ public:
 
     void flush(entt::registry&);
     std::size_t pending() const;
+    std::uint64_t flushCount() const;
 };
 ```
 
@@ -113,6 +138,8 @@ public:
 
 - 系统内禁止 `registry.create/destroy/emplace/erase`；一律入队。
 - `create` 立即返回 `PersistentId`；实体在 `flush` 后经 `World::lookup` 获取。
+- `createWithId` 用于流式 cell 的稳定 ID；重复 ID 在当前 flush 中跳过。
+- `flushCount` 用于确认此前排队的延迟实例化是否已在 EndFrame 生效。
 - `flush` 按入队顺序执行；同一帧内先 create 后 add 的命令保持顺序。
 - 跨帧句柄用 `PersistentId`；帧内可用 `entt::entity`。
 - 编辑器/脚本同样走 CommandBuffer。

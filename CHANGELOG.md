@@ -1,4 +1,4 @@
-# Changelog
+﻿# Changelog
 
 All notable changes to hobi_new are documented here. The format follows
 Keep a Changelog, and the project uses semantic versioning.
@@ -7,6 +7,9 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Fixed
 
+- C# Tools input/checkbox/vec3 values are now initialized once and preserve
+  in-progress edits; panel/mutation refreshes clear the model cache so the next
+  C# frame reloads the selected entity's current values.
 - Renamed a shadowed local in `src/asset/render_assets.cpp` so `/W4`
   warnings-as-errors builds pass.
 - Editor viewport mouse-wheel zoom now uses the standard direction: wheel up
@@ -23,14 +26,225 @@ Keep a Changelog, and the project uses semantic versioning.
   HDRP adapter build passes `/W4` warnings-as-errors.
 - Hardened the ECS render smoke screenshot wait to require a complete PNG
   `IEND` chunk before golden comparison, removing a partial-file race.
+- `anim_converter_core` now uses the engine MSVC runtime (MD/MDd), fixing
+  `hbn_anim_retarget` link failures caused by AnimancerCpp's static-runtime
+  default.
 
 ### Added
 
+- Added `hbn_session` runtime composition v0: local scene loading, transform/physics/
+  animation/script systems, render-asset polling, optional window rendering, and
+  screenshot support; `hbn_session` is linked into `hbn_full` but not `hbn_min`.
+- Added D032 lightweight texture mip residency: `TextureResidencyService` selects
+  resident mips by distance/coverage/importance with per-frame byte+time budgets,
+  total/per-cell caps and LRU downgrades. `RenderAssetRegistry` keeps the full
+  Parcel/procedural mip chain and publishes the selected mip through image revision;
+  terrain chunk atlases now stream atlas/normal mips by distance.
+- Editor UI localization now follows the system locale, persists `editor-language` in
+  `editor-settings.ini`, supports `--editor-font`, loads CJK fonts from built-in/system
+  candidates, and falls back to English when localization or fonts are unavailable.
+- Added `hbn_video` V5d raw packaging coverage: cooked `RawFileAsset` webm/vtt
+  assets use per-file `AddressRule::Address` collectors and are readable through
+  `AssetService::openRaw`; total asset/scene unit tests are now 55.
+- Added C# `Video.TryGetStatus`/`Time`/`Duration` through a
+  `ScriptVideoStatusCallback`; script host ABI is v7.
+- Added the `hbn_video` V5c C# API: `Video.Add/Remove/Has/TryGet/Set` and
+  `Play/Pause/Stop/Restart/Seek`, bridged through a fixed
+  `HbnVideoPlayerV1` layout. The native host also fills the existing
+  `Physics2D.Character` callback slot. Added a managed video driver test and
+  updated script type counts.
+- Added the `hbn_video` V5b editor inspector path:
+  `EditorVideoPlayerSettings`, `readVideoPlayer`/`applyVideoPlayer`, Add/Remove
+  and Inspector fields for asset/subtitle paths, playback, mute, volume/speed,
+  render/aspect/surface size, double-sided/post-process, subtitles and sorting.
+  Video clip GUID validation and scene-document component reporting are wired;
+  the asset browser now scans `.webm`/`.vtt` sources. Editor tests now total 96
+  including shell/sprite/vfx smoke.
+- Added the `hbn_video` V5a scene/prefab path: `SceneVideoPlayerRecord`,
+  HBNS metadata v4 video-player section (v1-v3 still decode unchanged),
+  `SceneWriter` collection with transient restart/seek fields cleared,
+  eager/deferred `SceneLoader` instantiation, `applyMetadata`, and Prefab
+  create/subset/encode/decode/instantiate/override copy/count support. Added a
+  scene+prefab+deferred round-trip test; `hbn.scene.*` now has 38 tests.
+- Added the `hbn_video` V4b Timeline video track: `HBN.VideoTrack`,
+  `TimelineVideoEvent` (Start/SetTime/Pause/Resume/Stop/Speed/Volume/Loop/Mute),
+  `TimelineService::videoEvents()` and `stats().videoEvents`. A no-op
+  `VideoTrackStubFactory` avoids TimelineCpp custom-track warnings; the runtime
+  reads `clip`/`path`, `loop`, `speed`, `volume` and `mute` from track/clip
+  params and drives the bound `VideoPlayer` (asset switch, seeks, pause/resume,
+  speed/volume/loop/mute). Timeline time remains the master clock; subtitle
+  lookup continues through `VideoSystem`. Added 1 timeline test (`hbn.timeline.*`
+  now 14) and made `VideoCaps::timeline` true.
+- Added the `hbn_video` V4 subtitle slice: `VideoSubtitleTrack` parses WebVTT
+  (BOM/CRLF, NOTE/STYLE/REGION blocks, cue settings) and SRT timing, strips cue
+  markup, and exposes overlapping cues by time. `VideoSystem` loads explicit or
+  same-name `.vtt` paths on creation/path changes, honors `subtitlesEnabled`, and
+  reports `subtitleActive`/`subtitleText`/`subtitleError` in `VideoPlayerStatus`;
+  `VideoCaps::subtitles` is now true. `hbn_ui::VideoSubtitleOverlay` provides a
+  bottom-centered RmlUi overlay with empty-text hiding. Timeline video tracks
+  remain pending. Added 4 parser/integration video tests and 1 UI overlay test.
+- Added S4B core independent 2D physics: optional `hbn_physics2d` Box2D 3.1.1
+  module, `RigidBody2D`/`Collider2D`/`Joint2D` components, Parcel types 29/30/31,
+  scene/prefab round-trip, sprite `physicsShape` mesh fixtures, layer masks,
+  sensors, raycast and Distance/Revolute/Prismatic/Weld/Wheel joints. Editor
+  `RigidBody2D`/`Collider2D`/`Joint2D` Inspectors and Undo/Apply are included.
+  Added the C# `Physics2D` raycast/force/impulse/velocity, runtime joints,
+  persistent contacts, normal impulses and Begin/Stay/End contact events, wired through the
+  script host for game and editor PIE. `ScriptBehaviour` now receives
+  `OnCollision*/OnTrigger*` 2D callbacks. `RigidBody2D`/`Collider2D`/`Joint2D`
+  are also available through `Entity.Get/TryGet/Set/Has`; polygon colliders use
+  a fixed 256-point bridge. Added the `Character2D` capsule mover with gravity,
+  ground/steep-slope state, sweep protection, teleport and kinematic moving
+  platform carry; kinematic transforms are written back after each step.
+- Added S4A Sprite Mask: `SpriteMask` and `SpriteRenderer.maskInteraction`,
+  Parcel `SpriteRendererComponent` extension v2 plus `SpriteMaskComponent` type 28,
+  Scene/Prefab/Editor round-trip, and sprite-pass stencil Inside/Outside with up to
+  four nested masks. ECS D3D11/Vulkan and HDRP D3D11 mask goldens are included;
+  normal sprite goldens remain unchanged.
+- Added C# Tools component management: a `select` row renders an ImGui combo,
+  the panel lists attached components, and `Add component` / `Remove component`
+  route through the existing inspector undo path. The C# Tools body now scrolls
+  independently inside its docked window.
+- Added C# Tools `MeshRenderer` field editing for mesh/materials/submesh slots,
+  shadow flags, sorting and light layers; Apply delegates to the existing
+  `apply-mesh-renderer` action and undo snapshot.
+- Added C# Tools asset pickers for Mesh/Material/Sprite selection and a full
+  `SpriteRenderer` editor section (sprite, color, flip, alpha clip, sorting,
+  shadow, size and draw/tile/sort modes); Apply delegates to the existing
+  `apply-sprite-renderer` undo path.
+- Added C# Tools `Camera` and `Light` field editors (projection, FOV/clip/mag,
+  priority/culling/clear color; type/color/intensity/range/cone/shadow/layer).
+  Apply delegates to the existing `apply-camera`/`apply-light` undo paths.
+- Added a C# Tools `AudioSource` editor with a RawFile asset picker, bus/priority,
+  volume/pitch, loop/awake/spatial, distance and rolloff; Apply delegates to the
+  existing `apply-audio-source` undo path.
+- Added C# Tools `RigidBody` and `Collider` editors (motion/mass/drag/gravity/
+  constraints/interpolation; shape/size/center/trigger/friction/restitution/
+  layer/mask/double-sided); Apply delegates to the existing physics undo paths.
+- Added a C# Tools `VfxEmitter` editor with effect/asset path, emission/lifetime/
+  speed/gravity/size/duration, particle limits/seed, colors and curves, soft/unlit/
+  playback, GPU desc and sorting; Apply delegates to `apply-vfx-emitter`.
+- Added a search field to the C# Tools asset-picker popup, filtering address,
+  path and asset type case-insensitively.
+- Added C# Tools `RigidBody2D`, `Collider2D` and `Joint2D` editors, plus a `vec2`
+  row kind; Apply delegates to the existing 2D physics undo paths.
+- Added an `entity` row kind and used it for the `Joint2D` connected target,
+  listing hierarchy entities instead of requiring a raw id.
+- Added a C# Tools `Joint` editor (connected entity, kind, anchors, axis,
+  distance/angle limits); Apply delegates to the existing `apply-joint` path.
+- Added a C# Tools `CharacterController` editor (radius/height/mass/strength/
+  slope/mask/gravity); Apply delegates to the existing character-controller path.
+- Added a C# Tools `WheeledVehicle` editor with a hierarchy chassis picker, up/
+  forward axes, engine/differential/anti-roll fields, torque curve and wheel text;
+  Apply delegates to `apply-wheeled-vehicle`.
+- Added a C# Tools `Ragdoll` editor (active/gravity/layer/mask/bones) plus
+  `Generate from hierarchy`; Apply delegates to `apply-ragdoll`.
+- Ragdoll bones now expose per-bone entity/parent hierarchy pickers plus anchor/
+  radius/half-height/mass rows; a hidden row carries the bone count.
+- Added C# Tools `AudioListener` and `AudioReverbZone` editors (enabled, preset,
+  priority, transition and half extents); Apply delegates to the existing paths.
+- Added the C# Tools `Decal` editor (albedo asset, position/rotation/size,
+  color/opacity and layer/channel masks); Apply delegates to `apply-decal`.
+- Added the C# Tools `ReflectionProbe` editor (image asset, position/rotation,
+  box extents, blend distance and intensity); Apply delegates to the existing path.
+- Added the C# Tools `LocalFog` editor (shape/falloff, center/rotation/size,
+  albedo, mean free path, anisotropy, distance fade and mask); Apply delegates to `apply-local-fog`.
+- Added dynamic plugin lifecycle V1 (multi-plugin manager, frame-boundary quiesce,
+- Added the C# Tools `Morph` editor (target names and weight list); Apply
+  delegates to `apply-morph`.
+  hot reload, PIE suspend/resume, editor Plugins panel) and V2 main hardening
+- Added the C# Tools `Animation` editor (playing/root motion, clip index,
+  speed/time, fade duration/mode and sequence mode); Apply delegates to `apply-animation`.
+  (main-thread validation, exception/SEH isolation, entity/type/byte/asset quotas,
+- Added the C# Tools `AnimationBlendTree` editor (enabled/sync, mode,
+  parameters and samples); Apply delegates to `apply-blend-tree`.
+  system watchdog, component byte/per-type allocation stats, detach quarantine,
+- Added the C# Tools `Animation IK` editor for rig bones, foot/hand/look-at
+  targets and weights; Apply delegates to `apply-animation-ik`.
+  hostRefs/stickyRef reporting; crash/quota/thread/leak fixtures; 30-minute soak).
+- Added the C# Tools `CompoundCollider` editor (trigger/friction/restitution,
+  layer/mask and parts); Apply delegates to `apply-compound`.
+- Added the first V3 sandbox spike: strict IPC frame codec, validated hello
+- Added the C# Tools `VideoPlayer` editor (paths/GUID, playback flags, volume/
+  speed, render/aspect/surface and sorting); Apply delegates to `apply-video-player`.
+  handshake schema and echo-child pipe round-trip, parent-side sandbox command
+- Added the C# Tools `Script` editor (class/enabled and dynamic property
+  values, add/remove); actions delegate to the existing script paths.
+  queue with authorization/quotas, host-side entity handles and a
+- Added the C# Tools `SpriteMask` editor (sprite asset, alpha cutoff, front/
+  back range, enabled); Apply delegates to `apply-sprite-mask`.
+  `CommandBuffer` applier, Win32 Job Object child supervisor, anonymous and
+  ACL-protected named pipe transport with low integrity labels, read-only named
+  shared memory with a double-buffered snapshot and a restricted-child
+  cross-process snapshot read, an optional restricted low-integrity child
+  token, an AppContainer profile launch, package-SID ACLs for named shared
+  memory and named pipes, a dual-principal AppContainer file ACL probe
+  (current-user-only denied, package SID added to grant read, write still
+  denied), a no-capability AppContainer loopback connect denial probe, a
+  writable child result snapshot read back by the host, a queued
+  SandboxCommand-to-Ack typed named-pipe round-trip, a fragmented
+  Ack/Log/Heartbeat event stream, and a typed event wire with bounded
+  Log/Heartbeat/Stop/Error payloads plus an ordered SandboxEventStreamDecoder.
+  It is not wired into plugin loading and is not a security boundary.
+- Added the S1 sprite atlas pipeline: `.spritesheet` v6 adds `atlas.mode`
+  (`none`/`single`/`multi`); Parcel importer v4 packs integer sprite rects into
+  deterministic RGBA8 page textures with full mip chains, rewrites runtime
+  `SpriteAsset.texture/rect` to the page, and records `source_texture`/
+  `source_rect`/`atlas_page`. Hobi still derives sprite UVs from the page rect,
+  so the existing ECS/HDRP sprite geometry path is unchanged. Added Parcel
+  atlas-cook tests and a page-rect UV unit test; `atlas.mode=none` preserves v5
+  behavior.
+- Added S2 sprite secondary textures: `_AlphaTex` is accepted as the built-in
+  alpha mask (slot 0), other names use stable slots 1-7, and missing/overflow
+  bindings warn once without blocking the main sprite. `hbg::render::Sprite`
+  now carries eight image indices plus a mask; ECS and HDRP sprite passes bind
+  `s_secondary0..7` and apply `_AlphaTex.r` before alpha clip. Added
+  `hbn_render_sprite_alpha.png` and `hbn_hdrp_sprite_alpha_d3d11.png`; existing
+  no-secondary goldens remain unchanged. See
+  `patches/0006-sprite-secondary-textures.md` and D040.
+- Added S3 sprite skin: `.spritesheet` v7 adds a per-sprite CPU control lattice
+  (`columns`/`rows` up to 16, 1-4 normalized bone weights per point); Parcel
+  importer v5 and `SpriteAsset` v5 cook rest bones plus skin, and the schema/docs
+  cover the new fields. Hobi exposes bones/skin on `SpriteView`, matches
+  `SkinBinding.joints` by bone name/id, and deforms each generated quad on the
+  CPU using the asset rest pose as bind pose. The Sprite Editor adds Skin
+  columns/rows, Auto weight, Clear, Undo/Apply/Revert, and v7 JSON round-trip.
+  ECS/HDRP `Sprite` now accepts optional four world-space corners with no shader
+  change; no-skin sprites remain byte-identical. Added 2/4-bone and fallback unit
+  tests plus `hbn_render_sprite_skin.png` / `hbn_hdrp_sprite_skin_d3d11.png`,
+  and recorded the renderer change in
+  `patches/0007-sprite-custom-vertices.md`.
 - Added the `hbn_video` V0 skeleton: `VideoPlayer` component, `VideoSystem`
   stub, `HBN_ENABLE_VIDEO` wiring, `hbn.video.*` unit tests, and the
   `hbn.contract.video_matrix` module-manifest check. Default remains OFF;
   decode, GPU YUV, audio, subtitles, and Timeline integration are pending.
   See `docs/27-video.md`.
+- Added the `hbn_video` V1 VP9 decode path: FFmpeg 9.0.2#1 via vcpkg,
+  local-file and Parcel raw-asset AVIO, VP9/Opus/WebM allowlist, probe and owned
+  I420/NV12 frames, per-player decode workers with a bounded queue, seek,
+  restart, loop and EOF handling, plus `VideoSystem::playerStatus/playerFrame`.
+  `hbn.video.*` now covers probe, first-frame, seek/EOF, async playback and
+  error paths; GPU YUV, audio, subtitles and Timeline remain pending.
+- Added the `hbn_video` V2 audio path: `AudioService` PCM streams with
+  `playPcmStream`/`pushPcm`/pause/seek/time and a no-device logical clock,
+  Opus-to-48k-stereo resampling, `VideoDecoder` audio output, `VideoSystem`
+  voice ownership and pause/seek/EOF synchronization. Added `vp9_opus.webm` and
+  audio/video tests (12 video, 15 audio). The renderer-stub fallback now
+  provides `Vec2`/`Vec3` scalar multiplication for minimal builds.
+- Added the `hbn_video` V3a fullscreen GPU YUV path: `RenderDevice` owns a
+  fullscreen I420/NV12 overlay with BT.601/709, limited/full range, Fit/Cover/
+  Stretch, and bgfx DXBC/SPIR-V shaders generated by
+  `tools/compile-video-shaders.py`. `VideoSystem::setRenderDevice()` uploads
+  fullscreen frames; `gpuYuv/fullscreen` caps are true in GPU builds.
+- Added the `hbn_video` V3b surface path: per-source YUV textures,
+  `VideoRenderInstance`, `u_videoMvp` surface shader, depth-tested transparent
+  rendering, and separate external video passes in ecs-graphics and hdrp-bgfx.
+  `VideoSystem` builds instances from `LocalToWorld`/`WorldTransform` and
+  uploads each source once per frame. D3D11/Vulkan surface smokes pass on both
+  renderers and compare against `tests/golden/hbn_video_surface.png` / `_hdrp.png`.
+  The fullscreen overlay now submits to view 4094 after backbuffer presentation;
+  ECS and HDRP fullscreen compare against `tests/golden/hbn_video_fullscreen.png`
+  / `_hdrp.png` on D3D11 and Vulkan.
 - Added cross-backend sprite regression coverage: the ECS smoke scene renders
   Sliced and Tiled sprites on D3D11 and Vulkan against the shared
   `tests/golden/hbn_render_sprite_nine_slice.png`, and the HDRP smoke supports
@@ -53,12 +267,50 @@ Keep a Changelog, and the project uses semantic versioning.
   `hbn::NavAgent`/`NavMeshVolume`/`BehaviorTreeAgent`, SceneLoader/SceneWriter/
   Prefab mapping, and Parcel/engine round-trip tests. Bumped the Parcel pin to
   `35f8135e65bcaf77b0e48cf285938e64b712568c`.
+- Added the `hbn_nav` module (`HBN_ENABLE_NAV`, default OFF): single-tile
+  `.hbnnav` v1 builder/loader, `NavMeshService` sample/project/raycast/path
+  queries, and `NavAgentSystem` path following with `CharacterController`
+  velocity output. `hbn_nav_tests` covers build determinism, invalid input,
+  path queries, agent follow, and unreachable targets. Added the
+  `hbn_nav_bake` host tool (`HBN_BUILD_NAV_BAKE`) to collect static scene
+  meshes from `.prca` assets and write a single-file `.hbnnav`.
+- Added the `hbn_ai` module (`HBN_ENABLE_AI`, default OFF) with a
+  BehaviorTree.CPP-backed `BehaviorTreeService`: XML/JSON `.hbnbt` loading,
+  per-entity trees and typed blackboards, fixed-step tick intervals,
+  halt/reload/restart, debug snapshots, and `NavRequest`/`AiCommand` output
+  queues. Built-in nodes include Wait, SetBlackboardValue, BlackboardCondition,
+  NavMoveTo, NavStop, FaceTarget, PlayAnimation, Signal, and Log.
+- Added C# `NavAgent`/`NavMeshVolume` generated components (ids 5/6) and a
+  `Nav` helper for `SetDestination`/`Stop`/`TryGetDestination`, driven by the
+  runtime-only `NavAgent.Destination`/`DestinationSet` fields.
+- Added editor `--navmesh=<file>` loading with navmesh-edge and selected-agent
+  path overlays, plus a BehaviorTree inspector panel showing blackboard defaults
+  and loaded node type/name/status snapshots.
+- Wired editor PIE to optional nav/AI services: play-world navmesh loading,
+  behavior-tree loading, BT tick → `NavRequest` → `NavAgentSystem`, and service
+  teardown on PIE stop. Added `--pie-cycles=N` start/stop soak mode.
+- `hbn_packager` now scans assets and rejects malformed `.hbnnav` headers/sizes
+  or non-XML/JSON `.hbnbt` files before staging; added `hbn.packager.ai_assets`.
+- Added `tools/run-tests.ps1 -Mode ai` for nav/AI unit and contract tests, plus
+  auto-selection for AI/nav source changes.
+- Added C# `BehaviorTree` blackboard/control helper and script host ABI v4
+  (`behaviorTreeSet/Get/Control/Enabled/Status`), with component fallback and
+  PIE `BehaviorTreeService` callbacks. Added C# `Nav.SamplePosition`/
+  `IsPathPending`/`Warp` through script host ABI v7, plus `ScriptAction`
+  nodes dispatching to `OnBehaviorTreeNode`.
+- Sample asset pack now includes a `BehaviorTreeAgent` entity and raw `.hbnbt`
+  asset; packaged editor PIE loads it successfully.
+- Added `hbn_ai_nav_bench` (200-agent BT+nav, 1000-agent nav, path queries) and
+  `hbn.ai.bench_bt_nav_200`/`hbn.nav.bench_agents_1000`/`hbn.nav.bench_path_1000`,
+  plus 600-frame soak and 1 km² bake benchmarks. NAV/AI none/nav/ai/both
+  contract and `hbn_min` smoke matrix verified. Added `peak_ws_mb` to the
+  benchmark and documented the 30-minute realtime soak command.
 - Added `hbn::AnimationBlendTree` (Linear1D, Directional2D, Cartesian2D) with
   phase-synchronized pose blending, dominant-clip events/root motion, layer
   composition, morph weight blending, and `blendTreeSamples`/
   `blendTreeDominantSwitches` stats. Unsupported state-machine combinations
   report explicit errors.
-- `AnimationBlendTree` now persists through scene metadata v2 (v1/prefab-only
+- `AnimationBlendTree` now persists through scene metadata v3 (v1/v2/prefab-only
   metadata remains readable), Prefab create/override/encode/decode, deferred
   instantiation, cell copies, and HLOD skipping.
 - The editor Inspector can add/remove `AnimationBlendTree` components and edit
@@ -69,8 +321,52 @@ Keep a Changelog, and the project uses semantic versioning.
   components, and `AnimatorSystem` hand/foot IK with world or entity targets plus
   an injected `AnimationGroundQuery`, plus head look-at with yaw/pitch clamping.
   IK runs after layers and before writeback/morph and does not modify raw
-  previous poses or root motion; look-at body/eyes weighting and IK scene
-  persistence/editor support remain pending.
+  previous poses or root motion. Look-at now distributes body rotation across
+  the spine chain, supports LeftEye/RightEye weighting, and blends target
+  clamping through `clampWeight`. Foot IK aligns to ground normals or explicit
+  target rotations and applies pose-space hip offsets. IK stats expose
+  `AnimationIKIssue`, ground query/hit/miss counters, target misses, and
+  `setIKChainBudget()` limits solved chains per update. Added
+  `hbn.animator.bench_ik_100` for 100 characters with 200 foot-IK chains per
+  frame, plus `hbn.animator.bench_blend_1000` for 1000 characters with
+  Linear1D two-clip blending. IK components persist through scene metadata v3,
+  Prefab
+  create/instantiate, deferred loading, and the editor Inspector.
+- Added the first offline humanoid retarget slice: `hbn_anim_retarget`
+  (`HBN_BUILD_ANIM_RETARGET`) reads `.ab`/`.anim`, loads source/target
+  skeleton + avatar JSON, bakes a target-skeleton BoneLocal `.ab` at a fixed fps,
+  auto-scales by hips height, preserves markers/properties, and verifies the
+  written clip by decode + fixed-frame resampling. `--skeleton-output` and
+  `--manifest` emit a versioned target skeleton JSON plus source/target FNV-1a
+  hashes, settings, and verification report. `--validate <manifest>` rechecks
+  hashes, decodes the baked clip, and repeats the fixed-frame pose comparison.
+  Tests cover 1.35x targets, missing target bones, invalid fps, file roundtrip
+  with loadable sidecars, manifest validation/bad-hash rejection, and CLI help.
+- Added the first offline animation compression slice: `hbn_anim_compress`
+  (`HBN_BUILD_ANIM_COMPRESS`) writes `.abh` v1 containers with source/payload
+  FNV-1a hashes, key counts, epsilon, and a keyframe-reduced BoneLocal `.ab`
+  payload. `--decompress` restores the reduced clip, `--info` prints the header,
+  and `--verify` checks the per-curve component error before writing.
+  `--chunk-size` optionally stores the payload with a chunk table for future
+  streaming, while the runtime verifies and reassembles chunks before decoding.
+  `AnimationClip::decode` now recognizes the shared `.abh` header and decodes the
+  embedded payload after validating its hash, so existing RawFile/AnimatorSystem
+  paths can load `.abh` directly. Tests cover reduction/roundtrip, chunking,
+  invalid input, bad payload hashes, runtime `.abh` decode, and CLI help.
+- Added the first `AnimatorSystem` clip-cache budget slice:
+  `setClipCacheBudget(maxBytes, maxClips)` evicts idle clips by last-used frame
+  after sampling, invalidates sampler/morph/skeleton caches through the clip
+  generation, and exposes `residentClips`, `streamingBytes`, `evictedClips`, and
+  `decodeMs`. `AnimationClip::memoryBytes()` estimates decoded residency.
+  Clips referenced by any `AnimationPlayer.clips` are pinned, and clips used in
+  the current update are not evicted. Added `AnimationClip::decodeAsync()` to run
+  `.ab`/`.abh` decoding on a worker and return a move-only clip/error result.
+  `AnimatorSystem::decodeClipAsync()` queues that future and `update()` installs it
+  without blocking. AssetService RawFile-ready clips now reuse the same worker
+  decode queue, and `setDecodeWorkerCount()` can adjust the worker count
+  (default one). `setDecodeBudget()` caps completed worker results installed per
+  update; ready results stay queued for later frames and skipped installs are
+  reported as `decodeBudgetSkipped`.
 - Optimized `AnimatorSystem` hot paths: cached clip pointers invalidated by
   clip generation, reusable layer/event scratch buffers, and skeleton-cache
   reservation.
@@ -111,7 +407,16 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added the C# declarative editor UI prototype: `managed/Hobi.Editor.UI` builds
   a net8 assembly, the editor loads it through nethost/hostfxr, and renders the
   returned `title/sections/rows` JSON in the dockable C# Tools tab. Action rows
-  reuse existing editor action ids. Hot reload is not implemented yet.
+  reuse existing editor action ids. Selectable rows list up to 64 hierarchy
+  entities and route `hierarchy-<PersistentId>` through the existing delegated
+  hierarchy click handler. The Entity section adds C#-driven name/disabled
+  input and checkbox rows; `Apply entity changes` writes them back through
+  `EditorInspector::applyMetadata` while preserving the layer. The Transform
+  section adds C#-driven Position/Rotation/Scale vec3 rows; `Apply transform`
+  writes them back through `EditorInspector::apply` with Undo. `Hobi.Editor.UI.Bootstrap` loads the UI into
+  a collectible `AssemblyLoadContext`; the editor polls the DLL timestamp and
+  hot-reloads it after `hobi_editor_csharp_ui_assets` rebuilds, keeping the old
+  panel active if a reload fails.
 - Editor Inspector now lists the selected entity's attached components with
   per-item Remove, marks attached component sections with `[attached]`, dims
   absent sections, shows an attach toggle on the right of every component
@@ -185,7 +490,30 @@ Keep a Changelog, and the project uses semantic versioning.
   implementation, while `VfxGpuBackend` adapts HDRP's native VFX path and the
   ECS `ExternalVfxPass` to the shared hdrp-bgfx VFX runtime. Added ECS
   `hbn.vfx.ecs_gpu_d3d11`, game GPU/pixel tests on both backends, and
-  `patches/0003-ecs-gpu-vfx.md`. ECS currently renders unlit outputs.
+  `patches/0003-ecs-gpu-vfx.md`. ECS `vfx_smoke` also covers GPU reload,
+  playback, dynamic spawn/despawn, and missing-asset fallback. Portable
+  `.vfx.json` assets can now name a `.vfxb` GPU companion via `gpuAsset` /
+  `gpuAssetPath`; relative names resolve next to the JSON before the asset
+  root. `hbn.vfx.ecs_gpu_json_d3d11` and
+  `hbn.vfx.hdrp_gpu_json_d3d11` cover both backends, and
+  `hbn.integration.game_gpu_json` covers packaged-game resolution. The
+  editor asset inspector also reports the companion path.
+  `reloadGpuAsset` accepts either the JSON or its companion, and
+  `serializeVfxEffectAsset` / `saveVfxEffectAssetFile` round-trip the full
+  effect and GPU path, with `validateVfxEffectAsset` rejecting invalid ranges
+  and curves before writing; the editor can save the selected emitter to
+  `effects/<name>.vfx.json`, preserving its existing GPU companion in
+  `gpuAsset`, and updates its asset path. Added a standalone VFX Asset Editor
+  with field/curve editing, CPU particle preview, validation, and
+  save/revert/reload, graphical curve key editing with presets, undo/redo,
+  New/Save As, Copy JSON, preview single-step, an unsaved-changes prompt for
+  close/new, and viewport preview through an isolated temporary emitter (GPU
+  companion when available, CPU sprite fallback otherwise), with the VFX pane
+  embedding the live main-Viewport texture and an optional isolate toggle;
+  shared companion resolution reports missing `.vfxb` paths in the editor,
+  saved assets can be assigned back to the selected VfxEmitter, GPU companions
+  can be hot-reloaded, and the asset-root audit reports parse errors or missing
+  companions. ECS currently renders unlit outputs.
 - `hobi_new_game` scene/VFX camera sync now runs through `scene::CameraPipeline`,
   fixing the `CameraRigSystem -> CameraFrame -> RenderScene` order and failing
   fast if no camera can be synced.

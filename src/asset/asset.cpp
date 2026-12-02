@@ -1,9 +1,13 @@
 #include <hbn/asset/asset.hpp>
+#include <hbn/core/profile.hpp>
 
 #include <hbn/core/log.hpp>
 
+#include <tracy/Tracy.hpp>
+
 #include <algorithm>
 #include <chrono>
+#include <set>
 #include <utility>
 
 #if defined(HBN_HAS_PARCEL)
@@ -12,9 +16,16 @@
 #include <parcel/runtime/asset_types.hpp>
 #include <parcel/runtime/handle.hpp>
 #include <parcel/runtime/resource_package.hpp>
+#include <parcel/serialize/manifest.hpp>
 #endif
 
 namespace hbn::asset {
+
+struct RawAssetReader::Impl {
+#if defined(HBN_HAS_PARCEL)
+    std::shared_ptr<parcel::runtime::RawFileReader> reader;
+#endif
+};
 
 namespace {
 
@@ -82,6 +93,7 @@ struct AssetService::Impl {
 
     bool initialize(const AssetConfig& config, std::string* error) {
         shutdown();
+        updateStats = {};
         if (config.packageName.empty() || config.root.empty()) {
             if (error != nullptr) {
                 *error = "asset package name and root are required";
@@ -134,6 +146,7 @@ struct AssetService::Impl {
                 entry.active = false;
             }
         }
+        updateStats = {};
         entries_.clear();
         package_ = nullptr;
         if (system_) {
@@ -147,18 +160,30 @@ struct AssetService::Impl {
     }
 
     void update(double budgetMs) {
+        ZoneNamedN(hbnAssetUpdateZone, "AssetService::update", hbn::profile::tracyEnabled());
         if (!initialized_ || system_ == nullptr) {
             return;
         }
+        const auto started = std::chrono::steady_clock::now();
         if (budgetMs < 0.0) {
             system_->Update();
         } else {
             system_->Update(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::duration<double, std::milli>(budgetMs)));
         }
+        const double elapsedMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+                .count();
+        if (hbn::profile::tracyEnabled()) {
+            TracyPlot("AssetService.UpdateMs", elapsedMs);
+        }
+        updateStats.lastUpdateMs = elapsedMs;
+        updateStats.maxUpdateMs = std::max(updateStats.maxUpdateMs, elapsedMs);
+        ++updateStats.updateCount;
     }
 
     AssetHandle load(std::string_view location, AssetKind kind, int priority) {
+        ZoneNamedN(hbnAssetLoadZone, "AssetService::load", hbn::profile::tracyEnabled());
         if (!initialized_ || package_ == nullptr || location.empty()) {
             return {};
         }
@@ -200,6 +225,9 @@ struct AssetService::Impl {
         case AssetKind::IesProfile:
             type = parcel::assets::kIesProfileAssetType;
             break;
+        case AssetKind::Sprite:
+            type = parcel::assets::kSpriteAssetType;
+            break;
         case AssetKind::Raw:
             break;
         }
@@ -208,17 +236,52 @@ struct AssetService::Impl {
             return {};
         }
 
-        Entry entry;
+        std::size_t slotIndex = entries_.size();
+        for (std::size_t index = 0; index < entries_.size(); ++index) {
+            if (!entries_[index].active) {
+                slotIndex = index;
+                break;
+            }
+        }
+        if (slotIndex == entries_.size()) {
+            Entry newEntry;
+            newEntry.generation = 1;
+            entries_.push_back(std::move(newEntry));
+        }
+
+        Entry& entry = entries_[slotIndex];
         entry.handle = std::move(native);
         entry.kind = kind;
-        entry.generation = 1;
+        if (entry.generation == 0) {
+            entry.generation = 1;
+        } else {
+            ++entry.generation;
+        }
         entry.active = true;
-        entries_.push_back(std::move(entry));
+
         AssetHandle result;
         result.guid = toEngineGuid(info->asset_guid);
-        result.generation = 1;
-        result.packageSlot = static_cast<std::uint32_t>(entries_.size());
+        result.generation = entry.generation;
+        result.packageSlot = static_cast<std::uint32_t>(slotIndex + 1);
         return result;
+    }
+
+    std::shared_ptr<parcel::runtime::RawFileReader> openRaw(std::string_view location,
+                                                            std::string* error) {
+        if (!initialized_ || package_ == nullptr) {
+            if (error != nullptr) {
+                *error = "asset service is not initialized";
+            }
+            return {};
+        }
+        auto result = package_->OpenRawFile(location);
+        if (!result) {
+            if (error != nullptr) {
+                *error = result.GetError().ToString();
+            }
+            return {};
+        }
+        return std::move(result).Value();
     }
 
     AssetState state(AssetHandle handle) const noexcept {
@@ -262,6 +325,43 @@ struct AssetService::Impl {
         for (const auto& info : infos) {
             result.push_back(toEngineInfo(info));
         }
+        return result;
+    }
+
+    std::vector<AssetDependency> dependencies(std::string_view location) const {
+        if (package_ == nullptr) {
+            return {};
+        }
+        const auto manifest = package_->Manifest();
+        if (manifest == nullptr) {
+            return {};
+        }
+        const auto* source = manifest->FindAssetByAddress(location);
+        if (source == nullptr) {
+            source = manifest->FindAssetByPath(location);
+        }
+        if (source == nullptr || source->dependent_bundle_ids.empty()) {
+            return {};
+        }
+        std::set<std::uint32_t> bundleIds(source->dependent_bundle_ids.begin(),
+                                          source->dependent_bundle_ids.end());
+        std::vector<AssetDependency> result;
+        std::set<std::pair<std::string, std::string>> seen;
+        for (const auto& asset : manifest->Assets()) {
+            if (asset.asset_guid == source->asset_guid || !bundleIds.contains(asset.bundle_index)) {
+                continue;
+            }
+            const std::string address(asset.address);
+            const std::string type(asset.type_name);
+            if (!seen.emplace(address, type).second) {
+                continue;
+            }
+            result.push_back(AssetDependency{toEngineGuid(asset.asset_guid), address, type});
+        }
+        std::sort(result.begin(), result.end(),
+                  [](const AssetDependency& left, const AssetDependency& right) {
+                      return left.address < right.address;
+                  });
         return result;
     }
 
@@ -345,6 +445,7 @@ struct AssetService::Impl {
     }
 
     AssetConfig config_;
+    AssetUpdateStats updateStats;
     std::unique_ptr<parcel::runtime::AssetSystem> system_;
     parcel::runtime::ResourcePackage* package_ = nullptr;
     std::vector<Entry> entries_;
@@ -361,13 +462,14 @@ struct AssetService::Impl {
         return false;
     }
 
-    void shutdown() noexcept {}
+    void shutdown() noexcept { updateStats = {}; }
     void update(double) {}
     AssetHandle load(std::string_view, AssetKind, int) { return {}; }
     AssetState state(AssetHandle) const noexcept { return AssetState::Invalid; }
     std::span<const std::byte> bytes(AssetHandle) const noexcept { return {}; }
     void release(AssetHandle) noexcept {}
     std::vector<AssetInfo> assets() const { return {}; }
+    std::vector<AssetDependency> dependencies(std::string_view) const { return {}; }
     std::optional<AssetInfo> find(std::string_view) const { return std::nullopt; }
     std::optional<AssetInfo> findByGuid(AssetGuid) const { return std::nullopt; }
     const void* readyAsset(AssetHandle) const noexcept { return nullptr; }
@@ -375,6 +477,7 @@ struct AssetService::Impl {
     std::size_t handleCount() const noexcept { return 0; }
     bool leaks() const { return true; }
     std::string leakReport() const { return {}; }
+    AssetUpdateStats updateStats;
     bool initialized_ = false;
 };
 
@@ -394,6 +497,8 @@ bool AssetService::initialized() const noexcept { return impl_->initialized_; }
 
 void AssetService::update(double budgetMs) { impl_->update(budgetMs); }
 
+const AssetUpdateStats& AssetService::updateStats() const noexcept { return impl_->updateStats; }
+
 AssetHandle AssetService::load(std::string_view location, int priority) {
     return impl_->load(location, AssetKind::Raw, priority);
 }
@@ -408,6 +513,79 @@ AssetHandle AssetService::loadAsync(std::string_view location, int priority) {
 
 AssetHandle AssetService::loadAsync(std::string_view location, AssetKind kind, int priority) {
     return load(location, kind, priority);
+}
+
+RawAssetReader::RawAssetReader(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+RawAssetReader::~RawAssetReader() = default;
+
+bool RawAssetReader::valid() const noexcept {
+#if defined(HBN_HAS_PARCEL)
+    return impl_ != nullptr && impl_->reader != nullptr;
+#else
+    return false;
+#endif
+}
+
+std::uint64_t RawAssetReader::size() const noexcept {
+#if defined(HBN_HAS_PARCEL)
+    return impl_ != nullptr && impl_->reader != nullptr ? impl_->reader->Size() : 0;
+#else
+    return 0;
+#endif
+}
+
+bool RawAssetReader::read(std::uint64_t offset, std::span<std::byte> out,
+                          std::string* error) const {
+#if defined(HBN_HAS_PARCEL)
+    if (impl_ == nullptr || impl_->reader == nullptr) {
+        if (error != nullptr) {
+            *error = "raw asset reader is not initialized";
+        }
+        return false;
+    }
+    auto bytes = impl_->reader->Read(offset, static_cast<std::uint64_t>(out.size()));
+    if (!bytes) {
+        if (error != nullptr) {
+            *error = bytes.GetError().ToString();
+        }
+        return false;
+    }
+    if (bytes.Value().size() != out.size()) {
+        if (error != nullptr) {
+            *error = "raw asset reader returned an unexpected range size";
+        }
+        return false;
+    }
+    std::copy(bytes.Value().begin(), bytes.Value().end(), out.begin());
+    return true;
+#else
+    (void)offset;
+    (void)out;
+    if (error != nullptr) {
+        *error = "Parcel asset runtime is unavailable";
+    }
+    return false;
+#endif
+}
+
+std::unique_ptr<RawAssetReader> AssetService::openRaw(std::string_view location,
+                                                      std::string* error) {
+#if defined(HBN_HAS_PARCEL)
+    auto native = impl_->openRaw(location, error);
+    if (!native) {
+        return nullptr;
+    }
+    auto state = std::make_unique<RawAssetReader::Impl>();
+    state->reader = std::move(native);
+    return std::unique_ptr<RawAssetReader>(new RawAssetReader(std::move(state)));
+#else
+    (void)location;
+    if (error != nullptr) {
+        *error = "Parcel asset runtime is unavailable";
+    }
+    return nullptr;
+#endif
 }
 
 const void* AssetService::readyAsset(AssetHandle handle) const noexcept {
@@ -431,6 +609,10 @@ std::span<const std::byte> AssetService::bytes(AssetHandle handle) const noexcep
 void AssetService::release(AssetHandle handle) noexcept { impl_->release(handle); }
 
 std::vector<AssetInfo> AssetService::assets() const { return impl_->assets(); }
+
+std::vector<AssetDependency> AssetService::dependencies(std::string_view location) const {
+    return impl_->dependencies(location);
+}
 
 std::optional<AssetInfo> AssetService::find(std::string_view location) const {
     return impl_->find(location);

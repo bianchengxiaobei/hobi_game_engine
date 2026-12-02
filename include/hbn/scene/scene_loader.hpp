@@ -8,10 +8,15 @@
 #include <vector>
 
 #include <hbn/asset/asset.hpp>
+#include <hbn/core/ids.hpp>
+#include <hbn/scene/components.hpp>
 #include <hbn/scene/scene_settings.hpp>
+#include <hbn/scene/vfx_components.hpp>
+#include <hbn/scene/video_components.hpp>
 
 namespace hbn {
 
+class CommandBuffer;
 class World;
 
 namespace scene {
@@ -30,6 +35,48 @@ struct SceneLoadStats {
     std::size_t skippedComponents = 0;
 };
 
+// A non-zero cellSlot maps every scene entity id to
+// (cellSlot << 48) | localId. References between entities in the same scene are
+// remapped; references to entities outside the scene keep their source ids for
+// the streaming layer to resolve.
+struct SceneLoadOptions {
+    std::uint16_t cellSlot = 0;
+};
+
+struct ScenePrefabSourceRecord {
+    PersistentId entity{};
+    asset::AssetGuid guid{};
+    PersistentId sourceId{};
+    bool root = false;
+};
+
+struct SceneVfxEmitterRecord {
+    PersistentId entity{};
+    vfx::VfxEmitter emitter{};
+};
+
+struct SceneAnimationBlendTreeRecord {
+    PersistentId entity{};
+    AnimationBlendTree blendTree{};
+};
+
+struct SceneAnimationIKRecord {
+    PersistentId entity{};
+    AnimationRig rig{};
+    AnimationFootIK foot{};
+    AnimationHandIK hand{};
+    AnimationLookAtIK lookAt{};
+    bool hasRig = false;
+    bool hasFoot = false;
+    bool hasHand = false;
+    bool hasLookAt = false;
+};
+
+struct SceneVideoPlayerRecord {
+    PersistentId entity{};
+    VideoPlayer player{};
+};
+
 class SceneData {
   public:
     SceneData();
@@ -41,6 +88,13 @@ class SceneData {
     SceneData& operator=(SceneData&&) noexcept;
 
     SceneSettingsReferences settings() const noexcept;
+    std::size_t entityCount() const noexcept;
+    PersistentId rootEntity() const noexcept;
+    std::span<const ScenePrefabSourceRecord> prefabSources() const noexcept;
+    std::span<const SceneVfxEmitterRecord> vfxEmitters() const noexcept;
+    std::span<const SceneAnimationBlendTreeRecord> animationBlendTrees() const noexcept;
+    std::span<const SceneAnimationIKRecord> animationIKs() const noexcept;
+    std::span<const SceneVideoPlayerRecord> videoPlayers() const noexcept;
 
   private:
     struct Impl;
@@ -52,6 +106,41 @@ class SceneData {
 
     void* nativeScene() noexcept;
     const void* nativeScene() const noexcept;
+    void setPrefabSources(std::vector<ScenePrefabSourceRecord> sources);
+    void setVfxEmitters(std::vector<SceneVfxEmitterRecord> emitters);
+    void setAnimationBlendTrees(std::vector<SceneAnimationBlendTreeRecord> blendTrees);
+    void setAnimationIKs(std::vector<SceneAnimationIKRecord> iks);
+    void setVideoPlayers(std::vector<SceneVideoPlayerRecord> players);
+};
+
+class SceneDeferredCommit {
+  public:
+    SceneDeferredCommit();
+    ~SceneDeferredCommit();
+    SceneDeferredCommit(SceneDeferredCommit&&) noexcept;
+    SceneDeferredCommit& operator=(SceneDeferredCommit&&) noexcept;
+    SceneDeferredCommit(const SceneDeferredCommit&) = delete;
+    SceneDeferredCommit& operator=(const SceneDeferredCommit&) = delete;
+
+    std::size_t entityCount() const noexcept;
+    std::size_t remaining() const noexcept;
+    bool complete() const noexcept;
+    SceneLoadStats stats() const noexcept;
+
+    // Queues up to maxEntities entities (0 = no limit) and stops decoding once
+    // maxMs elapses (0 = no time limit), always making progress when entities
+    // remain; queueing the decoded slice is outside the time limit.
+    // The batch references the SceneData passed to beginDeferred; that scene
+    // must outlive the batch. IDs queued by this call are appended to
+    // createdEntities; on failure the caller must destroy IDs accumulated from
+    // earlier calls.
+    bool commit(World& world, CommandBuffer& commands, std::uint32_t maxEntities, double maxMs,
+                std::vector<PersistentId>* createdEntities = nullptr, std::string* error = nullptr);
+
+  private:
+    friend class SceneLoader;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 class SceneLoader {
@@ -60,9 +149,35 @@ class SceneLoader {
                        std::string* error = nullptr);
     static bool load(const asset::AssetService& assets, asset::AssetHandle handle, SceneData& out,
                      std::string* error = nullptr);
+    // Applies engine-only metadata (prefab sources, VFX emitters, animation
+    // blend trees/IK, and video players) encoded by SceneWriter::encodeMetadata
+    // to an already decoded scene.
+    static bool applyMetadata(std::span<const std::byte> metadata, SceneData& out,
+                              std::string* error = nullptr);
 
     bool instantiate(const SceneData& scene, World& world, std::string* error = nullptr,
                      SceneLoadStats* stats = nullptr);
+    bool instantiate(const SceneData& scene, World& world, const SceneLoadOptions& options,
+                     std::string* error = nullptr, SceneLoadStats* stats = nullptr);
+
+    // Starts an incremental deferred instantiation. Staging entities are created
+    // lazily; base components are written directly to the target at flush while
+    // decoded content components are transferred from staging. The scene must
+    // outlive the batch.
+    bool beginDeferred(const SceneData& scene, const SceneLoadOptions& options,
+                       SceneDeferredCommit& out, std::string* error = nullptr);
+
+    // Queues entity creation/components on the target world's command buffer.
+    // Entities become visible after CommandBuffer::flush at EndFrame. When
+    // createdEntities is non-null it receives the queued entity ids so callers
+    // can track them before the flush.
+    bool instantiateDeferred(const SceneData& scene, World& world, CommandBuffer& commands,
+                             std::string* error = nullptr, SceneLoadStats* stats = nullptr,
+                             std::vector<PersistentId>* createdEntities = nullptr);
+    bool instantiateDeferred(const SceneData& scene, World& world, CommandBuffer& commands,
+                             const SceneLoadOptions& options, std::string* error = nullptr,
+                             SceneLoadStats* stats = nullptr,
+                             std::vector<PersistentId>* createdEntities = nullptr);
 };
 
 } // namespace scene

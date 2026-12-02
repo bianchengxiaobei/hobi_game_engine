@@ -1,0 +1,16 @@
+<rml>
+<head>
+    <style>
+        body { font-family: SegoeUI; font-size: 16px; color: #f4f7fb; }
+        #hud { position: absolute; left: 24px; top: 24px; padding: 12px; background: #101820; }
+        #title { display: block; font-size: 22px; }
+        #status { display: block; color: #8fd0ff; }
+    </style>
+</head>
+<body>
+    <div id="hud">
+        <div id="title">hobi_new hello-cube</div>
+        <div id="status">loading</div>
+    </div>
+</body>
+</rml>

@@ -1,6 +1,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -14,10 +15,18 @@
 #include <parcel/assets/asset_codec.hpp>
 #include <parcel/assets/material_asset.hpp>
 #include <parcel/assets/mesh_asset.hpp>
+#include <parcel/assets/raw_file_asset.hpp>
 #include <parcel/assets/serializers.hpp>
 #include <parcel/assets/texture_asset.hpp>
 #include <parcel/core/hash.hpp>
 #include <parcel/pack/pack.hpp>
+
+#include <hbn/scene/ai_components.hpp>
+#include <hbn/scene/components.hpp>
+#include <hbn/scene/scene_writer.hpp>
+#include <hbn/scene/vfx_components.hpp>
+#include <hbn/world/components.hpp>
+#include <hbn/world/world.hpp>
 
 namespace {
 
@@ -33,6 +42,14 @@ parcel::core::AssetGuid GuidFrom(std::string_view name) {
         bytes[index] = static_cast<std::byte>(hash.bytes[index]);
     }
     return parcel::core::Guid128::FromBytes(std::span<const std::byte, 16>(bytes));
+}
+
+hbn::asset::AssetGuid ToEngineGuid(const parcel::core::AssetGuid& source) {
+    hbn::asset::AssetGuid result;
+    for (std::size_t index = 0; index < result.bytes.size(); ++index) {
+        result.bytes[index] = source.bytes[index];
+    }
+    return result;
 }
 
 bool WriteFile(const std::filesystem::path& path, std::span<const std::byte> data) {
@@ -53,8 +70,22 @@ bool WriteFile(const std::filesystem::path& path, std::span<const std::byte> dat
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: hbn_sample_pack <output-root>\n");
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: hbn_sample_pack <output-root> [--gpu-effect=<vfxb>]\n");
+        return 2;
+    }
+
+    std::filesystem::path gpuEffectSource;
+    for (int index = 2; index < argc; ++index) {
+        if (std::strncmp(argv[index], "--gpu-effect=", 13) == 0) {
+            gpuEffectSource = std::filesystem::path(argv[index] + 13);
+        } else {
+            std::fprintf(stderr, "unknown argument: %s\n", argv[index]);
+            return 2;
+        }
+    }
+    if (!gpuEffectSource.empty() && !std::filesystem::is_regular_file(gpuEffectSource)) {
+        std::fprintf(stderr, "gpu effect asset is missing: %s\n", gpuEffectSource.string().c_str());
         return 2;
     }
 
@@ -137,6 +168,30 @@ int main(int argc, char** argv) {
         return 7;
     }
 
+    const std::string behaviorTreeXml = R"(<root BTCPP_format="4">
+  <BehaviorTree ID="SampleTree">
+    <Sequence>
+      <BlackboardCondition key="sample" expected="ok"/>
+      <Wait seconds="0.01"/>
+    </Sequence>
+  </BehaviorTree>
+</root>
+)";
+    parcel::assets::RawFileAsset behaviorTree;
+    behaviorTree.name = "sample-behavior-tree";
+    behaviorTree.data.resize(behaviorTreeXml.size());
+    for (std::size_t index = 0; index < behaviorTreeXml.size(); ++index) {
+        behaviorTree.data[index] = static_cast<std::byte>(behaviorTreeXml[index]);
+    }
+    const parcel::core::AssetGuid behaviorTreeGuid = GuidFrom("behavior-tree");
+    const auto behaviorTreeBytes = parcel::assets::EncodeAssetBytes(behaviorTree, registry);
+    if (!behaviorTreeBytes ||
+        !WriteFile(cooked / "behavior_trees" / (behaviorTreeGuid.ToHex() + ".prca"),
+                   behaviorTreeBytes.Value())) {
+        std::fprintf(stderr, "failed to write sample behavior tree\n");
+        return 7;
+    }
+
     parcel::pack::PackConfig packConfig;
     packConfig.project_root = ToUtf8(project);
     packConfig.cooked_root = ToUtf8(cooked);
@@ -146,10 +201,11 @@ int main(int argc, char** argv) {
     packConfig.target = "windows";
     packConfig.jobs = 1;
     for (const auto& [name, type, path] :
-         std::array<std::tuple<const char*, parcel::pack::CollectorType, const char*>, 3>{
+         std::array<std::tuple<const char*, parcel::pack::CollectorType, const char*>, 4>{
              std::tuple{"materials", parcel::pack::CollectorType::Main, "materials"},
              std::tuple{"meshes", parcel::pack::CollectorType::Main, "meshes"},
-             std::tuple{"textures", parcel::pack::CollectorType::Main, "textures"}}) {
+             std::tuple{"textures", parcel::pack::CollectorType::Main, "textures"},
+             std::tuple{"behavior_trees", parcel::pack::CollectorType::Main, "behavior_trees"}}) {
         parcel::pack::CollectorConfig collector;
         collector.name = name;
         collector.type = type;
@@ -162,6 +218,137 @@ int main(int argc, char** argv) {
     if (!packResult) {
         std::fprintf(stderr, "failed to pack sample assets\n");
         return 8;
+    }
+
+    const std::string vfxJson = R"({
+  "name": "packaged-minimal",
+  "emissionRate": 64.0,
+  "lifetime": 2.0,
+  "startSpeed": 0.0,
+  "gravity": [0.0, 0.0, 0.0],
+  "size": 1.0,
+  "duration": 10.0,
+  "looping": true,
+  "maxParticles": 64,
+  "seed": 7,
+  "color": [1.0, 0.5, 0.25, 1.0],
+  "softParticles": false,
+  "softDistance": 0.0,
+  "unlit": true
+})";
+    std::vector<std::byte> vfxBytes(vfxJson.size());
+    for (std::size_t index = 0; index < vfxJson.size(); ++index) {
+        vfxBytes[index] = static_cast<std::byte>(vfxJson[index]);
+    }
+    const std::filesystem::path packageRoot =
+        output / packConfig.target / packConfig.package_name / packConfig.package_version;
+    if (!WriteFile(packageRoot / "effects" / "minimal.vfx.json", vfxBytes)) {
+        std::fprintf(stderr, "failed to write sample vfx asset\n");
+        return 9;
+    }
+    if (!gpuEffectSource.empty()) {
+        std::error_code copyError;
+        std::filesystem::create_directories(packageRoot / "effects", copyError);
+        std::filesystem::copy_file(gpuEffectSource, packageRoot / "effects" / "minimal_unlit.vfxb",
+                                   std::filesystem::copy_options::overwrite_existing, copyError);
+        if (copyError) {
+            std::fprintf(stderr, "failed to copy sample gpu vfx asset\n");
+            return 9;
+        }
+        const std::string gpuVfxJson = R"({
+  "name": "packaged-minimal-gpu",
+  "gpuAsset": "minimal_unlit.vfxb",
+  "emissionRate": 64.0,
+  "lifetime": 2.0,
+  "startSpeed": 0.0,
+  "gravity": [0.0, 0.0, 0.0],
+  "size": 1.0,
+  "duration": 10.0,
+  "looping": true,
+  "maxParticles": 64,
+  "seed": 7,
+  "color": [1.0, 0.5, 0.25, 1.0],
+  "softParticles": false,
+  "softDistance": 0.0,
+  "unlit": true
+})";
+        std::vector<std::byte> gpuVfxBytes(gpuVfxJson.size());
+        for (std::size_t index = 0; index < gpuVfxJson.size(); ++index) {
+            gpuVfxBytes[index] = static_cast<std::byte>(gpuVfxJson[index]);
+        }
+        if (!WriteFile(packageRoot / "effects" / "minimal_gpu.vfx.json", gpuVfxBytes)) {
+            std::fprintf(stderr, "failed to write sample gpu companion vfx asset\n");
+            return 9;
+        }
+    }
+
+    hbn::World sceneWorld;
+    sceneWorld.commands().create({}, [&sceneWorld](const entt::entity entity) {
+        hbn::Camera camera;
+        camera.aspect = 16.0F / 9.0F;
+        camera.clearColor = hbn::Vec4{0.02F, 0.02F, 0.08F, 1.0F};
+        sceneWorld.registry().emplace<hbn::Camera>(entity, camera);
+        hbn::LocalTransform transform;
+        transform.position = hbn::Vec3{0.0F, 0.0F, 3.0F};
+        sceneWorld.registry().emplace<hbn::LocalTransform>(entity, transform);
+    });
+    const hbn::asset::AssetGuid sceneMeshGuid = ToEngineGuid(meshGuid);
+    const hbn::asset::AssetGuid sceneMaterialGuid = ToEngineGuid(materialGuid);
+    sceneWorld.commands().create(
+        {}, [&sceneWorld, sceneMeshGuid, sceneMaterialGuid](const entt::entity entity) {
+            hbn::LocalTransform transform;
+            sceneWorld.registry().emplace<hbn::LocalTransform>(entity, transform);
+            hbn::MeshRenderer renderer;
+            renderer.mesh = sceneMeshGuid;
+            renderer.materials = {sceneMaterialGuid};
+            renderer.castShadows = false;
+            renderer.receiveShadows = false;
+            sceneWorld.registry().emplace<hbn::MeshRenderer>(entity, renderer);
+        });
+    sceneWorld.commands().create({}, [&sceneWorld](const entt::entity entity) {
+        hbn::LocalTransform transform;
+        sceneWorld.registry().emplace<hbn::LocalTransform>(entity, transform);
+        hbn::vfx::VfxEmitter emitter;
+        emitter.effect.name = "scene-minimal";
+        emitter.assetPath = "effects/minimal.vfx.json";
+        emitter.effect.emissionRate = 64.0F;
+        emitter.effect.lifetime = 2.0F;
+        emitter.effect.maxParticles = 64;
+        emitter.effect.duration = 10.0F;
+        emitter.effect.looping = true;
+        sceneWorld.registry().emplace<hbn::vfx::VfxEmitter>(entity, emitter);
+    });
+    const hbn::asset::AssetGuid sceneTreeGuid = ToEngineGuid(behaviorTreeGuid);
+    sceneWorld.commands().create({}, [&sceneWorld, sceneTreeGuid](const entt::entity entity) {
+        hbn::LocalTransform transform;
+        sceneWorld.registry().emplace<hbn::LocalTransform>(entity, transform);
+        hbn::BehaviorTreeAgent agent;
+        agent.asset = sceneTreeGuid;
+        agent.tickInterval = 0.0F;
+        agent.enabled = true;
+        hbn::BlackboardValue sample;
+        sample.name = "sample";
+        sample.type = hbn::BlackboardValueType::String;
+        sample.stringValue = "ok";
+        agent.blackboard.push_back(std::move(sample));
+        sceneWorld.registry().emplace<hbn::BehaviorTreeAgent>(entity, std::move(agent));
+    });
+    sceneWorld.endFrame(0.0F);
+
+    hbn::scene::SceneData sceneData;
+    std::string sceneError;
+    if (!hbn::scene::SceneWriter::write(sceneWorld, {}, sceneData, &sceneError)) {
+        std::fprintf(stderr, "failed to build sample scene: %s\n", sceneError.c_str());
+        return 10;
+    }
+    std::vector<std::byte> sceneBytes;
+    if (!hbn::scene::SceneWriter::encode(sceneData, sceneBytes, &sceneError)) {
+        std::fprintf(stderr, "failed to encode sample scene: %s\n", sceneError.c_str());
+        return 11;
+    }
+    if (!WriteFile(packageRoot / "scenes" / "minimal.hbnscene", sceneBytes)) {
+        std::fprintf(stderr, "failed to write sample scene\n");
+        return 12;
     }
 
     std::printf("%s\n", ToUtf8(output).c_str());

@@ -10,6 +10,7 @@
 
 #include <hbn/asset/asset.hpp>
 #include <hbn/core/ids.hpp>
+#include <hbn/core/math.hpp>
 
 namespace hbn {
 
@@ -64,6 +65,51 @@ struct TimelineAudioEvent {
     bool missing = false;
 };
 
+inline constexpr std::string_view kTimelineVideoTrackType = "HBN.VideoTrack";
+
+struct TimelineVideoEvent {
+    enum class Action : std::uint8_t {
+        Start,
+        SetTime,
+        Pause,
+        Resume,
+        Stop,
+        Speed,
+        Volume,
+        Loop,
+        Mute,
+    };
+
+    Action action = Action::Stop;
+    PersistentId player{};
+    PersistentId target{};
+    std::string clip;
+    double time = 0.0;
+    double duration = 0.0;
+    float value = 0.0f;
+    bool loop = false;
+    bool missing = false;
+};
+
+inline constexpr std::string_view kTimelineCameraTrackType = "HBN.CameraTrack";
+
+struct TimelineCameraEvent {
+    PersistentId player{};
+    PersistentId target{};
+    bool active = false;
+    Vec3 position{};
+    Quat rotation{};
+    float fieldOfView = 1.0471975512f;
+    float nearClip = 0.1f;
+    float farClip = 1000.0f;
+    bool orthographic = false;
+    float orthographicSize = 5.0f;
+    float dutchDegrees = 0.0f;
+    std::int32_t priority = 0;
+    std::uint32_t cullingMask = 0xffffffffU;
+    Vec4 clearColor{0.0f, 0.0f, 0.0f, 1.0f};
+};
+
 struct TimelineActivationEvent {
     PersistentId player{};
     PersistentId target{};
@@ -85,6 +131,8 @@ struct TimelineServiceStats {
     std::size_t playing = 0;
     std::size_t signals = 0;
     std::size_t audioEvents = 0;
+    std::size_t videoEvents = 0;
+    std::size_t cameraEvents = 0;
     std::size_t activationEvents = 0;
     std::size_t controlEvents = 0;
     std::size_t warnings = 0;
@@ -104,6 +152,16 @@ class TimelineParticleTarget {
 
     virtual double maximumDeltaTime() const { return 1.0 / 3.0; }
     virtual bool isActiveInHierarchy() const { return true; }
+};
+
+// Control 轨的运行时 Prefab 来源；对象池为空时由调用方创建实例。
+class TimelinePrefabSource {
+  public:
+    virtual ~TimelinePrefabSource() = default;
+
+    virtual PersistentId instantiate(World& world, PersistentId parent,
+                                     std::string* error = nullptr) = 0;
+    virtual void destroy(World& world, PersistentId root) noexcept = 0;
 };
 
 namespace detail {
@@ -127,10 +185,15 @@ class TimelineService {
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error = nullptr);
 
-    // Control 轨的 prefab 使用预实例化对象池：调用方注册 root，Timeline 只负责
-    // 激活/停用并在图销毁时归还，不会在运行时直接创建实体。
+    // Control 轨的 prefab 优先使用预实例化对象池：调用方注册 root，Timeline 负责
+    // 激活/停用并在图销毁时归还；池为空时回退到 registerPrefabSource。
     bool registerPrefabInstance(std::string_view path, PersistentId instance,
                                 std::string* error = nullptr);
+
+    // Control 轨的对象池为空时，用该来源在运行时创建 Prefab 实例。
+    bool registerPrefabSource(std::string_view path, std::shared_ptr<TimelinePrefabSource> source,
+                              std::string* error = nullptr);
+    void unregisterPrefabSource(std::string_view path) noexcept;
 
     // Control 轨的 Particle target 适配器。真实粒子运行时由调用方实现；
     // Timeline 只负责按 clip 时间调用 simulate/stop/seed。
@@ -148,6 +211,8 @@ class TimelineService {
 
     const std::vector<TimelineSignalEvent>& signals() const noexcept;
     const std::vector<TimelineAudioEvent>& audioEvents() const noexcept;
+    const std::vector<TimelineVideoEvent>& videoEvents() const noexcept;
+    const std::vector<TimelineCameraEvent>& cameraEvents() const noexcept;
     const std::vector<TimelineActivationEvent>& activationEvents() const noexcept;
     const std::vector<TimelineControlEvent>& controlEvents() const noexcept;
     const TimelineServiceStats& stats() const noexcept;

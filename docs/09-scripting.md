@@ -1,5 +1,62 @@
 # 09 脚本系统
 
+## 0. 当前实现状态
+
+- 已实现原生 `hbn_script_csharp` hostfxr/nethost 启动、collectible ALC 加载、
+  `Hobi.Scripting` managed bootstrap、类型发现、实例创建/销毁、Update/LateUpdate、
+  连续异常禁用与热重载失败回滚。
+- 已实现托管 `ScriptBehaviour`/`Entity` 基础 API、`State` 字典；`Entity` 支持
+  `Exists`、`Destroy`、`Position`/`Rotation`/`Scale`、`TryGetTransform`/
+  `SetTransform`，`Debug.Log` 走 host log callback。热重载按 `PersistentId + 类型名`
+  保留基础 State，1000 实例 OnUpdate 基准本机中位约 0.05ms（预算 1.5ms）；
+  托管 `Time` 已提供 DeltaTime/UnscaledDeltaTime/Elapsed/Frame，按帧去重推进；
+  `Input` 已提供 Available/Move/Jump*/Fire*/Frame 的 native snapshot 读取；
+  `Scene.Load(path)` 通过 `ScriptService::setSceneLoadCallback` 委托宿主场景服务；
+  `Assets.Exists(address)`、`Audio.Play(clip, loop)`、`Ui.SetText/SetVisible`、
+  `Physics.Raycast`/force/impulse/velocity、`Physics.CreateJoint/DestroyJoint/HasJoint`、
+  `Physics.CreateRagdoll/DestroyRagdoll`、`Physics.CreateVehicle/DestroyVehicle/HasVehicle/SetVehicleInput`、
+  `Physics2D.Raycast`/force/impulse/linear velocity/runtime joint/contact/
+  contact event 及 `OnCollision*/OnTrigger*` 2D 回调、`Character2D.Move/Teleport`、
+  `Character.Create/Move/TryGetState`
+  通过对应 host callback 委托服务。场景/Prefab 中的
+  `Ragdoll`/`WheeledVehicle` ECS 组件由 `PhysicsWorld::step` 自动同步，脚本无需手动调用
+  对应 C# 运行时 API。`Vfx` 新增托管 VFX API：`Has/TryGet/Set/Add/Remove` 与
+  `Play/Pause/Restart/Step/SetPlayRate`，通过固定布局 `HbnVfxEmitterV1` 桥接
+  `VfxEmitter`（字符串截断、曲线端点、排序键、GPU 选项与 softDistance；结构版本 2）。`Add/Remove` 经
+  `CommandBuffer` 延迟结构变更。`Video` API 使用固定布局 `HbnVideoPlayerV1`
+  桥接 `VideoPlayer`，支持 `Add/Remove/Has/TryGet/Set` 与
+  `Play/Pause/Stop/Restart/Seek`；路径/字幕/渲染模式/音量/速度/sorting 均跨 ABI。
+`Nav` helper 通过 `NavAgent` 的 runtime
+  `Destination/DestinationSet` 驱动导航，并提供 ABI v7 的
+  `SamplePosition`/`IsPathPending`/`Warp`；`BehaviorTree` helper 通过
+  `behaviorTreeSet/Get/Control/Enabled/Status` 读写黑板、重启/停止/启停树，
+  无服务回调时回退到 `BehaviorTreeAgent` 组件黑板。Host callback 表已升级到
+  ABI v7；native 与 `Hobi.Scripting` 必须一起重建，旧托管 DLL 会被拒绝。
+- C# 自定义行为树节点：XML `<ScriptAction script="NodeName"/>` 调用实体脚本的
+  `OnBehaviorTreeNode`，返回 `BehaviorTreeStatus`；无脚本实例时节点失败。
+- AI 脚本快速开始/示例：`docs/35-ai-scripting.md`、`examples/ai-scripts/`。
+- 已实现原生 `PropertyBag` + FlatBuffers schema
+  （int/float/bool/string/vec2/vec3/vec4/entity/asset），以及 `ScriptUpdateSystem`：
+  消费场景 `hbn::Script` 的
+  language/className/enabled，按实体维护运行时 binding，逐实例 Update/LateUpdate、
+  禁用跳过、组件/实体移除时销毁句柄；synthetic `HBN.AudioMetadata` 与非 C# 脚本
+  被过滤，缺失 class 记录 failed；项目 load/reload 后自动清空 failed 重试；
+  `ScriptService::types()/typeId()/typeNameForId()` 提供稳定 FNV1a type id 与标注字段元数据。场景 `ScriptProperty`（bool/int/float/string/vec2/vec3/vec4/guid）在 OnCreate 前写入 managed `State`；`attachScriptSystems` 可挂到
+  `World::scheduler()`。
+- `hobi_new_game` 支持 `--script-assembly`、`--script-runtime-config`、
+  `--script-bootstrap`、`--script-class`、`--script-expect-instances`，可启动
+  ScriptService、加载程序集、创建场景 `hbn::Script` 并挂接 Update/LateUpdate 系统；
+  `hbn.script.game_runtime` 已覆盖进程级冒烟。
+- 编译触发：`ScriptCompiler` 采集 `dotnet build` 的 stdout/stderr 和退出码；
+  `hobi_new_game --script-compile --script-project=... --script-output-dir=...`
+  可在进程内编译并 reload，`hbn.script.compile_runtime` 覆盖成功链路。
+- 文件监听：`ScriptFileWatcher` 轮询 `.cs/.csproj/.props` 变更，
+  `ScriptHotReloadController` 编译并调用 `reloadProject`；
+  `hobi_new_game --script-watch` 已把 watcher 挂到 BeginFrame，失败日志/输出保留在 status。
+- 编辑器核心：`hbn_editor` 的 `EditorConsole`/`ScriptBuildPanel` 已封装编译按钮
+  模型、watch 和 build output/error 路由；M10 仍需 ImGui 面板渲染/交互。组件访问
+  已由 manifest 生成器覆盖 `LocalTransform`/`Layer`/`Camera` 和实体生命周期。
+
 ## 1. 目标与顺序
 
 - beta 只实现 **C#**，Lua/Python 只保留接口与空后端。
@@ -42,38 +99,71 @@ public abstract class ScriptBehaviour {
 public readonly struct Entity {
     public bool IsValid();
     public T Get<T>() where T : unmanaged;
-    public void Set<T>(in T value) where T : unmanaged;
+    public bool TryGet<T>(out T value) where T : unmanaged;
+    public bool Set<T>(in T value) where T : unmanaged;
     public bool Has<T>() where T : unmanaged;
     public void Destroy();
 }
 ```
 
-- 组件访问由 `tools/gen_csharp` 从 `entt::meta` 生成强类型包装；未知类型可走按名字的动态访问。
+- 组件访问由 `tools/gen_csharp.py` 从 `tools/scripting_components.json` 生成原生
+  `ComponentType` 桥和 C# `[StructLayout]` 结构；当前覆盖 `LocalTransform`、`Layer`、
+  `Camera`、`SpriteRenderer`、`NavAgent`、`NavMeshVolume`、`SpriteMask`、
+  `RigidBody2D`、`Collider2D`、`Joint2D`。`Entity.Get<T>/TryGet<T>/Set<T>/Has<T>`
+  只访问已存在的组件，不通过脚本做结构性增删；未注册类型抛
+  `NotSupportedException`。
+- 生成命令：`py -3 tools/gen_csharp.py`；提交前用
+  `py -3 tools/gen_csharp.py --check` 验证生成物未过期。普通组件要求
+  trivially copyable/standard-layout；`Collider2D.points` 由固定 256 点 bridge
+  转换，C# `Collider2D` 使用 `PointCount` + `GetPoint/SetPoint`，不直接暴露原生
+  `std::vector`。`Joint2D` 因原生 `PersistentId` 对齐要求使用 `Pack = 8`，其余
+  组件使用 `Pack = 4`，字段布局必须与 C++ 一致。示例：
+  `using Hobi.Scripting.Components; var transform = Entity.Get<LocalTransform>();`
+  `transform.Position.X += 1; Entity.Set(transform);`
+- 当前已接线 `Entity.Exists`、`Entity.Destroy`、`TryGetTransform`/`SetTransform` 与
+  `Position`/`Rotation`/`Scale`（`LocalTransform`）；`Debug.Log` 走 host log callback。
+  非 POD 组件使用专用 API：`Vfx.Add(entity)` 后下一帧 `Vfx.Set(entity, settings)`，
+  `Vfx.TryGet` 读取，`Vfx.Play/Pause/Restart/Step/SetPlayRate` 控制播放。
 - `Entity` 内部是 `PersistentId`（u64），每次访问经宿主 API 解析，天然兼容热重载。
-- 提供：`Time`、`Input`、`Assets`、`Audio`、`Ui`、`Debug.Log`、`Scene.Load`。
+- `Time`、`Input`、`Scene.Load`、`Assets.Exists`、`Audio.Play`、`Ui.SetText/SetVisible`、`Physics.Raycast`/force/impulse/velocity、`Physics2D.Raycast`/force/impulse/linear velocity/runtime joint/contact、`Character` 已接；`Debug.Log` 已接。
 - 禁止：原生指针、线程、文件系统直接访问（只能走 Assets/Platform 服务）。
 
 ## 4. 原生侧
 
 | 组件 | 字段 |
 |---|---|
-| `hbn::Script` | `ScriptTypeId type; uint32_t slot` |
-| `hbn::ScriptState` | `std::vector<std::byte> blob`（FlatBuffers，热重载状态） |
+| `hbn::Script` | `language; script GUID; className; moduleName; enabled; properties`（场景授权组件） |
+| `hbn::LocalTransform` / `Layer` / `Camera` | 脚本可读写（仅已存在组件，生成器导出） |
+| `hbn::vfx::VfxEmitter` | 非 POD；通过专用 `Vfx` API 读写 effect 端点/曲线、assetPath、排序与播放字段；`Add/Remove` 走 CommandBuffer |
+| `hbn::script::ScriptState` | `std::vector<std::byte> blob`（FlatBuffers，managed State 快照） |
 
-- `ScriptUpdateSystem`：遍历 `Script`，按 slot 调托管 `OnUpdate`；`ScriptLateUpdateSystem` 同理。
+- `ScriptUpdateSystem`：遍历场景 `hbn::Script`，按 `className` 创建/复用实例并逐实例调
+  托管 `OnUpdate`/`OnLateUpdate`；runtime handle 按 `entt::entity` 存在系统 binding map，
+  disabled 跳过，组件或实体移除时销毁 handle。
+- 每次 ECS `UpdateOne` 后，managed `State` 经 host callbacks 写入原生
+  `PropertyBag`，序列化到 `ScriptState.blob`（bool/int/float/string/Vec2/Vec3/Vec4/Entity）。系统重建
+  或实体再次创建脚本实例时，从 blob 恢复 managed State（在 OnCreate 之后、首次
+  Update 之前）。C# `Vector2`/`Vector4`/`Entity` 已随 State 导出与恢复。
+- 场景 `ScriptProperty` 在 `CreateInstance` 的 OnCreate 前按类型写入 managed
+  `State`（int 为 long，Vec2/3/4 为 System.Numerics 类型，Guid 为 hex string）。
 - 每次调用传入 `dt`、`frameIndex`、`entity PersistentId`。
 - 异常：托管异常被捕获，输出 C# 堆栈；连续 5 次异常禁用该脚本实例并保留实体。
 - 脚本可以创建/销毁实体，但内部转成 `CommandBuffer`，在 EndFrame 生效。
 
 ## 5. PropertyBag 与热重载
 
-状态模型：字段集合 = `ScriptTypeId` + 字段名 + 值（基础类型 / 向量 / 资产 GUID / 实体引用）。
-托管侧通过 `[ScriptState]` 标注或显式 `State` 字典写入；原生侧保存为 FlatBuffers blob。
+- 已实现无编辑器依赖的轮询热重载：`ScriptFileWatcher` 监听 `.cs/.csproj/.props`，
+  `ScriptHotReloadController` 编译并调用 `ScriptService::reloadProject`；编译输出和
+  错误保留在 `ScriptHotReloadStatus`，并记录 build/reload/total 毫秒；供后续编辑器
+  控制台/错误面板和 <3s 验收使用。
+- 状态模型：字段集合 = `PersistentId + className` + 字段名 + 值（基础类型 / 向量 /
+  资产 GUID / 实体引用）；`ScriptTypeId = FNV1a64(assemblyQualifiedName)` 已通过 `ScriptTypeInfo` 暴露给原生侧。
+  托管侧通过 `[ScriptState]` 标注或显式 `State` 字典写入；原生侧保存为 FlatBuffers blob。
 
 热重载步骤（在主线程帧边界执行）：
 
 1. `ScriptService::beginReload()`：暂停脚本调度。
-2. 序列化所有 `ScriptState`（按 `PersistentId + ScriptTypeId` 键）。
+2. 序列化所有 `ScriptState`（按 `PersistentId + className` 键）。
 3. 请求卸载 ALC：`AssemblyLoadContext.Unload()`；`GC.Collect` + `WaitForPendingFinalizers` 最多 2 轮。
 4. 读入新程序集字节，创建新 ALC 并加载。
 5. 重新注册脚本类型（名称 -> 稳定 `ScriptTypeId = FNV1a64(assemblyQualifiedName)`）。
@@ -85,14 +175,25 @@ public readonly struct Entity {
 ## 6. 脚本类型注册
 
 ```cpp
+enum class ScriptFieldType : uint8_t { Bool, Int, Float, String, Vec2, Vec3, Vec4, Entity };
+
+struct ScriptFieldInfo {
+    std::string name;
+    ScriptFieldType type;
+};
+
 struct ScriptTypeInfo {
     uint64_t id;            // 稳定哈希
     std::string name;       // 命名空间.类名
-    std::vector<FieldDesc> fields;  // 供编辑器/PropertyBag
+    std::vector<ScriptFieldInfo> fields;
 };
 ```
 
-- 脚本类必须在托管侧实现无参构造（或提供工厂）。
+- `[ScriptField]` 或 `[ScriptState]` 标记的 public 实例字段在加载/重载时反射生成
+  `fields`；未标记字段不暴露。字段按名称排序，支持 bool/int/long/float/double/
+  string/Vector2/Vector3/Vector4/Entity，未知类型跳过。
+- 脚本类必须在托管侧实现无参构造（或提供工厂）；`className` 优先匹配完整名，
+  找不到时按唯一短名/后缀匹配，歧义则失败。
 - 字段类型限制为可序列化基础类型；复杂对象存引用（Entity/AssetGuid）。
 - 编辑器通过该表生成「添加脚本」菜单与检查器。
 
@@ -130,4 +231,4 @@ public:
 3. 新程序集语法错误/类型缺失时回滚成功。
 4. 托管异常不导致进程崩溃，连续异常触发禁用。
 5. 脚本创建/销毁实体经 CommandBuffer 生效，遍历安全。
-6. API 面（组件 get/set、输入、时间、音频播放）各有冒烟测试。
+6. API 面（组件 get/set、输入、时间、音频播放、物理查询/施力）各有冒烟测试。

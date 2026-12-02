@@ -1,0 +1,22 @@
+find_package(doctest CONFIG REQUIRED)
+include("${doctest_DIR}/doctest.cmake")
+
+add_executable(hbn_streaming_tests test_streaming.cpp)
+target_link_libraries(hbn_streaming_tests PRIVATE hbn_streaming doctest::doctest)
+if(TARGET parcel_assets AND TARGET parcel_scene)
+    target_link_libraries(hbn_streaming_tests PRIVATE hbn_scene parcel_assets parcel_scene)
+    target_compile_definitions(hbn_streaming_tests PRIVATE HBN_STREAMING_TEST_HAS_PARCEL=1)
+    if(TARGET parcel_pack)
+        target_link_libraries(hbn_streaming_tests PRIVATE parcel_pack)
+        target_compile_definitions(hbn_streaming_tests PRIVATE HBN_STREAMING_TEST_HAS_PACK=1)
+    endif()
+endif()
+if(TARGET hbn_world_bake)
+    target_compile_definitions(hbn_streaming_tests PRIVATE
+        "HBN_WORLD_BAKE_EXE=\"$<TARGET_FILE:hbn_world_bake>\"")
+endif()
+hbn_set_engine_warnings(hbn_streaming_tests)
+hbn_set_runtime_library(hbn_streaming_tests)
+set_target_properties(hbn_streaming_tests PROPERTIES FOLDER "tests")
+
+doctest_discover_tests(hbn_streaming_tests TEST_PREFIX "hbn.streaming.")

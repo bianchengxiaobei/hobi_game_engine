@@ -13,6 +13,8 @@ class IDialog;        // 打开/保存/消息框（后置）
 class IIme;           // 文本输入（beta 先接 insys pending_text）
 class IPower;         // 电源/焦点（后置）
 class IProcess;       // 启动外部进程（打包/编译脚本）
+class IChildProcess;  // V3 子进程 supervisor：Job Object、继承/命名管道、受限 token、AppContainer
+class ISharedMemory;  // V3 命名共享内存：只读 DACL、子进程 snapshot
 
 struct PlatformServices {
     IWindow* window;
@@ -44,6 +46,10 @@ src/platform/backends/x11/     X11 Window、so（编译桩）
 
 已落地：`hbn_platform` 提供 GLFW `IWindow`（内部 `glfwWindow()`）、跨平台文件系统、
 Win32 动态库/进程/剪贴板；headless 配置不创建窗口。M1 按 D003 与 `hbg::Window`/insys 收敛。
+V3 sandbox spike 另提供 Win32 `IChildProcess`（Job Object、挂起启动、匿名/命名管道、
+显式 DACL + package SID、受限低完整性 token、AppContainer profile、超时/终止）和
+`ISharedMemory`（命名映射；input 只读、result 可写 DACL）；仅供测试，不是安全边界，
+未接默认插件加载。Windows 链接 `userenv`（AppContainer profile API）。
 
 ## 3. 依赖管理
 
@@ -299,6 +305,39 @@ hbg 的 bgfx/cgltf/MikkTSpace/nlohmann_json 默认 FetchContent；离线时按 7
 - headless 模式：`--headless --smoke`，不创建窗口，跑 ECS/资产/脚本冒烟。
 - shader：Windows 产 dxbc + spirv；Linux 用 spirv；macOS 后置产 metal。
 - Python 3 用于 shader/IDL 生成；缺失时允许使用已提交生成物。
+
+### 8.3 多 AI / 多 lane 隔离构建
+
+同一 checkout 并行开发时，用 `-Agent` 固定每人的 build 目录和 lane 选项：
+
+```powershell
+.\tools\run-tests.ps1 -Agent alice -Mode camera
+.\tools\run-tests.ps1 -Agent alice -Mode camera -Ninja
+```
+
+- `agent-cpu` / `agent-base` / `agent-ai` / `agent-video` / `agent-full` preset 写入
+  `build/agents/$env{HBN_AGENT}/<lane>`；`run-tests.ps1` 设置 `HBN_AGENT`，只在目录
+  未配置时执行 `cmake --preset`，不会改写共享 cache。CodeMaker/opencode 会话未显式
+  指定 `-Agent` 时会自动使用 `opencode-<OPENCODE_PID>`，不同会话目录互不相同。
+- `anim/camera/timeline/audio/ai/physics` 走 CPU lane，不传 renderer roots，使用
+  `hbn_render` stub；改渲染/VFX/UI/editor/data/quick 时才需要
+  `base`/`video`/`full` lane。这样外部 `ecs-graphics` 被其他 agent 改动时，CPU lane
+  仍可独立构建；渲染器 lane 需要等该仓库可编译，或使用独立的 `HBN_ECS_ROOT`。
+- 共享 `build/vcpkg_installed`，`VCPKG_MANIFEST_INSTALL=OFF`，避免每个目录重新
+  `vcpkg install` 和全局 `vcpkg-running.lock` 等待；缺失时从
+  `build/render-smoke/vcpkg_installed` 播种。`vcpkg.json`/`deps.lock.json` 变更时
+  由构建基建负责人更新该共享树，agent 目录不单独安装。
+- `-Ninja` 使用 `VsDevCmd.bat` 初始化 MSVC 环境并启用 sccache（`build/_sccache`）；
+  VS generator 不支持 `CMAKE_*_COMPILER_LAUNCHER`，所以只有 Ninja lane 命中缓存。
+  Windows 可用 `winget install Mozilla.sccache` 安装；`run-tests.ps1` 会自动定位
+  WinGet 包里的 `sccache.exe`，也可把 `sccache` 放到 `PATH`。
+- `-Agent` 模式下 `-Mode auto` 需配合 `-Scope <path,path>`；否则整棵工作区的未提交
+  改动都会参与选择。跨 lane 仍回落 `full`。
+- 旧 agent 仍调用 `run-tests.ps1` 时无需改命令，会自动使用 `opencode-<PID>`/
+  `HBN_AGENT`；仍直接跑 `cmake --preset win-*` 的会话必须改用 `-Agent`。旧 lane
+  目录标志不匹配时用 `-Reset` 重建当前 lane，或换一个 agent 名字。
+- 每个 build 目录有 named mutex，避免同一 agent 的并发 build；不同 agent 目录互不
+  阻塞。GPU 测试仍需人工/外层互斥。
 
 ## 9. CI 任务
 

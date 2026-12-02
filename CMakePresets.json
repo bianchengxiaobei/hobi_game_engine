@@ -17,8 +17,9 @@
         "HBN_ENABLE_EDITOR": "ON",
         "HBN_ENABLE_AUDIO": "ON",
         "HBN_ENABLE_UI": "ON",
+        "HBN_ENABLE_LOCALIZATION": "ON",
         "HBN_ENABLE_SCRIPT_CSHARP": "ON",
-        "HBN_ENABLE_VFX": "OFF",
+        "HBN_ENABLE_VFX": "ON",
         "HBN_ENABLE_VIDEO": "OFF",
         "HBN_BUILD_TESTS": "ON"
       }
@@ -55,6 +56,166 @@
       "inherits": "win-base",
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Release"
+      }
+    },
+    {
+      "name": "agent-base",
+      "displayName": "Windows agent base (per-agent build tree)",
+      "inherits": "win-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/base",
+      "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "Debug;Release",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/build/vcpkg_installed",
+        "VCPKG_MANIFEST_INSTALL": "OFF",
+        "HBN_USE_COMPILER_CACHE": "ON",
+        "HBN_ENABLE_EDITOR": "ON",
+        "HBN_ENABLE_AUDIO": "ON",
+        "HBN_ENABLE_UI": "ON",
+        "HBN_ENABLE_LOCALIZATION": "ON",
+        "HBN_ENABLE_SCRIPT_CSHARP": "ON",
+        "HBN_ENABLE_VFX": "ON",
+        "HBN_ENABLE_VIDEO": "OFF",
+        "HBN_ENABLE_STREAMING": "OFF",
+        "HBN_ENABLE_NAV": "OFF",
+        "HBN_ENABLE_AI": "OFF",
+        "HBN_ENABLE_PHYSICS2D": "ON",
+        "HBN_BUILD_TESTS": "ON",
+        "HBN_BUILD_AI0_SPIKE": "OFF",
+        "HBG_BUILD_TESTS": "OFF",
+        "HBG_BUILD_SHADER_TOOLS": "OFF",
+        "HBG_BUILD_SHADERS": "OFF",
+        "HBG_IDL_CODEGEN": "OFF"
+      }
+    },
+    {
+      "name": "agent-cpu",
+      "displayName": "Windows agent CPU lane (no renderer)",
+      "inherits": "agent-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/cpu",
+      "cacheVariables": {
+        "HBN_HDRP_AUTO": "OFF"
+      }
+    },
+    {
+      "name": "agent-ai",
+      "displayName": "Windows agent AI/nav lane (no renderer)",
+      "inherits": "agent-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ai",
+      "cacheVariables": {
+        "HBN_HDRP_AUTO": "OFF",
+        "HBN_ENABLE_NAV": "ON",
+        "HBN_ENABLE_AI": "ON",
+        "HBN_BUILD_NAV_BAKE": "ON"
+      }
+    },
+    {
+      "name": "agent-video",
+      "displayName": "Windows agent video lane",
+      "inherits": "agent-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/video",
+      "cacheVariables": {
+        "HBN_ENABLE_VIDEO": "ON"
+      }
+    },
+    {
+      "name": "agent-full",
+      "displayName": "Windows agent full lane",
+      "inherits": "agent-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/full",
+      "cacheVariables": {
+        "HBN_ENABLE_NAV": "ON",
+        "HBN_ENABLE_AI": "ON",
+        "HBN_ENABLE_VIDEO": "ON",
+        "HBN_ENABLE_STREAMING": "ON",
+        "HBN_BUILD_NAV_BAKE": "ON",
+        "HBN_BUILD_WORLD_BAKE": "ON"
+      }
+    },
+    {
+      "name": "win-ninja-base",
+      "hidden": true,
+      "inherits": "base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "Ninja",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows"
+      }
+    },
+    {
+      "name": "agent-ninja-base",
+      "displayName": "Windows agent base (Ninja + compiler cache)",
+      "inherits": "win-ninja-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ninja-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/build/vcpkg_installed",
+        "VCPKG_MANIFEST_INSTALL": "OFF",
+        "HBN_USE_COMPILER_CACHE": "ON",
+        "HBN_ENABLE_EDITOR": "ON",
+        "HBN_ENABLE_AUDIO": "ON",
+        "HBN_ENABLE_UI": "ON",
+        "HBN_ENABLE_LOCALIZATION": "ON",
+        "HBN_ENABLE_SCRIPT_CSHARP": "ON",
+        "HBN_ENABLE_VFX": "ON",
+        "HBN_ENABLE_VIDEO": "OFF",
+        "HBN_ENABLE_STREAMING": "OFF",
+        "HBN_ENABLE_NAV": "OFF",
+        "HBN_ENABLE_AI": "OFF",
+        "HBN_ENABLE_PHYSICS2D": "ON",
+        "HBN_BUILD_TESTS": "ON",
+        "HBN_BUILD_AI0_SPIKE": "OFF",
+        "HBG_BUILD_TESTS": "OFF",
+        "HBG_BUILD_SHADER_TOOLS": "OFF",
+        "HBG_BUILD_SHADERS": "OFF",
+        "HBG_IDL_CODEGEN": "OFF"
+      }
+    },
+    {
+      "name": "agent-ninja-cpu",
+      "displayName": "Windows agent CPU lane (Ninja + compiler cache, no renderer)",
+      "inherits": "agent-ninja-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ninja-cpu",
+      "cacheVariables": {
+        "HBN_HDRP_AUTO": "OFF"
+      }
+    },
+    {
+      "name": "agent-ninja-ai",
+      "displayName": "Windows agent AI/nav lane (Ninja + compiler cache, no renderer)",
+      "inherits": "agent-ninja-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ninja-ai",
+      "cacheVariables": {
+        "HBN_HDRP_AUTO": "OFF",
+        "HBN_ENABLE_NAV": "ON",
+        "HBN_ENABLE_AI": "ON",
+        "HBN_BUILD_NAV_BAKE": "ON"
+      }
+    },
+    {
+      "name": "agent-ninja-video",
+      "displayName": "Windows agent video lane (Ninja + compiler cache)",
+      "inherits": "agent-ninja-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ninja-video",
+      "cacheVariables": {
+        "HBN_ENABLE_VIDEO": "ON"
+      }
+    },
+    {
+      "name": "agent-ninja-full",
+      "displayName": "Windows agent full lane (Ninja + compiler cache)",
+      "inherits": "agent-ninja-base",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ninja-full",
+      "cacheVariables": {
+        "HBN_ENABLE_NAV": "ON",
+        "HBN_ENABLE_AI": "ON",
+        "HBN_ENABLE_VIDEO": "ON",
+        "HBN_ENABLE_STREAMING": "ON",
+        "HBN_BUILD_NAV_BAKE": "ON",
+        "HBN_BUILD_WORLD_BAKE": "ON"
       }
     },
     {

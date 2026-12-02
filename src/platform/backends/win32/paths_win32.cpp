@@ -7,6 +7,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winnls.h>
 
 #include "win32_util.hpp"
 
@@ -73,6 +74,38 @@ Result<std::string> executableDirectory() {
         return Result<std::string>::failure("executable has no parent directory");
     }
     return Result<std::string>::success(win32::toUtf8(parent.native()));
+}
+
+std::string systemLocale() {
+    wchar_t locale[LOCALE_NAME_MAX_LENGTH]{};
+    if (GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH) <= 0) {
+        return "en";
+    }
+    const std::string value = win32::toUtf8(locale);
+    return value.size() >= 2 && (value[0] == 'z' || value[0] == 'Z') &&
+                   (value[1] == 'h' || value[1] == 'H')
+               ? "zh-Hans"
+               : "en";
+}
+
+std::string systemCjkFontPath() {
+    wchar_t windowsDirectory[MAX_PATH]{};
+    const UINT length = GetWindowsDirectoryW(windowsDirectory, MAX_PATH);
+    if (length == 0 || length >= static_cast<UINT>(MAX_PATH)) {
+        return {};
+    }
+
+    const std::filesystem::path fonts = std::filesystem::path(windowsDirectory) / L"Fonts";
+    const wchar_t* candidates[] = {L"msyh.ttc", L"msyh.ttf", L"simhei.ttf", L"simsun.ttc",
+                                   L"NotoSansSC-VF.ttf"};
+    for (const wchar_t* candidate : candidates) {
+        std::error_code error;
+        const std::filesystem::path path = fonts / candidate;
+        if (std::filesystem::is_regular_file(path, error) && !error) {
+            return win32::toUtf8(path.native());
+        }
+    }
+    return {};
 }
 
 } // namespace hbn::platform

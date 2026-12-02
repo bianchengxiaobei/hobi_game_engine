@@ -1,5 +1,6 @@
 #include "app/window.h"
 #include "core/log.h"
+#include "screenshot_compare.hpp"
 
 #include <hbn/components/render.hpp>
 #include <hbn/render/ecs_bridge.hpp>
@@ -10,6 +11,7 @@
 #include <hbn/scene/camera_pipeline.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/render_sync.hpp>
+#include <hbn/scene/sprite_geometry.hpp>
 #include <hbn/world/world.hpp>
 
 #include <asset/material.h>
@@ -24,6 +26,10 @@
 #include <anim/core/Hash.h>
 #include <anim/core/Math.h>
 #include <anim/skeleton/Skeleton.h>
+#endif
+
+#if defined(HBN_HAS_ANIM_CONVERTER)
+#include "SkeletonLoader.h"
 #endif
 
 #include <algorithm>
@@ -62,12 +68,20 @@ struct Options {
     bool animatedScene = false;
     bool animatedMorphScene = false;
     bool animatedSparseScene = false;
+    bool humanoidScene = false;
     bool morphScene = false;
     bool cullingScene = false;
     bool cookieScene = false;
     bool layerScene = false;
+    bool spriteScene = false;
+    bool spriteAlphaScene = false;
+    bool spriteSkinScene = false;
+    bool spriteMaskScene = false;
+    std::string humanoidClipPath;
+    std::string humanoidSkeletonPath;
     std::string screenshotPath;
     std::string goldenPath;
+    hbn::test::GoldenCompareOptions goldenOptions;
 };
 
 bool parseBackend(std::string_view name, bgfx::RendererType::Enum& backend) {
@@ -88,6 +102,16 @@ bool parseBackend(std::string_view name, bgfx::RendererType::Enum& backend) {
 
 bool parseOptions(int argc, char** argv, Options& options) {
     for (int i = 1; i < argc; ++i) {
+        bool goldenArg = false;
+        std::string goldenError;
+        if (!hbn::test::applyGoldenCompareArg(argv[i], options.goldenOptions, goldenArg,
+                                              &goldenError)) {
+            std::fprintf(stderr, "%s\n", goldenError.c_str());
+            return false;
+        }
+        if (goldenArg) {
+            continue;
+        }
         if (std::strcmp(argv[i], "--require-device") == 0) {
             options.requireDevice = true;
         } else if (std::strncmp(argv[i], "--backend=", 10) == 0) {
@@ -107,17 +131,28 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.animatedScene = sceneName == "animated";
             options.animatedMorphScene = sceneName == "animated_morph";
             options.animatedSparseScene = sceneName == "animated_sparse";
+            options.humanoidScene = sceneName == "humanoid";
             options.morphScene = sceneName == "morph";
             options.cullingScene = sceneName == "culling";
             options.cookieScene = sceneName == "cookie";
             options.layerScene = sceneName == "layers";
+            options.spriteScene = sceneName == "sprite";
+            options.spriteAlphaScene = sceneName == "sprite_alpha";
+            options.spriteSkinScene = sceneName == "sprite_skin";
+            options.spriteMaskScene = sceneName == "sprite_mask";
             if (sceneName != "smoke" && !options.referenceScene && !options.skinScene &&
                 !options.animatedScene && !options.animatedMorphScene &&
-                !options.animatedSparseScene && !options.morphScene && !options.cullingScene &&
-                !options.cookieScene && !options.layerScene) {
+                !options.animatedSparseScene && !options.humanoidScene && !options.morphScene &&
+                !options.cullingScene && !options.cookieScene && !options.layerScene &&
+                !options.spriteScene && !options.spriteAlphaScene && !options.spriteSkinScene &&
+                !options.spriteMaskScene) {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
             }
+        } else if (std::strncmp(argv[i], "--humanoid-clip=", 16) == 0) {
+            options.humanoidClipPath = argv[i] + 16;
+        } else if (std::strncmp(argv[i], "--humanoid-skeleton=", 20) == 0) {
+            options.humanoidSkeletonPath = argv[i] + 20;
         } else if (std::strncmp(argv[i], "--screenshot=", 13) == 0) {
             options.screenshotPath = argv[i] + 13;
             if (options.screenshotPath.empty()) {
@@ -137,6 +172,15 @@ bool parseOptions(int argc, char** argv, Options& options) {
     }
     if (!options.goldenPath.empty() && options.screenshotPath.empty()) {
         std::fprintf(stderr, "--golden requires --screenshot\n");
+        return false;
+    }
+    if (options.goldenOptions.enabled() && options.goldenPath.empty()) {
+        std::fprintf(stderr, "--golden-tolerance requires --golden\n");
+        return false;
+    }
+    if (options.humanoidScene &&
+        (options.humanoidClipPath.empty() || options.humanoidSkeletonPath.empty())) {
+        std::fprintf(stderr, "--scene=humanoid requires --humanoid-clip and --humanoid-skeleton\n");
         return false;
     }
     return true;
@@ -204,10 +248,17 @@ bool waitForScreenshot(const std::string& path, const std::uint16_t width,
                     }
                     return false;
                 }
-                if (error != nullptr) {
-                    error->clear();
+                std::array<unsigned char, 12> tail{};
+                file.seekg(-12, std::ios::end);
+                static const unsigned char kPngEnd[12] = {0x00, 0x00, 0x00, 0x00, 'I',  'E',
+                                                          'N',  'D',  0xae, 0x42, 0x60, 0x82};
+                if (file.read(reinterpret_cast<char*>(tail.data()), tail.size()) &&
+                    std::memcmp(tail.data(), kPngEnd, sizeof(kPngEnd)) == 0) {
+                    if (error != nullptr) {
+                        error->clear();
+                    }
+                    return true;
                 }
-                return true;
             }
         }
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -218,64 +269,6 @@ bool waitForScreenshot(const std::string& path, const std::uint16_t width,
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-}
-
-bool readFileBytes(const std::string& path, std::vector<unsigned char>& bytes, std::string* error) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        if (error != nullptr) {
-            *error = "could not open file: " + path;
-        }
-        return false;
-    }
-    file.seekg(0, std::ios::end);
-    const std::streamoff size = file.tellg();
-    if (size < 0) {
-        if (error != nullptr) {
-            *error = "could not determine file size: " + path;
-        }
-        return false;
-    }
-    file.seekg(0, std::ios::beg);
-    bytes.resize(static_cast<std::size_t>(size));
-    if (size > 0) {
-        file.read(reinterpret_cast<char*>(bytes.data()), size);
-        if (!file) {
-            if (error != nullptr) {
-                *error = "could not read file: " + path;
-            }
-            return false;
-        }
-    }
-    return true;
-}
-
-bool compareScreenshot(const std::string& actualPath, const std::string& goldenPath,
-                       std::string* error) {
-    std::vector<unsigned char> actual;
-    std::vector<unsigned char> golden;
-    if (!readFileBytes(actualPath, actual, error) || !readFileBytes(goldenPath, golden, error)) {
-        return false;
-    }
-    if (actual.size() != golden.size()) {
-        if (error != nullptr) {
-            *error = "screenshot size mismatch: actual=" + std::to_string(actual.size()) +
-                     " golden=" + std::to_string(golden.size());
-        }
-        return false;
-    }
-    for (std::size_t index = 0; index < actual.size(); ++index) {
-        if (actual[index] != golden[index]) {
-            if (error != nullptr) {
-                *error = "screenshot byte mismatch at offset " + std::to_string(index);
-            }
-            return false;
-        }
-    }
-    if (error != nullptr) {
-        error->clear();
-    }
-    return true;
 }
 
 hbg::asset::Mesh makeCubeMesh() {
@@ -480,6 +473,143 @@ void buildAnimatedSparseScene(hbg::render::RenderScene& scene) {
     scene.bounds.max = hbg::Vec3(1.5f, 1.7f, 0.5f);
 }
 
+#if defined(HBN_HAS_ANIM_CONVERTER)
+hbn::Mat4 toEngine(const anim::Mat4& source) {
+    hbn::Mat4 result = hbn::Mat4::identity();
+    const float* values = glm::value_ptr(source);
+    for (std::size_t index = 0; index < 16; ++index) {
+        result.values[index] = values[index];
+    }
+    return result;
+}
+
+hbn::Vec3 toEngine(const anim::Vec3& source) { return hbn::Vec3{source.x, source.y, source.z}; }
+
+hbn::Quat toEngine(const anim::Quat& source) {
+    return hbn::Quat{source.x, source.y, source.z, source.w};
+}
+
+hbg::asset::Mesh makeHumanoidMesh(const anim::converter::SkeletonAsset& skeleton) {
+    hbg::asset::Mesh mesh;
+    mesh.name = "humanoid_stick";
+    mesh.hasSkin = true;
+
+    const auto& bones = skeleton.skeleton.bones;
+    std::vector<anim::Mat4> restWorld(bones.size(), anim::Mat4(1.0f));
+    for (std::size_t index = 0; index < bones.size(); ++index) {
+        const anim::Bone& bone = bones[index];
+        const anim::Mat4 local = bone.restLocal.toMatrix();
+        restWorld[index] =
+            bone.parent >= 0 ? restWorld[static_cast<std::size_t>(bone.parent)] * local : local;
+    }
+
+    const auto addVertex = [&](const glm::vec3& position, const glm::vec3& normal,
+                               const std::int32_t bone) -> std::uint32_t {
+        hbg::asset::MeshVertex vertex;
+        vertex.position = hbg::Vec3(position.x, position.y, position.z);
+        vertex.normal = hbg::Vec3(normal.x, normal.y, normal.z);
+        vertex.tangent = hbg::Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        vertex.texcoord0 = hbg::Vec2(0.0f, 0.0f);
+        vertex.skinJoints = hbg::Vec4(static_cast<float>(bone), 0.0f, 0.0f, 0.0f);
+        vertex.skinWeights = hbg::Vec4(1.0f, 0.0f, 0.0f, 0.0f);
+        const std::uint32_t index = static_cast<std::uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back(vertex);
+        mesh.boneWeights.resize(mesh.vertices.size());
+        mesh.boneWeights[index].weights = hbg::Vec4(1.0f, 0.0f, 0.0f, 0.0f);
+        mesh.boneWeights[index].joints = {static_cast<std::uint16_t>(bone), 0, 0, 0};
+        const std::uint32_t first = static_cast<std::uint32_t>(mesh.skinInfluences.size());
+        mesh.skinInfluences.push_back(
+            hbg::asset::SkinInfluence{1.0f, static_cast<std::uint32_t>(bone)});
+        mesh.skinInfluenceRanges.push_back(hbg::asset::SkinInfluenceRange{first, 1});
+        return index;
+    };
+
+    const auto addCube = [&](const glm::vec3& center, const std::int32_t bone) {
+        constexpr float half = 0.025f;
+        const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
+        for (int x = -1; x <= 1; x += 2) {
+            for (int y = -1; y <= 1; y += 2) {
+                for (int z = -1; z <= 1; z += 2) {
+                    (void)addVertex(center + glm::vec3(half * x, half * y, half * z),
+                                    glm::vec3(0.0f, 0.0f, 1.0f), bone);
+                }
+            }
+        }
+        const std::uint32_t faces[] = {0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1,
+                                       2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3};
+        for (const std::uint32_t face : faces) {
+            mesh.indices.push_back(base + face);
+        }
+    };
+
+    const auto addQuad = [&](const glm::vec3& parent, const glm::vec3& child, const glm::vec3& side,
+                             const std::int32_t parentBone, const std::int32_t childBone) {
+        constexpr float half = 0.018f;
+        const glm::vec3 normal = glm::normalize(glm::cross(child - parent, side));
+        const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
+        (void)addVertex(parent - side * half, normal, parentBone);
+        (void)addVertex(parent + side * half, normal, parentBone);
+        (void)addVertex(child - side * half, normal, childBone);
+        (void)addVertex(child + side * half, normal, childBone);
+        mesh.indices.insert(mesh.indices.end(),
+                            {base, base + 1, base + 3, base, base + 3, base + 2});
+    };
+
+    for (std::size_t index = 0; index < bones.size(); ++index) {
+        const glm::vec3 position(restWorld[index][3]);
+        addCube(position, static_cast<std::int32_t>(index));
+        const std::int32_t parent = bones[index].parent;
+        if (parent < 0) {
+            continue;
+        }
+        const glm::vec3 parentPosition(restWorld[static_cast<std::size_t>(parent)][3]);
+        const glm::vec3 direction = position - parentPosition;
+        if (glm::length(direction) <= 1.0e-5f) {
+            continue;
+        }
+        glm::vec3 side = glm::cross(glm::normalize(direction), glm::vec3(0.0f, 0.0f, 1.0f));
+        if (glm::length(side) <= 1.0e-5f) {
+            side = glm::cross(glm::normalize(direction), glm::vec3(1.0f, 0.0f, 0.0f));
+        }
+        side = glm::normalize(side);
+        addQuad(parentPosition, position, side, parent, static_cast<std::int32_t>(index));
+        addQuad(parentPosition, position, glm::normalize(glm::cross(side, direction)), parent,
+                static_cast<std::int32_t>(index));
+    }
+
+    mesh.hasNormals = true;
+    mesh.hasTangents = true;
+    mesh.hasUv0 = true;
+    mesh.bounds.min = hbg::Vec3(-1.0f, 0.0f, -1.0f);
+    mesh.bounds.max = hbg::Vec3(1.0f, 2.0f, 1.0f);
+    for (const hbg::asset::MeshVertex& vertex : mesh.vertices) {
+        mesh.bounds.min.x = std::min(mesh.bounds.min.x, vertex.position.x);
+        mesh.bounds.min.y = std::min(mesh.bounds.min.y, vertex.position.y);
+        mesh.bounds.min.z = std::min(mesh.bounds.min.z, vertex.position.z);
+        mesh.bounds.max.x = std::max(mesh.bounds.max.x, vertex.position.x);
+        mesh.bounds.max.y = std::max(mesh.bounds.max.y, vertex.position.y);
+        mesh.bounds.max.z = std::max(mesh.bounds.max.z, vertex.position.z);
+    }
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = static_cast<std::uint32_t>(mesh.indices.size());
+    submesh.bounds = mesh.bounds;
+    mesh.submeshes.push_back(submesh);
+    return mesh;
+}
+
+void buildHumanoidScene(hbg::render::RenderScene& scene,
+                        const anim::converter::SkeletonAsset& skeleton) {
+    scene.sourcePath = "humanoid";
+    scene.meshes.push_back(makeHumanoidMesh(skeleton));
+    hbg::asset::Material material;
+    material.name = "humanoid_bones";
+    material.type = hbg::asset::MaterialType::Unlit;
+    material.baseColorFactor = hbg::Vec4(0.20f, 0.90f, 0.95f, 1.0f);
+    scene.materials.push_back(std::move(material));
+    scene.bounds = scene.meshes.front().bounds;
+}
+#endif
+
 hbg::asset::Mesh makeMorphCubeMesh() {
     hbg::asset::Mesh mesh = makeCubeMesh();
     mesh.name = "smoke_morph_cube";
@@ -583,6 +713,19 @@ int main(int argc, char** argv) {
 
     const auto width = static_cast<std::uint16_t>(window.width());
     const auto height = static_cast<std::uint16_t>(window.height());
+#if defined(HBN_HAS_ANIM_CONVERTER)
+    anim::converter::SkeletonAsset humanoidSkeleton;
+    if (options.humanoidScene) {
+        std::string skeletonError;
+        if (!anim::converter::loadSkeletonFile(options.humanoidSkeletonPath, humanoidSkeleton,
+                                               skeletonError)) {
+            std::fprintf(stderr, "humanoid skeleton load failed: %s\n", skeletonError.c_str());
+            window.shutdown();
+            hbg::log::shutdown();
+            return 1;
+        }
+    }
+#endif
     hbg::render::RenderScene scene;
     if (options.referenceScene) {
         buildReferenceScene(scene);
@@ -592,6 +735,10 @@ int main(int argc, char** argv) {
         buildAnimatedScene(scene);
     } else if (options.animatedSparseScene) {
         buildAnimatedSparseScene(scene);
+#if defined(HBN_HAS_ANIM_CONVERTER)
+    } else if (options.humanoidScene) {
+        buildHumanoidScene(scene, humanoidSkeleton);
+#endif
     } else if (options.morphScene || options.animatedMorphScene) {
         buildMorphScene(scene);
     } else if (options.cookieScene) {
@@ -608,50 +755,75 @@ int main(int argc, char** argv) {
                                                                                        : 1;
     const std::size_t visibleCount =
         (options.cullingScene || options.layerScene) ? 1 : renderableCount;
-    const bool hasAnimation =
-        options.animatedScene || options.animatedMorphScene || options.animatedSparseScene;
+    const bool hasAnimation = options.animatedScene || options.animatedMorphScene ||
+                              options.animatedSparseScene || options.humanoidScene;
     hbn::asset::AssetGuid animatedClipGuid;
     std::vector<std::uint8_t> animatedClipBytes;
 #if defined(HBN_HAS_ANIM)
     if (hasAnimation) {
-        anim::BoneLocalClip clip;
-        clip.length = 1.0f;
-        clip.looping = false;
-        if (options.animatedSparseScene) {
-            constexpr std::array<float, kAnimatedSparseBoneCount> kSparseOffsets{
-                -0.9f, 0.7f, -0.5f, 0.9f, -0.9f, 0.5f, -0.7f, 0.9f};
-            for (std::size_t bone = 0; bone < kAnimatedSparseBoneCount; ++bone) {
+#if defined(HBN_HAS_ANIM_CONVERTER)
+        if (options.humanoidScene) {
+            std::ifstream file(options.humanoidClipPath, std::ios::binary);
+            if (!file) {
+                std::fprintf(stderr, "humanoid clip open failed: %s\n",
+                             options.humanoidClipPath.c_str());
+                window.shutdown();
+                hbg::log::shutdown();
+                return 1;
+            }
+            animatedClipBytes.assign(std::istreambuf_iterator<char>(file),
+                                     std::istreambuf_iterator<char>());
+            if (animatedClipBytes.empty()) {
+                std::fprintf(stderr, "humanoid clip is empty: %s\n",
+                             options.humanoidClipPath.c_str());
+                window.shutdown();
+                hbg::log::shutdown();
+                return 1;
+            }
+        } else
+#endif
+        {
+            anim::BoneLocalClip clip;
+            clip.length = 1.0f;
+            clip.looping = false;
+            if (options.animatedSparseScene) {
+                constexpr std::array<float, kAnimatedSparseBoneCount> kSparseOffsets{
+                    -0.9f, 0.7f, -0.5f, 0.9f, -0.9f, 0.5f, -0.7f, 0.9f};
+                for (std::size_t bone = 0; bone < kAnimatedSparseBoneCount; ++bone) {
+                    anim::BoneChannel channel;
+                    channel.boneIndex = static_cast<std::int32_t>(bone);
+                    channel.hasPosition = 1;
+                    channel.position[0].keys = {
+                        anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+                        anim::Keyframe{1.0f, kSparseOffsets[bone], 0.0f, 0.0f},
+                    };
+                    clip.channels.push_back(channel);
+                }
+            } else {
+                anim::Skeleton source;
+                (void)source.addBone(anim::hashString("Root"), -1, anim::Transform::identity());
                 anim::BoneChannel channel;
-                channel.boneIndex = static_cast<std::int32_t>(bone);
+                channel.boneIndex = 0;
                 channel.hasPosition = 1;
                 channel.position[0].keys = {
-                    anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
-                    anim::Keyframe{1.0f, kSparseOffsets[bone], 0.0f, 0.0f},
+                    anim::Keyframe{0.0f, 0.0f, 0.0f, 1.0f},
+                    anim::Keyframe{1.0f, 1.0f, 1.0f, 0.0f},
                 };
                 clip.channels.push_back(channel);
+                anim::PropertyChannel morphProperty;
+                morphProperty.path = anim::hashString("Mesh");
+                morphProperty.attribute = anim::hashString("Shift");
+                morphProperty.curve.keys = {
+                    anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+                    anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
+                };
+                clip.properties.push_back(morphProperty);
             }
-        } else {
-            anim::Skeleton source;
-            (void)source.addBone(anim::hashString("Root"), -1, anim::Transform::identity());
-            anim::BoneChannel channel;
-            channel.boneIndex = 0;
-            channel.hasPosition = 1;
-            channel.position[0].keys = {
-                anim::Keyframe{0.0f, 0.0f, 0.0f, 1.0f},
-                anim::Keyframe{1.0f, 1.0f, 1.0f, 0.0f},
-            };
-            clip.channels.push_back(channel);
-            anim::PropertyChannel morphProperty;
-            morphProperty.path = anim::hashString("Mesh");
-            morphProperty.attribute = anim::hashString("Shift");
-            morphProperty.curve.keys = {
-                anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
-                anim::Keyframe{1.0f, 1.0f, 0.0f, 0.0f},
-            };
-            clip.properties.push_back(morphProperty);
+            animatedClipBytes = anim::encodeClip(clip);
         }
-        animatedClipBytes = anim::encodeClip(clip);
-        animatedClipGuid.bytes[0] = options.animatedSparseScene ? 0x43 : 0x42;
+        animatedClipGuid.bytes[0] = options.humanoidScene         ? 0x44
+                                    : options.animatedSparseScene ? 0x43
+                                                                  : 0x42;
         animatedClipGuid.bytes[15] = 0x5a;
     }
 #endif
@@ -696,6 +868,56 @@ int main(int argc, char** argv) {
                 world.registry().emplace<hbn::AnimationPlayer>(renderable, std::move(player));
             });
         world.commands().flush(world.registry());
+#if defined(HBN_HAS_ANIM_CONVERTER)
+    } else if (options.humanoidScene) {
+        const auto& bones = humanoidSkeleton.skeleton.bones;
+        std::vector<hbn::PersistentId> joints;
+        joints.reserve(bones.size());
+        for (std::size_t index = 0; index < bones.size(); ++index) {
+            const anim::Bone& bone = bones[index];
+            const hbn::PersistentId parent = bone.parent >= 0
+                                                 ? joints[static_cast<std::size_t>(bone.parent)]
+                                                 : hbn::PersistentId{};
+            const hbn::PersistentId joint = world.commands().create(
+                parent, [&world, &bone, &humanoidSkeleton, index](const entt::entity entity) {
+                    hbn::LocalTransform local;
+                    local.position = toEngine(bone.restLocal.translation);
+                    local.rotation = toEngine(bone.restLocal.rotation);
+                    local.scale = toEngine(bone.restLocal.scale);
+                    world.registry().emplace<hbn::LocalTransform>(entity, local);
+                    hbn::components::LocalToWorld transform;
+                    transform.value = hbn::Mat4::identity();
+                    world.registry().emplace<hbn::components::LocalToWorld>(entity, transform);
+                    world.registry().emplace<hbn::Name>(
+                        entity, hbn::Name{humanoidSkeleton.boneNames[index]});
+                });
+            joints.push_back(joint);
+        }
+        world.commands().create(
+            {}, [&world, &bones, joints, animatedClipGuid, &scene](const entt::entity renderable) {
+                hbn::components::LocalToWorld transform;
+                transform.value = hbn::Mat4::identity();
+                world.registry().emplace<hbn::components::LocalToWorld>(renderable, transform);
+                hbn::components::RenderBounds bounds;
+                bounds.value.min = scene.bounds.min;
+                bounds.value.max = scene.bounds.max;
+                world.registry().emplace<hbn::components::RenderBounds>(renderable, bounds);
+                world.registry().emplace<hbn::components::MaterialMeshInfo>(
+                    renderable, hbn::components::MaterialMeshInfo::fromArrayIndices(0, 0));
+                hbn::SkinBinding skin;
+                skin.joints = joints;
+                skin.inverseBindMatrices.reserve(bones.size());
+                for (const anim::Bone& bone : bones) {
+                    skin.inverseBindMatrices.push_back(toEngine(bone.inverseBind));
+                }
+                world.registry().emplace<hbn::SkinBinding>(renderable, std::move(skin));
+                hbn::AnimationPlayer player;
+                player.clips = {animatedClipGuid};
+                player.speed = 1.0f;
+                world.registry().emplace<hbn::AnimationPlayer>(renderable, std::move(player));
+            });
+        world.commands().flush(world.registry());
+#endif
     } else if (options.skinScene || options.animatedScene) {
         const hbn::PersistentId jointId =
             world.commands().create({}, [&world](const entt::entity entity) {
@@ -802,18 +1024,21 @@ int main(int argc, char** argv) {
     camera.nearClip = 0.1f;
     camera.farClip = 100.0f;
     camera.cullingMask = options.layerScene ? 0x00000001U : 0xffffffffU;
+    camera.clearColor = hbn::Vec4{0.0627f, 0.0627f, 0.0941f, 1.0f};
     world.registry().emplace<hbn::Camera>(cameraEntity, camera);
     world.registry().emplace<hbn::Name>(cameraEntity, hbn::Name{"main"});
     hbn::components::LocalToWorld cameraTransform;
-    const bool skinnedScene =
-        options.skinScene || options.animatedScene || options.animatedSparseScene;
-    const hbg::Vec3 cameraPosition = options.animatedSparseScene ? hbg::Vec3(0.0f, 0.0f, 4.5f)
-                                     : skinnedScene              ? hbg::Vec3(0.0f, 1.3f, 4.0f)
-                                     : options.referenceScene    ? hbg::Vec3(0.0f, 1.5f, 6.0f)
-                                                                 : hbg::Vec3(0.0f, 0.0f, 3.0f);
-    const hbg::Vec3 cameraTarget = options.animatedSparseScene ? hbg::Vec3(0.0f, 0.0f, 0.0f)
-                                   : skinnedScene              ? hbg::Vec3(0.0f, 0.9f, 0.0f)
-                                                               : hbg::Vec3(0.0f, 0.0f, 0.0f);
+    const bool skinnedScene = options.skinScene || options.animatedScene ||
+                              options.animatedSparseScene || options.humanoidScene;
+    const hbg::Vec3 cameraPosition = options.humanoidScene         ? hbg::Vec3(0.0f, 1.0f, 3.2f)
+                                     : options.animatedSparseScene ? hbg::Vec3(0.0f, 0.0f, 4.5f)
+                                     : skinnedScene                ? hbg::Vec3(0.0f, 1.3f, 4.0f)
+                                     : options.referenceScene      ? hbg::Vec3(0.0f, 1.5f, 6.0f)
+                                                                   : hbg::Vec3(0.0f, 0.0f, 3.0f);
+    const hbg::Vec3 cameraTarget = options.humanoidScene         ? hbg::Vec3(0.0f, 1.0f, 0.0f)
+                                   : options.animatedSparseScene ? hbg::Vec3(0.0f, 0.0f, 0.0f)
+                                   : skinnedScene                ? hbg::Vec3(0.0f, 0.9f, 0.0f)
+                                                                 : hbg::Vec3(0.0f, 0.0f, 0.0f);
     cameraTransform.value =
         hbg::inverse(hbg::lookAtRH(cameraPosition, cameraTarget, hbg::Vec3(0.0f, 1.0f, 0.0f)));
     world.registry().emplace<hbn::components::LocalToWorld>(cameraEntity, cameraTransform);
@@ -821,8 +1046,7 @@ int main(int argc, char** argv) {
     const entt::entity lightEntity = world.registry().create();
     hbn::Light light;
     const bool litReference = options.referenceScene || skinnedScene || options.morphScene ||
-                              options.animatedMorphScene || options.cookieScene ||
-                              options.animatedSparseScene;
+                              options.animatedMorphScene || options.cookieScene;
     const bool cookieLight = options.cookieScene;
     light.type = cookieLight ? hbn::LightType::Spot : hbn::LightType::Directional;
     light.color = litReference ? hbg::Vec3(1.0f, 0.95f, 0.9f) : hbg::Vec3(1.0f, 0.9f, 0.8f);
@@ -871,6 +1095,218 @@ int main(int argc, char** argv) {
         spot.iesSamples = {1.0f, 0.9f, 0.7f, 0.4f, 0.15f, 0.0f, 0.0f, 0.0f};
         spot.iesCut = 0.5f;
         spot.hasIes = true;
+    }
+
+    if (options.spriteScene || options.spriteAlphaScene || options.spriteSkinScene ||
+        options.spriteMaskScene) {
+        hbg::asset::ImageAsset image;
+        image.name = "sprite-nine-slice";
+        image.width = 16;
+        image.height = 16;
+        image.format = hbg::gfx::TextureFormat::RGBA8;
+        image.pixels.resize(16U * 16U * 4U);
+        for (std::uint32_t y = 0; y < 16; ++y) {
+            for (std::uint32_t x = 0; x < 16; ++x) {
+                const bool borderX = x < 4U || x >= 12U;
+                const bool borderY = y < 4U || y >= 12U;
+                const bool checker = ((x / 2U) + (y / 2U)) % 2U == 0U;
+                const std::uint8_t red =
+                    borderX && borderY ? 230U : (borderX || borderY ? 60U : (checker ? 70U : 40U));
+                const std::uint8_t green =
+                    borderX && borderY ? 60U : (borderX || borderY ? 200U : (checker ? 120U : 80U));
+                const std::uint8_t blue =
+                    borderX && borderY ? 60U
+                                       : (borderX || borderY ? 100U : (checker ? 240U : 170U));
+                const std::size_t index = (static_cast<std::size_t>(y) * 16U + x) * 4U;
+                image.pixels[index + 0U] = red;
+                image.pixels[index + 1U] = green;
+                image.pixels[index + 2U] = blue;
+                image.pixels[index + 3U] = 255U;
+            }
+        }
+        scene.images.push_back(std::move(image));
+        scene.imageIds.push_back(1);
+        const int imageIndex = static_cast<int>(scene.images.size() - 1);
+
+        int alphaImageIndex = -1;
+        if (options.spriteAlphaScene) {
+            hbg::asset::ImageAsset alpha;
+            alpha.name = "sprite-alpha-mask";
+            alpha.width = 16;
+            alpha.height = 16;
+            alpha.format = hbg::gfx::TextureFormat::RGBA8;
+            alpha.pixels.resize(16U * 16U * 4U);
+            for (std::uint32_t y = 0; y < 16; ++y) {
+                for (std::uint32_t x = 0; x < 16; ++x) {
+                    const std::size_t index = (static_cast<std::size_t>(y) * 16U + x) * 4U;
+                    const std::uint8_t value = x < 8U ? 0U : 255U;
+                    alpha.pixels[index + 0U] = value;
+                    alpha.pixels[index + 1U] = value;
+                    alpha.pixels[index + 2U] = value;
+                    alpha.pixels[index + 3U] = 255U;
+                }
+            }
+            scene.images.push_back(std::move(alpha));
+            scene.imageIds.push_back(2);
+            alphaImageIndex = static_cast<int>(scene.images.size() - 1);
+        }
+
+        if (options.spriteMaskScene) {
+            hbg::asset::ImageAsset maskImage;
+            maskImage.name = "sprite-mask-alpha";
+            maskImage.width = 16;
+            maskImage.height = 16;
+            maskImage.format = hbg::gfx::TextureFormat::RGBA8;
+            maskImage.pixels.resize(16U * 16U * 4U);
+            for (std::uint32_t y = 0; y < 16; ++y) {
+                for (std::uint32_t x = 0; x < 16; ++x) {
+                    const std::size_t index = (static_cast<std::size_t>(y) * 16U + x) * 4U;
+                    const std::uint8_t alpha = x < 8U ? 255U : 0U;
+                    maskImage.pixels[index + 0U] = 255U;
+                    maskImage.pixels[index + 1U] = 255U;
+                    maskImage.pixels[index + 2U] = 255U;
+                    maskImage.pixels[index + 3U] = alpha;
+                }
+            }
+            scene.images.push_back(std::move(maskImage));
+            scene.imageIds.push_back(3);
+            const int maskImageIndex = static_cast<int>(scene.images.size() - 1);
+            const auto appendMaskSprite = [&](const hbg::Mat4& world, const hbg::Vec4& color,
+                                              const hbg::render::SpriteMaskMode mode,
+                                              const std::uint8_t depth, const bool source) {
+                hbg::render::Sprite sprite;
+                sprite.imageIndex = source ? maskImageIndex : imageIndex;
+                sprite.uvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+                sprite.size = source ? hbg::Vec2{2.0F, 2.0F} : hbg::Vec2{1.8F, 0.8F};
+                sprite.pivot = hbg::Vec2{0.5F, 0.5F};
+                sprite.color = color;
+                sprite.world = world;
+                sprite.maskSource = source;
+                sprite.maskCutoff = 0.5F;
+                sprite.maskMode = mode;
+                sprite.maskDepth = depth;
+                sprite.customSortPosition = true;
+                sprite.sortPosition = hbg::transformPoint(world, hbg::Vec3{0.0F, 0.0F, 0.0F});
+                const float halfWidth = source ? 1.0F : 0.9F;
+                const float halfHeight = source ? 1.0F : 0.4F;
+                const hbg::Vec3 corners[4] = {
+                    hbg::transformPoint(world, hbg::Vec3{-halfWidth, -halfHeight, 0.0F}),
+                    hbg::transformPoint(world, hbg::Vec3{halfWidth, -halfHeight, 0.0F}),
+                    hbg::transformPoint(world, hbg::Vec3{halfWidth, halfHeight, 0.0F}),
+                    hbg::transformPoint(world, hbg::Vec3{-halfWidth, halfHeight, 0.0F}),
+                };
+                sprite.worldBounds.min = corners[0];
+                sprite.worldBounds.max = corners[0];
+                for (const hbg::Vec3& corner : corners) {
+                    sprite.worldBounds.min.x = std::min(sprite.worldBounds.min.x, corner.x);
+                    sprite.worldBounds.min.y = std::min(sprite.worldBounds.min.y, corner.y);
+                    sprite.worldBounds.min.z = std::min(sprite.worldBounds.min.z, corner.z);
+                    sprite.worldBounds.max.x = std::max(sprite.worldBounds.max.x, corner.x);
+                    sprite.worldBounds.max.y = std::max(sprite.worldBounds.max.y, corner.y);
+                    sprite.worldBounds.max.z = std::max(sprite.worldBounds.max.z, corner.z);
+                }
+                scene.sprites.push_back(sprite);
+            };
+            const auto maskWorld = translationMatrix(0.0F, 0.0F, 0.5F);
+            appendMaskSprite(maskWorld, hbg::Vec4{1.0F, 1.0F, 1.0F, 1.0F},
+                             hbg::render::SpriteMaskMode::None, 0, true);
+            appendMaskSprite(translationMatrix(0.0F, 0.5F, 0.6F),
+                             hbg::Vec4{1.0F, 0.35F, 0.35F, 1.0F},
+                             hbg::render::SpriteMaskMode::VisibleInside, 1, false);
+            appendMaskSprite(translationMatrix(0.0F, -0.5F, 0.6F),
+                             hbg::Vec4{0.35F, 0.5F, 1.0F, 1.0F},
+                             hbg::render::SpriteMaskMode::VisibleOutside, 1, false);
+        }
+        if (options.spriteSkinScene) {
+            const hbg::Mat4 skinWorld = translationMatrix(0.0F, 0.0F, 0.5F);
+            hbg::render::Sprite sprite;
+            sprite.imageIndex = imageIndex;
+            sprite.uvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+            sprite.size = hbg::Vec2{1.6F, 1.2F};
+            sprite.pivot = hbg::Vec2{0.5F, 0.5F};
+            sprite.color = hbg::Vec4{1.0F, 1.0F, 1.0F, 1.0F};
+            sprite.world = skinWorld;
+            sprite.customGeometry = true;
+            const hbg::Vec3 local[4] = {
+                hbg::Vec3{-0.95F, -0.55F, 0.0F},
+                hbg::Vec3{0.95F, -0.55F, 0.0F},
+                hbg::Vec3{0.55F, 0.75F, 0.0F},
+                hbg::Vec3{-0.55F, 0.75F, 0.0F},
+            };
+            for (std::size_t corner = 0; corner < 4; ++corner) {
+                sprite.vertices[corner] = hbg::transformPoint(skinWorld, local[corner]);
+            }
+            sprite.customSortPosition = true;
+            sprite.sortPosition = hbg::transformPoint(skinWorld, hbg::Vec3{0.0F, 0.0F, 0.0F});
+            sprite.worldBounds.min = sprite.vertices[0];
+            sprite.worldBounds.max = sprite.vertices[0];
+            for (const hbg::Vec3& corner : sprite.vertices) {
+                sprite.worldBounds.min.x = std::min(sprite.worldBounds.min.x, corner.x);
+                sprite.worldBounds.min.y = std::min(sprite.worldBounds.min.y, corner.y);
+                sprite.worldBounds.min.z = std::min(sprite.worldBounds.min.z, corner.z);
+                sprite.worldBounds.max.x = std::max(sprite.worldBounds.max.x, corner.x);
+                sprite.worldBounds.max.y = std::max(sprite.worldBounds.max.y, corner.y);
+                sprite.worldBounds.max.z = std::max(sprite.worldBounds.max.z, corner.z);
+            }
+            scene.sprites.push_back(sprite);
+        } else if (!options.spriteMaskScene) {
+            hbn::scene::SpriteGeometryDesc desc;
+            desc.sourceRectPixels = hbn::Vec4{0.0F, 0.0F, 16.0F, 16.0F};
+            desc.borderPixels = hbn::Vec4{4.0F, 4.0F, 4.0F, 4.0F};
+            desc.pixelsPerUnit = 16.0F;
+            desc.targetSize = hbn::Vec2{1.5F, 1.0F};
+            desc.pivot = hbn::Vec2{0.5F, 0.5F};
+            const auto appendGeometry = [&](const hbn::scene::SpriteGeometryDesc& geometryDesc,
+                                            const float centerX) {
+                const hbn::scene::SpriteGeometry geometry =
+                    hbn::scene::buildSpriteGeometry(geometryDesc);
+                const hbg::Mat4 world = translationMatrix(centerX, 0.0F, 0.5F);
+                const hbg::Vec3 sortPosition = hbg::transformPoint(
+                    world, hbg::Vec3{geometry.sortOffset.x, geometry.sortOffset.y, 0.0F});
+                for (const hbn::scene::SpriteGeometryQuad& quad : geometry.quads) {
+                    hbg::render::Sprite sprite;
+                    sprite.imageIndex = imageIndex;
+                    sprite.uvRect =
+                        hbg::Vec4{quad.uvRect.x, quad.uvRect.y, quad.uvRect.z, quad.uvRect.w};
+                    sprite.size = hbg::Vec2{quad.rect.z, quad.rect.w};
+                    sprite.pivot =
+                        hbg::Vec2{-quad.rect.x / quad.rect.z, -quad.rect.y / quad.rect.w};
+                    sprite.color = hbg::Vec4{1.0F, 1.0F, 1.0F, 1.0F};
+                    sprite.world = world;
+                    if (alphaImageIndex >= 0) {
+                        sprite.secondaryImageIndices[0] = alphaImageIndex;
+                        sprite.secondaryMask = 1U;
+                    }
+                    sprite.customSortPosition = true;
+                    sprite.sortPosition = sortPosition;
+                    const float x0 = quad.rect.x;
+                    const float x1 = quad.rect.x + quad.rect.z;
+                    const float y0 = quad.rect.y;
+                    const float y1 = quad.rect.y + quad.rect.w;
+                    const hbg::Vec3 corners[4] = {
+                        hbg::transformPoint(world, hbg::Vec3{x0, y0, 0.0F}),
+                        hbg::transformPoint(world, hbg::Vec3{x1, y0, 0.0F}),
+                        hbg::transformPoint(world, hbg::Vec3{x1, y1, 0.0F}),
+                        hbg::transformPoint(world, hbg::Vec3{x0, y1, 0.0F}),
+                    };
+                    sprite.worldBounds.min = corners[0];
+                    sprite.worldBounds.max = corners[0];
+                    for (const hbg::Vec3& corner : corners) {
+                        sprite.worldBounds.min.x = std::min(sprite.worldBounds.min.x, corner.x);
+                        sprite.worldBounds.min.y = std::min(sprite.worldBounds.min.y, corner.y);
+                        sprite.worldBounds.min.z = std::min(sprite.worldBounds.min.z, corner.z);
+                        sprite.worldBounds.max.x = std::max(sprite.worldBounds.max.x, corner.x);
+                        sprite.worldBounds.max.y = std::max(sprite.worldBounds.max.y, corner.y);
+                        sprite.worldBounds.max.z = std::max(sprite.worldBounds.max.z, corner.z);
+                    }
+                    scene.sprites.push_back(sprite);
+                }
+            };
+            desc.drawMode = hbn::SpriteDrawMode::Sliced;
+            appendGeometry(desc, -0.76F);
+            desc.drawMode = hbn::SpriteDrawMode::Tiled;
+            appendGeometry(desc, 0.76F);
+        }
     }
 
     hbn::render::RenderDeviceConfig deviceConfig;
@@ -1016,10 +1452,15 @@ int main(int argc, char** argv) {
                 : options.animatedScene       ? "animated"
                 : options.animatedMorphScene  ? "animated_morph"
                 : options.animatedSparseScene ? "animated_sparse"
+                : options.humanoidScene       ? "humanoid"
                 : options.morphScene          ? "morph"
                 : options.cullingScene        ? "culling"
                 : options.cookieScene         ? "cookie"
                 : options.layerScene          ? "layers"
+                : options.spriteScene         ? "sprite"
+                : options.spriteAlphaScene    ? "sprite_alpha"
+                : options.spriteSkinScene     ? "sprite_skin"
+                : options.spriteMaskScene     ? "sprite_mask"
                                               : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,
@@ -1048,10 +1489,19 @@ int main(int argc, char** argv) {
                     sizeError ? 0ull : static_cast<unsigned long long>(screenshotBytes), width,
                     height);
         if (!options.goldenPath.empty()) {
-            if (!compareScreenshot(options.screenshotPath, options.goldenPath, &error)) {
+            hbn::test::GoldenCompareResult compareResult;
+            if (!hbn::test::compareGoldenScreenshot(options.screenshotPath, options.goldenPath,
+                                                    options.goldenOptions, &compareResult,
+                                                    &error)) {
                 return shutdownFailure(device, bridge, window, error.c_str());
             }
-            std::printf("render screenshot golden: match path=%s\n", options.goldenPath.c_str());
+            std::printf("render screenshot golden: match path=%s diff_pixels=%llu/%llu "
+                        "max_channel_delta=%d tolerance=%d max_diff_percent=%.3f\n",
+                        options.goldenPath.c_str(),
+                        static_cast<unsigned long long>(compareResult.diffPixels),
+                        static_cast<unsigned long long>(compareResult.totalPixels),
+                        compareResult.maxChannelDelta, options.goldenOptions.maxChannelDelta,
+                        options.goldenOptions.maxDiffPercent);
         }
     }
 

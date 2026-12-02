@@ -1,0 +1,5 @@
+add_executable(hbn_convex_decomposer main.cpp)
+target_link_libraries(hbn_convex_decomposer PRIVATE hbn_physics)
+hbn_set_engine_warnings(hbn_convex_decomposer)
+hbn_set_runtime_library(hbn_convex_decomposer)
+set_target_properties(hbn_convex_decomposer PROPERTIES FOLDER "tools")

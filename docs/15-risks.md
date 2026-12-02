@@ -14,7 +14,7 @@
 | R08 | insys Linux/macOS 后端未验证 | 中 | 中 | M1 起纳入 CI；先 headless 输入测试 | 连续两周编译红 -> 该平台降为「不保证」 |
 | R09 | C# ALC 无法卸载/热重载卡顿 | 中 | 高 | 程序集从 byte[] 加载；状态外置；GC 等待上限 | 重载 > 5s 或频繁失败 -> 降级为「重启 PIE 生效」 |
 | R10 | Parcel 远端合并冲突 | 中 | 中 | clone+diff 后合并；保留远端历史 | 冲突不可控 -> 新建仓库并从当前工作区重开历史 |
-| R11 | FFmpeg 专利/LGPL（后置） | 中 | 中 | 首版只 VP9/Opus；DLL 可替换 | 需要 H.264 -> 单独授权评估后再启用 |
+| R11 | FFmpeg 专利/LGPL（后置，D008/D038） | 中 | 中 | 首版只 VP9/Opus/WebM，引擎运行时 codec 白名单拒绝 H.264/AAC；DLL 可替换；vcpkg 默认二进制仍含 H.264/AAC 解码器，发布前法务复核 | 法务拒绝默认二进制 -> 切 vcpkg overlay 裁剪；需要 H.264 -> 单独授权评估后再启用 |
 | R12 | openal-soft LGPL 合规 | 低 | 中 | DLL 动态链接、可替换、NOTICE | 分发审核 -> 提供源码获取与替换说明 |
 | R13 | 编辑器范围蔓延 | 高 | 高 | 固定 beta 清单；2 个月硬期限 | 超期 -> 砍 Prefab 编辑/脚本编辑器 |
 | R14 | 1M 实体与编辑器/脚本叠加性能不达标 | 中 | 中 | 分场景基准；Tracy；预算表 | 未达标 -> 优先保证示例工程 60fps，1M 作为基准项 |
@@ -30,7 +30,7 @@
 按以下顺序执行，直到回到排期：
 
 1. Timeline 集成（保留 CineRig）。
-2. 音频遮挡/HRTF。
+2. 原生 Parcel audio zone/occlusion 组件（`AudioSourceMixComponent`、`AudioReverbZoneComponent`、`HBN.Audio.*` legacy fallback、音频遮挡 resolver、服务级 AABB zone 与 ECS `AudioReverbZone` 已落地）。
 3. 编辑器 Prefab 编辑。
 4. 脚本热重载 UI（保留 CLI/文件监视触发）。
 5. 多相机/RT。

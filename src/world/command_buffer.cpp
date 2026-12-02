@@ -78,6 +78,40 @@ PersistentId CommandBuffer::create(PersistentId parent, std::function<void(entt:
     return id;
 }
 
+PersistentId CommandBuffer::createWithId(PersistentId id, PersistentId parent,
+                                         std::function<void(entt::entity)> init) {
+    if (!id.valid()) {
+        return PersistentId::invalid();
+    }
+    commands_.emplace_back([id, parent, init = std::move(init)](entt::registry& registry) mutable {
+        PersistentIdIndex& index = ensureIndex(registry);
+        if (index.contains(id)) {
+            return;
+        }
+
+        const entt::entity entity = registry.create();
+        registry.emplace<PersistentId>(entity, id);
+        if (!index.bind(id, entity)) {
+            registry.destroy(entity);
+            return;
+        }
+
+        if (parent.valid()) {
+            const entt::entity parentEntity = index.lookup(parent);
+            if (parentEntity != entt::null) {
+                registry.emplace<Parent>(entity, Parent{parentEntity});
+            }
+        }
+
+        if (init) {
+            init(entity);
+        }
+
+        enqueueEvent(registry, EntityCreated{entity, id});
+    });
+    return id;
+}
+
 void CommandBuffer::destroy(entt::entity entity) {
     commands_.emplace_back([entity](entt::registry& registry) { destroyEntity(registry, entity); });
 }
@@ -106,12 +140,26 @@ void CommandBuffer::withComponent(entt::entity entity, std::function<void(entt::
     });
 }
 
+void CommandBuffer::withComponent(PersistentId id, std::function<void(entt::entity)> fn) {
+    if (!fn || !id.valid()) {
+        return;
+    }
+    commands_.emplace_back([id, fn = std::move(fn)](entt::registry& registry) {
+        PersistentIdIndex& index = ensureIndex(registry);
+        const entt::entity entity = index.lookup(id);
+        if (entity != entt::null) {
+            fn(entity);
+        }
+    });
+}
+
 void CommandBuffer::flush(entt::registry& registry) {
     std::vector<Command> pending = std::move(commands_);
     commands_.clear();
     for (Command& command : pending) {
         command(registry);
     }
+    ++flushCount_;
 }
 
 std::size_t CommandBuffer::pending() const noexcept { return commands_.size(); }

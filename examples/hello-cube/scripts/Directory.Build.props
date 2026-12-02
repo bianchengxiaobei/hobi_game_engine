@@ -1,0 +1,5 @@
+<Project>
+  <PropertyGroup Condition="'$(HBN_EXAMPLE_OBJ)' != ''">
+    <BaseIntermediateOutputPath>$(HBN_EXAMPLE_OBJ)</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

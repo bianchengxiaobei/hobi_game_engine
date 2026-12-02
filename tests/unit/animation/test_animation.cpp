@@ -1,13 +1,18 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <future>
 #include <limits>
 #include <span>
 #include <string>
 #include <vector>
 
+#include <hbn/animation/abh_format.hpp>
 #include <hbn/animation/animation.hpp>
+#include <hbn/animation/ik.hpp>
 #include <hbn/core/ids.hpp>
 
 #if defined(HBN_HAS_ANIM)
@@ -17,6 +22,47 @@
 #include <anim/core/Math.h>
 #include <anim/skeleton/Skeleton.h>
 #endif
+
+namespace {
+
+hbn::Quat multiply(const hbn::Quat& lhs, const hbn::Quat& rhs) {
+    return hbn::Quat{lhs.w * rhs.x + lhs.x * rhs.w + lhs.y * rhs.z - lhs.z * rhs.y,
+                     lhs.w * rhs.y - lhs.x * rhs.z + lhs.y * rhs.w + lhs.z * rhs.x,
+                     lhs.w * rhs.z + lhs.x * rhs.y - lhs.y * rhs.x + lhs.z * rhs.w,
+                     lhs.w * rhs.w - lhs.x * rhs.x - lhs.y * rhs.y - lhs.z * rhs.z};
+}
+
+hbn::Vec3 rotate(const hbn::Quat& rotation, const hbn::Vec3& value) {
+    const hbn::Quat q = rotation;
+    const hbn::Vec3 u{q.x, q.y, q.z};
+    const hbn::Vec3 uv{u.y * value.z - u.z * value.y, u.z * value.x - u.x * value.z,
+                       u.x * value.y - u.y * value.x};
+    const hbn::Vec3 uuv{u.y * uv.z - u.z * uv.y, u.z * uv.x - u.x * uv.z, u.x * uv.y - u.y * uv.x};
+    return hbn::Vec3{value.x + 2.0f * (q.w * uv.x + uuv.x), value.y + 2.0f * (q.w * uv.y + uuv.y),
+                     value.z + 2.0f * (q.w * uv.z + uuv.z)};
+}
+
+struct ChainWorld {
+    hbn::Vec3 position{};
+    hbn::Quat rotation{};
+};
+
+ChainWorld chainWorld(const hbn::animation::Skeleton& skeleton, const hbn::animation::Pose& pose,
+                      const std::size_t index) {
+    const hbn::animation::Pose::Local& local = pose.locals[index];
+    const std::int32_t parent = skeleton.bones[index].parent;
+    if (parent < 0) {
+        return ChainWorld{local.translation, local.rotation};
+    }
+    const ChainWorld parentWorld = chainWorld(skeleton, pose, static_cast<std::size_t>(parent));
+    const hbn::Vec3 offset = rotate(parentWorld.rotation, local.translation);
+    return ChainWorld{hbn::Vec3{parentWorld.position.x + offset.x,
+                                parentWorld.position.y + offset.y,
+                                parentWorld.position.z + offset.z},
+                      multiply(parentWorld.rotation, local.rotation)};
+}
+
+} // namespace
 
 TEST_CASE("animation clip decodes and samples a bone local clip") {
 #if !defined(HBN_HAS_ANIM)
@@ -108,4 +154,224 @@ TEST_CASE("animation clip decodes and samples a bone local clip") {
 
     CHECK(hbn::animation::AnimationClip::decode({}, &error) == nullptr);
 #endif
+}
+TEST_CASE("animation clip decodes an abh container") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    anim::BoneLocalClip clip;
+    clip.length = 2.0f;
+    clip.looping = true;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+                                anim::Keyframe{2.0f, 4.0f, 0.0f, 0.0f}};
+    clip.channels.push_back(channel);
+
+    const std::vector<std::uint8_t> payloadBytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(payloadBytes.empty());
+    const std::span<const std::byte> payload(
+        reinterpret_cast<const std::byte*>(payloadBytes.data()), payloadBytes.size());
+
+    hbn::animation::abh::Header header;
+    header.sourceHash = hbn::animation::abh::hashBytes(payload);
+    header.sourceBytes = payloadBytes.size();
+    header.payloadBytes = payloadBytes.size();
+    header.originalKeys = 2;
+    header.reducedKeys = 2;
+    header.epsilon = 1.0e-3f;
+    header.payloadHash = hbn::animation::abh::hashBytes(payload);
+
+    const auto makeContainer = [&payload](const hbn::animation::abh::Header& value) {
+        const auto headerBytes = hbn::animation::abh::encodeHeader(value);
+        std::vector<std::byte> container(headerBytes.begin(), headerBytes.end());
+        container.insert(container.end(), payload.begin(), payload.end());
+        return container;
+    };
+
+    std::string error;
+    const std::vector<std::byte> container = makeContainer(header);
+    const std::unique_ptr<hbn::animation::AnimationClip> decoded =
+        hbn::animation::AnimationClip::decode(container, &error);
+    REQUIRE(decoded != nullptr);
+    CHECK(error.empty());
+    CHECK(decoded->valid());
+    CHECK(decoded->duration() == doctest::Approx(2.0f));
+    CHECK(decoded->looping());
+
+    hbn::animation::abh::Header corrupt = header;
+    corrupt.payloadHash ^= 1ull;
+    const std::vector<std::byte> corruptContainer = makeContainer(corrupt);
+    error.clear();
+    CHECK(hbn::animation::AnimationClip::decode(corruptContainer, &error) == nullptr);
+    CHECK_FALSE(error.empty());
+#endif
+}
+
+TEST_CASE("animation clip decodes a chunked abh container") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    anim::BoneLocalClip clip;
+    clip.length = 1.0f;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+                                anim::Keyframe{1.0f, 3.0f, 0.0f, 0.0f}};
+    clip.channels.push_back(channel);
+
+    const std::vector<std::uint8_t> payloadBytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(payloadBytes.empty());
+    const std::span<const std::byte> payload(
+        reinterpret_cast<const std::byte*>(payloadBytes.data()), payloadBytes.size());
+    std::vector<hbn::animation::abh::Chunk> chunks;
+    const std::vector<std::byte> chunked =
+        hbn::animation::abh::buildChunkedPayload(payload, 64, chunks);
+    REQUIRE(chunks.size() > 1);
+
+    hbn::animation::abh::Header header;
+    header.flags = hbn::animation::abh::kFlagChunkedPayload;
+    header.sourceHash = hbn::animation::abh::hashBytes(payload);
+    header.sourceBytes = payloadBytes.size();
+    header.payloadBytes = chunked.size();
+    header.originalKeys = 2;
+    header.reducedKeys = 2;
+    header.payloadHash = hbn::animation::abh::hashBytes(chunked);
+
+    const auto headerBytes = hbn::animation::abh::encodeHeader(header);
+    std::vector<std::byte> container(headerBytes.begin(), headerBytes.end());
+    container.insert(container.end(), chunked.begin(), chunked.end());
+
+    std::string error;
+    const std::unique_ptr<hbn::animation::AnimationClip> decoded =
+        hbn::animation::AnimationClip::decode(container, &error);
+    REQUIRE(decoded != nullptr);
+    CHECK(error.empty());
+    CHECK(decoded->valid());
+    CHECK(decoded->duration() == doctest::Approx(1.0f));
+
+    container[headerBytes.size() + 12] ^= std::byte{0x5a};
+    error.clear();
+    CHECK(hbn::animation::AnimationClip::decode(container, &error) == nullptr);
+    CHECK_FALSE(error.empty());
+#endif
+}
+
+TEST_CASE("animation clip decodes asynchronously") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    anim::BoneLocalClip clip;
+    clip.length = 1.0f;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+                                anim::Keyframe{1.0f, 2.0f, 0.0f, 0.0f}};
+    clip.channels.push_back(channel);
+    const std::vector<std::uint8_t> payloadBytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(payloadBytes.empty());
+    std::vector<std::byte> bytes(payloadBytes.size());
+    for (std::size_t index = 0; index < payloadBytes.size(); ++index) {
+        bytes[index] = std::byte{payloadBytes[index]};
+    }
+
+    std::future<hbn::animation::AnimationClip::DecodeResult> future =
+        hbn::animation::AnimationClip::decodeAsync(std::move(bytes));
+    hbn::animation::AnimationClip::DecodeResult result = future.get();
+    REQUIRE(result.clip != nullptr);
+    CHECK(result.error.empty());
+    CHECK(result.clip->valid());
+    CHECK(result.clip->duration() == doctest::Approx(1.0f));
+
+    hbn::animation::AnimationClip::DecodeResult invalid =
+        hbn::animation::AnimationClip::decodeAsync({}).get();
+    CHECK(invalid.clip == nullptr);
+    CHECK_FALSE(invalid.error.empty());
+#endif
+}
+
+TEST_CASE("two-bone IK reaches targets and clamps unreachable chains") {
+    hbn::animation::Skeleton skeleton;
+    hbn::animation::Bone top;
+    top.name = "UpperArm";
+    skeleton.bones.push_back(top);
+    hbn::animation::Bone mid;
+    mid.name = "ForeArm";
+    mid.parent = 0;
+    mid.translation = {1.0f, 0.0f, 0.0f};
+    skeleton.bones.push_back(mid);
+    hbn::animation::Bone low;
+    low.name = "Hand";
+    low.parent = 1;
+    low.translation = {1.0f, 0.0f, 0.0f};
+    skeleton.bones.push_back(low);
+
+    hbn::animation::Pose pose;
+    pose.locals.resize(3);
+    pose.locals[0].translation = {0.0f, 0.0f, 0.0f};
+    pose.locals[1].translation = {1.0f, 0.0f, 0.0f};
+    pose.locals[2].translation = {1.0f, 0.0f, 0.0f};
+    for (hbn::animation::Pose::Local& local : pose.locals)
+        local.rotation = hbn::Quat::identity();
+
+    std::string error;
+    hbn::animation::Pose untouched = pose;
+    REQUIRE(hbn::animation::solveTwoBoneIK(untouched, skeleton, 0, 1, 2, {1.0f, 1.0f, 0.0f}, 0.0f,
+                                           &error));
+    CHECK(chainWorld(skeleton, untouched, 2).position.x == doctest::Approx(2.0f));
+
+    REQUIRE(
+        hbn::animation::solveTwoBoneIK(pose, skeleton, 0, 1, 2, {1.0f, 1.0f, 0.0f}, 1.0f, &error));
+    const ChainWorld reached = chainWorld(skeleton, pose, 2);
+    CHECK(std::abs(reached.position.x - 1.0f) < 1.0e-3f);
+    CHECK(std::abs(reached.position.y - 1.0f) < 1.0e-3f);
+
+    hbn::animation::Pose clamped = untouched;
+    REQUIRE(hbn::animation::solveTwoBoneIK(clamped, skeleton, 0, 1, 2, {10.0f, 0.0f, 0.0f}, 1.0f,
+                                           &error));
+    const ChainWorld end = chainWorld(skeleton, clamped, 2);
+    CHECK(end.position.x == doctest::Approx(2.0f).epsilon(1.0e-3f));
+    CHECK(std::abs(end.position.y) < 1.0e-3f);
+}
+
+TEST_CASE("two-bone IK rejects invalid chains and mismatched poses") {
+    hbn::animation::Skeleton skeleton;
+    hbn::animation::Bone top;
+    top.name = "Top";
+    skeleton.bones.push_back(top);
+    hbn::animation::Bone mid;
+    mid.name = "Mid";
+    mid.parent = 0;
+    mid.translation = {1.0f, 0.0f, 0.0f};
+    skeleton.bones.push_back(mid);
+    hbn::animation::Bone low;
+    low.name = "Low";
+    low.parent = 1;
+    low.translation = {1.0f, 0.0f, 0.0f};
+    skeleton.bones.push_back(low);
+
+    std::string error;
+    hbn::animation::Pose shortPose;
+    shortPose.locals.resize(2);
+    CHECK_FALSE(hbn::animation::solveTwoBoneIK(shortPose, skeleton, 0, 1, 2, {1.0f, 0.0f, 0.0f},
+                                               1.0f, &error));
+    CHECK_FALSE(error.empty());
+
+    hbn::animation::Pose pose;
+    pose.locals.resize(3);
+    for (hbn::animation::Pose::Local& local : pose.locals)
+        local.rotation = hbn::Quat::identity();
+    error.clear();
+    CHECK_FALSE(
+        hbn::animation::solveTwoBoneIK(pose, skeleton, 0, 2, 1, {1.0f, 0.0f, 0.0f}, 1.0f, &error));
+    CHECK_FALSE(error.empty());
+
+    error.clear();
+    CHECK_FALSE(hbn::animation::solveTwoBoneIK(
+        pose, skeleton, 0, 1, 2, {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, 1.0f,
+        &error));
+    CHECK_FALSE(error.empty());
 }

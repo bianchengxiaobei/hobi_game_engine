@@ -6,6 +6,13 @@
 #include <hbn/render/render_device.hpp>
 #include <hbn/world/world.hpp>
 
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+#include <hbn/render/ui_renderer.hpp>
+#include <hbn/ui/ui_service.hpp>
+
+#include <filesystem>
+#endif
+
 #include <asset/material.h>
 #include <asset/mesh.h>
 #include <core/bounds.h>
@@ -41,6 +48,7 @@ struct Options {
     std::uint16_t width = 1280;
     std::uint16_t height = 720;
     double budgetMs = 0.0;
+    std::uint32_t uiDocuments = 0;
     bool requireDevice = false;
 };
 
@@ -127,6 +135,11 @@ bool parseOptions(int argc, char** argv, Options& options) {
                 return false;
             }
             options.budgetMs = value;
+        } else if (std::strncmp(argv[i], "--ui-documents=", 15) == 0) {
+            if (!parseU32(argv[i] + 15, options.uiDocuments)) {
+                std::fprintf(stderr, "invalid UI document count: %s\n", argv[i] + 15);
+                return false;
+            }
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return false;
@@ -282,6 +295,36 @@ double milliseconds(std::chrono::steady_clock::time_point begin,
     return std::chrono::duration<double, std::milli>(end - begin).count();
 }
 
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+constexpr std::string_view kCompositeUiDocument = R"(
+<rml>
+<head>
+    <style>
+        body { font-family: SegoeUI; font-size: 24px; color: #202020; background: transparent; }
+        #panel { display: block; width: 560px; height: 280px; margin: 40px; padding: 24px; background: #ffffff; border: 2px #305080; transform: translate(8px, 6px); filter: opacity(0.6); }
+        #title { display: block; font-size: 32px; margin-bottom: 16px; }
+    </style>
+</head>
+<body>
+    <div id="panel">
+        <div id="title">Hobi composite 1080p</div>
+        <div>1M static scene plus RmlUi overlay.</div>
+        <img id="pixel" src="ui_pixel.png" width="32px" height="32px"/>
+    </div>
+</body>
+</rml>)";
+
+std::string compositeFont() {
+    if (std::filesystem::exists("C:/Windows/Fonts/segoeui.ttf")) {
+        return "C:/Windows/Fonts/segoeui.ttf";
+    }
+    if (std::filesystem::exists("C:/Windows/Fonts/arial.ttf")) {
+        return "C:/Windows/Fonts/arial.ttf";
+    }
+    return {};
+}
+#endif
+
 int shutdownFailure(hbn::render::RenderDevice& device, hbn::render::EcsBridge& bridge,
                     hbg::Window& window, const char* message) {
     std::fprintf(stderr, "%s\n", message);
@@ -398,31 +441,108 @@ int main(int argc, char** argv) {
         return shutdownFailure(device, bridge, window, "benchmark produced no batches");
     }
 
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+    hbn::ui::UiService ui;
+    bool uiReady = false;
+    if (options.uiDocuments > 0) {
+        const std::filesystem::path fixtureRoot(HBN_STATIC_BENCH_UI_FIXTURE_DIR);
+        hbn::ui::UiConfig uiConfig;
+        uiConfig.root = fixtureRoot.string();
+        uiConfig.width = width;
+        uiConfig.height = height;
+        uiConfig.font = compositeFont();
+        if (!ui.initialize(uiConfig, &error)) {
+            return shutdownFailure(device, bridge, window, error.c_str());
+        }
+        if (!ui.attachRenderDevice(device, &error)) {
+            ui.shutdown();
+            return shutdownFailure(device, bridge, window, error.c_str());
+        }
+        for (std::uint32_t document = 0; document < options.uiDocuments; ++document) {
+            if (ui.loadDocumentFromMemory(kCompositeUiDocument, "composite_ui.rml", true, &error) ==
+                0) {
+                ui.detachRenderDevice();
+                ui.shutdown();
+                return shutdownFailure(device, bridge, window, error.c_str());
+            }
+        }
+        uiReady = true;
+    }
+#else
+    if (options.uiDocuments > 0) {
+        std::fprintf(stderr, "--ui-documents requires a build with HBN_ENABLE_UI\n");
+        return shutdownFailure(device, bridge, window, "UI is unavailable");
+    }
+#endif
+
+    const auto shutdownAfterUi = [&](const char* message) {
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+        if (uiReady) {
+            ui.detachRenderDevice();
+            ui.shutdown();
+        }
+#endif
+        return shutdownFailure(device, bridge, window, message);
+    };
+
     for (std::uint32_t frame = 0; frame < options.warmup; ++frame) {
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+        if (uiReady) {
+            ui.update(1.0 / 60.0);
+        }
+#endif
         if (!device.render(scene, options.width, options.height, static_cast<float>(frame) / 60.0f,
                            &error)) {
-            return shutdownFailure(device, bridge, window, error.c_str());
+            return shutdownAfterUi(error.c_str());
         }
         window.pollEvents();
     }
 
     std::vector<double> frameTimes;
     frameTimes.reserve(options.frames);
+    std::vector<double> gpuSamples;
+    gpuSamples.reserve(options.frames);
     for (std::uint32_t frame = 0; frame < options.frames; ++frame) {
         const auto begin = std::chrono::steady_clock::now();
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+        if (uiReady) {
+            ui.update(1.0 / 60.0);
+        }
+#endif
         if (!device.render(scene, options.width, options.height,
                            static_cast<float>(options.warmup + frame) / 60.0f, &error)) {
-            return shutdownFailure(device, bridge, window, error.c_str());
+            return shutdownAfterUi(error.c_str());
         }
         const auto end = std::chrono::steady_clock::now();
         frameTimes.push_back(milliseconds(begin, end));
+        const bgfx::Stats* frameStats = bgfx::getStats();
+        if (frameStats != nullptr && frameStats->gpuTimerFreq > 0 &&
+            frameStats->gpuTimeEnd > frameStats->gpuTimeBegin) {
+            const double frameGpuMs =
+                static_cast<double>(frameStats->gpuTimeEnd - frameStats->gpuTimeBegin) * 1000.0 /
+                static_cast<double>(frameStats->gpuTimerFreq);
+            if (frameGpuMs > 0.0) {
+                gpuSamples.push_back(frameGpuMs);
+            }
+        }
         window.pollEvents();
     }
+
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+    if (uiReady) {
+        const hbn::render::UiFrameStats& uiStats = device.uiRenderer().lastFrameStats();
+        const std::uint32_t expectedLayers = options.uiDocuments;
+        if (uiStats.drawCalls == 0 || uiStats.vertices == 0 ||
+            uiStats.layerPushes < expectedLayers || uiStats.layerComposites < expectedLayers) {
+            return shutdownAfterUi("UI overlay was not rendered by the composite benchmark");
+        }
+    }
+#endif
 
     const hbn::render::RenderFrameStats& stats = device.lastFrameStats();
     const bgfx::Stats* bgfxStats = bgfx::getStats();
     if (bgfxStats == nullptr || bgfxStats->numDraw == 0) {
-        return shutdownFailure(device, bridge, window, "benchmark produced no draw calls");
+        return shutdownAfterUi("benchmark produced no draw calls");
     }
     const std::uint64_t minimumVisible =
         static_cast<std::uint64_t>(options.visible) - options.visible * 2u / 100u;
@@ -435,12 +555,26 @@ int main(int argc, char** argv) {
                      static_cast<unsigned long long>(stats.opaqueInstances),
                      static_cast<unsigned long long>(minimumVisible), options.count,
                      stats.ecsDrawSource ? 1 : 0, stats.ecsDrawCommands, stats.ecsDrawRanges);
-        return shutdownFailure(device, bridge, window,
-                               "benchmark did not cull far static instances");
+        return shutdownAfterUi("benchmark did not cull far static instances");
     }
 
     std::sort(frameTimes.begin(), frameTimes.end());
     const double medianMs = frameTimes[frameTimes.size() / 2];
+    std::sort(gpuSamples.begin(), gpuSamples.end());
+    double medianGpuMs = 0.0;
+    double p95GpuMs = 0.0;
+    if (!gpuSamples.empty()) {
+        medianGpuMs = gpuSamples[gpuSamples.size() / 2];
+        const std::size_t gpuP95Index =
+            std::min(gpuSamples.size() - 1,
+                     static_cast<std::size_t>((gpuSamples.size() * 95u + 99u) / 100u - 1u));
+        p95GpuMs = gpuSamples[gpuP95Index];
+    }
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+    if (uiReady && gpuSamples.empty()) {
+        return shutdownAfterUi("composite GPU timing produced no samples");
+    }
+#endif
     const double p95Index = static_cast<double>(frameTimes.size() * 95u + 99u) / 100.0 - 1.0;
     const std::size_t p95 =
         std::min(frameTimes.size() - 1, static_cast<std::size_t>(std::max(0.0, p95Index)));
@@ -461,11 +595,23 @@ int main(int argc, char** argv) {
         gpuMs = static_cast<double>(bgfxStats->latencyGpu) / 1000000.0;
     }
 
+    std::uint32_t uiDrawCalls = 0;
+    std::uint32_t uiLayers = 0;
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+    if (uiReady) {
+        const hbn::render::UiFrameStats& uiStats = device.uiRenderer().lastFrameStats();
+        uiDrawCalls = uiStats.drawCalls;
+        uiLayers = uiStats.layerComposites;
+    }
+#endif
+
     std::printf("static bench: backend=%s resolution=%ux%u count=%u visible=%u batch=%u "
                 "frames=%u world_ms=%.3f bridge_ms=%.3f update_ms=%.3f live=%zu batches=%zu "
                 "slots_written=%zu bytes_written=%zu opaque=%llu draws=%u commands=%u ranges=%u "
                 "compacted=%u gpu_compaction=%d gpu_compaction_instances=%u cpu_submit_ms=%.3f "
-                "gpu_ms=%.3f avg_ms=%.3f median_ms=%.3f p95_ms=%.3f fps=%.1f gpu_mem=%llu\n",
+                "gpu_ms=%.3f gpu_median_ms=%.3f gpu_p95_ms=%.3f gpu_samples=%zu avg_ms=%.3f "
+                "median_ms=%.3f p95_ms=%.3f fps=%.1f ui_documents=%u ui_draws=%u ui_layers=%u "
+                "gpu_mem=%llu\n",
                 device.backendName(), options.width, options.height, options.count, options.visible,
                 options.batch, options.frames, milliseconds(worldBegin, worldEnd),
                 milliseconds(bridgeBegin, bridgeEnd), milliseconds(updateBegin, updateEnd),
@@ -473,19 +619,28 @@ int main(int argc, char** argv) {
                 bridgeStats.bytesWritten, static_cast<unsigned long long>(stats.opaqueInstances),
                 bgfxStats->numDraw, stats.ecsDrawCommands, stats.ecsDrawRanges,
                 stats.ecsCompactedInstances, stats.ecsGpuCompaction ? 1 : 0,
-                stats.ecsGpuCompactionInstances, cpuSubmitMs, gpuMs, averageMs, medianMs,
-                frameTimes[p95], averageMs > 0.0 ? 1000.0 / averageMs : 0.0,
-                static_cast<unsigned long long>(bgfxStats->gpuMemoryUsed));
+                stats.ecsGpuCompactionInstances, cpuSubmitMs, gpuMs, medianGpuMs, p95GpuMs,
+                gpuSamples.size(), averageMs, medianMs, frameTimes[p95],
+                averageMs > 0.0 ? 1000.0 / averageMs : 0.0, options.uiDocuments, uiDrawCalls,
+                uiLayers, static_cast<unsigned long long>(bgfxStats->gpuMemoryUsed));
 
-    const bool overBudget = options.budgetMs > 0.0 && medianMs > options.budgetMs;
+    const bool overBudget =
+        options.budgetMs > 0.0 &&
+        (medianMs > options.budgetMs || (medianGpuMs > 0.0 && medianGpuMs > options.budgetMs));
+#if defined(HBN_STATIC_BENCH_HAS_UI)
+    if (uiReady) {
+        ui.detachRenderDevice();
+        ui.shutdown();
+    }
+#endif
     device.setDrawSource(nullptr);
     bridge.shutdown();
     device.shutdown();
     window.shutdown();
     hbg::log::shutdown();
     if (overBudget) {
-        std::fprintf(stderr, "static benchmark median %.3f ms exceeds budget %.3f ms\n", medianMs,
-                     options.budgetMs);
+        std::fprintf(stderr, "benchmark median cpu %.3f ms / gpu %.3f ms exceeds budget %.3f ms\n",
+                     medianMs, medianGpuMs, options.budgetMs);
         return 1;
     }
     return 0;

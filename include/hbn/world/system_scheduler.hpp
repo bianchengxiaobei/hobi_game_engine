@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <entt/core/fwd.hpp>
@@ -106,6 +107,7 @@ class SystemScheduler {
     static std::size_t phaseIndex(FramePhase phase) noexcept;
 
     std::array<std::vector<std::unique_ptr<Entry>>, kFramePhaseCount> phases_;
+    std::array<std::vector<std::pair<std::uint64_t, SystemFn>>, kFramePhaseCount> runSnapshot_;
     std::uint64_t nextId_ = 1;
 };
 

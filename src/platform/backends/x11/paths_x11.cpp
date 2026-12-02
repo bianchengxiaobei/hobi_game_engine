@@ -59,4 +59,36 @@ Result<std::string> executableDirectory() {
     return Result<std::string>::success(parent.string());
 }
 
+std::string systemLocale() {
+    const char* value = std::getenv("LC_ALL");
+    if (value == nullptr || *value == '\0') {
+        value = std::getenv("LC_MESSAGES");
+    }
+    if (value == nullptr || *value == '\0') {
+        value = std::getenv("LANG");
+    }
+    const std::string locale(value != nullptr ? value : "");
+    return locale.size() >= 2 && (locale[0] == 'z' || locale[0] == 'Z') &&
+                   (locale[1] == 'h' || locale[1] == 'H')
+               ? "zh-Hans"
+               : "en";
+}
+
+std::string systemCjkFontPath() {
+    const char* candidates[] = {
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    };
+    for (const char* candidate : candidates) {
+        std::error_code error;
+        const std::filesystem::path path(candidate);
+        if (std::filesystem::is_regular_file(path, error) && !error) {
+            return path.string();
+        }
+    }
+    return {};
+}
+
 } // namespace hbn::platform

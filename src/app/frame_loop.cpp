@@ -1,4 +1,7 @@
 #include <hbn/app/frame_loop.hpp>
+#include <hbn/core/profile.hpp>
+
+#include <tracy/Tracy.hpp>
 
 #include <chrono>
 #include <thread>
@@ -41,6 +44,11 @@ bool FrameLoop::initialize(const FrameLoopConfig& config, std::string* error) {
         }
     }
 
+#if defined(TRACY_ENABLE)
+    if (hbn::profile::tracyEnabled()) {
+        tracy::SetThreadName("Main");
+    }
+#endif
     frameCount_ = 0;
     initialized_ = true;
     running_ = true;
@@ -59,12 +67,22 @@ void FrameLoop::setPresentCallback(std::function<void()> callback) {
     present_ = std::move(callback);
 }
 
+void FrameLoop::setPreFrameCallback(std::function<void()> callback) {
+    preFrame_ = std::move(callback);
+}
+
+void FrameLoop::setPostFrameCallback(std::function<void()> callback) {
+    postFrame_ = std::move(callback);
+}
+
 bool FrameLoop::step(double realDeltaSeconds) {
+    ZoneNamedN(hbnStepZone, "FrameLoop::step", hbn::profile::tracyEnabled());
     if (!initialized_ || !running_) {
         return false;
     }
 
     if (!config_.headless) {
+        ZoneNamedN(hbnPollZone, "FrameLoop::poll", hbn::profile::tracyEnabled());
         platform::IWindow* window = platform_.services().window;
         if (window == nullptr || !window->pollEvents() || window->shouldClose()) {
             running_ = false;
@@ -76,17 +94,31 @@ bool FrameLoop::step(double realDeltaSeconds) {
     }
 
     if (!config_.headless) {
+        ZoneNamedN(hbnInputZone, "FrameLoop::input", hbn::profile::tracyEnabled());
         input_.update(realDeltaSeconds);
     }
 
     time_.advance(realDeltaSeconds);
-    world_->runFrame(static_cast<float>(time_.deltaTime()));
+    {
+        ZoneNamedN(hbnWorldZone, "FrameLoop::world", hbn::profile::tracyEnabled());
+        if (preFrame_) {
+            preFrame_();
+        }
+        world_->runFrame(static_cast<float>(time_.deltaTime()));
+        if (postFrame_) {
+            postFrame_();
+        }
+    }
     ++frameCount_;
 
     if (present_) {
+        ZoneNamedN(hbnPresentZone, "FrameLoop::present", hbn::profile::tracyEnabled());
         present_();
     }
 
+    if (hbn::profile::tracyEnabled()) {
+        FrameMark;
+    }
     if (config_.maxFrames > 0 && frameCount_ >= config_.maxFrames) {
         running_ = false;
     }
@@ -121,6 +153,11 @@ int FrameLoop::run() {
 bool FrameLoop::initialized() const noexcept { return initialized_; }
 
 bool FrameLoop::running() const noexcept { return running_; }
+
+void* FrameLoop::nativeWindowHandle() const noexcept {
+    const platform::IWindow* window = platform_.services().window;
+    return window != nullptr ? window->nativeHandle() : nullptr;
+}
 
 TimeService& FrameLoop::time() noexcept { return time_; }
 

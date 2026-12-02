@@ -3,21 +3,31 @@
 
 #include <hbn/asset/asset.hpp>
 #include <hbn/asset/render_assets.hpp>
+#include <hbn/asset/texture_residency.hpp>
+#include <hbn/render/world_transform.hpp>
 #include <hbn/scene/camera_pipeline.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/scene_loader.hpp>
 #include <hbn/scene/scene_resolve.hpp>
+#include <hbn/scene/sprite_resolve.hpp>
+#include <hbn/timeline/prefab_asset_source.hpp>
 #include <hbn/world/world.hpp>
+
+#if defined(HBN_ASSET_TEST_AUDIO)
+#include <hbn/audio/audio.hpp>
+#endif
 
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <span>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #if defined(HBN_HAS_PARCEL)
@@ -29,16 +39,24 @@
 #include <parcel/assets/scene_asset.hpp>
 #include <parcel/assets/serializers.hpp>
 #include <parcel/assets/settings_assets.hpp>
+#include <parcel/assets/sprite_asset.hpp>
 #include <parcel/assets/texture_asset.hpp>
 #include <parcel/core/hash.hpp>
 #include <parcel/pack/pack.hpp>
+#include <parcel/scene/component_codec.hpp>
 #include <parcel/serialize/manifest.hpp>
 #endif
 
 #if defined(HBN_HAS_HBG)
+#include <asset/material.h>
 #include <hbn/camera/camera.hpp>
 #include <hbn/components/render.hpp>
 #include <hbn/scene/render_sync.hpp>
+#include <render/scene/render_scene.h>
+#elif defined(HBN_HAS_HDRP)
+#include <hbn/render/transform.hpp>
+#include <hbn/render/world_transform.hpp>
+#include <hbn/world/skin.hpp>
 #include <render/scene/render_scene.h>
 #endif
 
@@ -115,24 +133,64 @@ void WriteFile(const std::filesystem::path& path, std::span<const std::byte> dat
     REQUIRE(file);
 }
 
+#if defined(HBN_ASSET_TEST_AUDIO)
+std::vector<std::byte> MakeAssetWav(const std::uint32_t sampleRate = 8000) {
+    constexpr std::uint16_t kSamples = 16;
+    std::vector<std::byte> bytes;
+    const auto push16 = [&bytes](const std::uint16_t value) {
+        bytes.push_back(static_cast<std::byte>(value & 0xffU));
+        bytes.push_back(static_cast<std::byte>((value >> 8U) & 0xffU));
+    };
+    const auto push32 = [&bytes](const std::uint32_t value) {
+        bytes.push_back(static_cast<std::byte>(value & 0xffU));
+        bytes.push_back(static_cast<std::byte>((value >> 8U) & 0xffU));
+        bytes.push_back(static_cast<std::byte>((value >> 16U) & 0xffU));
+        bytes.push_back(static_cast<std::byte>((value >> 24U) & 0xffU));
+    };
+    const auto pushText = [&bytes](const char* text) {
+        for (const char* cursor = text; *cursor != '\0'; ++cursor) {
+            bytes.push_back(static_cast<std::byte>(*cursor));
+        }
+    };
+
+    const std::uint32_t dataSize = kSamples * 2U;
+    pushText("RIFF");
+    push32(36U + dataSize);
+    pushText("WAVE");
+    pushText("fmt ");
+    push32(16);
+    push16(1);
+    push16(1);
+    push32(sampleRate);
+    push32(sampleRate * 2U);
+    push16(2);
+    push16(16);
+    pushText("data");
+    push32(dataSize);
+    for (std::uint16_t index = 0; index < kSamples; ++index) {
+        push16(static_cast<std::uint16_t>((index % 2U) == 0 ? 4096 : -4096));
+    }
+    return bytes;
+}
+#endif
+
 } // namespace
 #endif
 
 TEST_CASE("render asset registry reports unavailable without hbg") {
-#if defined(HBN_HAS_HBG)
-    MESSAGE("hbg renderer is available");
-#else
     hbn::asset::AssetService service;
     hbn::asset::RenderAssetRegistry registry;
+    if (registry.scene() != nullptr) {
+        MESSAGE("hbg renderer is available");
+        return;
+    }
     std::string error;
-    CHECK(registry.scene() == nullptr);
     CHECK(registry.meshCount() == 0);
     CHECK_FALSE(registry.addMesh(service, {}));
     CHECK_FALSE(registry.addTexture(service, {}));
     CHECK_FALSE(registry.addMaterial(service, {}));
     CHECK_FALSE(registry.ensurePlaceholders(&error));
     CHECK_FALSE(error.empty());
-#endif
 }
 
 TEST_CASE("asset service loads a packaged raw asset") {
@@ -191,6 +249,19 @@ TEST_CASE("asset service loads a packaged raw asset") {
     CHECK(infos.front().address == address);
     CHECK(infos.front().guid.valid());
 
+    auto range = service.openRaw(address, &error);
+    REQUIRE(range);
+    CHECK(range->size() == raw.data.size());
+    std::array<std::byte, 2> middle{};
+    REQUIRE(range->read(1, std::span<std::byte>(middle.data(), middle.size()), &error));
+    CHECK(middle[0] == std::byte{3});
+    CHECK(middle[1] == std::byte{2});
+    std::array<std::byte, 1> outOfBounds{};
+    CHECK_FALSE(
+        range->read(4, std::span<std::byte>(outOfBounds.data(), outOfBounds.size()), &error));
+    error.clear();
+    range.reset();
+
     hbn::asset::AssetHandle handle = service.load(address);
     REQUIRE(handle.valid());
     for (int frame = 0; frame < 2000 && !service.ready(handle); ++frame) {
@@ -198,6 +269,10 @@ TEST_CASE("asset service loads a packaged raw asset") {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     REQUIRE(service.ready(handle));
+    const hbn::asset::AssetUpdateStats updateStats = service.updateStats();
+    CHECK(updateStats.updateCount > 0);
+    CHECK(updateStats.lastUpdateMs >= 0.0);
+    CHECK(updateStats.maxUpdateMs >= updateStats.lastUpdateMs);
     const auto data = service.bytes(handle);
     REQUIRE(data.size() == raw.data.size());
     CHECK(data[0] == std::byte{4});
@@ -205,6 +280,30 @@ TEST_CASE("asset service loads a packaged raw asset") {
 
     service.release(handle);
     CHECK(service.handleCount() == 0);
+
+    for (int cycle = 0; cycle < 1000; ++cycle) {
+        INFO("reload cycle " << cycle);
+        const hbn::asset::AssetHandle cycleHandle = service.load(address);
+        REQUIRE(cycleHandle.valid());
+        for (int frame = 0; frame < 500 && !service.ready(cycleHandle); ++frame) {
+            service.update(1.0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!service.ready(cycleHandle)) {
+            MESSAGE("cycle state=" << static_cast<int>(service.state(cycleHandle))
+                                   << " leaks=" << service.leaks());
+        }
+        REQUIRE(service.ready(cycleHandle));
+        CHECK(service.bytes(cycleHandle).size() == raw.data.size());
+        service.release(cycleHandle);
+        if ((cycle % 100) == 99) {
+            CHECK(service.handleCount() == 0);
+            CHECK(service.leaks());
+        }
+    }
+    CHECK(service.handleCount() == 0);
+    CHECK(service.leaks());
+
     service.shutdown();
     CHECK(service.leaks());
 
@@ -236,6 +335,191 @@ TEST_CASE("asset service loads a packaged raw asset") {
 #endif
 }
 
+TEST_CASE("asset service packages raw webm and vtt files") {
+#if !defined(HBN_HAS_PARCEL)
+    MESSAGE("Parcel runtime is unavailable");
+#else
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_asset_video_pack";
+    std::filesystem::remove_all(root, fsError);
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = project / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(cooked);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+    const auto writeRaw = [&](std::string_view name, const parcel::core::AssetGuid& guid,
+                              std::span<const std::byte> bytes) {
+        parcel::assets::RawFileAsset raw;
+        raw.name = std::string(name);
+        raw.data.assign(bytes.begin(), bytes.end());
+        const auto encoded = parcel::assets::EncodeAssetBytes(raw, registry);
+        REQUIRE(encoded);
+        WriteFile(cooked / "video" / (guid.ToHex() + ".prca"), encoded.Value());
+        return true;
+    };
+    const std::array<std::byte, 4> webm{std::byte{0x1a}, std::byte{0x45}, std::byte{0xdf},
+                                        std::byte{0xa3}};
+    const std::array<std::byte, 6> vtt{std::byte{0x57}, std::byte{0x45}, std::byte{0x42},
+                                       std::byte{0x56}, std::byte{0x54}, std::byte{0x54}};
+    const parcel::core::AssetGuid webmGuid = GuidFrom("intro-video");
+    const parcel::core::AssetGuid vttGuid = GuidFrom("intro-subtitle");
+    REQUIRE(writeRaw("intro-video", webmGuid, webm));
+    REQUIRE(writeRaw("intro-subtitle", vttGuid, vtt));
+
+    parcel::pack::PackConfig packConfig;
+    packConfig.project_root = ToUtf8(project);
+    packConfig.cooked_root = ToUtf8(cooked);
+    packConfig.output_root = ToUtf8(output);
+    packConfig.package_name = "hbn_asset_video_pack";
+    packConfig.package_version = "1.0.0";
+    packConfig.target = "windows";
+    packConfig.jobs = 1;
+    const auto addVideoCollector = [&](std::string name, const parcel::core::AssetGuid& guid,
+                                       std::string address) {
+        parcel::pack::CollectorConfig collector;
+        collector.name = std::move(name);
+        collector.type = parcel::pack::CollectorType::Main;
+        collector.path = "video";
+        collector.files = {guid.ToHex() + ".prca"};
+        collector.address_rule = parcel::pack::AddressRule::Address;
+        collector.address = std::move(address);
+        collector.bundle = collector.name;
+        packConfig.collectors.push_back(std::move(collector));
+    };
+    addVideoCollector("video-webm", webmGuid, "video/intro.webm");
+    addVideoCollector("video-vtt", vttGuid, "video/intro.vtt");
+    const auto packResult = parcel::pack::RunPack(packConfig);
+    std::string packError;
+    if (!packResult) {
+        packError = packResult.GetError().ToString();
+    }
+    REQUIRE_MESSAGE(packResult, packError);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = packConfig.package_name;
+    config.root = packResult.Value().output_directory;
+    config.workerThreads = 1;
+    config.frameBudgetMs = 2.0;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+
+    bool foundWebm = false;
+    bool foundVtt = false;
+    for (const hbn::asset::AssetInfo& info : service.assets()) {
+        foundWebm = foundWebm || info.address == "video/intro.webm";
+        foundVtt = foundVtt || info.address == "video/intro.vtt";
+    }
+    CHECK(foundWebm);
+    CHECK(foundVtt);
+
+    auto video = service.openRaw("video/intro.webm", &error);
+    REQUIRE(video);
+    CHECK(video->size() == webm.size());
+    std::array<std::byte, 4> videoBytes{};
+    REQUIRE(video->read(0, std::span<std::byte>(videoBytes), &error));
+    CHECK(videoBytes == webm);
+
+    auto subtitle = service.openRaw("video/intro.vtt", &error);
+    REQUIRE(subtitle);
+    CHECK(subtitle->size() == vtt.size());
+    std::array<std::byte, 6> subtitleBytes{};
+    REQUIRE(subtitle->read(0, std::span<std::byte>(subtitleBytes), &error));
+    CHECK(subtitleBytes == vtt);
+
+    subtitle.reset();
+    video.reset();
+    service.shutdown();
+    std::filesystem::remove_all(root, fsError);
+#endif
+}
+
+TEST_CASE("audio streams WAV from packaged archive ranges") {
+#if !defined(HBN_HAS_PARCEL) || !defined(HBN_ASSET_TEST_AUDIO)
+    MESSAGE("Parcel asset runtime or audio is unavailable");
+#else
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_asset_audio_range_pack";
+    std::filesystem::remove_all(root, fsError);
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = project / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(cooked);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+    parcel::assets::RawFileAsset raw;
+    raw.name = "tone";
+    raw.data = MakeAssetWav();
+    const parcel::core::AssetGuid guid = GuidFrom("audio-range");
+    const auto encoded = parcel::assets::EncodeAssetBytes(raw, registry);
+    REQUIRE(encoded);
+    const std::string address = "raw/" + guid.ToHex() + ".prca";
+    WriteFile(cooked / "raw" / (guid.ToHex() + ".prca"), encoded.Value());
+
+    parcel::pack::PackConfig packConfig;
+    packConfig.project_root = ToUtf8(project);
+    packConfig.cooked_root = ToUtf8(cooked);
+    packConfig.output_root = ToUtf8(output);
+    packConfig.package_name = "hbn_asset_audio_range";
+    packConfig.package_version = "1.0.0";
+    packConfig.target = "windows";
+    packConfig.jobs = 1;
+    parcel::pack::CollectorConfig collector;
+    collector.name = "raw";
+    collector.type = parcel::pack::CollectorType::Main;
+    collector.path = "raw";
+    collector.address_rule = parcel::pack::AddressRule::AssetPath;
+    collector.bundle = "raw";
+    collector.archive = true;
+    packConfig.collectors.push_back(collector);
+    const auto packResult = parcel::pack::RunPack(packConfig);
+    REQUIRE(packResult);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = packConfig.package_name;
+    config.root = packResult.Value().output_directory;
+    config.workerThreads = 1;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+
+    auto reader = service.openRaw(address, &error);
+    REQUIRE(reader);
+    CHECK(reader->size() == raw.data.size());
+    std::array<std::byte, 4> magic{};
+    REQUIRE(reader->read(0, std::span<std::byte>(magic.data(), magic.size()), &error));
+    CHECK(std::memcmp(magic.data(), "RIFF", 4) == 0);
+    reader.reset();
+
+    hbn::audio::AudioService audio;
+    hbn::audio::AudioDeviceConfig audioConfig;
+    audioConfig.requestHrtf = false;
+    audioConfig.requestEfx = false;
+    REQUIRE(audio.initialize(audioConfig, &error));
+    hbn::audio::AudioPlayRequest request;
+    const hbn::audio::AudioVoiceId voice =
+        audio.playAssetStream(service, address, request, 4, &error);
+    REQUIRE(voice != 0);
+    const hbn::audio::AudioStreamInfo stream = audio.streamInfo(voice);
+    CHECK(stream.kind == hbn::audio::AudioStreamKind::Asset);
+    CHECK(stream.source == address);
+    CHECK(stream.sampleRate == 8000);
+    CHECK(stream.channels == 1);
+    CHECK(stream.duration == doctest::Approx(16.0 / 8000.0));
+    CHECK(stream.decodedFrames > 0);
+    audio.stop(voice);
+    audio.shutdown();
+    service.shutdown();
+    CHECK(service.leaks());
+    std::filesystem::remove_all(root, fsError);
+#endif
+}
+
 TEST_CASE("asset service loads a packaged scene through the scene loader") {
 #if !defined(HBN_HAS_PARCEL)
     MESSAGE("Parcel runtime is unavailable");
@@ -258,6 +542,37 @@ TEST_CASE("asset service loads a packaged scene through the scene loader") {
     rootRecord.name = "PackagedRoot";
     rootRecord.transform.position = {1.0f, 2.0f, 3.0f};
     asset.scene.entities.push_back(rootRecord);
+
+    const auto addComponent = [&asset](auto value) {
+        using T = std::decay_t<decltype(value)>;
+        auto payload = parcel::scene::ComponentCodec<T>::Encode(value);
+        REQUIRE(payload);
+        parcel::scene::ComponentChunk* chunk =
+            asset.scene.FindComponent(parcel::scene::ComponentCodec<T>::type_id);
+        if (chunk == nullptr) {
+            parcel::scene::ComponentChunk created;
+            created.type = parcel::scene::ComponentCodec<T>::type_id;
+            created.schema_version = parcel::scene::ComponentCodec<T>::schema_version;
+            asset.scene.components.push_back(std::move(created));
+            chunk = &asset.scene.components.back();
+        }
+        chunk->owners.push_back(parcel::scene::SceneEntityId{1});
+        chunk->payloads.push_back(payload.Value());
+    };
+    parcel::scene::AudioSourceComponent packagedAudio;
+    packagedAudio.volume = 0.4f;
+    addComponent(packagedAudio);
+    parcel::scene::AudioSourceMixComponent packagedMix;
+    packagedMix.bus = parcel::scene::AudioBus::Music;
+    packagedMix.priority = 7;
+    packagedMix.occlusion_enabled = true;
+    packagedMix.occlusion_gain = 0.35f;
+    addComponent(packagedMix);
+    parcel::scene::AudioReverbZoneComponent packagedZone;
+    packagedZone.half_extents = {2.0f, 3.0f, 4.0f};
+    packagedZone.preset = parcel::scene::AudioReverbPreset::Room;
+    packagedZone.priority = 3;
+    addComponent(packagedZone);
 
     const parcel::core::AssetGuid guid = GuidFrom("scene");
     const auto encoded = parcel::assets::EncodeAssetBytes(asset, registry);
@@ -307,12 +622,24 @@ TEST_CASE("asset service loads a packaged scene through the scene loader") {
     hbn::scene::SceneLoadStats stats;
     REQUIRE(loader.instantiate(document, world, &error, &stats));
     CHECK(stats.entities == 1);
+    CHECK(stats.components == 3);
     const entt::entity rootEntity = world.lookup(hbn::PersistentId(1));
     REQUIRE(world.registry().valid(rootEntity));
     CHECK(world.registry().get<hbn::Name>(rootEntity).value == "PackagedRoot");
+    const auto& packagedSource = world.registry().get<hbn::AudioSource>(rootEntity);
+    CHECK(packagedSource.volume == doctest::Approx(0.4f));
+    CHECK(packagedSource.bus == hbn::AudioBus::Music);
+    CHECK(packagedSource.priority == 7);
+    CHECK(packagedSource.occlusionEnabled);
+    CHECK(packagedSource.occlusionGain == doctest::Approx(0.35f));
+    const auto& packagedReverb = world.registry().get<hbn::AudioReverbZone>(rootEntity);
+    CHECK(packagedReverb.halfExtents == (hbn::Vec3{2.0f, 3.0f, 4.0f}));
+    CHECK(packagedReverb.preset == hbn::AudioReverbPreset::Room);
+    CHECK(packagedReverb.priority == 3);
 
     service.release(handle);
     CHECK(service.handleCount() == 0);
+
     service.shutdown();
     CHECK(service.leaks());
     std::filesystem::remove_all(root, fsError);
@@ -465,6 +792,20 @@ TEST_CASE("scene settings load and map packaged assets") {
     CHECK(references.shadowSettings.valid());
     CHECK(references.volumetricFogProfile.valid());
 
+    {
+        hbn::timeline::PrefabAssetSource prefabSource(service, sceneAddress);
+        REQUIRE(prefabSource.load(&error));
+        CHECK(prefabSource.loaded());
+        hbn::World prefabWorld;
+        const hbn::PersistentId prefabRoot = prefabSource.instantiate(prefabWorld, {}, &error);
+        CHECK(error.empty());
+        REQUIRE(prefabRoot.valid());
+        CHECK(prefabWorld.registry().view<hbn::Name>().size() == 1);
+        prefabSource.destroy(prefabWorld, prefabRoot);
+        prefabWorld.endFrame();
+        CHECK(prefabWorld.registry().view<hbn::Name>().size() == 0);
+    }
+
     hbn::scene::SceneSettingsLoader settingsLoader;
     hbn::scene::SceneSettingsRequest request;
     REQUIRE(settingsLoader.request(service, references, request, &error));
@@ -548,8 +889,305 @@ TEST_CASE("scene settings load and map packaged assets") {
     std::filesystem::remove_all(root, fsError);
 #endif
 }
+#if defined(HBN_HAS_HBG)
+TEST_CASE("render asset registry truncates scene sprites") {
+    hbn::asset::RenderAssetRegistry assets;
+    auto* scene = assets.scene();
+    REQUIRE(scene != nullptr);
+    scene->sprites.emplace_back();
+    scene->sprites.emplace_back();
+    CHECK(assets.sceneSpriteCount() == 2);
+    assets.truncateSceneSprites(1);
+    CHECK(assets.sceneSpriteCount() == 1);
+    assets.truncateSceneSprites(4);
+    CHECK(assets.sceneSpriteCount() == 1);
+
+#if defined(HBN_HAS_PARCEL)
+    std::string error;
+    hbn::asset::AssetGuid materialGuid;
+    materialGuid.bytes[0] = 1;
+    hbn::asset::ProceduralMaterialDesc materialDesc;
+    materialDesc.name = "mesh.object.material";
+    REQUIRE(assets.addProceduralMaterial(materialGuid, materialDesc, &error));
+    hbn::asset::AssetGuid meshGuid;
+    meshGuid.bytes[0] = 2;
+    const std::array<hbn::asset::ProceduralVertex, 3> vertices{{
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
+        {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
+        {{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}},
+    }};
+    const std::array<std::uint32_t, 3> indices{0, 1, 2};
+    hbn::asset::ProceduralMeshDesc meshDesc;
+    meshDesc.name = "mesh.object";
+    meshDesc.vertices = vertices;
+    meshDesc.indices = indices;
+    meshDesc.material = materialGuid;
+    REQUIRE(assets.addProceduralMesh(meshGuid, meshDesc, &error));
+    CHECK(assets.sceneObjectCount() == 0);
+    REQUIRE(assets.addMeshObject(meshGuid, &error));
+    CHECK(assets.sceneObjectCount() == 1);
+    REQUIRE(scene->objects.size() == 1);
+    CHECK(scene->objects.front().meshIndex == 0);
+    CHECK(scene->objects.front().world.values[12] == doctest::Approx(0.0f));
+    CHECK(scene->objects.front().world.values[13] == doctest::Approx(0.0f));
+    CHECK(scene->objects.front().world.values[14] == doctest::Approx(0.0f));
+    CHECK(scene->objects.front().worldBounds.valid());
+    CHECK(scene->objects.front().shadowCastingMode == hbg::render::ShadowCastingMode::Off);
+    CHECK_FALSE(scene->objects.front().receiveShadows);
+    CHECK_FALSE(scene->objects.front().staticShadowCaster);
+
+    CHECK_FALSE(assets.removeProceduralMesh(meshGuid, &error));
+    CHECK_FALSE(error.empty());
+    REQUIRE(assets.queueProceduralMeshRemoval(meshGuid, &error));
+    CHECK(assets.deferredMeshRemovalCount() == 1);
+    REQUIRE(assets.update(&error));
+    CHECK(assets.meshCount() == 1);
+    CHECK(assets.deferredMeshRemovalCount() == 1);
+
+    REQUIRE(assets.addProceduralMesh(meshGuid, meshDesc, &error));
+    REQUIRE(assets.update(&error));
+    CHECK(assets.meshCount() == 1);
+    CHECK(assets.deferredMeshRemovalCount() == 0);
+
+    REQUIRE(assets.queueProceduralMeshRemoval(meshGuid, &error));
+    scene->objects.clear();
+    REQUIRE(assets.update(&error));
+    CHECK(assets.meshCount() == 0);
+    CHECK(assets.deferredMeshRemovalCount() == 0);
+    CHECK(assets.sceneObjectCount() == 0);
+#endif
+}
+#endif
+
+#if defined(HBN_HAS_HBG)
+TEST_CASE("render asset registry builds textured procedural material") {
+    hbn::asset::RenderAssetRegistry assets;
+    std::string error;
+
+    hbn::asset::AssetGuid imageGuid;
+    imageGuid.bytes[0] = 0x21;
+    const std::array<std::uint8_t, 16> pixels{255, 0, 0,   255, 0,   255, 0,   255,
+                                              0,   0, 255, 255, 255, 255, 255, 255};
+    hbn::asset::ProceduralImageDesc imageDesc;
+    imageDesc.name = "terrain.atlas";
+    imageDesc.width = 2;
+    imageDesc.height = 2;
+    imageDesc.pixels = pixels;
+    REQUIRE(assets.addProceduralImage(imageGuid, imageDesc, &error));
+    CHECK(assets.imageCount() == 1);
+
+    hbn::asset::AssetGuid materialGuid;
+    materialGuid.bytes[0] = 0x22;
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "terrain.pbr";
+    material.baseColor = {0.5f, 0.75f, 1.0f, 1.0f};
+    material.baseColorTexture = imageGuid;
+    material.normalTexture = imageGuid;
+    material.metallic = 0.25f;
+    material.roughness = 0.75f;
+    material.normalScale = 0.5f;
+    material.unlit = false;
+    material.transparent = true;
+    material.doubleSided = false;
+    REQUIRE(assets.addProceduralMaterial(materialGuid, material, &error));
+
+    auto* scene = assets.scene();
+    REQUIRE(scene != nullptr);
+    REQUIRE(scene->materials.size() == 1);
+    const hbg::asset::Material& resolved = scene->materials.front();
+    CHECK(resolved.type == hbg::asset::MaterialType::Lit);
+    CHECK(resolved.alphaMode == hbg::asset::AlphaMode::Blend);
+    CHECK(resolved.baseColorTexture.imageIndex == 0);
+    CHECK(resolved.normalTexture.imageIndex == 0);
+    CHECK(resolved.baseColorFactor.x == doctest::Approx(0.5f));
+    CHECK(resolved.baseColorFactor.y == doctest::Approx(0.75f));
+    CHECK(resolved.metallic == doctest::Approx(0.25f));
+    CHECK(resolved.roughness == doctest::Approx(0.75f));
+    CHECK(resolved.normalScale == doctest::Approx(0.5f));
+    CHECK(resolved.renderQueue == hbg::asset::kRenderQueueTransparent);
+    CHECK_FALSE(resolved.doubleSided);
+    CHECK(resolved.cullMode == hbg::asset::CullMode::Back);
+
+    const std::array<std::uint8_t, 4> replacement{9, 8, 7, 6};
+    hbn::asset::ProceduralImageDesc replacementDesc;
+    replacementDesc.name = "terrain.atlas.updated";
+    replacementDesc.width = 1;
+    replacementDesc.height = 1;
+    replacementDesc.pixels = replacement;
+    REQUIRE(scene->imageRevisions.size() == 1);
+    const std::uint64_t initialRevision = scene->imageRevisions.front();
+    REQUIRE(assets.updateProceduralImage(imageGuid, replacementDesc, &error));
+    REQUIRE(scene->images.size() == 1);
+    CHECK(scene->images.front().width == 1);
+    CHECK(scene->images.front().pixels[0] == 9);
+    CHECK(scene->images.front().pixels[3] == 6);
+    CHECK(scene->imageRevisions.front() > initialRevision);
+
+    hbn::asset::AssetGuid missingImage;
+    missingImage.bytes[0] = 0x23;
+    CHECK_FALSE(assets.updateProceduralImage(missingImage, replacementDesc, &error));
+    hbn::asset::AssetGuid missingMaterial;
+    missingMaterial.bytes[0] = 0x24;
+    material.baseColorTexture = missingImage;
+    CHECK_FALSE(assets.addProceduralMaterial(missingMaterial, material, &error));
+    CHECK_FALSE(error.empty());
+    CHECK(assets.materialCount() == 1);
+}
+#endif
+
+TEST_CASE("texture residency selects distance mips within upload budgets") {
+    hbn::asset::TextureResidencyService service;
+    hbn::asset::TextureResidencyConfig config;
+    config.totalBudgetBytes = 0;
+    config.cellBudgetBytes = 0;
+    config.uploadBudgetBytes = 64;
+    config.maxUploadsPerFrame = 4;
+    service.configure(config);
+
+    hbn::asset::AssetGuid guid;
+    guid.bytes[0] = 0x31;
+    hbn::asset::TextureResidencyDesc desc;
+    desc.guid = guid;
+    desc.usage = hbn::asset::TextureUsage::TerrainAtlas;
+    desc.width = 8;
+    desc.height = 8;
+    desc.mipBytes = {40, 20, 10, 5};
+    std::string error;
+    REQUIRE_MESSAGE(service.registerTexture(desc, &error), error);
+
+    const auto initial = service.info(guid);
+    REQUIRE(initial.has_value());
+    CHECK(initial->mipCount == 4);
+    CHECK(initial->residentMip == 0);
+
+    REQUIRE(service.setTargetMipByDistance(guid, 0.0f, 0.0f, 1000.0f));
+    CHECK(service.update().empty());
+
+    REQUIRE(service.setTargetMipByDistance(guid, 1000.0f, 0.0f, 1000.0f));
+    const auto& farUploads = service.update();
+    REQUIRE(farUploads.size() == 1);
+    CHECK(farUploads.front().mip == 3);
+    CHECK(farUploads.front().bytes == 5);
+    CHECK(service.info(guid)->residentMip == 3);
+
+    REQUIRE(service.setTargetMip(guid, 1));
+    const auto& refine = service.update();
+    REQUIRE(refine.size() == 1);
+    CHECK(refine.front().mip == 1);
+    CHECK_FALSE(refine.front().eviction);
+    CHECK(service.info(guid)->residentMip == 1);
+
+    config.uploadBudgetBytes = 20;
+    service.configure(config);
+    REQUIRE(service.setTargetMip(guid, 0));
+    CHECK(service.update().empty());
+    CHECK(service.stats().deferredUploads == 1);
+    CHECK(service.info(guid)->residentMip == 1);
+
+    config.uploadBudgetBytes = 40;
+    service.configure(config);
+    const auto& accepted = service.update();
+    REQUIRE(accepted.size() == 1);
+    CHECK(accepted.front().mip == 0);
+    CHECK(accepted.front().bytes == 40);
+    CHECK(service.stats().residentBytes == 40);
+}
+
+TEST_CASE("texture residency enforces per-cell budget and full mip fallback") {
+    hbn::asset::TextureResidencyService service;
+    hbn::asset::TextureResidencyConfig config;
+    config.totalBudgetBytes = 0;
+    config.cellBudgetBytes = 50;
+    config.uploadBudgetBytes = 0;
+    config.maxUploadsPerFrame = 0;
+    service.configure(config);
+
+    const auto makeDesc = [](const std::uint8_t id) {
+        hbn::asset::TextureResidencyDesc desc;
+        desc.guid.bytes[0] = id;
+        desc.cell = 1;
+        desc.width = 8;
+        desc.height = 8;
+        desc.mipBytes = {40, 10};
+        return desc;
+    };
+    const auto first = makeDesc(0x41);
+    const auto second = makeDesc(0x42);
+    std::string error;
+    REQUIRE_MESSAGE(service.registerTexture(first, &error), error);
+    REQUIRE_MESSAGE(service.registerTexture(second, &error), error);
+    REQUIRE(service.setTargetMip(first.guid, 0));
+    REQUIRE(service.setTargetMip(second.guid, 0));
+
+    const auto& uploads = service.update();
+    REQUIRE(uploads.size() == 1);
+    CHECK(uploads.front().guid == first.guid);
+    CHECK(uploads.front().mip == 1);
+    CHECK(uploads.front().eviction);
+    CHECK(service.info(first.guid)->residentMip == 1);
+    CHECK(service.info(second.guid)->residentMip == 0);
+    CHECK(service.stats().residentBytes == 50);
+    CHECK(service.stats().forcedDowngrades == 1);
+
+    hbn::asset::TextureResidencyConfig fallback = config;
+    fallback.cellBudgetBytes = 0;
+    fallback.mipStreamingSupported = false;
+    service.configure(fallback);
+    hbn::asset::AssetGuid fullDetail;
+    fullDetail.bytes[0] = 0x43;
+    hbn::asset::TextureResidencyDesc fullDesc = makeDesc(0x43);
+    fullDesc.guid = fullDetail;
+    fullDesc.cell.reset();
+    REQUIRE_MESSAGE(service.registerTexture(fullDesc, &error), error);
+    REQUIRE(service.setTargetMip(fullDetail, 1));
+    service.update();
+    CHECK(service.info(fullDetail)->residentMip == 0);
+    CHECK(service.stats().fullMipFallbacks == 1);
+}
+
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+TEST_CASE("render asset registry applies selected procedural mip") {
+    hbn::asset::RenderAssetRegistry assets;
+    hbn::asset::AssetGuid guid;
+    guid.bytes[0] = 0x44;
+    std::array<std::uint8_t, 64> pixels{};
+    for (std::size_t index = 0; index < pixels.size(); ++index) {
+        pixels[index] = static_cast<std::uint8_t>(index);
+    }
+    hbn::asset::ProceduralImageDesc desc;
+    desc.name = "terrain.mip";
+    desc.usage = hbn::asset::TextureUsage::TerrainAtlas;
+    desc.width = 4;
+    desc.height = 4;
+    desc.pixels = pixels;
+    std::string error;
+    REQUIRE_MESSAGE(assets.addProceduralImage(guid, desc, &error), error);
+
+    auto* scene = assets.scene();
+    REQUIRE(scene != nullptr);
+    REQUIRE(scene->images.size() == 1);
+    CHECK(scene->images.front().width == 4);
+    const std::uint64_t initialRevision = scene->imageRevisions.front();
+    const auto info = assets.textureResidency().info(guid);
+    REQUIRE(info.has_value());
+    CHECK(info->mipCount == 3);
+    CHECK(info->usage == hbn::asset::TextureUsage::TerrainAtlas);
+
+    REQUIRE(assets.textureResidency().setTargetMip(guid, 2));
+    REQUIRE_MESSAGE(assets.update(&error), error);
+    CHECK(scene->images.front().width == 1);
+    CHECK(scene->images.front().height == 1);
+    CHECK(scene->imageRevisions.front() > initialRevision);
+
+    REQUIRE(assets.textureResidency().setTargetMip(guid, 0));
+    REQUIRE_MESSAGE(assets.update(&error), error);
+    CHECK(scene->images.front().width == 4);
+    CHECK(scene->images.front().height == 4);
+}
+#endif
+
 TEST_CASE("render asset registry materializes a packaged scene") {
-#if !defined(HBN_HAS_PARCEL) || !defined(HBN_HAS_HBG)
+#if !defined(HBN_HAS_PARCEL) || !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
     MESSAGE("Parcel runtime or hbg renderer is unavailable");
 #else
     std::error_code fsError;
@@ -578,6 +1216,38 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     const auto textureBytes = parcel::assets::EncodeAssetBytes(texture, registry);
     REQUIRE(textureBytes);
     WriteFile(cooked / "textures" / (textureGuid.ToHex() + ".prca"), textureBytes.Value());
+
+    parcel::assets::TextureAsset alphaTexture = texture;
+    const parcel::core::AssetGuid alphaTextureGuid = GuidFrom("render-alpha-texture");
+    const auto alphaTextureBytes = parcel::assets::EncodeAssetBytes(alphaTexture, registry);
+    REQUIRE(alphaTextureBytes);
+    WriteFile(cooked / "textures" / (alphaTextureGuid.ToHex() + ".prca"),
+              alphaTextureBytes.Value());
+
+    parcel::assets::SpriteAsset spriteAsset;
+    spriteAsset.name = "render-sprite";
+    spriteAsset.texture = textureGuid;
+    spriteAsset.rect = {0.0f, 0.0f, 2.0f, 2.0f};
+    spriteAsset.pivot = {0.25f, 0.75f};
+    spriteAsset.pixels_per_unit = 8.0f;
+    spriteAsset.border = {1.0f, 0.0f, 0.0f, 0.0f};
+    spriteAsset.outline = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+    spriteAsset.physics_shape = {{0.25f, 0.25f}, {0.75f, 0.25f}, {0.5f, 0.75f}};
+    spriteAsset.secondary_textures = {{"_NormalMap", textureGuid}, {"_AlphaTex", alphaTextureGuid}};
+    spriteAsset.bones = {{"root", "Root", "", {0.5f, 1.0f}, 0.0f, 1.0f},
+                         {"tip", "Tip", "root", {0.5f, 0.0f}, 45.0f, 1.0f}};
+    spriteAsset.skin.columns = 1;
+    spriteAsset.skin.rows = 1;
+    spriteAsset.skin.vertices.resize(4);
+    for (std::size_t index = 0; index < spriteAsset.skin.vertices.size(); ++index) {
+        spriteAsset.skin.vertices[index].count = 1;
+        spriteAsset.skin.vertices[index].influences[0] =
+            parcel::assets::SpriteSkinWeight{static_cast<std::uint16_t>(index % 2U), 1.0f};
+    }
+    const parcel::core::AssetGuid spriteGuid = GuidFrom("render-sprite");
+    const auto spriteBytes = parcel::assets::EncodeAssetBytes(spriteAsset, registry);
+    REQUIRE(spriteBytes);
+    WriteFile(cooked / "sprites" / (spriteGuid.ToHex() + ".prca"), spriteBytes.Value());
 
     parcel::assets::MaterialAsset material;
     material.name = "render-material";
@@ -633,10 +1303,11 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     packConfig.target = "windows";
     packConfig.jobs = 1;
     for (const auto& [name, type, path] :
-         std::array<std::tuple<const char*, parcel::pack::CollectorType, const char*>, 3>{
+         std::array<std::tuple<const char*, parcel::pack::CollectorType, const char*>, 4>{
              std::tuple{"materials", parcel::pack::CollectorType::Main, "materials"},
              std::tuple{"meshes", parcel::pack::CollectorType::Main, "meshes"},
-             std::tuple{"textures", parcel::pack::CollectorType::Main, "textures"}}) {
+             std::tuple{"textures", parcel::pack::CollectorType::Main, "textures"},
+             std::tuple{"sprites", parcel::pack::CollectorType::Main, "sprites"}}) {
         parcel::pack::CollectorConfig collector;
         collector.name = name;
         collector.type = type;
@@ -676,9 +1347,11 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     const std::string textureAddress = addressFor(textureGuid);
     const std::string materialAddress = addressFor(materialGuid);
     const std::string meshAddress = addressFor(meshGuid);
+    const std::string spriteAddress = addressFor(spriteGuid);
     REQUIRE_FALSE(textureAddress.empty());
     REQUIRE_FALSE(materialAddress.empty());
     REQUIRE_FALSE(meshAddress.empty());
+    REQUIRE_FALSE(spriteAddress.empty());
     const auto textureInfo = service.findByGuid(hbn::asset::AssetGuid{textureGuid.bytes});
     REQUIRE(textureInfo);
     CHECK(textureInfo->address == textureAddress);
@@ -688,34 +1361,212 @@ TEST_CASE("render asset registry materializes a packaged scene") {
         service.load(materialAddress, hbn::asset::AssetKind::Material);
     const hbn::asset::AssetHandle meshHandle =
         service.load(meshAddress, hbn::asset::AssetKind::Mesh);
+    const hbn::asset::AssetHandle spriteHandle =
+        service.load(spriteAddress, hbn::asset::AssetKind::Sprite);
     REQUIRE(textureHandle.valid());
     REQUIRE(materialHandle.valid());
     REQUIRE(meshHandle.valid());
+    REQUIRE(spriteHandle.valid());
     REQUIRE(waitFor(textureHandle));
     REQUIRE(waitFor(materialHandle));
     REQUIRE(waitFor(meshHandle));
+    REQUIRE(waitFor(spriteHandle));
 
     hbn::asset::RenderAssetRegistry renderAssets;
     REQUIRE(renderAssets.addTexture(service, textureHandle, &error));
     REQUIRE(renderAssets.addMaterial(service, materialHandle, &error));
     const std::array<hbn::asset::AssetGuid, 1> meshMaterials{materialHandle.guid};
     REQUIRE(renderAssets.addMesh(service, meshHandle, meshMaterials, &error));
-    CHECK(renderAssets.imageCount() == 1);
+    REQUIRE(renderAssets.addSpriteAsync(service, spriteHandle, 0, &error));
+    for (int frame = 0; frame < 2000 && renderAssets.sprite(spriteHandle.guid) == nullptr;
+         ++frame) {
+        service.update(1.0);
+        REQUIRE(renderAssets.update(&error));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const hbn::asset::SpriteView* spriteView = renderAssets.sprite(spriteHandle.guid);
+    REQUIRE(spriteView != nullptr);
+    CHECK(spriteView->valid);
+    CHECK(spriteView->texture == textureHandle.guid);
+    CHECK(spriteView->imageIndex == 0);
+    CHECK(spriteView->textureWidth == 2);
+    CHECK(spriteView->textureHeight == 2);
+    CHECK(spriteView->rect == (hbn::Vec4{0.0f, 0.0f, 2.0f, 2.0f}));
+    CHECK(spriteView->pivot == (hbn::Vec2{0.25f, 0.75f}));
+    CHECK(spriteView->pixelsPerUnit == doctest::Approx(8.0f));
+    CHECK(spriteView->border == (hbn::Vec4{1.0f, 0.0f, 0.0f, 0.0f}));
+    CHECK(spriteView->outline.size() == 4);
+    CHECK(spriteView->physicsShape.size() == 3);
+    REQUIRE(spriteView->secondaryTextures.size() == 2);
+    CHECK(spriteView->secondaryTextures[0].name == "_AlphaTex");
+    CHECK(spriteView->secondaryTextures[0].slot == 0);
+    CHECK(spriteView->secondaryTextures[0].valid);
+    CHECK(spriteView->secondaryTextures[0].imageIndex == 1);
+    CHECK(spriteView->secondaryTextures[1].name == "_NormalMap");
+    CHECK(spriteView->secondaryTextures[1].slot == 1);
+    CHECK(spriteView->secondaryTextures[1].valid);
+    CHECK(spriteView->secondaryTextures[1].imageIndex == 0);
+    REQUIRE(spriteView->bones.size() == 2U);
+    CHECK(spriteView->bones[0].id == "root");
+    CHECK(spriteView->bones[1].name == "Tip");
+    CHECK(spriteView->bones[1].parentId == "root");
+    CHECK(spriteView->skin.columns == 1U);
+    CHECK(spriteView->skin.rows == 1U);
+    REQUIRE(spriteView->skin.vertices.size() == 4U);
+    CHECK(spriteView->skin.vertices[1].count == 1U);
+    CHECK(spriteView->skin.vertices[1].influences[0].bone == 1U);
+
+    hbn::World spriteWorld;
+    entt::registry& spriteRegistry = spriteWorld.registry();
+    const entt::entity spriteEntity = spriteRegistry.create();
+#if defined(HBN_HAS_HBG)
+    hbn::components::LocalToWorld spriteTransform;
+#else
+    hbn::WorldTransform spriteTransform;
+#endif
+    spriteTransform.value.values[12] = 1.0f;
+    spriteTransform.value.values[13] = 2.0f;
+    spriteTransform.value.values[14] = 3.0f;
+    spriteRegistry.emplace<std::decay_t<decltype(spriteTransform)>>(spriteEntity, spriteTransform);
+    hbn::SpriteRenderer spriteRenderer;
+    spriteRenderer.sprite = spriteHandle.guid;
+    spriteRenderer.color = hbn::Vec4{0.5f, 0.25f, 0.75f, 1.0f};
+    spriteRenderer.flipX = true;
+    spriteRenderer.alphaClip = true;
+    spriteRenderer.alphaCutoff = 0.25f;
+    spriteRenderer.sortingLayer = 2;
+    spriteRenderer.sortingOrder = -1;
+    spriteRenderer.rendererPriority = 4;
+    spriteRegistry.emplace<hbn::SpriteRenderer>(spriteEntity, spriteRenderer);
+    hbn::Collider spriteCollider;
+    spriteCollider.shape = hbn::ColliderShape::Mesh;
+    spriteRegistry.emplace<hbn::Collider>(spriteEntity, spriteCollider);
+    hbn::scene::SpriteResolveSystem spriteResolver;
+    REQUIRE(spriteResolver.update(spriteWorld, service, renderAssets, &error));
+    spriteWorld.endFrame();
+    CHECK(spriteResolver.stats().colliders == 1);
+    const auto* bakedSpriteCollision = spriteRegistry.try_get<hbn::MeshCollision>(spriteEntity);
+    REQUIRE(bakedSpriteCollision != nullptr);
+    CHECK(bakedSpriteCollision->mesh == spriteHandle.guid);
+    CHECK(bakedSpriteCollision->settings.doubleSided);
+    REQUIRE(bakedSpriteCollision->vertices.size() == 3);
+    REQUIRE(bakedSpriteCollision->indices.size() == 3);
+
+    spriteRegistry.remove<hbn::Collider>(spriteEntity);
+    hbn::RigidBody2D spriteBody2D;
+    spriteBody2D.motionType = hbn::MotionType::Dynamic;
+    spriteRegistry.emplace<hbn::RigidBody2D>(spriteEntity, spriteBody2D);
+    REQUIRE(spriteResolver.update(spriteWorld, service, renderAssets, &error));
+    spriteWorld.endFrame();
+    const auto* autoSpriteCollision = spriteRegistry.try_get<hbn::MeshCollision>(spriteEntity);
+    REQUIRE(autoSpriteCollision != nullptr);
+    REQUIRE(autoSpriteCollision->vertices.size() == 3U);
+    REQUIRE(autoSpriteCollision->indices.size() == 3U);
+
+    auto* resolvedSpriteScene = renderAssets.scene();
+    REQUIRE(resolvedSpriteScene != nullptr);
+    REQUIRE(resolvedSpriteScene->sprites.size() == 1);
+    const hbg::render::Sprite& resolvedSprite = resolvedSpriteScene->sprites.front();
+    CHECK(resolvedSprite.imageIndex == 0);
+    CHECK(resolvedSprite.uvRect.x == doctest::Approx(1.0f));
+    CHECK(resolvedSprite.uvRect.z == doctest::Approx(0.0f));
+    CHECK(resolvedSprite.size == (hbg::Vec2{0.25f, 0.25f}));
+    CHECK(resolvedSprite.pivot == (hbg::Vec2{0.25f, 0.75f}));
+    CHECK(resolvedSprite.color == (hbg::Vec4{0.5f, 0.25f, 0.75f, 1.0f}));
+    CHECK(resolvedSprite.sortingLayer == 2);
+    CHECK(resolvedSprite.sortingOrder == -1);
+    CHECK(resolvedSprite.rendererPriority == 4);
+    CHECK(resolvedSprite.alphaClip);
+    CHECK(resolvedSprite.alphaCutoff == doctest::Approx(0.25f));
+    CHECK(resolvedSprite.secondaryMask == 3U);
+    CHECK(resolvedSprite.secondaryImageIndices[0] == 1);
+    CHECK(resolvedSprite.secondaryImageIndices[1] == 0);
+    CHECK(resolvedSprite.world.values[12] == doctest::Approx(1.0f));
+    CHECK(resolvedSprite.world.values[13] == doctest::Approx(2.0f));
+    CHECK(resolvedSprite.world.values[14] == doctest::Approx(3.0f));
+    CHECK(resolvedSpriteScene->bounds.valid());
+    CHECK(resolvedSpriteScene->bounds.min.x == doctest::Approx(0.9375f));
+    CHECK(resolvedSpriteScene->bounds.min.y == doctest::Approx(1.8125f));
+    CHECK(resolvedSpriteScene->bounds.max.x == doctest::Approx(1.1875f));
+    CHECK(resolvedSpriteScene->bounds.max.y == doctest::Approx(2.0625f));
+    CHECK(resolvedSpriteScene->bounds.max.z == doctest::Approx(3.0f));
+
+    spriteRenderer.drawMode = hbn::SpriteDrawMode::Sliced;
+    spriteRenderer.size = hbn::Vec2{0.5f, 0.5f};
+    spriteRenderer.sortPoint = hbn::SpriteSortPoint::Pivot;
+    spriteRegistry.emplace_or_replace<hbn::SpriteRenderer>(spriteEntity, spriteRenderer);
+    REQUIRE(spriteResolver.update(spriteWorld, service, renderAssets, &error));
+    REQUIRE(resolvedSpriteScene->sprites.size() == 2);
+    for (const hbg::render::Sprite& quad : resolvedSpriteScene->sprites) {
+        CHECK(quad.world.values[12] == doctest::Approx(1.0f));
+        CHECK(quad.world.values[13] == doctest::Approx(2.0f));
+        CHECK(quad.world.values[14] == doctest::Approx(3.0f));
+        CHECK(quad.customSortPosition);
+        CHECK(quad.sortPosition.x == doctest::Approx(1.0f));
+        CHECK(quad.sortPosition.y == doctest::Approx(2.0f));
+        CHECK(quad.sortPosition.z == doctest::Approx(3.0f));
+    }
+    CHECK(resolvedSpriteScene->sprites.front().size == (hbg::Vec2{0.375f, 0.5f}));
+    CHECK(resolvedSpriteScene->sprites.back().size == (hbg::Vec2{0.125f, 0.5f}));
+    CHECK(renderAssets.sceneSpriteCount() == 2);
+    renderAssets.truncateSceneSprites(1);
+    CHECK(renderAssets.sceneSpriteCount() == 1);
+
+    const entt::entity maskEntity = spriteRegistry.create();
+    spriteRegistry.emplace<std::decay_t<decltype(spriteTransform)>>(maskEntity, spriteTransform);
+    hbn::SpriteRenderer maskRenderer;
+    maskRenderer.sprite = spriteHandle.guid;
+    maskRenderer.sortingLayer = 2;
+    maskRenderer.sortingOrder = -1;
+    maskRenderer.size = hbn::Vec2{0.5f, 0.5f};
+    spriteRegistry.emplace<hbn::SpriteRenderer>(maskEntity, maskRenderer);
+    hbn::SpriteMask mask;
+    mask.sprite = spriteHandle.guid;
+    mask.alphaCutoff = 0.4f;
+    spriteRegistry.emplace<hbn::SpriteMask>(maskEntity, mask);
+    spriteRenderer.maskInteraction = hbn::SpriteMaskInteraction::VisibleInside;
+    spriteRegistry.emplace_or_replace<hbn::SpriteRenderer>(spriteEntity, spriteRenderer);
+    REQUIRE(spriteResolver.update(spriteWorld, service, renderAssets, &error));
+    REQUIRE(resolvedSpriteScene->sprites.size() == 3);
+    CHECK(spriteResolver.stats().masks == 1);
+    const hbg::render::Sprite& maskSource = resolvedSpriteScene->sprites.front();
+    CHECK(maskSource.maskSource);
+    CHECK(maskSource.maskCutoff == doctest::Approx(0.4f));
+    CHECK(maskSource.maskMode == hbg::render::SpriteMaskMode::None);
+    for (std::size_t index = 1; index < resolvedSpriteScene->sprites.size(); ++index) {
+        CHECK(resolvedSpriteScene->sprites[index].maskMode ==
+              hbg::render::SpriteMaskMode::VisibleInside);
+        CHECK(resolvedSpriteScene->sprites[index].maskDepth == 1);
+    }
+
+    mask.enabled = false;
+    spriteRegistry.emplace_or_replace<hbn::SpriteMask>(maskEntity, mask);
+    REQUIRE(spriteResolver.update(spriteWorld, service, renderAssets, &error));
+    REQUIRE(resolvedSpriteScene->sprites.size() == 2);
+    for (const hbg::render::Sprite& quad : resolvedSpriteScene->sprites) {
+        CHECK(quad.maskMode == hbg::render::SpriteMaskMode::None);
+        CHECK(quad.maskDepth == 0);
+    }
+    spriteResolver.reset();
+    CHECK(renderAssets.imageCount() == 2);
     CHECK(renderAssets.materialCount() == 1);
     CHECK(renderAssets.meshCount() == 1);
     CHECK(renderAssets.imageId(textureHandle.guid) != 0);
     CHECK(renderAssets.materialId(materialHandle.guid) != 0);
     CHECK(renderAssets.meshId(meshHandle.guid) != 0);
     REQUIRE(renderAssets.imageIndex(textureHandle.guid));
+    const hbn::asset::AssetGuid alphaImageGuid{alphaTextureGuid.bytes};
+    REQUIRE(renderAssets.imageIndex(alphaImageGuid));
     REQUIRE(renderAssets.materialIndex(materialHandle.guid));
     REQUIRE(renderAssets.meshIndex(meshHandle.guid));
     CHECK(*renderAssets.imageIndex(textureHandle.guid) == 0);
+    CHECK(*renderAssets.imageIndex(alphaImageGuid) == 1);
     CHECK(*renderAssets.materialIndex(materialHandle.guid) == 0);
     CHECK(*renderAssets.meshIndex(meshHandle.guid) == 0);
 
     auto* scene = renderAssets.scene();
     REQUIRE(scene != nullptr);
-    REQUIRE(scene->images.size() == 1);
+    REQUIRE(scene->images.size() == 2);
     CHECK(scene->images[0].width == 2);
     CHECK(scene->images[0].height == 2);
     CHECK(scene->images[0].pixels.size() == 16);
@@ -731,6 +1582,7 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(renderMesh.submeshes[0].materialIndex == 0);
     CHECK(renderMesh.hasNormals);
     CHECK(renderMesh.hasUv0);
+#if defined(HBN_HAS_HBG)
     CHECK(renderMesh.hasSkin);
     REQUIRE(renderMesh.skinInfluenceRanges.size() == 3);
     REQUIRE(renderMesh.boneWeights.size() == 3);
@@ -739,11 +1591,17 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(renderMesh.skinInfluences.size() == 4);
     CHECK(renderMesh.skinInfluenceRanges[0].count == 2);
     CHECK(renderMesh.skinInfluenceRanges[2].count == 1);
+#else
+    REQUIRE(renderMesh.skinVertices.size() == 3);
+    CHECK(renderMesh.skinVertices[0].influenceCount == 2);
+    CHECK(renderMesh.skinInfluences.size() >= 3);
+#endif
     REQUIRE(renderMesh.morphTargets.size() == 1);
     CHECK(renderMesh.morphWeights.size() == 1);
     CHECK(renderMesh.morphTargets[0].positionDeltas.size() == 3);
     scene->meshes[0].submeshes.push_back(scene->meshes[0].submeshes.front());
 
+#if defined(HBN_HAS_HBG)
     hbn::World resolveWorld;
     entt::registry& resolveRegistry = resolveWorld.registry();
     const entt::entity resolvedEntity = resolveRegistry.create();
@@ -765,6 +1623,14 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     unresolvedRenderer.mesh = meshHandle.guid;
     unresolvedRenderer.materials = {hbn::asset::AssetGuid{}};
     resolveRegistry.emplace<hbn::MeshRenderer>(unresolvedEntity, unresolvedRenderer);
+    hbn::Collider unresolvedCollider;
+    unresolvedCollider.shape = hbn::ColliderShape::Mesh;
+    resolveRegistry.emplace<hbn::Collider>(unresolvedEntity, unresolvedCollider);
+    hbn::MeshCollisionSettings collisionSettings;
+    collisionSettings.doubleSided = true;
+    collisionSettings.convex = true;
+    collisionSettings.walkable = true;
+    resolveRegistry.emplace<hbn::MeshCollisionSettings>(unresolvedEntity, collisionSettings);
 
     hbn::scene::SceneResolveSystem resolver;
     REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
@@ -810,6 +1676,17 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(resolvedFilter.shadowCastingMode == hbg::ecs::ShadowCastingMode::Off);
     CHECK(resolvedFilter.receiveShadows);
     CHECK_FALSE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo>(unresolvedEntity));
+    REQUIRE(resolveRegistry.all_of<hbn::MeshCollision>(unresolvedEntity));
+    const auto& bakedCollision = resolveRegistry.get<hbn::MeshCollision>(unresolvedEntity);
+    CHECK(bakedCollision.mesh == meshHandle.guid);
+    CHECK(bakedCollision.revision > 0);
+    CHECK(bakedCollision.settings.doubleSided);
+    CHECK(bakedCollision.settings.convex);
+    CHECK(bakedCollision.settings.walkable);
+    REQUIRE(bakedCollision.vertices.size() == 3);
+    REQUIRE(bakedCollision.indices.size() == 3);
+    CHECK(bakedCollision.vertices[1].x == doctest::Approx(1.0f));
+    CHECK(bakedCollision.indices[2] == 2);
 
     REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
     CHECK(resolver.stats().resolved == 2);
@@ -827,12 +1704,164 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     resolveWorld.endFrame();
     CHECK_FALSE(resolveRegistry.all_of<hbn::components::MaterialMeshInfo>(resolvedEntity));
 
+    const entt::entity ecsDecalEntity = resolveRegistry.create();
+    hbn::Decal ecsDecal;
+    ecsDecal.position = hbn::Vec3(1.0f, 2.0f, 3.0f);
+    ecsDecal.rotation = hbn::Vec3(10.0f, 20.0f, 30.0f);
+    ecsDecal.size = hbn::Vec3(2.0f, 3.0f, 4.0f);
+    ecsDecal.opacity = 0.4f;
+    resolveRegistry.emplace<hbn::Decal>(ecsDecalEntity, ecsDecal);
+
+    const entt::entity ecsProbeEntity = resolveRegistry.create();
+    hbn::ReflectionProbe ecsProbe;
+    ecsProbe.position = hbn::Vec3(4.0f, 5.0f, 6.0f);
+    ecsProbe.boxExtents = hbn::Vec3(7.0f, 8.0f, 9.0f);
+    ecsProbe.blendDistance = 0.2f;
+    ecsProbe.intensity = 0.8f;
+    resolveRegistry.emplace<hbn::ReflectionProbe>(ecsProbeEntity, ecsProbe);
+
+    const entt::entity ecsFogEntity = resolveRegistry.create();
+    hbn::LocalFogVolume ecsFog;
+    ecsFog.enabled = false;
+    ecsFog.shape = hbn::LocalFogShape::Sphere;
+    ecsFog.center = hbn::Vec3(-1.0f, -2.0f, -3.0f);
+    ecsFog.meanFreePath = 15.0f;
+    ecsFog.falloff = hbn::LocalFogFalloff::Exponential;
+    ecsFog.maskPlane = hbn::LocalFogMaskPlane::YZ;
+    resolveRegistry.emplace<hbn::LocalFogVolume>(ecsFogEntity, ecsFog);
+
+    REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
+    REQUIRE(scene->decals.size() == 1);
+    REQUIRE(scene->probes.size() == 1);
+    REQUIRE(scene->localFogVolumes.size() == 1);
+    CHECK(scene->decals[0].position.x == doctest::Approx(1.0f));
+    CHECK(scene->decals[0].size.z == doctest::Approx(4.0f));
+    CHECK(scene->decals[0].opacity == doctest::Approx(0.4f));
+    CHECK(scene->probes[0].boxExtents.y == doctest::Approx(8.0f));
+    CHECK(scene->probes[0].intensity == doctest::Approx(0.8f));
+    CHECK_FALSE(scene->localFogVolumes[0].enabled);
+    CHECK(scene->localFogVolumes[0].shape == hbg::render::LocalFogShape::Sphere);
+    CHECK(scene->localFogVolumes[0].falloff == hbg::render::LocalFogFalloff::Exponential);
+    CHECK(scene->localFogVolumes[0].maskPlane == hbg::render::LocalFogMaskPlane::YZ);
+    CHECK(scene->localFogVolumes[0].meanFreePath == doctest::Approx(15.0f));
+#elif defined(HBN_HAS_HDRP)
+    hbn::World resolveWorld;
+    entt::registry& resolveRegistry = resolveWorld.registry();
+
+    const entt::entity resolvedEntity = resolveRegistry.create();
+    hbn::LocalTransform resolvedTransform;
+    resolvedTransform.position = hbn::Vec3(0.5f, 0.25f, 0.0f);
+    resolveRegistry.emplace<hbn::LocalTransform>(resolvedEntity, resolvedTransform);
+    hbn::MeshRenderer resolvedRenderer;
+    resolvedRenderer.mesh = meshHandle.guid;
+    resolvedRenderer.materials = {materialHandle.guid};
+    resolvedRenderer.castShadows = false;
+    resolvedRenderer.receiveShadows = false;
+    resolvedRenderer.lightLayerMask = 0x00ffU;
+    resolveRegistry.emplace<hbn::MeshRenderer>(resolvedEntity, resolvedRenderer);
+    resolveRegistry.emplace<hbn::Layer>(resolvedEntity, hbn::Layer{3});
+    resolveRegistry.emplace<hbn::MorphWeights>(resolvedEntity, hbn::MorphWeights{{0.75f}, {}});
+
+    const hbn::PersistentId jointA = resolveWorld.commands().create();
+    const hbn::PersistentId jointB = resolveWorld.commands().create();
+    resolveWorld.endFrame();
+    const entt::entity jointAEntity = resolveWorld.lookup(jointA);
+    const entt::entity jointBEntity = resolveWorld.lookup(jointB);
+    REQUIRE(resolveRegistry.valid(jointAEntity));
+    REQUIRE(resolveRegistry.valid(jointBEntity));
+    hbn::LocalTransform jointTransformA;
+    jointTransformA.position = hbn::Vec3(0.0f, 0.5f, 0.0f);
+    resolveRegistry.emplace<hbn::LocalTransform>(jointAEntity, jointTransformA);
+    hbn::LocalTransform jointTransformB;
+    jointTransformB.position = hbn::Vec3(0.0f, -0.5f, 0.0f);
+    resolveRegistry.emplace<hbn::LocalTransform>(jointBEntity, jointTransformB);
+    hbn::SkinBinding binding;
+    binding.joints = {jointA, jointB};
+    binding.inverseBindMatrices = {hbn::Mat4::identity(), hbn::Mat4::identity()};
+    resolveRegistry.emplace<hbn::SkinBinding>(resolvedEntity, binding);
+
+    const entt::entity unresolvedEntity = resolveRegistry.create();
+    hbn::LocalTransform unresolvedTransform;
+    resolveRegistry.emplace<hbn::LocalTransform>(unresolvedEntity, unresolvedTransform);
+    hbn::MeshRenderer unresolvedRenderer = resolvedRenderer;
+    unresolvedRenderer.materials = {hbn::asset::AssetGuid{}};
+    resolveRegistry.emplace<hbn::MeshRenderer>(unresolvedEntity, unresolvedRenderer);
+
+    REQUIRE(hbn::render::updateLocalToWorld(resolveRegistry, &error));
+    const hbn::WorldTransform* syncedTransform =
+        resolveRegistry.try_get<hbn::WorldTransform>(resolvedEntity);
+    REQUIRE(syncedTransform != nullptr);
+    CHECK(syncedTransform->value.values[12] == doctest::Approx(0.5f));
+    CHECK(syncedTransform->value.values[13] == doctest::Approx(0.25f));
+
+    hbn::scene::SceneResolveSystem resolver;
+    REQUIRE(resolver.update(resolveWorld, renderAssets, &error));
+    CHECK(resolver.stats().renderers == 2);
+    CHECK(resolver.stats().resolved == 1);
+    CHECK(resolver.stats().skipped == 1);
+    CHECK(resolver.stats().submeshesResolved == 2);
+    REQUIRE(scene->objects.size() == 1);
+    const hbg::render::RenderObject& resolvedObject = scene->objects.front();
+    CHECK(resolvedObject.meshIndex == 0);
+    CHECK(resolvedObject.world.values[12] == doctest::Approx(0.5f));
+    CHECK(resolvedObject.world.values[13] == doctest::Approx(0.25f));
+    CHECK(resolvedObject.worldBounds.valid());
+    CHECK(resolvedObject.lightLayerMask == 0x00ffU);
+    CHECK(resolvedObject.layer == 3);
+    CHECK(resolvedObject.shadowCastingMode == hbg::render::ShadowCastingMode::Off);
+    CHECK_FALSE(resolvedObject.receiveShadows);
+    CHECK_FALSE(resolvedObject.staticShadowCaster);
+    REQUIRE(resolvedObject.morphWeights.size() == 1);
+    CHECK(resolvedObject.morphWeights[0] == doctest::Approx(0.75f));
+    CHECK(resolvedObject.skinIndex == 0);
+    REQUIRE(scene->skins.size() == 1);
+    REQUIRE(scene->nodes.size() == 2);
+    REQUIRE(scene->skins[0].joints.size() == 2);
+    CHECK(scene->skins[0].joints[0] == 0);
+    CHECK(scene->skins[0].joints[1] == 1);
+    CHECK(scene->skins[0].inverseBindMatrices.size() == 2);
+    CHECK(scene->nodes[0].hasMatrix);
+    CHECK(scene->nodes[0].matrix.values[13] == doctest::Approx(0.5f));
+    CHECK(scene->nodes[1].matrix.values[13] == doctest::Approx(-0.5f));
+
+    const entt::entity lightEntity = resolveRegistry.create();
+    hbn::LocalTransform lightTransform;
+    lightTransform.position = hbn::Vec3(0.0f, 1.0f, 2.0f);
+    resolveRegistry.emplace<hbn::LocalTransform>(lightEntity, lightTransform);
+    hbn::Light light;
+    light.type = hbn::LightType::Spot;
+    light.cookie = textureHandle.guid;
+    light.cookieMode = hbn::LightCookieMode::Clamp;
+    light.cookieType = hbn::LightCookieType::Spot2D;
+    light.shadow.dimmer = 0.5f;
+    light.shadow.fadeDistance = 25.0f;
+    resolveRegistry.emplace<hbn::Light>(lightEntity, light);
+    REQUIRE(hbn::render::updateLocalToWorld(resolveRegistry, &error));
+
+    hbn::scene::LightSyncSystem lightSync;
+    lightSync.setAssetRegistry(&renderAssets);
+    REQUIRE(lightSync.update(resolveWorld, *scene, &error));
+    REQUIRE(scene->lights.size() == 1);
+    const hbg::render::Light& resolvedLight = scene->lights.front();
+    CHECK(lightSync.stats().cookies == 1);
+    CHECK(resolvedLight.cookieMode == hbg::render::LightCookieMode::Clamp);
+    CHECK(resolvedLight.cookieType == hbg::render::LightCookieType::Spot2D);
+    CHECK(resolvedLight.cookieNativeWidth >= 2);
+    CHECK(resolvedLight.cookieNativeHeight >= 2);
+    CHECK_FALSE(resolvedLight.cookieNative.empty());
+    CHECK(resolvedLight.shadow.dimmer == doctest::Approx(0.5f));
+    CHECK(resolvedLight.shadow.fadeDistance == doctest::Approx(25.0f));
+    CHECK(resolvedLight.world.values[12] == doctest::Approx(0.0f));
+    CHECK(resolvedLight.world.values[13] == doctest::Approx(1.0f));
+    CHECK(resolvedLight.world.values[14] == doctest::Approx(2.0f));
+#endif
+
     REQUIRE(renderAssets.ensurePlaceholders(&error));
-    CHECK(renderAssets.imageCount() == 2);
+    CHECK(renderAssets.imageCount() == 3);
     CHECK(renderAssets.materialCount() == 2);
     CHECK(renderAssets.meshCount() == 2);
     REQUIRE(scene->materials.size() == 2);
-    CHECK(scene->materials[1].baseColorTexture.imageIndex == 1);
+    CHECK(scene->materials[1].baseColorTexture.imageIndex == 2);
     REQUIRE(scene->meshes.size() == 2);
     CHECK(scene->meshes[1].submeshes[0].materialIndex == 1);
 
@@ -912,6 +1941,7 @@ TEST_CASE("render asset registry materializes a packaged scene") {
 
     service.release(materialHandle);
     service.release(meshHandle);
+    service.release(spriteHandle);
     service.shutdown();
     CHECK(service.leaks());
     std::filesystem::remove_all(root, fsError);
@@ -1222,13 +2252,19 @@ TEST_CASE("light sync bakes Cookie and IES assets from the render registry") {
 
     parcel::assets::TextureAsset texture;
     texture.format = parcel::assets::TextureFormat::RGBA8;
-    texture.mip_count = 1;
+    texture.mip_count = 2;
     parcel::assets::TextureMip mip;
     mip.width = 2;
     mip.height = 2;
     mip.row_pitch = 8;
     mip.data.assign(16, std::byte{128});
     texture.mips.push_back(std::move(mip));
+    parcel::assets::TextureMip tail;
+    tail.width = 1;
+    tail.height = 1;
+    tail.row_pitch = 4;
+    tail.data.assign(4, std::byte{64});
+    texture.mips.push_back(std::move(tail));
     const parcel::core::AssetGuid textureGuid = GuidFrom("cookie");
     const auto textureBytes = parcel::assets::EncodeAssetBytes(texture, registry);
     REQUIRE(textureBytes);
@@ -1294,6 +2330,9 @@ TEST_CASE("light sync bakes Cookie and IES assets from the render registry") {
     hbn::asset::RenderAssetRegistry assets;
     REQUIRE(assets.addTexture(service, textureHandle, &error));
     REQUIRE(assets.addIesProfile(service, iesHandle, &error));
+    const auto residency = assets.textureResidency().info(textureHandle.guid);
+    REQUIRE(residency.has_value());
+    CHECK(residency->mipCount == 2);
     REQUIRE(assets.lightCookie(textureHandle.guid).has_value());
     REQUIRE(assets.lightIes(iesHandle.guid) != nullptr);
 

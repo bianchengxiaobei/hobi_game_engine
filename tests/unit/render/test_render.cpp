@@ -92,6 +92,43 @@ TEST_CASE("transform composes hierarchy translation, rotation, and scale") {
     CHECK(grandchildPosition.z == doctest::Approx(3.0f));
 }
 
+TEST_CASE("transform updates LOD ranges and group reference points") {
+    hbn::World world;
+    const entt::entity group = world.registry().create();
+    const entt::entity mesh = world.registry().create();
+
+    hbn::LocalTransform groupTransform;
+    groupTransform.position = hbn::Vec3{10.0f, 0.0f, 0.0f};
+    world.registry().emplace<hbn::LocalTransform>(group, groupTransform);
+    hbn::components::MeshLODGroupComponent lodGroup;
+    lodGroup.lodDistances0 = hbn::Vec4{10.0f, 20.0f, 30.0f, 40.0f};
+    lodGroup.lodDistances1 = hbn::Vec4{50.0f, 60.0f, 70.0f, 80.0f};
+    lodGroup.localReferencePoint = hbn::Vec3{1.0f, 0.0f, 0.0f};
+    world.registry().emplace<hbn::components::MeshLODGroupComponent>(group, lodGroup);
+
+    world.registry().emplace<hbn::LocalTransform>(mesh);
+    world.registry().emplace<hbn::Parent>(mesh, hbn::Parent{group});
+    hbn::components::MeshLODComponent lod;
+    lod.group = group;
+    lod.lodMask = 0b111;
+    world.registry().emplace<hbn::components::MeshLODComponent>(mesh, lod);
+    world.registry().emplace<hbn::components::LODRange>(mesh);
+
+    std::string error;
+    REQUIRE(hbn::render::updateLocalToWorld(world.registry(), &error));
+    CHECK(error.empty());
+
+    const auto& reference =
+        world.registry().get<hbn::components::LODGroupWorldReferencePoint>(group);
+    CHECK(reference.value.x == doctest::Approx(11.0f));
+    CHECK(reference.value.y == doctest::Approx(0.0f));
+    CHECK(reference.value.z == doctest::Approx(0.0f));
+
+    const auto& range = world.registry().get<hbn::components::LODRange>(mesh);
+    CHECK(range.minDist == doctest::Approx(0.0f));
+    CHECK(range.maxDist == doctest::Approx(30.0f));
+}
+
 TEST_CASE("transform rejects a cyclic hierarchy") {
     hbn::World world;
     const entt::entity first = world.registry().create();

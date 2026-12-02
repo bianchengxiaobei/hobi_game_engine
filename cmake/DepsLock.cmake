@@ -24,6 +24,54 @@ function(hbn_deps_get_field content module field out_var)
     set(${out_var} "${value}" PARENT_SCOPE)
 endfunction()
 
+function(hbn_deps_get_optional_field content module field out_var)
+    string(JSON value ERROR_VARIABLE error GET "${content}" modules "${module}" "${field}")
+    if(error)
+        set(${out_var} "" PARENT_SCOPE)
+    else()
+        set(${out_var} "${value}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(hbn_deps_apply_patch source_dir patch_file)
+    if(NOT EXISTS "${patch_file}")
+        message(FATAL_ERROR "dependency patch does not exist: ${patch_file}")
+    endif()
+
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        set(git "${GIT_EXECUTABLE}")
+    else()
+        set(git "git")
+    endif()
+
+    execute_process(
+        COMMAND "${git}" -C "${source_dir}" apply --reverse --check "${patch_file}"
+        RESULT_VARIABLE already_applied
+        OUTPUT_QUIET ERROR_QUIET)
+    if(already_applied EQUAL 0)
+        message(STATUS "dependency patch already applied: ${patch_file}")
+        return()
+    endif()
+
+    execute_process(
+        COMMAND "${git}" -C "${source_dir}" apply --check "${patch_file}"
+        RESULT_VARIABLE check_result
+        OUTPUT_VARIABLE check_output ERROR_VARIABLE check_error)
+    if(NOT check_result EQUAL 0)
+        message(FATAL_ERROR "dependency patch cannot be applied: ${patch_file}\n${check_error}${check_output}")
+    endif()
+
+    execute_process(
+        COMMAND "${git}" -C "${source_dir}" apply "${patch_file}"
+        RESULT_VARIABLE apply_result
+        OUTPUT_VARIABLE apply_output ERROR_VARIABLE apply_error)
+    if(NOT apply_result EQUAL 0)
+        message(FATAL_ERROR "failed to apply dependency patch: ${patch_file}\n${apply_error}${apply_output}")
+    endif()
+    message(STATUS "dependency patch applied: ${patch_file}")
+endfunction()
+
 function(hbn_deps_validate_module content module)
     hbn_deps_get_field("${content}" "${module}" url url)
     if(url STREQUAL "")

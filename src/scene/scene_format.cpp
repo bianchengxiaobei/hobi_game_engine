@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <utility>
@@ -54,6 +55,21 @@ void writeU32(std::vector<std::byte>& bytes, std::size_t offset, std::uint32_t v
     bytes[offset + 1] = static_cast<std::byte>((value >> 8U) & 0xffU);
     bytes[offset + 2] = static_cast<std::byte>((value >> 16U) & 0xffU);
     bytes[offset + 3] = static_cast<std::byte>((value >> 24U) & 0xffU);
+}
+
+std::uint64_t readU64(std::span<const std::byte> bytes, std::size_t offset) {
+    std::uint64_t value = 0;
+    for (int index = 0; index < 8; ++index) {
+        value |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(bytes[offset + index]))
+                 << (index * 8);
+    }
+    return value;
+}
+
+void writeU64(std::vector<std::byte>& bytes, std::size_t offset, std::uint64_t value) {
+    for (int index = 0; index < 8; ++index) {
+        bytes[offset + index] = static_cast<std::byte>((value >> (index * 8)) & 0xffU);
+    }
 }
 
 bool isEnvelope(std::span<const std::byte> bytes) {
@@ -116,23 +132,33 @@ bool registerSceneMigration(std::uint16_t fromVersion, std::uint16_t toVersion,
 
 namespace detail {
 
-std::vector<std::byte> wrapScenePayload(std::span<const std::byte> payload) {
-    if (payload.size() > std::numeric_limits<std::uint32_t>::max()) {
+std::vector<std::byte> wrapScenePayload(std::span<const std::byte> payload,
+                                        std::span<const std::byte> metadata) {
+    if (payload.size() > std::numeric_limits<std::uint32_t>::max() ||
+        metadata.size() > std::numeric_limits<std::uint32_t>::max() ||
+        payload.size() + metadata.size() > std::numeric_limits<std::uint32_t>::max()) {
         return {};
     }
-    std::vector<std::byte> result(kSceneEnvelopeHeaderSize + payload.size(), std::byte{0});
+    std::vector<std::byte> result(kSceneEnvelopeHeaderSize + payload.size() + metadata.size(),
+                                  std::byte{0});
     std::copy(kEnvelopeMagic.begin(), kEnvelopeMagic.end(), result.begin());
     writeU16(result, 4, kSceneFormatVersion);
     writeU16(result, 6, static_cast<std::uint16_t>(kSceneEnvelopeHeaderSize));
     writeU32(result, 8, static_cast<std::uint32_t>(payload.size()));
+    writeU32(result, 12, static_cast<std::uint32_t>(metadata.size()));
     if (!payload.empty()) {
         std::copy(payload.begin(), payload.end(), result.begin() + kSceneEnvelopeHeaderSize);
+    }
+    if (!metadata.empty()) {
+        std::copy(metadata.begin(), metadata.end(),
+                  result.begin() + kSceneEnvelopeHeaderSize + payload.size());
     }
     return result;
 }
 
 bool unwrapScenePayload(std::span<const std::byte> bytes, std::vector<std::byte>& payload,
-                        std::string* error) {
+                        std::vector<std::byte>& metadata, std::string* error) {
+    metadata.clear();
     if (!isEnvelope(bytes)) {
         payload.assign(bytes.begin(), bytes.end());
         return true;
@@ -143,14 +169,991 @@ bool unwrapScenePayload(std::span<const std::byte> bytes, std::vector<std::byte>
     const std::uint16_t version = readU16(bytes, 4);
     const std::uint16_t headerSize = readU16(bytes, 6);
     const std::uint32_t payloadSize = readU32(bytes, 8);
+    const std::uint32_t metadataSize = readU32(bytes, 12);
     if (headerSize != kSceneEnvelopeHeaderSize) {
         return fail(error, "unsupported scene envelope header size");
     }
-    if (payloadSize != bytes.size() - kSceneEnvelopeHeaderSize) {
+    if (static_cast<std::uint64_t>(payloadSize) + metadataSize !=
+        bytes.size() - kSceneEnvelopeHeaderSize) {
         return fail(error, "scene envelope payload size mismatch");
     }
     const std::span<const std::byte> body = bytes.subspan(kSceneEnvelopeHeaderSize);
-    return migratePayload(version, body, payload, error);
+    if (!migratePayload(version, body.first(payloadSize), payload, error)) {
+        return false;
+    }
+    if (metadataSize > 0) {
+        const auto metadataBytes = body.subspan(payloadSize, metadataSize);
+        metadata.assign(metadataBytes.begin(), metadataBytes.end());
+    }
+    return true;
+}
+
+std::vector<std::byte>
+encodePrefabSourceMetadata(std::span<const ScenePrefabSourceRecord> sources) {
+    if (sources.empty()) {
+        return {};
+    }
+    constexpr std::size_t entrySize = 8 + 16 + 8 + 1;
+    if (sources.size() > std::numeric_limits<std::uint32_t>::max()) {
+        return {};
+    }
+    std::vector<std::byte> result(8 + sources.size() * entrySize, std::byte{0});
+    writeU32(result, 0, 1);
+    writeU32(result, 4, static_cast<std::uint32_t>(sources.size()));
+    std::size_t offset = 8;
+    for (const ScenePrefabSourceRecord& source : sources) {
+        writeU64(result, offset, source.entity.value);
+        for (std::size_t index = 0; index < source.guid.bytes.size(); ++index) {
+            result[offset + 8 + index] = static_cast<std::byte>(source.guid.bytes[index]);
+        }
+        writeU64(result, offset + 24, source.sourceId.value);
+        result[offset + 32] = static_cast<std::byte>(source.root ? 1 : 0);
+        offset += entrySize;
+    }
+    return result;
+}
+
+bool decodePrefabSourceMetadata(std::span<const std::byte> metadata,
+                                std::vector<ScenePrefabSourceRecord>& out, std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    constexpr std::size_t entrySize = 8 + 16 + 8 + 1;
+    if (metadata.size() < 8 || readU32(metadata, 0) != 1) {
+        return fail(error, "unsupported prefab source metadata");
+    }
+    const std::uint32_t count = readU32(metadata, 4);
+    if (metadata.size() != 8 + static_cast<std::size_t>(count) * entrySize) {
+        return fail(error, "prefab source metadata is malformed");
+    }
+    out.reserve(count);
+    std::size_t offset = 8;
+    for (std::uint32_t index = 0; index < count; ++index, offset += entrySize) {
+        ScenePrefabSourceRecord record;
+        record.entity = PersistentId(readU64(metadata, offset));
+        for (std::size_t byteIndex = 0; byteIndex < record.guid.bytes.size(); ++byteIndex) {
+            record.guid.bytes[byteIndex] =
+                std::to_integer<std::uint8_t>(metadata[offset + 8 + byteIndex]);
+        }
+        record.sourceId = PersistentId(readU64(metadata, offset + 24));
+        record.root = std::to_integer<std::uint8_t>(metadata[offset + 32]) != 0;
+        out.push_back(record);
+    }
+    return true;
+}
+
+constexpr std::uint32_t kSceneMetadataMagic = 0x314D4258u;
+constexpr std::uint32_t kSceneMetadataVersionVideo = 4;
+constexpr std::uint32_t kSceneMetadataVersion = 3;
+constexpr std::uint32_t kSceneMetadataVersionBlendTree = 2;
+constexpr std::uint32_t kSceneMetadataVersionLegacy = 1;
+constexpr std::uint32_t kVfxMetadataVersion = 2;
+constexpr std::uint32_t kVfxMetadataVersionLegacy = 1;
+constexpr std::uint32_t kAnimationBlendTreeMetadataVersion = 1;
+constexpr std::uint32_t kAnimationIKMetadataVersion = 1;
+constexpr std::uint32_t kVideoPlayerMetadataVersion = 1;
+constexpr std::uint8_t kAnimationIKRig = 1u << 0;
+constexpr std::uint8_t kAnimationIKFoot = 1u << 1;
+constexpr std::uint8_t kAnimationIKHand = 1u << 2;
+constexpr std::uint8_t kAnimationIKLookAt = 1u << 3;
+constexpr std::uint8_t kAnimationIKAll =
+    kAnimationIKRig | kAnimationIKFoot | kAnimationIKHand | kAnimationIKLookAt;
+constexpr std::size_t kSceneMetadataHeaderSizeV1 = 16;
+constexpr std::size_t kSceneMetadataHeaderSizeV2 = 20;
+constexpr std::size_t kSceneMetadataHeaderSize = 24;
+constexpr std::size_t kSceneMetadataHeaderSizeVideo = 28;
+constexpr std::uint32_t kMaxMetadataEntries = 1000000u;
+
+void appendU8(std::vector<std::byte>& out, const std::uint8_t value) {
+    out.push_back(static_cast<std::byte>(value));
+}
+
+void appendU32(std::vector<std::byte>& out, const std::uint32_t value) {
+    for (int shift = 0; shift < 32; shift += 8) {
+        out.push_back(static_cast<std::byte>((value >> shift) & 0xffu));
+    }
+}
+
+void appendU64(std::vector<std::byte>& out, const std::uint64_t value) {
+    for (int shift = 0; shift < 64; shift += 8) {
+        out.push_back(static_cast<std::byte>((value >> shift) & 0xffu));
+    }
+}
+
+void appendF32(std::vector<std::byte>& out, const float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    appendU32(out, bits);
+}
+
+void appendBytes(std::vector<std::byte>& out, const std::span<const std::byte> bytes) {
+    out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+void appendString(std::vector<std::byte>& out, const std::string& value) {
+    appendU32(out, static_cast<std::uint32_t>(value.size()));
+    for (const char character : value) {
+        out.push_back(static_cast<std::byte>(static_cast<std::uint8_t>(character)));
+    }
+}
+
+void appendVec4(std::vector<std::byte>& out, const Vec4& value) {
+    appendF32(out, value.x);
+    appendF32(out, value.y);
+    appendF32(out, value.z);
+    appendF32(out, value.w);
+}
+
+void appendFloatCurve(std::vector<std::byte>& out, const vfx::VfxFloatCurve& curve) {
+    const std::uint32_t count = std::min<std::uint32_t>(
+        curve.count, static_cast<std::uint32_t>(vfx::VfxFloatCurve::kMaxKeys));
+    appendU32(out, count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        appendF32(out, curve.keys[index].time);
+        appendF32(out, curve.keys[index].value);
+    }
+}
+
+void appendColorGradient(std::vector<std::byte>& out, const vfx::VfxColorGradient& gradient) {
+    const std::uint32_t count = std::min<std::uint32_t>(
+        gradient.count, static_cast<std::uint32_t>(vfx::VfxColorGradient::kMaxKeys));
+    appendU32(out, count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        appendF32(out, gradient.keys[index].time);
+        appendVec4(out, gradient.keys[index].color);
+    }
+}
+
+struct ByteReader {
+    std::span<const std::byte> bytes;
+    std::size_t offset = 0;
+
+    bool valid() const noexcept { return offset <= bytes.size(); }
+    std::size_t remaining() const noexcept { return bytes.size() - offset; }
+
+    bool readU8(std::uint8_t& value) {
+        if (remaining() < 1) {
+            return false;
+        }
+        value = std::to_integer<std::uint8_t>(bytes[offset++]);
+        return true;
+    }
+
+    bool readU32(std::uint32_t& value) {
+        if (remaining() < 4) {
+            return false;
+        }
+        value = hbn::scene::readU32(bytes, offset);
+        offset += 4;
+        return true;
+    }
+
+    bool readU64(std::uint64_t& value) {
+        if (remaining() < 8) {
+            return false;
+        }
+        value = hbn::scene::readU64(bytes, offset);
+        offset += 8;
+        return true;
+    }
+
+    bool readF32(float& value) {
+        std::uint32_t bits = 0;
+        if (!readU32(bits)) {
+            return false;
+        }
+        std::memcpy(&value, &bits, sizeof(value));
+        return true;
+    }
+
+    bool readString(std::string& value) {
+        std::uint32_t length = 0;
+        if (!readU32(length) || length > remaining()) {
+            return false;
+        }
+        value.assign(reinterpret_cast<const char*>(bytes.data() + offset), length);
+        offset += length;
+        return true;
+    }
+};
+
+bool readVec4(ByteReader& reader, Vec4& value) {
+    return reader.readF32(value.x) && reader.readF32(value.y) && reader.readF32(value.z) &&
+           reader.readF32(value.w);
+}
+
+bool readFloatCurve(ByteReader& reader, vfx::VfxFloatCurve& curve) {
+    std::uint32_t count = 0;
+    if (!reader.readU32(count) ||
+        count > static_cast<std::uint32_t>(vfx::VfxFloatCurve::kMaxKeys)) {
+        return false;
+    }
+    curve = {};
+    curve.count = count;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        if (!reader.readF32(curve.keys[index].time) || !reader.readF32(curve.keys[index].value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool readColorGradient(ByteReader& reader, vfx::VfxColorGradient& gradient) {
+    std::uint32_t count = 0;
+    if (!reader.readU32(count) ||
+        count > static_cast<std::uint32_t>(vfx::VfxColorGradient::kMaxKeys)) {
+        return false;
+    }
+    gradient = {};
+    gradient.count = count;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        if (!reader.readF32(gradient.keys[index].time) ||
+            !readVec4(reader, gradient.keys[index].color)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void appendEffect(std::vector<std::byte>& out, const vfx::VfxEffectDesc& effect) {
+    appendString(out, effect.name);
+    appendF32(out, effect.emissionRate);
+    appendF32(out, effect.lifetime);
+    appendF32(out, effect.startSpeed);
+    appendF32(out, effect.gravity.x);
+    appendF32(out, effect.gravity.y);
+    appendF32(out, effect.gravity.z);
+    appendF32(out, effect.size);
+    appendF32(out, effect.duration);
+    appendU8(out, effect.looping ? 1u : 0u);
+    appendU32(out, effect.maxParticles);
+    appendU32(out, effect.seed);
+    appendVec4(out, effect.color);
+    appendColorGradient(out, effect.colorOverLife);
+    appendFloatCurve(out, effect.sizeOverLife);
+    appendFloatCurve(out, effect.alphaOverLife);
+    appendFloatCurve(out, effect.emissionOverLife);
+    appendFloatCurve(out, effect.lifetimeOverLife);
+    appendU8(out, effect.softParticles ? 1u : 0u);
+    appendU8(out, effect.unlit ? 1u : 0u);
+    appendF32(out, effect.softDistance);
+}
+
+bool readEffect(ByteReader& reader, vfx::VfxEffectDesc& effect, const bool hasSoftDistance) {
+    std::uint8_t looping = 0;
+    std::uint8_t softParticles = 0;
+    std::uint8_t unlit = 0;
+    if (!reader.readString(effect.name) || !reader.readF32(effect.emissionRate) ||
+        !reader.readF32(effect.lifetime) || !reader.readF32(effect.startSpeed) ||
+        !reader.readF32(effect.gravity.x) || !reader.readF32(effect.gravity.y) ||
+        !reader.readF32(effect.gravity.z) || !reader.readF32(effect.size) ||
+        !reader.readF32(effect.duration) || !reader.readU8(looping) ||
+        !reader.readU32(effect.maxParticles) || !reader.readU32(effect.seed) ||
+        !readVec4(reader, effect.color) || !readColorGradient(reader, effect.colorOverLife) ||
+        !readFloatCurve(reader, effect.sizeOverLife) ||
+        !readFloatCurve(reader, effect.alphaOverLife) ||
+        !readFloatCurve(reader, effect.emissionOverLife) ||
+        !readFloatCurve(reader, effect.lifetimeOverLife) || !reader.readU8(softParticles) ||
+        !reader.readU8(unlit)) {
+        return false;
+    }
+    if (hasSoftDistance && !reader.readF32(effect.softDistance)) {
+        return false;
+    }
+    effect.looping = looping != 0;
+    effect.softParticles = softParticles != 0;
+    effect.unlit = unlit != 0;
+    return true;
+}
+
+void appendEmitter(std::vector<std::byte>& out, const vfx::VfxEmitter& emitter) {
+    appendEffect(out, emitter.effect);
+    appendString(out, emitter.assetPath);
+    appendU32(out, static_cast<std::uint32_t>(emitter.properties.size()));
+    for (const vfx::VfxProperty& property : emitter.properties) {
+        appendString(out, property.name);
+        appendU32(out, static_cast<std::uint32_t>(property.kind));
+        for (const float value : property.values) {
+            appendF32(out, value);
+        }
+    }
+    appendU8(out, emitter.playing ? 1u : 0u);
+    appendU8(out, emitter.playOnAwake ? 1u : 0u);
+    appendF32(out, emitter.playRate);
+    appendU8(out, emitter.gpuUseEffectDesc ? 1u : 0u);
+    appendU32(out, static_cast<std::uint32_t>(emitter.sortingLayer));
+    appendU32(out, static_cast<std::uint32_t>(emitter.sortingOrder));
+    appendU32(out, static_cast<std::uint32_t>(emitter.rendererPriority));
+}
+
+bool readEmitter(ByteReader& reader, vfx::VfxEmitter& emitter, const bool hasSoftDistance) {
+    emitter = {};
+    std::uint32_t propertyCount = 0;
+    std::uint8_t playing = 0;
+    std::uint8_t playOnAwake = 0;
+    std::uint8_t gpuUseEffectDesc = 0;
+    std::uint32_t sortingLayer = 0;
+    std::uint32_t sortingOrder = 0;
+    std::uint32_t rendererPriority = 0;
+    if (!readEffect(reader, emitter.effect, hasSoftDistance) ||
+        !reader.readString(emitter.assetPath) || !reader.readU32(propertyCount) ||
+        propertyCount > 4096u) {
+        return false;
+    }
+    emitter.properties.reserve(propertyCount);
+    for (std::uint32_t index = 0; index < propertyCount; ++index) {
+        vfx::VfxProperty property;
+        std::uint32_t kind = 0;
+        if (!reader.readString(property.name) || !reader.readU32(kind) ||
+            kind > static_cast<std::uint32_t>(vfx::VfxPropertyKind::Color)) {
+            return false;
+        }
+        property.kind = static_cast<vfx::VfxPropertyKind>(kind);
+        for (float& value : property.values) {
+            if (!reader.readF32(value)) {
+                return false;
+            }
+        }
+        emitter.properties.push_back(std::move(property));
+    }
+    if (!reader.readU8(playing) || !reader.readU8(playOnAwake) ||
+        !reader.readF32(emitter.playRate) || !reader.readU8(gpuUseEffectDesc) ||
+        !reader.readU32(sortingLayer) || !reader.readU32(sortingOrder) ||
+        !reader.readU32(rendererPriority)) {
+        return false;
+    }
+    emitter.playing = playing != 0;
+    emitter.playOnAwake = playOnAwake != 0;
+    emitter.gpuUseEffectDesc = gpuUseEffectDesc != 0;
+    emitter.sortingLayer = static_cast<std::int32_t>(sortingLayer);
+    emitter.sortingOrder = static_cast<std::int32_t>(sortingOrder);
+    emitter.rendererPriority = static_cast<std::int32_t>(rendererPriority);
+    return true;
+}
+
+std::vector<std::byte> encodeVfxEmitterMetadata(std::span<const SceneVfxEmitterRecord> emitters) {
+    if (emitters.empty()) {
+        return {};
+    }
+    if (emitters.size() > std::numeric_limits<std::uint32_t>::max()) {
+        return {};
+    }
+    std::vector<std::byte> result;
+    appendU32(result, kVfxMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(emitters.size()));
+    for (const SceneVfxEmitterRecord& record : emitters) {
+        appendU64(result, record.entity.value);
+        appendEmitter(result, record.emitter);
+    }
+    return result;
+}
+
+bool decodeVfxEmitterMetadata(std::span<const std::byte> metadata,
+                              std::vector<SceneVfxEmitterRecord>& out, std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    ByteReader reader{metadata};
+    std::uint32_t version = 0;
+    std::uint32_t count = 0;
+    if (!reader.readU32(version) ||
+        (version != kVfxMetadataVersionLegacy && version != kVfxMetadataVersion) ||
+        !reader.readU32(count) || count > 1000000u) {
+        return fail(error, "unsupported vfx emitter metadata");
+    }
+    const bool hasSoftDistance = version >= kVfxMetadataVersion;
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneVfxEmitterRecord record;
+        std::uint64_t entity = 0;
+        if (!reader.readU64(entity) || !readEmitter(reader, record.emitter, hasSoftDistance)) {
+            return fail(error, "vfx emitter metadata is malformed");
+        }
+        record.entity = PersistentId(entity);
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "vfx emitter metadata has trailing bytes");
+    }
+    return true;
+}
+
+std::vector<std::byte>
+encodeAnimationBlendTreeMetadata(std::span<const SceneAnimationBlendTreeRecord> blendTrees) {
+    if (blendTrees.empty()) {
+        return {};
+    }
+    if (blendTrees.size() > kMaxMetadataEntries) {
+        return {};
+    }
+    std::vector<std::byte> result;
+    appendU32(result, kAnimationBlendTreeMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(blendTrees.size()));
+    for (const SceneAnimationBlendTreeRecord& record : blendTrees) {
+        appendU64(result, record.entity.value);
+        appendU8(result, record.blendTree.enabled ? 1u : 0u);
+        appendU8(result, static_cast<std::uint8_t>(record.blendTree.mode));
+        appendF32(result, record.blendTree.parameterX);
+        appendF32(result, record.blendTree.parameterY);
+        appendU8(result, record.blendTree.synchronizePhase ? 1u : 0u);
+        if (record.blendTree.samples.size() > kMaxMetadataEntries) {
+            return {};
+        }
+        appendU32(result, static_cast<std::uint32_t>(record.blendTree.samples.size()));
+        for (const AnimationBlendSample& sample : record.blendTree.samples) {
+            appendU32(result, static_cast<std::uint32_t>(sample.clipIndex));
+            appendF32(result, sample.x);
+            appendF32(result, sample.y);
+        }
+    }
+    return result;
+}
+
+bool decodeAnimationBlendTreeMetadata(std::span<const std::byte> metadata,
+                                      std::vector<SceneAnimationBlendTreeRecord>& out,
+                                      std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    ByteReader reader{metadata};
+    std::uint32_t version = 0;
+    std::uint32_t count = 0;
+    if (!reader.readU32(version) || version != kAnimationBlendTreeMetadataVersion ||
+        !reader.readU32(count) || count > kMaxMetadataEntries) {
+        return fail(error, "unsupported animation blend tree metadata");
+    }
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneAnimationBlendTreeRecord record;
+        std::uint64_t entity = 0;
+        std::uint8_t enabled = 0;
+        std::uint8_t mode = 0;
+        std::uint8_t synchronize = 0;
+        std::uint32_t sampleCount = 0;
+        if (!reader.readU64(entity) || !reader.readU8(enabled) || !reader.readU8(mode) ||
+            !reader.readF32(record.blendTree.parameterX) ||
+            !reader.readF32(record.blendTree.parameterY) || !reader.readU8(synchronize) ||
+            !reader.readU32(sampleCount) || sampleCount > kMaxMetadataEntries ||
+            mode > static_cast<std::uint8_t>(AnimationBlendMode::Cartesian2D)) {
+            return fail(error, "animation blend tree metadata is malformed");
+        }
+        record.entity = PersistentId(entity);
+        record.blendTree.enabled = enabled != 0;
+        record.blendTree.mode = static_cast<AnimationBlendMode>(mode);
+        record.blendTree.synchronizePhase = synchronize != 0;
+        record.blendTree.samples.reserve(sampleCount);
+        for (std::uint32_t sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
+            std::uint32_t clipIndex = 0;
+            AnimationBlendSample sample;
+            if (!reader.readU32(clipIndex) ||
+                clipIndex > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
+                !reader.readF32(sample.x) || !reader.readF32(sample.y)) {
+                return fail(error, "animation blend tree metadata is malformed");
+            }
+            sample.clipIndex = static_cast<std::int32_t>(clipIndex);
+            record.blendTree.samples.push_back(sample);
+        }
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "animation blend tree metadata has trailing bytes");
+    }
+    return true;
+}
+
+void appendAnimationIKTarget(std::vector<std::byte>& out, const AnimationIKTarget& target) {
+    appendU8(out, static_cast<std::uint8_t>(target.space));
+    appendU64(out, target.entity.value);
+    appendF32(out, target.position.x);
+    appendF32(out, target.position.y);
+    appendF32(out, target.position.z);
+    appendF32(out, target.rotation.x);
+    appendF32(out, target.rotation.y);
+    appendF32(out, target.rotation.z);
+    appendF32(out, target.rotation.w);
+    appendF32(out, target.positionWeight);
+    appendF32(out, target.rotationWeight);
+}
+
+bool readAnimationIKTarget(ByteReader& reader, AnimationIKTarget& target) {
+    std::uint8_t space = 0;
+    std::uint64_t entity = 0;
+    if (!reader.readU8(space) || !reader.readU64(entity) ||
+        space > static_cast<std::uint8_t>(AnimationIKSpace::Entity) ||
+        !reader.readF32(target.position.x) || !reader.readF32(target.position.y) ||
+        !reader.readF32(target.position.z) || !reader.readF32(target.rotation.x) ||
+        !reader.readF32(target.rotation.y) || !reader.readF32(target.rotation.z) ||
+        !reader.readF32(target.rotation.w) || !reader.readF32(target.positionWeight) ||
+        !reader.readF32(target.rotationWeight)) {
+        return false;
+    }
+    target.space = static_cast<AnimationIKSpace>(space);
+    target.entity = PersistentId(entity);
+    return true;
+}
+
+std::vector<std::byte> encodeAnimationIKMetadata(std::span<const SceneAnimationIKRecord> iks) {
+    if (iks.empty()) {
+        return {};
+    }
+    if (iks.size() > kMaxMetadataEntries) {
+        return {};
+    }
+    std::vector<std::byte> result;
+    appendU32(result, kAnimationIKMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(iks.size()));
+    for (const SceneAnimationIKRecord& record : iks) {
+        if (record.hasRig && record.rig.bones.size() > kMaxMetadataEntries) {
+            return {};
+        }
+        appendU64(result, record.entity.value);
+        std::uint8_t flags = 0;
+        if (record.hasRig) {
+            flags |= kAnimationIKRig;
+        }
+        if (record.hasFoot) {
+            flags |= kAnimationIKFoot;
+        }
+        if (record.hasHand) {
+            flags |= kAnimationIKHand;
+        }
+        if (record.hasLookAt) {
+            flags |= kAnimationIKLookAt;
+        }
+        appendU8(result, flags);
+        if (record.hasRig) {
+            appendU32(result, static_cast<std::uint32_t>(record.rig.bones.size()));
+            for (const AnimationBoneBinding& binding : record.rig.bones) {
+                appendU8(result, static_cast<std::uint8_t>(binding.role));
+                appendString(result, binding.bone);
+            }
+        }
+        if (record.hasFoot) {
+            appendU8(result, record.foot.enabled ? 1u : 0u);
+            appendU8(result, record.foot.useGroundQuery ? 1u : 0u);
+            appendAnimationIKTarget(result, record.foot.left);
+            appendAnimationIKTarget(result, record.foot.right);
+            appendU32(result, record.foot.groundLayerMask);
+            appendF32(result, record.foot.maxStepHeight);
+            appendF32(result, record.foot.footOffset);
+            appendF32(result, record.foot.hipOffset);
+            appendF32(result, record.foot.weight);
+        }
+        if (record.hasHand) {
+            appendU8(result, record.hand.enabled ? 1u : 0u);
+            appendAnimationIKTarget(result, record.hand.left);
+            appendAnimationIKTarget(result, record.hand.right);
+            appendF32(result, record.hand.weight);
+        }
+        if (record.hasLookAt) {
+            appendU8(result, record.lookAt.enabled ? 1u : 0u);
+            appendAnimationIKTarget(result, record.lookAt.target);
+            appendF32(result, record.lookAt.bodyWeight);
+            appendF32(result, record.lookAt.headWeight);
+            appendF32(result, record.lookAt.eyesWeight);
+            appendF32(result, record.lookAt.clampWeight);
+            appendF32(result, record.lookAt.maxYawDegrees);
+            appendF32(result, record.lookAt.maxPitchDegrees);
+        }
+    }
+    return result;
+}
+
+bool decodeAnimationIKMetadata(std::span<const std::byte> metadata,
+                               std::vector<SceneAnimationIKRecord>& out, std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    ByteReader reader{metadata};
+    std::uint32_t version = 0;
+    std::uint32_t count = 0;
+    if (!reader.readU32(version) || version != kAnimationIKMetadataVersion ||
+        !reader.readU32(count) || count > kMaxMetadataEntries) {
+        return fail(error, "unsupported animation IK metadata");
+    }
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneAnimationIKRecord record;
+        std::uint64_t entity = 0;
+        std::uint8_t flags = 0;
+        if (!reader.readU64(entity) || !reader.readU8(flags) ||
+            (flags & static_cast<std::uint8_t>(~kAnimationIKAll)) != 0) {
+            return fail(error, "animation IK metadata is malformed");
+        }
+        record.entity = PersistentId(entity);
+        if ((flags & kAnimationIKRig) != 0) {
+            std::uint32_t boneCount = 0;
+            if (!reader.readU32(boneCount) || boneCount > kMaxMetadataEntries) {
+                return fail(error, "animation IK metadata is malformed");
+            }
+            record.hasRig = true;
+            record.rig.bones.reserve(boneCount);
+            for (std::uint32_t boneIndex = 0; boneIndex < boneCount; ++boneIndex) {
+                std::uint8_t role = 0;
+                AnimationBoneBinding binding;
+                if (!reader.readU8(role) ||
+                    role > static_cast<std::uint8_t>(AnimationBoneRole::RightEye) ||
+                    !reader.readString(binding.bone)) {
+                    return fail(error, "animation IK rig metadata is malformed");
+                }
+                binding.role = static_cast<AnimationBoneRole>(role);
+                record.rig.bones.push_back(std::move(binding));
+            }
+        }
+        if ((flags & kAnimationIKFoot) != 0) {
+            std::uint8_t enabled = 0;
+            std::uint8_t useGroundQuery = 0;
+            if (!reader.readU8(enabled) || !reader.readU8(useGroundQuery) ||
+                !readAnimationIKTarget(reader, record.foot.left) ||
+                !readAnimationIKTarget(reader, record.foot.right) ||
+                !reader.readU32(record.foot.groundLayerMask) ||
+                !reader.readF32(record.foot.maxStepHeight) ||
+                !reader.readF32(record.foot.footOffset) || !reader.readF32(record.foot.hipOffset) ||
+                !reader.readF32(record.foot.weight)) {
+                return fail(error, "animation IK foot metadata is malformed");
+            }
+            record.hasFoot = true;
+            record.foot.enabled = enabled != 0;
+            record.foot.useGroundQuery = useGroundQuery != 0;
+        }
+        if ((flags & kAnimationIKHand) != 0) {
+            std::uint8_t enabled = 0;
+            if (!reader.readU8(enabled) || !readAnimationIKTarget(reader, record.hand.left) ||
+                !readAnimationIKTarget(reader, record.hand.right) ||
+                !reader.readF32(record.hand.weight)) {
+                return fail(error, "animation IK hand metadata is malformed");
+            }
+            record.hasHand = true;
+            record.hand.enabled = enabled != 0;
+        }
+        if ((flags & kAnimationIKLookAt) != 0) {
+            std::uint8_t enabled = 0;
+            if (!reader.readU8(enabled) || !readAnimationIKTarget(reader, record.lookAt.target) ||
+                !reader.readF32(record.lookAt.bodyWeight) ||
+                !reader.readF32(record.lookAt.headWeight) ||
+                !reader.readF32(record.lookAt.eyesWeight) ||
+                !reader.readF32(record.lookAt.clampWeight) ||
+                !reader.readF32(record.lookAt.maxYawDegrees) ||
+                !reader.readF32(record.lookAt.maxPitchDegrees)) {
+                return fail(error, "animation IK look-at metadata is malformed");
+            }
+            record.hasLookAt = true;
+            record.lookAt.enabled = enabled != 0;
+        }
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "animation IK metadata has trailing bytes");
+    }
+    return true;
+}
+
+std::vector<std::byte> encodeVideoPlayerMetadata(std::span<const SceneVideoPlayerRecord> players) {
+    if (players.empty()) {
+        return {};
+    }
+    if (players.size() > std::numeric_limits<std::uint32_t>::max()) {
+        return {};
+    }
+    for (const SceneVideoPlayerRecord& record : players) {
+        if (record.player.assetPath.size() >
+                static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) ||
+            record.player.subtitlePath.size() >
+                static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
+            return {};
+        }
+    }
+
+    std::vector<std::byte> result;
+    result.reserve(8 + players.size() * 64);
+    appendU32(result, kVideoPlayerMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(players.size()));
+    for (const SceneVideoPlayerRecord& record : players) {
+        const VideoPlayer& player = record.player;
+        appendU64(result, record.entity.value);
+        for (const std::uint8_t byte : player.clip.bytes) {
+            appendU8(result, byte);
+        }
+        appendU8(result, player.playOnAwake ? 1 : 0);
+        appendU8(result, player.paused ? 1 : 0);
+        appendU8(result, player.loop ? 1 : 0);
+        appendU8(result, player.muted ? 1 : 0);
+        appendU8(result, player.muteEmbeddedAudio ? 1 : 0);
+        appendF32(result, player.volume);
+        appendF32(result, player.playbackSpeed);
+        appendU32(result, static_cast<std::uint32_t>(player.renderMode));
+        appendU32(result, static_cast<std::uint32_t>(player.aspectMode));
+        appendF32(result, player.surfaceSize.x);
+        appendF32(result, player.surfaceSize.y);
+        appendU8(result, player.doubleSided ? 1 : 0);
+        appendU8(result, player.receiveScenePostProcess ? 1 : 0);
+        appendU32(result, static_cast<std::uint32_t>(player.sortingLayer));
+        appendU32(result, static_cast<std::uint32_t>(player.sortingOrder));
+        appendU32(result, static_cast<std::uint32_t>(player.rendererPriority));
+        appendU8(result, player.subtitlesEnabled ? 1 : 0);
+        appendString(result, player.assetPath);
+        appendString(result, player.subtitlePath);
+    }
+    return result;
+}
+
+bool decodeVideoPlayerMetadata(std::span<const std::byte> metadata,
+                               std::vector<SceneVideoPlayerRecord>& out, std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    if (metadata.size() < 8 || readU32(metadata, 0) != kVideoPlayerMetadataVersion) {
+        return fail(error, "unsupported video player metadata");
+    }
+    const std::uint32_t count = readU32(metadata, 4);
+    if (count > kMaxMetadataEntries) {
+        return fail(error, "video player metadata is malformed");
+    }
+
+    ByteReader reader{metadata, 8};
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneVideoPlayerRecord record;
+        std::uint64_t entity = 0;
+        if (!reader.readU64(entity)) {
+            return fail(error, "video player metadata is malformed");
+        }
+        record.entity = PersistentId(entity);
+        if (reader.remaining() < record.player.clip.bytes.size()) {
+            return fail(error, "video player metadata is malformed");
+        }
+        for (std::uint8_t& byte : record.player.clip.bytes) {
+            byte = std::to_integer<std::uint8_t>(metadata[reader.offset++]);
+        }
+
+        std::uint8_t playOnAwake = 0;
+        std::uint8_t paused = 0;
+        std::uint8_t loop = 0;
+        std::uint8_t muted = 0;
+        std::uint8_t muteEmbeddedAudio = 0;
+        std::uint32_t renderMode = 0;
+        std::uint32_t aspectMode = 0;
+        std::uint8_t doubleSided = 0;
+        std::uint8_t receivePostProcess = 0;
+        std::uint32_t sortingLayer = 0;
+        std::uint32_t sortingOrder = 0;
+        std::uint32_t rendererPriority = 0;
+        std::uint8_t subtitlesEnabled = 0;
+        if (!reader.readU8(playOnAwake) || !reader.readU8(paused) || !reader.readU8(loop) ||
+            !reader.readU8(muted) || !reader.readU8(muteEmbeddedAudio) ||
+            !reader.readF32(record.player.volume) || !reader.readF32(record.player.playbackSpeed) ||
+            !reader.readU32(renderMode) || !reader.readU32(aspectMode) ||
+            !reader.readF32(record.player.surfaceSize.x) ||
+            !reader.readF32(record.player.surfaceSize.y) || !reader.readU8(doubleSided) ||
+            !reader.readU8(receivePostProcess) || !reader.readU32(sortingLayer) ||
+            !reader.readU32(sortingOrder) || !reader.readU32(rendererPriority) ||
+            !reader.readU8(subtitlesEnabled) || !reader.readString(record.player.assetPath) ||
+            !reader.readString(record.player.subtitlePath)) {
+            return fail(error, "video player metadata is malformed");
+        }
+        if (renderMode > static_cast<std::uint32_t>(VideoRenderMode::Surface) ||
+            aspectMode > static_cast<std::uint32_t>(VideoAspectMode::Stretch)) {
+            return fail(error, "video player metadata has an invalid mode");
+        }
+
+        record.player.playOnAwake = playOnAwake != 0;
+        record.player.paused = paused != 0;
+        record.player.loop = loop != 0;
+        record.player.muted = muted != 0;
+        record.player.muteEmbeddedAudio = muteEmbeddedAudio != 0;
+        record.player.renderMode = static_cast<VideoRenderMode>(renderMode);
+        record.player.aspectMode = static_cast<VideoAspectMode>(aspectMode);
+        record.player.doubleSided = doubleSided != 0;
+        record.player.receiveScenePostProcess = receivePostProcess != 0;
+        record.player.sortingLayer = static_cast<std::int32_t>(sortingLayer);
+        record.player.sortingOrder = static_cast<std::int32_t>(sortingOrder);
+        record.player.rendererPriority = static_cast<std::int32_t>(rendererPriority);
+        record.player.subtitlesEnabled = subtitlesEnabled != 0;
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "video player metadata has trailing bytes");
+    }
+    return true;
+}
+
+std::vector<std::byte>
+encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
+                    std::span<const SceneVfxEmitterRecord> emitters,
+                    std::span<const SceneAnimationBlendTreeRecord> blendTrees,
+                    std::span<const SceneAnimationIKRecord> iks,
+                    std::span<const SceneVideoPlayerRecord> videoPlayers) {
+    const std::vector<std::byte> prefabBytes = encodePrefabSourceMetadata(prefabs);
+    const std::vector<std::byte> vfxBytes = encodeVfxEmitterMetadata(emitters);
+    const std::vector<std::byte> blendTreeBytes = encodeAnimationBlendTreeMetadata(blendTrees);
+    const std::vector<std::byte> ikBytes = encodeAnimationIKMetadata(iks);
+    const std::vector<std::byte> videoBytes = encodeVideoPlayerMetadata(videoPlayers);
+    if (prefabBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        vfxBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        blendTreeBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        ikBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        videoBytes.size() > std::numeric_limits<std::uint32_t>::max()) {
+        return {};
+    }
+    if (!videoBytes.empty()) {
+        std::vector<std::byte> result(kSceneMetadataHeaderSizeVideo + prefabBytes.size() +
+                                          vfxBytes.size() + blendTreeBytes.size() + ikBytes.size() +
+                                          videoBytes.size(),
+                                      std::byte{0});
+        writeU32(result, 0, kSceneMetadataMagic);
+        writeU32(result, 4, kSceneMetadataVersionVideo);
+        writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
+        writeU32(result, 12, static_cast<std::uint32_t>(vfxBytes.size()));
+        writeU32(result, 16, static_cast<std::uint32_t>(blendTreeBytes.size()));
+        writeU32(result, 20, static_cast<std::uint32_t>(ikBytes.size()));
+        writeU32(result, 24, static_cast<std::uint32_t>(videoBytes.size()));
+        std::size_t offset = kSceneMetadataHeaderSizeVideo;
+        for (const std::vector<std::byte>* section :
+             {&prefabBytes, &vfxBytes, &blendTreeBytes, &ikBytes, &videoBytes}) {
+            if (!section->empty()) {
+                std::copy(section->begin(), section->end(), result.begin() + offset);
+                offset += section->size();
+            }
+        }
+        return result;
+    }
+    if (ikBytes.empty()) {
+        if (blendTreeBytes.empty()) {
+            if (vfxBytes.empty()) {
+                return prefabBytes;
+            }
+            std::vector<std::byte> result(
+                kSceneMetadataHeaderSizeV1 + prefabBytes.size() + vfxBytes.size(), std::byte{0});
+            writeU32(result, 0, kSceneMetadataMagic);
+            writeU32(result, 4, kSceneMetadataVersionLegacy);
+            writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
+            writeU32(result, 12, static_cast<std::uint32_t>(vfxBytes.size()));
+            std::size_t offset = kSceneMetadataHeaderSizeV1;
+            if (!prefabBytes.empty()) {
+                std::copy(prefabBytes.begin(), prefabBytes.end(), result.begin() + offset);
+                offset += prefabBytes.size();
+            }
+            if (!vfxBytes.empty()) {
+                std::copy(vfxBytes.begin(), vfxBytes.end(), result.begin() + offset);
+            }
+            return result;
+        }
+        std::vector<std::byte> result(kSceneMetadataHeaderSizeV2 + prefabBytes.size() +
+                                          vfxBytes.size() + blendTreeBytes.size(),
+                                      std::byte{0});
+        writeU32(result, 0, kSceneMetadataMagic);
+        writeU32(result, 4, kSceneMetadataVersionBlendTree);
+        writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
+        writeU32(result, 12, static_cast<std::uint32_t>(vfxBytes.size()));
+        writeU32(result, 16, static_cast<std::uint32_t>(blendTreeBytes.size()));
+        std::size_t offset = kSceneMetadataHeaderSizeV2;
+        if (!prefabBytes.empty()) {
+            std::copy(prefabBytes.begin(), prefabBytes.end(), result.begin() + offset);
+            offset += prefabBytes.size();
+        }
+        if (!vfxBytes.empty()) {
+            std::copy(vfxBytes.begin(), vfxBytes.end(), result.begin() + offset);
+            offset += vfxBytes.size();
+        }
+        if (!blendTreeBytes.empty()) {
+            std::copy(blendTreeBytes.begin(), blendTreeBytes.end(), result.begin() + offset);
+        }
+        return result;
+    }
+    std::vector<std::byte> result(kSceneMetadataHeaderSize + prefabBytes.size() + vfxBytes.size() +
+                                      blendTreeBytes.size() + ikBytes.size(),
+                                  std::byte{0});
+    writeU32(result, 0, kSceneMetadataMagic);
+    writeU32(result, 4, kSceneMetadataVersion);
+    writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
+    writeU32(result, 12, static_cast<std::uint32_t>(vfxBytes.size()));
+    writeU32(result, 16, static_cast<std::uint32_t>(blendTreeBytes.size()));
+    writeU32(result, 20, static_cast<std::uint32_t>(ikBytes.size()));
+    std::size_t offset = kSceneMetadataHeaderSize;
+    if (!prefabBytes.empty()) {
+        std::copy(prefabBytes.begin(), prefabBytes.end(), result.begin() + offset);
+        offset += prefabBytes.size();
+    }
+    if (!vfxBytes.empty()) {
+        std::copy(vfxBytes.begin(), vfxBytes.end(), result.begin() + offset);
+        offset += vfxBytes.size();
+    }
+    if (!blendTreeBytes.empty()) {
+        std::copy(blendTreeBytes.begin(), blendTreeBytes.end(), result.begin() + offset);
+        offset += blendTreeBytes.size();
+    }
+    if (!ikBytes.empty()) {
+        std::copy(ikBytes.begin(), ikBytes.end(), result.begin() + offset);
+    }
+    return result;
+}
+
+bool decodeSceneMetadata(std::span<const std::byte> metadata,
+                         std::vector<ScenePrefabSourceRecord>& prefabs,
+                         std::vector<SceneVfxEmitterRecord>& emitters,
+                         std::vector<SceneAnimationBlendTreeRecord>& blendTrees,
+                         std::vector<SceneAnimationIKRecord>& iks,
+                         std::vector<SceneVideoPlayerRecord>& videoPlayers, std::string* error) {
+    prefabs.clear();
+    emitters.clear();
+    blendTrees.clear();
+    iks.clear();
+    videoPlayers.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    if (metadata.size() >= 4 && readU32(metadata, 0) == kSceneMetadataMagic) {
+        if (metadata.size() < kSceneMetadataHeaderSizeV1) {
+            return fail(error, "scene metadata header is truncated");
+        }
+        const std::uint32_t version = readU32(metadata, 4);
+        if (version != kSceneMetadataVersionLegacy && version != kSceneMetadataVersionBlendTree &&
+            version != kSceneMetadataVersion && version != kSceneMetadataVersionVideo) {
+            return fail(error, "unsupported scene metadata version");
+        }
+        const bool hasBlendTrees = version >= kSceneMetadataVersionBlendTree;
+        const bool hasIK = version >= kSceneMetadataVersion;
+        const bool hasVideo = version >= kSceneMetadataVersionVideo;
+        const std::size_t headerSize = hasVideo
+                                           ? kSceneMetadataHeaderSizeVideo
+                                           : (hasIK ? kSceneMetadataHeaderSize
+                                                    : (hasBlendTrees ? kSceneMetadataHeaderSizeV2
+                                                                     : kSceneMetadataHeaderSizeV1));
+        if (metadata.size() < headerSize) {
+            return fail(error, "scene metadata header is truncated");
+        }
+        const std::uint32_t prefabSize = readU32(metadata, 8);
+        const std::uint32_t vfxSize = readU32(metadata, 12);
+        const std::uint32_t blendTreeSize = hasBlendTrees ? readU32(metadata, 16) : 0;
+        const std::uint32_t ikSize = hasIK ? readU32(metadata, 20) : 0;
+        const std::uint32_t videoSize = hasVideo ? readU32(metadata, 24) : 0;
+        if (static_cast<std::uint64_t>(headerSize) + prefabSize + vfxSize + blendTreeSize + ikSize +
+                videoSize !=
+            metadata.size()) {
+            return fail(error, "scene metadata size mismatch");
+        }
+        std::size_t offset = headerSize;
+        const auto prefabBytes = metadata.subspan(offset, prefabSize);
+        offset += prefabSize;
+        const auto vfxBytes = metadata.subspan(offset, vfxSize);
+        offset += vfxSize;
+        const auto blendTreeBytes = metadata.subspan(offset, blendTreeSize);
+        offset += blendTreeSize;
+        const auto ikBytes = metadata.subspan(offset, ikSize);
+        offset += ikSize;
+        const auto videoBytes = metadata.subspan(offset, videoSize);
+        return decodePrefabSourceMetadata(prefabBytes, prefabs, error) &&
+               decodeVfxEmitterMetadata(vfxBytes, emitters, error) &&
+               decodeAnimationBlendTreeMetadata(blendTreeBytes, blendTrees, error) &&
+               decodeAnimationIKMetadata(ikBytes, iks, error) &&
+               decodeVideoPlayerMetadata(videoBytes, videoPlayers, error);
+    }
+    return decodePrefabSourceMetadata(metadata, prefabs, error);
 }
 
 } // namespace detail

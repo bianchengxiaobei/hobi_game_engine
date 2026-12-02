@@ -60,6 +60,7 @@ TEST_CASE("command buffer preserves enqueue order and flushes once") {
         hbn::PersistentId::invalid(), [&](entt::entity) { order.push_back(2); });
 
     CHECK(world.commands().pending() == 2);
+    CHECK(world.commands().flushCount() == 0);
     CHECK(isNull(world.lookup(first)));
 
     world.endFrame();
@@ -68,6 +69,7 @@ TEST_CASE("command buffer preserves enqueue order and flushes once") {
     CHECK(order[0] == 1);
     CHECK(order[1] == 2);
     CHECK(world.commands().pending() == 0);
+    CHECK(world.commands().flushCount() == 1);
     CHECK_FALSE(isNull(world.lookup(first)));
     CHECK_FALSE(isNull(world.lookup(second)));
 
@@ -88,6 +90,37 @@ TEST_CASE("command buffer preserves enqueue order and flushes once") {
     world.commands().removeComponent<Counter>(entity);
     world.endFrame();
     CHECK_FALSE(world.registry().all_of<Counter>(entity));
+}
+
+TEST_CASE("command buffer creates entities with caller-provided ids") {
+    hbn::World world;
+    const hbn::PersistentId parentId(9000);
+    const hbn::PersistentId childId(9001);
+
+    CHECK(world.commands().createWithId(hbn::PersistentId::invalid()) ==
+          hbn::PersistentId::invalid());
+    CHECK(world.commands().pending() == 0);
+
+    CHECK(world.commands().createWithId(parentId) == parentId);
+    bool initialized = false;
+    CHECK(world.commands().createWithId(childId, parentId, [&](entt::entity entity) {
+        initialized = true;
+        world.registry().emplace<Counter>(entity, Counter{5});
+    }) == childId);
+    world.endFrame();
+
+    const entt::entity parent = world.lookup(parentId);
+    const entt::entity child = world.lookup(childId);
+    REQUIRE_FALSE(isNull(parent));
+    REQUIRE_FALSE(isNull(child));
+    CHECK(initialized);
+    CHECK(world.persistentId(child) == childId);
+    CHECK(world.registry().get<hbn::Parent>(child).value == parent);
+    CHECK(world.registry().get<Counter>(child).value == 5);
+
+    world.commands().createWithId(childId);
+    world.endFrame();
+    CHECK(world.registry().view<hbn::PersistentId>().size() == 2);
 }
 
 TEST_CASE("command buffer creates parent links and destroys entities") {

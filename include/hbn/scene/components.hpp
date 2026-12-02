@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -7,6 +8,8 @@
 #include <entt/entity/entity.hpp>
 
 #include <hbn/asset/asset.hpp>
+#include <hbn/core/audio.hpp>
+#include <hbn/scene/ai_components.hpp>
 #include <hbn/core/ids.hpp>
 #include <hbn/core/math.hpp>
 #include <hbn/world/components.hpp>
@@ -114,6 +117,42 @@ struct MeshRenderer {
     Vec2 lightmapSize{};
 };
 
+enum class SpriteDrawMode : std::uint8_t { Simple, Sliced, Tiled };
+enum class SpriteTileMode : std::uint8_t { Continuous, Adaptive };
+enum class SpriteSortPoint : std::uint8_t { Center, Pivot };
+enum class SpriteMaskInteraction : std::uint8_t { None, VisibleInside, VisibleOutside };
+
+struct SpriteRenderer {
+    asset::AssetGuid sprite{};
+    Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    bool flipX = false;
+    bool flipY = false;
+    bool alphaClip = false;
+    float alphaCutoff = 0.5f;
+    std::int32_t sortingLayer = 0;
+    std::int32_t sortingOrder = 0;
+    std::int32_t rendererPriority = 0;
+    std::uint16_t lightLayerMask = 0xffffU;
+    bool castShadows = false;
+    bool receiveShadows = false;
+    Vec2 size{};
+    SpriteDrawMode drawMode = SpriteDrawMode::Simple;
+    SpriteTileMode tileMode = SpriteTileMode::Continuous;
+    SpriteSortPoint sortPoint = SpriteSortPoint::Center;
+    SpriteMaskInteraction maskInteraction = SpriteMaskInteraction::None;
+};
+
+// A mask source is not displayed. Its sprite alpha writes the sprite-pass stencil;
+// sprites with SpriteRenderer::maskInteraction are tested against the accumulated
+// depth (0..4 masks) within the mask's sorting range.
+struct SpriteMask {
+    asset::AssetGuid sprite{};
+    float alphaCutoff = 0.5f;
+    std::int32_t frontRange = 0;
+    std::int32_t backRange = 0;
+    bool enabled = true;
+};
+
 struct Decal {
     asset::AssetGuid albedo{};
     asset::AssetGuid normal{};
@@ -174,6 +213,8 @@ enum class AudioRolloffMode : std::uint8_t { Logarithmic, Linear };
 
 struct AudioSource {
     asset::AssetGuid clip{};
+    AudioBus bus = AudioBus::Sfx;
+    std::int32_t priority = 0;
     float volume = 1.0f;
     float pitch = 1.0f;
     bool loop = false;
@@ -182,9 +223,21 @@ struct AudioSource {
     float minDistance = 1.0f;
     float maxDistance = 500.0f;
     AudioRolloffMode rolloff = AudioRolloffMode::Logarithmic;
+    bool occlusionEnabled = false;
+    float occlusionGain = 0.4f;
+    float occlusionLowPassGain = 1.0f;
+    float occlusionLowPassGainHighFrequency = 0.25f;
 };
 
 struct AudioListener {
+    bool enabled = true;
+};
+
+struct AudioReverbZone {
+    Vec3 halfExtents{1.0f, 1.0f, 1.0f};
+    AudioReverbPreset preset = AudioReverbPreset::Generic;
+    std::int32_t priority = 0;
+    float transitionSeconds = 0.5f;
     bool enabled = true;
 };
 
@@ -201,7 +254,7 @@ struct RigidBody {
     RigidBodyInterpolation interpolation = RigidBodyInterpolation::None;
 };
 
-enum class ColliderShape : std::uint8_t { Box, Sphere, Capsule, Mesh };
+enum class ColliderShape : std::uint8_t { Box, Sphere, Capsule, Mesh, ConvexHull };
 
 struct Collider {
     ColliderShape shape = ColliderShape::Box;
@@ -212,6 +265,192 @@ struct Collider {
     float restitution = 0.0f;
     std::uint32_t layer = 0;
     std::uint32_t mask = 0xffffffffU;
+};
+
+struct MeshCollisionSettings {
+    bool doubleSided = false;
+    bool convex = false;
+    bool walkable = false;
+
+    friend bool operator==(const MeshCollisionSettings&, const MeshCollisionSettings&) = default;
+};
+
+enum class CompoundPartShape : std::uint8_t { Box, Sphere, Capsule, ConvexHull };
+
+inline constexpr std::size_t kMaxCompoundParts = 64;
+inline constexpr std::size_t kMaxCompoundPartVertices = 256;
+
+struct CompoundPart {
+    CompoundPartShape shape = CompoundPartShape::Box;
+    Vec3 center{};
+    Quat rotation = Quat::identity();
+    Vec3 size{1.0f, 1.0f, 1.0f};
+    std::vector<Vec3> vertices;
+
+    friend bool operator==(const CompoundPart&, const CompoundPart&) = default;
+};
+
+struct CompoundCollider {
+    std::vector<CompoundPart> parts;
+    std::uint64_t revision = 0;
+    bool trigger = false;
+    float friction = 0.6f;
+    float restitution = 0.0f;
+    std::uint32_t layer = 0;
+    std::uint32_t mask = 0xffffffffU;
+
+    friend bool operator==(const CompoundCollider&, const CompoundCollider&) = default;
+};
+
+struct MeshCollision {
+    asset::AssetGuid mesh{};
+    std::uint64_t revision = 0;
+    MeshCollisionSettings settings{};
+    std::vector<Vec3> vertices;
+    std::vector<std::uint32_t> indices;
+};
+
+// Static Jolt height-field collider. Heights are row-major normalized samples
+// in [0, 1]; Jolt maps sample (x, z) to offset + scale * (x, height, z), so
+// scale.x/scale.z are the sample spacing and scale.y is the terrain height.
+// Increment revision after changing heights so the physics sync rebuilds it.
+struct HeightFieldCollider {
+    std::uint32_t sampleCount = 0;
+    Vec3 offset{};
+    Vec3 scale{1.0f, 1.0f, 1.0f};
+    std::vector<float> heights;
+    bool trigger = false;
+    float friction = 0.6f;
+    float restitution = 0.0f;
+    std::uint32_t layer = 0;
+    std::uint32_t mask = 0xffffffffU;
+    std::uint64_t revision = 0;
+};
+
+struct CharacterController {
+    float radius = 0.4f;
+    float height = 1.8f;
+    float mass = 70.0f;
+    float maxStrength = 100.0f;
+    float maxSlopeAngle = 50.0f;
+    Vec3 velocity{};
+    Vec3 rootMotionTranslation{};
+    Quat rootMotionRotation{};
+    bool hasRootMotion = false;
+    std::uint32_t mask = 0xffffffffU;
+    bool useGravity = true;
+};
+
+enum class JointKind : std::uint8_t { Fixed, Hinge, Distance };
+
+struct Joint {
+    PersistentId connected{};
+    JointKind kind = JointKind::Fixed;
+    Vec3 anchorA{};
+    Vec3 anchorB{};
+    Vec3 axis{0.0f, 1.0f, 0.0f};
+    float minDistance = -1.0f;
+    float maxDistance = -1.0f;
+    float minAngle = -3.14159265f;
+    float maxAngle = 3.14159265f;
+};
+
+struct RigidBody2D {
+    MotionType motionType = MotionType::Dynamic;
+    float mass = 1.0f;
+    float gravityScale = 1.0f;
+    float linearDamping = 0.0f;
+    float angularDamping = 0.05f;
+    bool fixedRotation = false;
+    bool enabled = true;
+};
+
+enum class Collider2DShape : std::uint8_t { Box, Circle, Capsule, Polygon, Edge, Sprite };
+
+struct Collider2D {
+    Collider2DShape shape = Collider2DShape::Box;
+    Vec2 size{1.0f, 1.0f};
+    float radius = 0.5f;
+    Vec2 offset{};
+    std::vector<Vec2> points;
+    bool trigger = false;
+    bool enabled = true;
+    float friction = 0.6f;
+    float restitution = 0.0f;
+    std::uint32_t layer = 0;
+    std::uint32_t mask = 0xffffffffU;
+};
+
+enum class Joint2DKind : std::uint8_t { Distance, Revolute, Prismatic, Weld, Wheel };
+
+struct Joint2D {
+    PersistentId connected{};
+    Joint2DKind kind = Joint2DKind::Distance;
+    Vec2 anchorA{};
+    Vec2 anchorB{};
+    Vec2 axis{1.0f, 0.0f};
+    float length = 1.0f;
+    bool enableLimit = false;
+    float minLimit = -1.0f;
+    float maxLimit = 1.0f;
+    bool enableMotor = false;
+    float motorSpeed = 0.0f;
+    float maxMotorForce = 1000.0f;
+    float frequency = 0.0f;
+    float damping = 0.0f;
+    bool collideConnected = false;
+    bool enabled = true;
+};
+
+struct WheeledVehicleWheel {
+    Vec3 position{};
+    float radius = 0.3f;
+    float width = 0.1f;
+    float suspensionMinLength = 0.15f;
+    float suspensionMaxLength = 0.5f;
+    bool steerable = false;
+    float maxSteerAngle = 35.0f;
+    float brakeTorque = 1500.0f;
+    float handbrakeTorque = 4000.0f;
+    float suspensionFrequency = 1.5f;
+    float suspensionDamping = 0.5f;
+    float tireFriction = 1.0f;
+};
+
+struct WheeledVehicleTorquePoint {
+    float rpm = 0.0f;
+    float torqueRatio = 1.0f;
+};
+
+struct WheeledVehicle {
+    PersistentId chassis{};
+    std::vector<WheeledVehicleWheel> wheels;
+    Vec3 up{0.0f, 1.0f, 0.0f};
+    Vec3 forward{0.0f, 0.0f, 1.0f};
+    float maxPitchRollAngle = 0.7f;
+    float maxEngineTorque = 500.0f;
+    float engineIdleRPM = 1000.0f;
+    float engineMaxRPM = 6000.0f;
+    std::vector<WheeledVehicleTorquePoint> engineTorqueCurve;
+    float differentialTorqueSplit = 0.5f;
+    float antiRollBarStiffness = 0.0f;
+};
+
+struct RagdollBone {
+    PersistentId entity{};
+    PersistentId parent{};
+    Vec3 anchor{};
+    float radius = 0.08f;
+    float halfHeight = 0.2f;
+    float mass = 5.0f;
+};
+
+struct Ragdoll {
+    std::vector<RagdollBone> bones;
+    std::uint32_t layer = 0;
+    std::uint32_t mask = 0xffffffffU;
+    bool useGravity = true;
+    bool active = true;
 };
 
 enum class ScriptLanguage : std::uint8_t { CSharp, Lua, Native };
@@ -297,6 +536,99 @@ struct AnimationPlayer {
     AnimationSequenceMode sequenceMode = AnimationSequenceMode::Single;
     bool playing = true;
     bool applyRootMotion = false;
+};
+
+enum class AnimationBlendMode : std::uint8_t {
+    Linear1D,
+    Directional2D,
+    Cartesian2D,
+};
+
+struct AnimationBlendSample {
+    std::int32_t clipIndex = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct AnimationBlendTree {
+    bool enabled = false;
+    AnimationBlendMode mode = AnimationBlendMode::Linear1D;
+    float parameterX = 0.0f;
+    float parameterY = 0.0f;
+    bool synchronizePhase = true;
+    std::vector<AnimationBlendSample> samples;
+};
+
+enum class AnimationIKSpace : std::uint8_t { World, Entity };
+
+enum class AnimationBoneRole : std::uint8_t {
+    Hips,
+    Spine,
+    Chest,
+    Neck,
+    Head,
+    LeftUpperArm,
+    LeftLowerArm,
+    LeftHand,
+    RightUpperArm,
+    RightLowerArm,
+    RightHand,
+    LeftUpperLeg,
+    LeftLowerLeg,
+    LeftFoot,
+    RightUpperLeg,
+    RightLowerLeg,
+    RightFoot,
+    LeftEye,
+    RightEye,
+};
+
+struct AnimationIKTarget {
+    AnimationIKSpace space = AnimationIKSpace::Entity;
+    PersistentId entity{};
+    Vec3 position{};
+    Quat rotation{};
+    float positionWeight = 1.0f;
+    float rotationWeight = 0.0f;
+};
+
+struct AnimationBoneBinding {
+    AnimationBoneRole role = AnimationBoneRole::Hips;
+    std::string bone;
+};
+
+struct AnimationRig {
+    std::vector<AnimationBoneBinding> bones;
+};
+
+struct AnimationFootIK {
+    bool enabled = true;
+    AnimationIKTarget left{};
+    AnimationIKTarget right{};
+    bool useGroundQuery = true;
+    std::uint32_t groundLayerMask = 0xffffffffU;
+    float maxStepHeight = 0.5f;
+    float footOffset = 0.05f;
+    float hipOffset = 0.0f;
+    float weight = 1.0f;
+};
+
+struct AnimationHandIK {
+    bool enabled = true;
+    AnimationIKTarget left{};
+    AnimationIKTarget right{};
+    float weight = 1.0f;
+};
+
+struct AnimationLookAtIK {
+    bool enabled = true;
+    AnimationIKTarget target{};
+    float bodyWeight = 0.0f;
+    float headWeight = 1.0f;
+    float eyesWeight = 0.0f;
+    float clampWeight = 0.5f;
+    float maxYawDegrees = 90.0f;
+    float maxPitchDegrees = 60.0f;
 };
 
 struct MorphWeights {

@@ -31,16 +31,18 @@ tests/
 
 | Mode | 构建/测试内容 | 使用场景 |
 |---|---|---|
-| `auto` | 按 git 改动选择 quick/anim/camera/timeline/audio/data/render/ui/editor；跨组时 full | 日常默认 |
+| `auto` | 按 git 改动选择 quick/physics/anim/camera/timeline/audio/data/render/ui/editor/sandbox；跨组时 full | 日常默认 |
 | `quick` | `build/win-<config>` 标准链 170 个 | 非动画、非相机、非 Timeline、非资产/场景、非渲染改动 |
-| `anim` | 只构建 animation/animator target，跑 22 个单测与基准 | 动画/Animator 逻辑改动 |
+| `anim` | 只构建 animation/animator/anim_retarget/anim_compress target，跑 56 个单测与基准 | 动画/Animator/离线重定向/压缩逻辑改动 |
 | `camera` | 只构建 camera target，跑 8 个单测 | CineRig、相机优先级/混合、follow/lookAt、third-person body/aim、target group、deocclusion、输出改动 |
 | `timeline` | 只构建 timeline target，跑 13 个单测 | Timeline JSON、轨道绑定、暂停/速度/Control、prefab source、camera track 改动 |
 | `audio` | 只构建 audio target，跑 14 个单测 | OpenAL/WAV/OGG、Timeline audio 事件、总线、遮挡 resolver、ECS AudioSystem 改动 |
-| `data` | 只构建 asset/scene target，跑 25 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
+| `physics` | CPU lane 构建 `hbn_physics2d_tests`/`hbn_script_tests`/`hbn_scene_tests`，跑 `physics2d`/`2d physics` 过滤集 | 2D 物理、C# Physics2D/Character2D、2D 组件场景/预制体改动；不依赖 renderer |
+| `data` | 只构建 asset/scene target，跑 55 个单测 | 资产、场景加载/写回、SceneResolve、Prefab 改动 |
 | `render` | 构建 render/scene/asset/UI target + `hbn_render_smoke`/`hbn_ui_tests`/`hbn_ui_smoke`，跑 render/scene/asset/UI 过滤集（含 GPU smoke） | 渲染、golden、渲染集成改动 |
 | `ui` | 只构建 `hbn_ui_tests`/`hbn_ui_smoke`，跑 `hbn.ui.*` 10 个 | UI-only 改动；不跑 `render_smoke` |
-| `editor` | 只构建 `hbn_editor_tests`/`hobi_editor`，跑 `hbn.editor.*` 63 个单测 + shell/sprite smoke（共 65 个） | 编辑器模块/壳改动；不跑 `render_smoke`/`ui_smoke` |
+| `editor` | 只构建 `hbn_editor_tests`/`hbn_editor_l10n_tests`/`hobi_editor`，跑 `hbn.editor.*` 单测 + 5 个编辑器文案/设置测试 + shell/sprite/vfx smoke | 编辑器模块/壳改动；不跑 `render_smoke`/`ui_smoke` |
+| `sandbox` | CPU lane 构建 `hbn_platform_tests`/`hbn_platform_smoke`/`hbn_plugin_tests`，跑 `hbn.platform.*` + `hbn.plugin.*` | platform/plugin/sandbox 改动；不依赖 renderer，使用 agent 目录 |
 | `full` | full 目录 259 个 | 跨模块、CMake/依赖、每日、CI、发布前 |
 
 ```powershell
@@ -49,14 +51,21 @@ tests/
 .\tools\run-tests.ps1 -Mode camera
 .\tools\run-tests.ps1 -Mode timeline
 .\tools\run-tests.ps1 -Mode audio
+.\tools\run-tests.ps1 -Mode physics -Agent physics-agent -Ninja
 .\tools\run-tests.ps1 -Mode ui
 .\tools\run-tests.ps1 -Mode editor
+.\tools\run-tests.ps1 -Mode sandbox -Agent sandbox-agent -Ninja
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode render -Filter "^hbn\.render\.animated"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 ```
 
-`anim`/`camera`/`timeline`/`audio`/`data`/`render`/`ui`/`editor` 只构建各自 target，不再先跑标准链再跑 full；`full` 直接跑
+多 AI 并行时不要共用 `build/win-*`：用 `-Agent <name>` 让 `run-tests.ps1` 使用
+`build/agents/<agent>/<lane>` 和固定 `agent-*` preset；`-Ninja` 会初始化 VS 环境并
+启用 sccache（共享 `build/_sccache`），VS generator 不启用 compiler launcher。
+`-Mode auto -Agent ...` 需要 `-Scope` 限定改动路径；完整说明见 `docs/11` 8.3。
+
+`anim`/`camera`/`timeline`/`audio`/`data`/`render`/`ui`/`editor`/`sandbox` 只构建各自 target，不再先跑标准链再跑 full；`full` 直接跑
 full 目录，避免标准链重复。`-Filter` 覆盖默认 `-R`，可只跑单个测试。仅文档改动
 不跑测试；`-Config Debug` 切 Debug，`-SkipBuild` 跳过构建。开发迭代选一套配置即可，
 完整 Debug/Release 矩阵由 CI 和每日任务覆盖。`tools/run-tests.ps1`、`tools/release.ps1`
@@ -67,7 +76,7 @@ camera → render 接线、render golden/GPU smoke 等）时，不跑 `render_sm
 `-Mode render` 或 render-smoke 全量测试；音频、动画、Timeline、资产逻辑等按
 对应 mode 验证即可。
 
-**编辑器改动**（`editor/`、`src/editor`、`include/hbn/editor`、`tests/unit/editor`）只跑 `-Mode editor`，即 `hbn_editor_tests` + `hobi_editor` 与 `hbn.editor.*`（63 个单测 + shell/sprite smoke，共 65 个）；不要跑 `-Mode render`、`render_smoke` 或 `ui_smoke`。`-Mode auto` 将纯编辑器改动识别为 `editor`。
+**编辑器改动**（`editor/`、`src/editor`、`include/hbn/editor`、`tests/unit/editor`）只跑 `-Mode editor`，即 `hbn_editor_tests` + `hbn_editor_l10n_tests` + `hobi_editor` 与 `hbn.editor.*`（含 5 个文案/设置测试 + shell/sprite/vfx smoke）；不要跑 `-Mode render`、`render_smoke` 或 `ui_smoke`。`-Mode auto` 将纯编辑器改动识别为 `editor`。
 
 **UI-only 改动**（`src/ui`、`include/hbn/ui`、`tests/unit/ui`、
 `tests/integration/ui_smoke.cpp`、`ui_pixel.png`、`ui_renderer.*`、`tests/golden/hbn_ui_smoke_d3d11.png`、`tests/golden/hbn_ui_effects_d3d11.png`）只跑
@@ -144,6 +153,26 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   --instances=1000 --bones=8 --warmup=10 --frames=60 --budget-ms=2.0
 ```
 
+IK 预算由 `hbn.animator.bench_ik_100` 实测：100 个实例、每个 11 骨、每帧左右脚
+各 1 条两骨链（共 200 链）+ ground query。本机 Release 参考机 p10 1.20ms、
+median 1.36ms、p95 2.48ms，`ik-chains=200`、`ik-ground=200`、失败 0；CTest 使用
+4.0ms 门限容忍共享宿主争用。`setIKChainBudget()` 可用于按角色/平台压低链数，
+跳过数由 `ikChainBudgetSkipped` 统计。
+
+```powershell
+.\build\render-smoke\tests\perf\Release\hbn_animator_bench.exe `
+  --instances=100 --bones=11 --warmup=10 --frames=60 --ik --budget-ms=4.0
+```
+
+混合树预算由 `hbn.animator.bench_blend_1000` 实测：1000 个 8 骨角色、Linear1D
+两 Clip、每帧 2000 sample。本机 Release 参考机 p10 4.27ms、median 5.22ms、
+p95 8.30ms，`blend-samples=2000`；CTest 使用 8.0ms 门限。
+
+```powershell
+.\build\render-smoke\tests\perf\Release\hbn_animator_bench.exe `
+  --instances=1000 --bones=8 --warmup=10 --frames=60 --blend --budget-ms=8.0
+```
+
 ## 5. 稳定性测试
 
 - 示例工程连续运行 1 小时：无崩溃、无持续增长（每小时 < 1MB 视为稳定）。
@@ -156,6 +185,9 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
 - 资产加载/卸载 1000 次：`LeakReport` 为空。`asset service loads a packaged raw
   asset` 已覆盖 1000 次 load/release 循环，每 100 次校验 `handleCount=0` 与
   Parcel `LeakReport` 为空；`AssetService` 复用已释放槽位，避免 entries 随循环增长。
+  `asset service packages raw webm and vtt files` 验证 cooked `RawFileAsset` 以
+  `AddressRule::Address` 生成 `video/intro.webm`/`.vtt` 地址，并经 `openRaw`
+  逐字节读回。
 - 窗口 resize/最小化/焦点切换 100 次：无崩溃、无渲染错误。
 - 热重载脚本 50 次：无 ALC 泄漏、无实体丢失。
 - Windows 诊断冒烟：`hbn.diagnostics.crash_dump` 实际触发未处理异常，校验 minidump 生成。
@@ -189,11 +221,27 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
   `EcsBridge::updateDeformation` 打包，compute shader 应用 position delta；校验
   `gpuDeformation=true`、`deformationDispatches>0`，并使用分后端
   `tests/golden/hbn_render_morph_d3d11.png`（2629B）、`_vulkan.png`（2615B）基线。
+- 离线重定向：`hbn.anim_retarget.*` 用 20 骨程序化人形与临时 `.ab` 覆盖 1.35x
+  目标骨架、缺失目标手骨回退、非法 fps、文件 roundtrip + decode 验证、目标
+  skeleton/manifest sidecar + `--validate` 与坏 hash 拒绝、CLI `--help`；1.35x
+  用例同时校验 Hips 位移缩放与根旋转烘焙。
+- 离线压缩：`hbn.anim_compress.*` 覆盖恒定曲线削减、`.abh` header/统计、
+  decompress 后 `.ab` 元数据与关键帧数、非法 epsilon、坏 magic 和坏 payload
+  hash 拒绝，以及 CLI `--help`；chunked 用例校验 chunk 表统计、decompress 和运行时
+  拼接；`hbn.animation.*` 覆盖运行时 `.abh`/chunked decode、`decodeAsync()` worker
+  解码与坏 payload hash 拒绝。
 - Animator 单测覆盖 `clipIndex + fadeDuration` 的 50% Pose 交叉淡化、
   `NormalizedFromStart`、自定义 `fadeCurve`、`sequenceMode=Once/Loop` 自动推进
   与序列边界 End、带骨遮罩的 override/additive 层、层权重 fadeSpeed、状态机 End/Marker 转移、非循环 Clip 的
   `AnimationEventKind::End` 只派发一次，以及 morph 的跨 Clip 淡化、多层 override/additive 混合、
   targetNames/权重变化后的多 morph target 重绑定与层移除恢复基础权重。
+  `setClipCacheBudget` 覆盖 LRU 空闲淘汰、`AnimationPlayer.clips` pinning 与
+  `residentClips/streamingBytes/evictedClips` 统计；`AnimationClip::decodeAsync()`
+  与 `AnimatorSystem::decodeClipAsync()` 覆盖 worker 解码、update 安装与错误结果；
+  `setDecodeWorkerCount` 覆盖可配置 worker 数，`setDecodeBudget` 覆盖每帧安装上限
+  与 ready-result 延后安装；AssetService RawFile ready 路径复用同一队列。
+  IK 用例覆盖 foot rotation/hipOffset、look-at
+  body/eyes/clamp、`setIKChainBudget` 与 root-motion previous-pose 隔离。
   Animated：`hbn.render.animated_d3d11`
   以 `--scene=animated --frames=5` 运行时编码
   带根骨位移与 morph 属性曲线的 `.ab`；校验 5 帧后 `MorphWeights`/`BlendShapeWeights`
@@ -253,11 +301,11 @@ GPU skin/morph 的正确性由 animated golden 覆盖，palette 生成与上传�
 - Capability：`hbn.render.render device reports no capabilities before initialization`
   校验未初始化设备的 backend/profile 为 Unknown、能力布尔与上限为零，且截图请求返回
   明确错误。
-- 编辑器核心/壳：`hbn.editor.*` 63 个单测 + `hbn.editor.shell_smoke`/`hbn.editor.sprite_editor_smoke`，覆盖有界控制台、严重级别过滤、编译器输出分行、层级深度/Children 顺序/选择/过滤/折叠展开/启用切换/委托点击、LocalTransform 位置/旋转/缩放读写与组件增删、Euler/四元数往返、绕轴旋转、向量旋转、有限值校验、Name/Layer/Disabled 元数据、Script/MeshRenderer（含材质）/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider（含 Double Sided 与 MeshCollisionSettings 持久化）/CompoundCollider（parts 读写与 Collider 互斥）/Joint/WheeledVehicle（含调参字段）/Ragdoll/Animation/Morph 组件读写、命令栈 Undo/Redo/上限、场景快照命令 Undo/Redo、视口相机轨道/缩放/聚焦/按选中相机对齐、相机射线/AABB 拾取、CommandBuffer 实体增删/递归删除、实体浅拷贝、层级改父级/环检测/同父级排序、PIE 独立 World 快照（无 Parcel 走不可用错误路径）、场景快照捕获/恢复（同 World 重载与 ID 保留）、场景序列化保留 Children 同父级顺序及 ImGui 编辑器壳初始化、Package 命令构建/成功/失败/未配置/实际调用 packager、资产 manifest 大小写过滤、依赖树循环保护、地面射线、MeshAsset 插入场景、`.vfx.json` 扫描与 VfxEffectAsset 插入 VfxEmitter、`.hbnprefab` 扫描与 PrefabAsset 拖入场景、内存 Prefab 创建/实例化、独立 Prefab World 编辑后保存回模板、实例属性 Apply/Revert、组件增删同步、实例子实体增删 Apply、完整实例重建、嵌套模板 GUID 刷新、嵌套实例属性 Apply/Revert 与 Q/MeshRenderer/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/Ragdoll/Animation/Morph 编辑壳、Q 框选、GPU 场景点选（CPU 回退）、Script 属性编辑/增删、组件增删、层级折叠与启用切换；SpriteSheet v5 二次纹理/骨骼/Atlas、数据 provider/module、默认 sprite 资产；PIE 脚本域通过 `ScriptUpdateSystem` 手动 tick，壳与 `--script-class/--script-assembly` 冒烟已验证。GPU 场景点选由 `hbn.render.scene_pick_d3d11` 覆盖；ImGui 编辑器壳随 `hbn.editor.shell_smoke` 初始化；编辑器资产加载/场景合并已用 sample package 手动跑通。
-- C# 脚本：`hbn.script.*` 共 25 个单测 + `game_runtime`/`compile_runtime` 两个进程级 smoke，启动 hostfxr/nethost 后加载
-  collectible ALC 中的测试程序集，校验类型发现、稳定 ScriptTypeInfo ID、`[ScriptField]` 字段名称/类型、Create/Update/Destroy 生命周期、managed Time 的 dt/frame/elapsed 去重推进、Input snapshot 的 move/jump/fire/frame 读取、Scene.Load 回调路径、Assets.Exists、Audio.Play、Ui.SetText/SetVisible、Physics.Raycast/force/impulse/velocity、Physics.CreateVehicle 每轮/引擎/差速器/防倾杆调参参数与 host ABI v3 握手、Character.Create/Move/State 回调路径、State 的 Vec2/Vec4/Entity 捕获与恢复。
+- 编辑器核心/壳：`hbn.editor.*` 单测（含 `hbn.editor.l10n.*` 5 个文案加载/前缀/设置/语言优先级测试）+ `hbn.editor.shell_smoke`/`hbn.editor.sprite_editor_smoke`/`hbn.editor.vfx_editor_smoke`，覆盖有界控制台、严重级别过滤、编译器输出分行、层级深度/Children 顺序/选择/过滤/折叠展开/启用切换/委托点击、LocalTransform 位置/旋转/缩放读写与组件增删、Euler/四元数往返、绕轴旋转、向量旋转、有限值校验、Name/Layer/Disabled 元数据、Script/MeshRenderer（含材质）/VideoPlayer/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider（含 Double Sided 与 MeshCollisionSettings 持久化）/CompoundCollider（parts 读写与 Collider 互斥）/Joint/WheeledVehicle（含调参字段）/Ragdoll/Animation/Morph 组件读写、命令栈 Undo/Redo/上限、场景快照命令 Undo/Redo、视口相机轨道/缩放/聚焦/按选中相机对齐、相机射线/AABB 拾取、CommandBuffer 实体增删/递归删除、实体浅拷贝、层级改父级/环检测/同父级排序、PIE 独立 World 快照（无 Parcel 走不可用错误路径）、场景快照捕获/恢复（同 World 重载与 ID 保留）、场景序列化保留 Children 同父级顺序及 ImGui 编辑器壳初始化、Package 命令构建/成功/失败/未配置/实际调用 packager、资产 manifest 大小写过滤、依赖树循环保护、地面射线、MeshAsset 插入场景、`.vfx.json` 扫描与 VfxEffectAsset 插入 VfxEmitter、`.hbnprefab` 扫描与 PrefabAsset 拖入场景、`.webm`/`.vtt` 扫描、内存 Prefab 创建/实例化、独立 Prefab World 编辑后保存回模板、实例属性 Apply/Revert、组件增删同步、实例子实体增删 Apply、完整实例重建、嵌套模板 GUID 刷新、嵌套实例属性 Apply/Revert 与 Q/MeshRenderer/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/Ragdoll/Animation/Morph 编辑壳、Q 框选、GPU 场景点选（CPU 回退）、Script 属性编辑/增删、组件增删、层级折叠与启用切换；SpriteSheet v5 二次纹理/骨骼/Atlas、数据 provider/module、默认 sprite 资产；PIE 脚本域通过 `ScriptUpdateSystem` 手动 tick，壳与 `--script-class/--script-assembly` 冒烟已验证。GPU 场景点选由 `hbn.render.scene_pick_d3d11` 覆盖；ImGui 编辑器壳随 `hbn.editor.shell_smoke` 初始化；编辑器资产加载/场景合并已用 sample package 手动跑通。
+- C# 脚本：`hbn.script.*` 共 34 个单测 + `game_runtime`/`compile_runtime` 两个进程级 smoke，启动 hostfxr/nethost 后加载
+  collectible ALC 中的测试程序集，校验类型发现、稳定 ScriptTypeInfo ID、`[ScriptField]` 字段名称/类型、Create/Update/Destroy 生命周期、managed Time 的 dt/frame/elapsed 去重推进、Input snapshot 的 move/jump/fire/frame 读取、Scene.Load 回调路径、Assets.Exists、Audio.Play、Video.Add/Set/Get/Play/Pause/Stop/Seek、Ui.SetText/SetVisible、Physics.Raycast/force/impulse/velocity、Physics.CreateVehicle 每轮/引擎/差速器/防倾杆调参参数与 host ABI v7 握手、Character.Create/Move/State 回调路径、State 的 Vec2/Vec4/Entity 捕获与恢复。
   连续异常隔离与禁用、热重载 State 保留、坏程序集回滚、FlatBuffers PropertyBag
-  类型 roundtrip、场景 `hbn::Script` 组件创建/禁用/移除生命周期（含 synthetic/non-CSharp 过滤）、World scheduler 挂载/卸载、项目加载后 failed class 重试、场景 ScriptProperty 初始化 managed State、State 到原生 FlatBuffers `ScriptState.blob` 捕获/恢复、managed Entity transform/Exists/Destroy、组件 Get/Set/Has、script watcher/hot reload、game CLI 脚本编译触发与加载、实例数校验，以及 1000 实例 OnUpdate
+  类型 roundtrip、场景 `hbn::Script` 组件创建/禁用/移除生命周期（含 synthetic/non-CSharp 过滤）、World scheduler 挂载/卸载、项目加载后 failed class 重试、场景 ScriptProperty 初始化 managed State、State 到原生 FlatBuffers `ScriptState.blob` 捕获/恢复、managed Entity transform/Exists/Destroy、组件 Get/Set/Has（含 2D 组件和 Collider2D 固定点 bridge）、script watcher/hot reload、game CLI 脚本编译触发与加载、实例数校验、2D 物理 raycast/contact（含 normal impulse）/character state，以及 1000 实例 OnUpdate
   中位约 0.05ms（Release 预算 1.5ms）。托管 `Hobi.Scripting` 程序集由 CMake
   `dotnet build` 生成；dotnet/nethost 不可用时 `hbn_script_csharp` 仍以空后端构建，
   脚本测试不注册。
@@ -382,7 +430,9 @@ hbn_ui_smoke --width=1920 --height=1080 --documents=10 `
   解码→World 后实体数、名称、层级、变换和组件值一致，并校验 `AudioReverbZone`
   与 AudioSource 的 bus/priority/occlusion 通过原生 `AudioSourceMixComponent` /
   `AudioReverbZoneComponent` 往返（旧 `HBN.Audio.*` Script 仍可加载）；
-  `hbn.scene.scene envelope migrates older format versions` 验证 0→1 迁移链及未来版本拒绝；`hbn.scene.scene save preserves prefab sources` 验证 HBNS `PrefabSource` 元数据保存/恢复。
+  `hbn.scene.scene envelope migrates older format versions` 验证 0→1 迁移链及未来版本拒绝；`hbn.scene.scene save preserves prefab sources` 验证 HBNS `PrefabSource` 元数据保存/恢复；
+  `hbn.scene.scene and prefab round-trip video players` 验证 metadata v4 的
+  `VideoPlayer` 字段、瞬态 seek 清理及 eager/deferred/Prefab 往返。
 - 原子保存：`hbn.scene.scene writer saves atomically and preserves the previous file`
   验证临时文件写入/替换、二次覆盖、替换失败时旧文件与目录内容不变；平台测试覆盖
   `IFileSystem::replaceFile/removeFile`。
@@ -407,6 +457,21 @@ hbn_ui_smoke --width=1920 --height=1080 --documents=10 `
   创建/销毁与 `PersistentId` 查找。
 - 插件生命周期：`hbn.plugin.plugin load/unload cycles release all registrations` 连续
   10 轮加载/卸载，检查实体、调度器、组件/资产类型登记全部清理。
+- 插件 V1/V2：`hbn.plugin.*` 24 个 V1/V2 用例覆盖多插件、依赖、热重载、异常/SEH、
+  配额、看门狗、detach 泄漏、hostRefs/sticky 和 reload busy；`plugin_smoke` 与
+  游戏 `--plugin` 覆盖真实 DLL。
+- V3 sandbox spike：插件 `hbn.plugin.*` 共 41 个用例、1100 assertions
+  （Debug/Release），其中 17 个前瞻用例覆盖 IPC 帧/hello、命令队列、World applier
+  和 shared-memory snapshot。平台 `hbn.platform.*` 共 23 个用例、263 assertions，
+  覆盖 Job Object、匿名/命名管道、受限低完整性 token、AppContainer profile/
+  package SID、跨进程 snapshot、AppContainer named-pipe/shared-memory helper、
+  子进程写入的 result snapshot、queued `SandboxCommand`→`Ack` IPC round-trip、
+  `IpcFrameStreamDecoder` 重组的 Ack/Log/Heartbeat 事件流、typed Log/Heartbeat/
+  Stop/Error 事件 wire 与序号校验、AppContainer 文件 ACL
+  的 dual-principal（当前用户 + package SID）拒绝/放行测试，以及无网络 capability
+  时 AppContainer 对 loopback 连接失败的超时/拒绝测试。
+  V3 未接入默认插件加载，也不是安全沙箱；`-Mode sandbox -Agent <name> -Ninja` 的
+  CPU lane 已通过 `hbn.platform.*`/`hbn.plugin.*` 的 67 个 CTest。
 
 ## 6. Sanitizer 与静态检查
 
@@ -454,6 +519,14 @@ hbn_ui_smoke --width=1920 --height=1080 --documents=10 `
 5. 不引入新的不稳定测试。
 
 ## 11. VFX 便携预览与测试
+
+- CPU 粒子积分已接入 `hbn::jobs`：`VfxSimulation::step` 在粒子数 >= 16384 时并行，
+  发射/删除/GPU 提交仍串行；新增 `hbn.scene.vfx particle integration matches serial execution with jobs`
+  验证串行/并行逐粒子一致。
+- 粒子基准：`hbn.vfx.bench_particles`（默认 50000 particles）输出 serial/parallel/p50；
+  本地 16 线程测得 16k 粒子 Debug 约 5x、Release 约 1.5-2.2x，50k 粒子
+  Debug 约 4.7-5x、Release 约 4-6x，200k 粒子受内存带宽限制约 1.7-2x；
+  共享宿主噪声下仍按预算与 p50 观察。
 
 VFX 便携后端当前单测为 12 个用例 / 117 个断言（含显式相机 basis、父层级 world transform、softDistance、`.vfx.json` 解析/文件加载、playOnAwake 与一次性 duration 生命周期覆盖）；
 `hbn.vfx.ecs_d3d11`、`hbn.vfx.ecs_soft_d3d11` 与 hdrp CPU/GPU/soft smoke 继续独立运行；

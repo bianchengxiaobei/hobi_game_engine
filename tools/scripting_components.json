@@ -1,0 +1,559 @@
+{
+  "version": 1,
+  "enums": [
+    {
+      "name": "CameraProjection",
+      "underlying": "byte",
+      "values": [
+        "Perspective",
+        "Orthographic"
+      ]
+    },
+    {
+      "name": "SpriteDrawMode",
+      "underlying": "byte",
+      "values": [
+        "Simple",
+        "Sliced",
+        "Tiled"
+      ]
+    },
+    {
+      "name": "SpriteTileMode",
+      "underlying": "byte",
+      "values": [
+        "Continuous",
+        "Adaptive"
+      ]
+    },
+    {
+      "name": "SpriteSortPoint",
+      "underlying": "byte",
+      "values": [
+        "Center",
+        "Pivot"
+      ]
+    },
+    {
+      "name": "NavAgentAvoidance",
+      "underlying": "byte",
+      "values": [
+        "None",
+        "Steering",
+        "Crowd"
+      ]
+    },
+    {
+      "name": "NavMeshVolumeSource",
+      "underlying": "byte",
+      "values": [
+        "Render",
+        "Collision",
+        "Both"
+      ]
+    },
+    {
+      "name": "SpriteMaskInteraction",
+      "underlying": "byte",
+      "values": [
+        "None",
+        "VisibleInside",
+        "VisibleOutside"
+      ]
+    },
+    {
+      "name": "MotionType",
+      "underlying": "byte",
+      "values": [
+        "Static",
+        "Kinematic",
+        "Dynamic"
+      ]
+    },
+    {
+      "name": "Collider2DShape",
+      "underlying": "byte",
+      "values": [
+        "Box",
+        "Circle",
+        "Capsule",
+        "Polygon",
+        "Edge",
+        "Sprite"
+      ]
+    },
+    {
+      "name": "Joint2DKind",
+      "underlying": "byte",
+      "values": [
+        "Distance",
+        "Revolute",
+        "Prismatic",
+        "Weld",
+        "Wheel"
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": 1,
+      "native": "hbn::LocalTransform",
+      "header": "hbn/world/components.hpp",
+      "csharp": "LocalTransform",
+      "fields": [
+        {
+          "name": "Position",
+          "type": "Vector3"
+        },
+        {
+          "name": "Rotation",
+          "type": "Quaternion"
+        },
+        {
+          "name": "Scale",
+          "type": "Vector3"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "native": "hbn::Layer",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "Layer",
+      "fields": [
+        {
+          "name": "Value",
+          "type": "uint"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "native": "hbn::Camera",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "Camera",
+      "fields": [
+        {
+          "name": "Projection",
+          "type": "CameraProjection"
+        },
+        {
+          "name": "YFov",
+          "type": "float"
+        },
+        {
+          "name": "Aspect",
+          "type": "float"
+        },
+        {
+          "name": "NearClip",
+          "type": "float"
+        },
+        {
+          "name": "FarClip",
+          "type": "float"
+        },
+        {
+          "name": "XMag",
+          "type": "float"
+        },
+        {
+          "name": "YMag",
+          "type": "float"
+        },
+        {
+          "name": "ClearColor",
+          "type": "Vector4"
+        },
+        {
+          "name": "CullingMask",
+          "type": "uint"
+        },
+        {
+          "name": "Priority",
+          "type": "int"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "native": "hbn::SpriteRenderer",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "SpriteRenderer",
+      "fields": [
+        {
+          "name": "Sprite",
+          "type": "Guid128"
+        },
+        {
+          "name": "Color",
+          "type": "Vector4"
+        },
+        {
+          "name": "FlipX",
+          "type": "byte"
+        },
+        {
+          "name": "FlipY",
+          "type": "byte"
+        },
+        {
+          "name": "AlphaClip",
+          "type": "byte"
+        },
+        {
+          "name": "AlphaCutoff",
+          "type": "float"
+        },
+        {
+          "name": "SortingLayer",
+          "type": "int"
+        },
+        {
+          "name": "SortingOrder",
+          "type": "int"
+        },
+        {
+          "name": "RendererPriority",
+          "type": "int"
+        },
+        {
+          "name": "LightLayerMask",
+          "type": "ushort"
+        },
+        {
+          "name": "CastShadows",
+          "type": "byte"
+        },
+        {
+          "name": "ReceiveShadows",
+          "type": "byte"
+        },
+        {
+          "name": "Size",
+          "type": "Vector2"
+        },
+        {
+          "name": "DrawMode",
+          "type": "SpriteDrawMode"
+        },
+        {
+          "name": "TileMode",
+          "type": "SpriteTileMode"
+        },
+        {
+          "name": "SortPoint",
+          "type": "SpriteSortPoint"
+        },
+        {
+          "name": "MaskInteraction",
+          "type": "SpriteMaskInteraction"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "native": "hbn::NavAgent",
+      "header": "hbn/scene/ai_components.hpp",
+      "csharp": "NavAgent",
+      "fields": [
+        {
+          "name": "AgentType",
+          "type": "uint"
+        },
+        {
+          "name": "Radius",
+          "type": "float"
+        },
+        {
+          "name": "Height",
+          "type": "float"
+        },
+        {
+          "name": "Speed",
+          "type": "float"
+        },
+        {
+          "name": "Acceleration",
+          "type": "float"
+        },
+        {
+          "name": "AngularSpeed",
+          "type": "float"
+        },
+        {
+          "name": "StoppingDistance",
+          "type": "float"
+        },
+        {
+          "name": "AreaMask",
+          "type": "uint"
+        },
+        {
+          "name": "Avoidance",
+          "type": "NavAgentAvoidance"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte"
+        },
+        {
+          "name": "Destination",
+          "type": "Vector3"
+        },
+        {
+          "name": "DestinationSet",
+          "type": "byte"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "native": "hbn::NavMeshVolume",
+      "header": "hbn/scene/ai_components.hpp",
+      "csharp": "NavMeshVolume",
+      "fields": [
+        {
+          "name": "Center",
+          "type": "Vector3"
+        },
+        {
+          "name": "Extents",
+          "type": "Vector3"
+        },
+        {
+          "name": "AgentType",
+          "type": "uint"
+        },
+        {
+          "name": "Area",
+          "type": "byte"
+        },
+        {
+          "name": "IncludeLayers",
+          "type": "uint"
+        },
+        {
+          "name": "ExcludeLayers",
+          "type": "uint"
+        },
+        {
+          "name": "Source",
+          "type": "NavMeshVolumeSource"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "native": "hbn::SpriteMask",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "SpriteMask",
+      "fields": [
+        {
+          "name": "Sprite",
+          "type": "Guid128"
+        },
+        {
+          "name": "AlphaCutoff",
+          "type": "float"
+        },
+        {
+          "name": "FrontRange",
+          "type": "int"
+        },
+        {
+          "name": "BackRange",
+          "type": "int"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "native": "hbn::RigidBody2D",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "RigidBody2D",
+      "fields": [
+        {
+          "name": "MotionType",
+          "type": "MotionType"
+        },
+        {
+          "name": "Mass",
+          "type": "float"
+        },
+        {
+          "name": "GravityScale",
+          "type": "float"
+        },
+        {
+          "name": "LinearDamping",
+          "type": "float"
+        },
+        {
+          "name": "AngularDamping",
+          "type": "float"
+        },
+        {
+          "name": "FixedRotation",
+          "type": "byte"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "native": "hbn::Collider2D",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "Collider2D",
+      "bridge": true,
+      "fields": [
+        {
+          "name": "Shape",
+          "type": "Collider2DShape",
+          "nativeName": "shape"
+        },
+        {
+          "name": "Size",
+          "type": "Vector2",
+          "nativeName": "size"
+        },
+        {
+          "name": "Radius",
+          "type": "float",
+          "nativeName": "radius"
+        },
+        {
+          "name": "Offset",
+          "type": "Vector2",
+          "nativeName": "offset"
+        },
+        {
+          "name": "PointCount",
+          "type": "int"
+        },
+        {
+          "name": "Points",
+          "type": "Vector2",
+          "fixed": 256,
+          "countField": "PointCount",
+          "nativeName": "points"
+        },
+        {
+          "name": "Trigger",
+          "type": "byte",
+          "nativeName": "trigger",
+          "nativeBool": true
+        },
+        {
+          "name": "Enabled",
+          "type": "byte",
+          "nativeName": "enabled",
+          "nativeBool": true
+        },
+        {
+          "name": "Friction",
+          "type": "float",
+          "nativeName": "friction"
+        },
+        {
+          "name": "Restitution",
+          "type": "float",
+          "nativeName": "restitution"
+        },
+        {
+          "name": "Layer",
+          "type": "uint",
+          "nativeName": "layer"
+        },
+        {
+          "name": "Mask",
+          "type": "uint",
+          "nativeName": "mask"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "native": "hbn::Joint2D",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "Joint2D",
+      "fields": [
+        {
+          "name": "Connected",
+          "type": "ulong"
+        },
+        {
+          "name": "Kind",
+          "type": "Joint2DKind"
+        },
+        {
+          "name": "AnchorA",
+          "type": "Vector2"
+        },
+        {
+          "name": "AnchorB",
+          "type": "Vector2"
+        },
+        {
+          "name": "Axis",
+          "type": "Vector2"
+        },
+        {
+          "name": "Length",
+          "type": "float"
+        },
+        {
+          "name": "EnableLimit",
+          "type": "byte"
+        },
+        {
+          "name": "MinLimit",
+          "type": "float"
+        },
+        {
+          "name": "MaxLimit",
+          "type": "float"
+        },
+        {
+          "name": "EnableMotor",
+          "type": "byte"
+        },
+        {
+          "name": "MotorSpeed",
+          "type": "float"
+        },
+        {
+          "name": "MaxMotorForce",
+          "type": "float"
+        },
+        {
+          "name": "Frequency",
+          "type": "float"
+        },
+        {
+          "name": "Damping",
+          "type": "float"
+        },
+        {
+          "name": "CollideConnected",
+          "type": "byte"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte"
+        }
+      ]
+    }
+  ]
+}

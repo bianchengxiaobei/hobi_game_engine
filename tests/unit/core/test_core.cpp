@@ -2,12 +2,15 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -15,9 +18,12 @@
 #include <vector>
 
 #include <hbn/core/assert.hpp>
+#include <hbn/core/cell_id.hpp>
 #include <hbn/core/ids.hpp>
+#include <hbn/core/jobs.hpp>
 #include <hbn/core/log.hpp>
 #include <hbn/core/module_manifest.hpp>
+#include <hbn/core/profile.hpp>
 #include <hbn/core/result.hpp>
 #include <hbn/core/span.hpp>
 #include <hbn/core/thread.hpp>
@@ -33,6 +39,10 @@ struct AssertCapture {
     bool called = false;
     std::string expression;
     std::string message;
+};
+
+struct JobSystemGuard {
+    ~JobSystemGuard() { hbn::jobs::shutdown(); }
 };
 
 AssertCapture* g_assertCapture = nullptr;
@@ -87,6 +97,30 @@ TEST_CASE("persistent ids are monotonic and unique") {
         worker.join();
     }
     CHECK(ids.size() == 2000);
+}
+
+TEST_CASE("cell entity ids pack a slot and a local id") {
+    const hbn::PersistentId id = hbn::makeCellEntityId(7, 42);
+    REQUIRE(id.valid());
+    CHECK(hbn::cellSlotOf(id) == 7);
+    CHECK(hbn::cellLocalIdOf(id) == 42);
+    CHECK(id.value == ((7ull << 48) | 42ull));
+
+    CHECK(hbn::makeCellEntityId(0, 42) == hbn::PersistentId::invalid());
+    CHECK(hbn::makeCellEntityId(1, 0) == hbn::PersistentId::invalid());
+    CHECK(hbn::makeCellEntityId(1, hbn::kMaxCellLocalId + 1) ==
+          hbn::PersistentId::invalid());
+
+    const hbn::PersistentId maxId = hbn::makeCellEntityId(0xffff, hbn::kMaxCellLocalId);
+    REQUIRE(maxId.valid());
+    CHECK(hbn::cellSlotOf(maxId) == 0xffff);
+    CHECK(hbn::cellLocalIdOf(maxId) == hbn::kMaxCellLocalId);
+
+    CHECK(hbn::toCellEntityId(hbn::PersistentId(42), 3) == hbn::makeCellEntityId(3, 42));
+    CHECK(hbn::toCellEntityId(hbn::PersistentId::invalid(), 3) ==
+          hbn::PersistentId::invalid());
+    CHECK(hbn::toCellEntityId(hbn::PersistentId(hbn::kMaxCellLocalId + 1), 3) ==
+          hbn::PersistentId::invalid());
 }
 
 TEST_CASE("time service advances scaled and fixed time") {
@@ -318,6 +352,15 @@ TEST_CASE("log categories honor per-category thresholds") {
     hbn::log::setLevel(hbn::LogLevel::Info);
 }
 
+TEST_CASE("profile runtime gate follows explicit toggles") {
+    const bool original = hbn::profile::tracyEnabled();
+    hbn::profile::setTracyEnabled(true);
+    CHECK(hbn::profile::tracyEnabled());
+    hbn::profile::setTracyEnabled(false);
+    CHECK_FALSE(hbn::profile::tracyEnabled());
+    hbn::profile::setTracyEnabled(original);
+}
+
 TEST_CASE("log writes a rotating file sink") {
     std::error_code error;
     const std::filesystem::path directory =
@@ -348,4 +391,130 @@ TEST_CASE("log writes a rotating file sink") {
 
     hbn::log::setLevel(hbn::LogLevel::Info);
     std::filesystem::remove_all(directory, error);
+}
+
+TEST_CASE("job system parallelFor covers every item exactly once") {
+    JobSystemGuard guard;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::jobs::initialize(hbn::jobs::Config{4}, &error), error);
+    CHECK(hbn::jobs::initialized());
+    if (!hbn::jobs::compiledIn()) {
+        CHECK(hbn::jobs::workerCount() == 1);
+        return;
+    }
+    CHECK(hbn::jobs::workerCount() == 4);
+    hbn::jobs::resetStats();
+
+    constexpr std::size_t count = 10003;
+    std::vector<std::uint8_t> hits(count, 0);
+    hbn::jobs::parallelFor(count, 7, [&hits](const std::size_t begin, const std::size_t end) {
+        for (std::size_t index = begin; index < end; ++index) {
+            hits[index] = 1;
+        }
+    });
+
+    bool allHit = true;
+    for (const std::uint8_t hit : hits) {
+        if (hit == 0) {
+            allHit = false;
+            break;
+        }
+    }
+    CHECK(allHit);
+
+    const hbn::jobs::Stats stats = hbn::jobs::stats();
+    CHECK(stats.parallelCalls == 1);
+    CHECK(stats.serialCalls == 0);
+    CHECK(stats.tasks > 1);
+    CHECK(stats.items == count);
+}
+
+TEST_CASE("job system serializes when uninitialized or single threaded") {
+    hbn::jobs::shutdown();
+    hbn::jobs::resetStats();
+    std::size_t total = 0;
+    hbn::jobs::parallelFor(1000, 16, [&total](const std::size_t begin, const std::size_t end) {
+        total += end - begin;
+    });
+    CHECK(total == 1000);
+    hbn::jobs::Stats stats = hbn::jobs::stats();
+    CHECK(stats.serialCalls == 1);
+    CHECK(stats.parallelCalls == 0);
+
+    JobSystemGuard guard;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::jobs::initialize(hbn::jobs::Config{1}, &error), error);
+    CHECK(hbn::jobs::workerCount() == 1);
+    hbn::jobs::resetStats();
+    total = 0;
+    hbn::jobs::parallelFor(1000, 16, [&total](const std::size_t begin, const std::size_t end) {
+        total += end - begin;
+    });
+    CHECK(total == 1000);
+    stats = hbn::jobs::stats();
+    CHECK(stats.serialCalls == 1);
+    CHECK(stats.parallelCalls == 0);
+}
+
+TEST_CASE("job system runs nested parallelFor calls inline") {
+    JobSystemGuard guard;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::jobs::initialize(hbn::jobs::Config{4}, &error), error);
+    if (!hbn::jobs::compiledIn()) {
+        return;
+    }
+    hbn::jobs::resetStats();
+
+    std::atomic<std::size_t> total{0};
+    hbn::jobs::parallelFor(8, 1, [&total](const std::size_t begin, const std::size_t end) {
+        for (std::size_t index = begin; index < end; ++index) {
+            hbn::jobs::parallelFor(
+                16, 1, [&total](const std::size_t innerBegin, const std::size_t innerEnd) {
+                    total.fetch_add(innerEnd - innerBegin, std::memory_order_relaxed);
+                });
+        }
+    });
+
+    CHECK(total.load() == 8 * 16);
+    const hbn::jobs::Stats stats = hbn::jobs::stats();
+    CHECK(stats.parallelCalls == 1);
+    CHECK(stats.serialCalls == 8);
+}
+
+TEST_CASE("job system rethrows callback failures and stays usable") {
+    JobSystemGuard guard;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::jobs::initialize(hbn::jobs::Config{4}, &error), error);
+    if (!hbn::jobs::compiledIn()) {
+        return;
+    }
+
+    std::atomic<int> executions{0};
+    CHECK_THROWS_AS(
+        hbn::jobs::parallelFor(64, 4,
+                               [&executions](const std::size_t begin, const std::size_t) {
+                                   if (begin == 16) {
+                                       throw std::runtime_error("job failure");
+                                   }
+                                   executions.fetch_add(1, std::memory_order_relaxed);
+                               }),
+        std::runtime_error);
+    CHECK(executions.load() == 15);
+
+    std::atomic<std::size_t> total{0};
+    hbn::jobs::parallelFor(256, 8, [&total](const std::size_t begin, const std::size_t end) {
+        total.fetch_add(end - begin, std::memory_order_relaxed);
+    });
+    CHECK(total.load() == 256);
+}
+
+TEST_CASE("job system clamps and reports lifecycle state") {
+    JobSystemGuard guard;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::jobs::initialize(hbn::jobs::Config{2}, &error), error);
+    CHECK(hbn::jobs::initialized());
+    CHECK(hbn::jobs::workerCount() == (hbn::jobs::compiledIn() ? 2u : 1u));
+    hbn::jobs::shutdown();
+    CHECK_FALSE(hbn::jobs::initialized());
+    CHECK(hbn::jobs::workerCount() == 1);
 }

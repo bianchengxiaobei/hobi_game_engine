@@ -43,16 +43,29 @@ AssetService (主线程 Update 预算 2-4ms)
 字节读取、损坏 bundle 失败路径与泄漏报告；无 Parcel 时提供 stub。
 
 `hbn::asset::RenderAssetRegistry` 已实现 Parcel Mesh/Texture/Material 到
-`hbg::render::RenderScene` 的注册：TextureAsset（base mip）→ ImageAsset，
-MaterialAsset → Material（纹理 GUID 重映射为 scene image index），MeshAsset →
-Mesh（submesh、morph、skin weights → boneWeight/skinInfluence），并维护 GUID 到
-scene index/stable id 的映射和 assetRevision。缺少 hbg 时接口返回错误；提供占位
-image/material/mesh。
+`hbg::render::RenderScene` 的注册：TextureAsset 的完整 mip chain 物化后交给
+`TextureResidencyService`，`RenderScene::ImageAsset` 只保存当前驻留 mip；程序化
+RGBA8 图自动生成 box-filter mip chain。MaterialAsset → Material（纹理 GUID 重映射为
+scene image index），MeshAsset → Mesh（submesh、morph、skin weights →
+boneWeight/skinInfluence），并维护 GUID 到 scene index/stable id 的映射和
+assetRevision。`update()` 末尾应用 mip 驻留预算并递增 image revision。缺少 hbg 时
+接口返回错误；提供占位 image/material/mesh。
 
 `addMaterialAsync` 会通过 `AssetService::findByGuid` 查询 manifest，异步加载材质引用的
 全部纹理，由 `RenderAssetRegistry::update` 在纹理就绪后完成 texture/material 注册并释放
 临时依赖句柄；`AssetService` 必须长于 registry 的 pending 生命周期。packed 示例场景的
 主线程资产更新实测约 `0.435ms`，低于 `2ms` 预算。
+
+程序化 mesh 支持 `removeProceduralMesh` 立即移除未引用项，或
+`queueProceduralMeshRemoval` 延迟到后续 `update()` 再检查；重新
+`addProceduralMesh` 同一 GUID 会取消待移除请求。移除时压缩 scene mesh 索引并递增
+`assetRevision`，GPU buffer 由双端渲染器在下一次 asset update 按 mesh id 对比后销毁
+（HDRP 同时重新同步材质/decal 与 bindless 资源，`patches/0009`）。程序化材质支持
+lit/unlit、透明、baseColor/normal 贴图、metallic/roughness/normalScale；贴图须先经
+`addProceduralImage` 注册。`updateProceduralImage` 替换同 GUID 图像并递增
+`RenderScene::imageRevisions`；两个渲染器检测 revision 后释放旧缓存并重建
+材质/贴图句柄，供地形 atlas 槽位复用。初始上传与槽位更新均由双端地形
+render smoke 验证（ECS D3D11/Vulkan、HDRP D3D11）。
 
 Sprite 支持（2026-12-01）：Parcel `SpriteAsset`（type 15，`.sprite`/`.spr` 导入）
 描述纹理内矩形、pivot、pixels-per-unit 与 9-slice border；`RenderAssetRegistry::addSpriteAsync`
@@ -82,11 +95,11 @@ x 向右、y 向下），末点自动连回首点。Sprite Editor 提供 Outline
 
 Secondary Textures（2026-12-01）：`.spritesheet` v3 增加文档级
 `secondaryTextures` 数组，最多 8 项，每项为 shader property 名与项目内纹理路径；
-`_MainTex`/`_AlphaTex` 保留，名字必须唯一。Parcel `SpriteAsset` v3 把同样条目
+`_MainTex` 保留，`_AlphaTex` 为内置 alpha mask，名字必须唯一。Parcel `SpriteAsset` v5 把同样条目
 cook 为 `{name, texture GUID}` 并纳入依赖；`RenderAssetRegistry` 将纹理注册为
-scene image，`SpriteView::secondaryTextures` 暴露 name/GUID/imageIndex/valid。
-内置 unlit sprite pass 当前仍只采样主纹理，自定义 sprite 材质/shader 可消费该数据；
-内置 shader 绑定留给后续材质里程碑。
+scene image，`SpriteView::secondaryTextures` 暴露 name/GUID/imageIndex/slot/valid。
+内置 unlit sprite pass 已绑定 8 个 slot：`_AlphaTex` 固定 slot 0，其 R 通道在
+alpha clip 前乘到主纹理 alpha；其他名称保留给自定义 sprite 材质/shader。
 
 Sprite Bones（2026-12-01）：`.spritesheet` v4 为每个 sprite 增加 `bones` 数组，
 最多 256 根骨骼；每根包含稳定 `id`、唯一 `name`、可空 `parent`、`position`、
@@ -95,28 +108,40 @@ sprite rect 左上角，子骨骼相对父骨骼 head 并随父旋转；`rotatio
 顺时针角度。加载/保存会校验重复 id/name、缺失父级、父子环和非正 length。
 `computeSpriteBonePoses` 将局部骨骼解析为 sprite-local head/tail 姿态；Sprite Editor
 提供 Bones 面板、画布骨骼绘制、拖拽 head、右键删除叶节点和 Undo/Redo。
-`SpriteBoneDataProvider`（id `bones`）按 sprite id 读写骨骼。Parcel `SpriteAsset`
-v3 当前不 cook bones，运行时蒙皮数据接入留给后续里程碑；v1-v4 `.spritesheet`
-仍可读取，缺少 `bones` 时按空数组处理。
+`SpriteBoneDataProvider`（id `bones`）按 sprite id 读写骨骼。Parcel importer v5
+把 bones 和 skin 一起 cook 到 `SpriteAsset` v5；v1-v6 `.spritesheet` 仍可读取，
+缺少 `bones`/`skin` 时按空数组/静态 sprite 处理。
 
-Sprite Atlas（2026-12-01）：`.spritesheet` v5 增加 `atlas` 设置（`maxSize`、
-`padding`），`buildSpriteAtlasLayout` 用按高度排序的 shelf 算法把当前 sheet 的
-sprite rect 确定性排入一页或多页，输出每页尺寸和 sprite 的 page-pixel rect。
-Sprite Editor 提供 Atlas 设置、Pack 和分页 rect 预览；`SpriteAtlasDataProvider`
-（id `atlas`）暴露 settings/layout 并支持重算。当前只生成 authoring layout，
-不复制纹理、不写 atlas 纹理，也不 cook 到 Parcel SpriteAsset；运行时 atlas
-纹理/UV 接入留给后续里程碑。
+Sprite Skin（2026-12-02）：`.spritesheet` v7 为每个 sprite 增加可选 `skin`：
+`columns`/`rows`（各 1-16 cell）和 `(columns+1)*(rows+1)` 个控制点，控制点按
+top-left 行主序，每点 1-4 个 `{bone, weight}`，权重和为 1。Parcel `SpriteAsset`
+v5 保存 bones + skin；Hobi `SpriteView` 暴露 `bones`/`skin`，
+`SpriteResolveSystem` 用 `SkinBinding.joints` 的 Name 优先匹配 bone name/id，
+以 asset rest bones 作为 bind pose 在 CPU 上变形最终 quad。无 skin、无匹配
+joint 或权重无效时保持静态 sprite；物理仍使用 rest `physicsShape`。编辑器
+Skin 面板提供 columns/rows、Auto weight 和 Clear，并随 Undo/Apply/Revert 保存。
+
+Sprite Atlas（2026-12-01）：`.spritesheet` v6 增加 `atlas.mode`（`none`/
+`single`/`multi`）并保留 `maxSize`/`padding`，`buildSpriteAtlasLayout` 用按高度
+排序的 shelf 算法把当前 sheet 的 sprite rect 确定性排入一页或多页，输出每页
+尺寸和 sprite 的 page-pixel rect。Sprite Editor 提供 Atlas 模式、Pack 和分页
+rect 预览；`SpriteAtlasDataProvider`（id `atlas`）暴露 settings/layout 并支持重算。
+Parcel importer v5 在 `none` 时保持原 sheet texture；在 `single`/`multi` 时生成
+RGBA8 page `TextureAsset`，把每个 `SpriteAsset.texture/rect` 指向 page 和
+page-pixel rect，并写 `source_texture/source_rect/atlas_page`。page texture 作为
+sheet 子资产进入依赖，原 sheet texture 不再作为运行时依赖；Hobi 的 UV 仍由
+`SpriteView.rect`/page 尺寸计算，因此 ECS/HDRP 共用同一 sprite 几何路径。
 
 `.spritesheet` 完整字段、坐标约定、Sprite Editor 操作、draw mode 和当前限制见
 `docs/26-sprite-pipeline.md`。
 
 默认 Sprite 源资产（2026-12-01）：编辑器 `Create Sprite` 菜单在 `--source-root`
-下生成 128×128 未压缩 TGA 与同名 `.spritesheet` v5。Square/Circle/Capsule/
+下生成 128×128 未压缩 TGA 与同名 `.spritesheet` v7。Square/Circle/Capsule/
 Hexagon Flat-Top 使用对应的归一化 outline/physicsShape；9-Sliced 使用 16px
 四边 border；Static/Dynamic Sprite 分别复用矩形/圆形数据模板；Sprite Mask 使用
 圆形遮罩纹理且不写 physics shape。文件名冲突时追加数字后缀，已有资产不被覆盖。
 这些条目是源资产，cook 后仍走 P0/P3 的 `.spritesheet` importer；Static/Dynamic
-Sprite 的 2D 物理对象和 Sprite Mask 的运行时遮罩渲染不在本里程碑。
+Sprite 的 2D 物理组件和 Sprite Mask 运行时遮罩已由后续 S4A/S4B 接入。
 
 物理接入（2026-12-01）：Jolt 5.6 没有独立 2D collider，因此采用“平面 MeshShape”
 方案。实体同时具有 `SpriteRenderer` 和 `ColliderShape::Mesh` 时，
@@ -124,8 +149,8 @@ Sprite 的 2D 物理对象和 Sprite Mask 的运行时遮罩渲染不在本里�
 `SpriteView::physicsShape`（空形状回退为整张 sprite 矩形）三角化为局部 XY
 平面、`z=0` 的 `MeshCollision`，`doubleSided=true`；顶点按 pivot、目标 `size` 和
 flipX/flipY 对齐渲染 quad。物理侧继续使用 Jolt `MeshShape`，从而让多边形碰撞体
-与 Sprite 渲染几何共享同一套局部坐标和 Transform。该方案是 planar collision，
-不是独立 2D 物理求解器；真正 2D 后端仍作为后续独立事项。
+与 Sprite 渲染几何共享同一套局部坐标和 Transform。该方案是 planar collision；
+S4B 已提供独立 Box2D 后端，`Collider2DShape::Sprite` 复用同一烘焙结果。
 
 示例工程 `hobi_new_game` 已接入 `AssetScene`：通过 `--assets-root`/`--package` 加载
 Parcel 示例包，异步取得 Mesh/Material/Texture，注册到 `RenderScene`，在 BeginFrame
@@ -137,6 +162,14 @@ Parcel 示例包，异步取得 Mesh/Material/Texture，注册到 `RenderScene`�
 RenderScene，固定 rig → frame → scene 顺序。渲染时 `AssetScene` 会把
 `RenderDevice` 传给 `VfxSystem`；HDRP 与 ECS 的 `.vfxb` emitter 都走 GPU
 实例路径（共用 `VfxGpuBackend`），`--vfx-expect-gpu` 用于验证实例创建。
+便携 `.vfx.json` 可声明可选 `gpuAsset`（或 `gpuAssetPath`）指向 `.vfxb`：
+CPU 仍使用 JSON 内联/曲线字段，GPU 先按 JSON 所在目录、再按 asset root 解析该
+companion，两条路径共用同一个 `VfxEmitter.assetPath` 和生命周期；
+`hbn.vfx.ecs_gpu_json_d3d11` / `hdrp_gpu_json_d3d11` 与游戏
+`game_gpu_json` 覆盖该组合。`serializeVfxEffectAsset` / `saveVfxEffectAssetFile`
+可把完整 effect（含曲线和 `gpuAsset`）写回 `.vfx.json`，并用
+`parseVfxEffectAsset` 往返校验；`validateVfxEffectAsset` 在保存前检查范围、
+正值和曲线 key 排序限制。内联场景 VFX 仍直接用 `.vfxb`。
 
 ## 3. 资产句柄
 

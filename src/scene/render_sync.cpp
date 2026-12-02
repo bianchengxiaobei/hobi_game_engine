@@ -1,10 +1,11 @@
 #include <hbn/scene/render_sync.hpp>
 
 #include <hbn/asset/render_assets.hpp>
+#include <hbn/render/world_transform.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/world.hpp>
 
-#if defined(HBN_HAS_HBG)
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
 #include <hbn/components/render.hpp>
 #include <render/lighting/gpu_light_data.h>
 #include <render/scene/light.h>
@@ -30,7 +31,17 @@ bool fail(std::string* error, const char* message) {
     return false;
 }
 
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+
+const Mat4* entityWorldMatrix(const entt::registry& registry, const entt::entity entity) {
 #if defined(HBN_HAS_HBG)
+    const components::LocalToWorld* transform =
+        registry.try_get<components::LocalToWorld>(entity);
+#else
+    const WorldTransform* transform = registry.try_get<WorldTransform>(entity);
+#endif
+    return transform != nullptr ? &transform->value : nullptr;
+}
 
 float halfToFloat(const std::uint16_t value) {
     const std::uint32_t sign = (value >> 15U) & 1U;
@@ -517,7 +528,7 @@ hbg::render::ShadowUpdateMode toRenderShadowUpdate(const ShadowUpdateMode mode) 
 } // namespace
 
 bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std::string* error) {
-#if !defined(HBN_HAS_HBG)
+#if !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
     (void)world;
     (void)scene;
     cameraStates_.clear();
@@ -541,9 +552,8 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
     cameras.reserve(view.size());
     for (const entt::entity entity : view) {
         ++stats_.cameras;
-        const components::LocalToWorld* transform =
-            registry.try_get<components::LocalToWorld>(entity);
-        if (transform == nullptr) {
+        const Mat4* worldMatrix = entityWorldMatrix(registry, entity);
+        if (worldMatrix == nullptr) {
             ++stats_.skipped;
             continue;
         }
@@ -560,7 +570,11 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
         synced.camera.farClip = source.farClip;
         synced.camera.xmag = source.xmag;
         synced.camera.ymag = source.ymag;
-        synced.camera.world = transform->value;
+        synced.camera.clearColor = source.clearColor;
+#if defined(HBN_HAS_HDRP)
+        synced.camera.cullingMask = source.cullingMask;
+#endif
+        synced.camera.world = *worldMatrix;
         if (const Name* name = registry.try_get<Name>(entity)) {
             synced.camera.name = name->value;
         }
@@ -595,6 +609,10 @@ bool CameraSyncSystem::update(World& world, hbg::render::RenderScene& scene, std
                 : 5.0f;
         synced.camera.xmag = orthographicSize * frameAspect;
         synced.camera.ymag = orthographicSize;
+        synced.camera.clearColor = cameraFrame_.clearColor;
+#if defined(HBN_HAS_HDRP)
+        synced.camera.cullingMask = cameraFrame_.cullingMask;
+#endif
         synced.camera.world = cameraWorldMatrix(cameraFrame_.position, cameraFrame_.rotation);
         const entt::entity source = world.lookup(cameraFrame_.camera);
         if (source != entt::null) {
@@ -645,7 +663,7 @@ void LightSyncSystem::setAssetRegistry(const asset::RenderAssetRegistry* assets)
 }
 
 bool LightSyncSystem::update(World& world, hbg::render::RenderScene& scene, std::string* error) {
-#if !defined(HBN_HAS_HBG)
+#if !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
     (void)world;
     (void)scene;
     stats_ = {};
@@ -662,9 +680,8 @@ bool LightSyncSystem::update(World& world, hbg::render::RenderScene& scene, std:
     scene.lights.reserve(view.size());
     for (const entt::entity entity : view) {
         ++stats_.lights;
-        const components::LocalToWorld* transform =
-            registry.try_get<components::LocalToWorld>(entity);
-        if (transform == nullptr) {
+        const Mat4* worldMatrix = entityWorldMatrix(registry, entity);
+        if (worldMatrix == nullptr) {
             ++stats_.skipped;
             continue;
         }
@@ -681,7 +698,7 @@ bool LightSyncSystem::update(World& world, hbg::render::RenderScene& scene, std:
         target.areaWidth = source.areaWidth;
         target.areaHeight = source.areaHeight;
         target.areaShadowCone = source.areaShadowCone;
-        target.world = transform->value;
+        target.world = *worldMatrix;
         target.castShadows = source.castShadows;
         target.shadowConfigured = source.shadowConfigured;
         target.lightLayerMask = source.lightLayerMask;

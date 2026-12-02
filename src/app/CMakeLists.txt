@@ -1,6 +1,6 @@
 add_library(hbn_app STATIC frame_loop.cpp)
 target_include_directories(hbn_app PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>")
-target_link_libraries(hbn_app PUBLIC hbn_core hbn_platform hbn_world hbn_input)
+target_link_libraries(hbn_app PUBLIC hbn_core hbn_platform hbn_world hbn_input PRIVATE hbn_profile)
 hbn_set_engine_warnings(hbn_app)
 hbn_set_runtime_library(hbn_app)
 set_target_properties(hbn_app PROPERTIES FOLDER "app")

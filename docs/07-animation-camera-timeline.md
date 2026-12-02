@@ -70,10 +70,13 @@ struct hbn::AnimationStateMachine {
 5. 遍历 `AnimationClip::events()`，把跨过的 marker 以 `AnimationEvent{entity, clip,
    nameHash, normalizedTime, time}` 入队 `entt::dispatcher`；`fnv1a64` 与 Animancer
    `hashString` 一致，名称哈希可在脚本侧比较。
-6. `applyRootMotion` 时用 `animation::extractRootMotion` 计算根骨世界 delta，累加到
-   owner `LocalTransform`，并把顶层根骨局部 TRS 还原到 bind pose，避免根运动在
-   skin 上重复应用。循环 Clip 回绕时按「上一帧→端点 + 完整循环 + 起点→新时间」
-   分段累计，跳过首尾姿态跳变；支持正向/反向及一帧跨多循环。
+6. `applyRootMotion` 时用 `animation::extractRootMotion` 计算根骨世界 delta，并把
+   顶层根骨局部 TRS 还原到 bind pose，避免根运动在 skin 上重复应用。无
+   `CharacterController` 时 delta 累加到 owner `LocalTransform`；有该组件时改为
+   累加 `rootMotionTranslation/rootMotionRotation`，由下一次 `PhysicsWorld::step`
+   带碰撞/重力消费，并写回角色 `LocalTransform`。循环 Clip 回绕时按「上一帧→端点 +
+   完整循环 + 起点→新时间」分段累计，跳过首尾姿态跳变；支持正向/反向及一帧跨多循环。
+   `useGravity` 开启时根运动的垂直分量不直接驱动角色，由角色控制器重力/地面逻辑处理。
 7. `clipIndex` 切到不同 Clip 且有效 fade 时长 > 0 时启动 crossfade：源 Clip 从
    上一帧 `time` 继续推进，目标 Clip 从 `time` 开始；每骨 translation/scale 线性
    插值、rotation slerp，进度可经 `fadeCurve` 重映射。`fadeMode` 对齐 Animancer
@@ -121,6 +124,14 @@ struct hbn::AnimationStateMachine {
 供测试与状态机观测。
 
 ## 3. 调色板与动态 skin
+
+Sprite skin 复用同一 `AnimationPlayer`/`AnimationClip` 和 `SkinBinding.joints`：
+joint entity 的 `Name` 先按 sprite bone name、再按 bone id 匹配；Animator 写入
+joint 的 `LocalTransform` 后，`SpriteResolveSystem` 用 asset rest bones 作为
+bind pose，在 CPU 上把控制网格变形为每个 sprite quad 的最终四角。它不要求
+mesh `SkinBinding.inverseBindMatrices`，也不进入 GPU palette 路径；joint
+transform 单位必须与 sprite target 一致。无匹配 joint 时该骨骼保持 bind pose。
+
 
 现有 `EcsBridge` 不要求应用写动态 `asset::Skin`：每个渲染槽从 `SkinBinding`
 解析 joint 实体，读取 `LocalToWorld` 并在每帧生成 skin matrices。因此 M5 只需
@@ -174,12 +185,16 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - 已实现 `hbn_camera`：`hbn::camera::CameraRig` 组件定义 `enabled/priority`、
   焦距/裁剪/正交/Dutch、clear color 与 culling mask，以及单个
   `followTarget/lookAtTarget`（实体或 `CameraTargetGroup`）+ offset/damping；
+  `bodyMode/aimMode` 可在 `Follow`/`ThirdPersonFollow` 与
+  `HardLookAt`/`ThirdPersonAim` 之间切换，third-person 参数包含 shoulder offset、
+  damping、vertical arm、camera side/distance、aim distance 与 noise cancellation；
+  `occlusionEnabled` 等字段通过 `CameraOcclusionQuery` 驱动 CineRig `Deoccluder`。
   `CameraService` 按 `PersistentId` 同步每个 rig，内部 `EntityWorldAdapter` 直接读写
   `LocalTransform`，`CameraOutputAdapter` 接收 CineRig `AppliedCamera`。
-  CineRig 路径配置 `Follow` body 与 `HardLookAt` aim；`CameraTargetGroup`
+  CineRig 路径按模式配置 body/aim；`CameraTargetGroup`
   按 Center/Average 位置模式与 Manual/Average 旋转模式同步成员权重/半径，
-  并写回组实体 transform。无 CineRig 的 fallback 只按普通实体目标求解，不做
-  damping，也不计算目标组。
+  并写回组实体 transform。无 CineRig 的 fallback 也近似求解 third-person
+  body/procedural aim，但不做 damping、碰撞与目标组计算。
 - CineRig brain 由 service 持有，使用 LateUpdate 的 `manualUpdate(dt, frame)`；
   `setDefaultBlend()` 控制默认 `Cut/Linear/EaseInOut` 混合时长，CineRig 负责
   优先级队列与混合。输出 `CameraFrame` 包含 active camera ID/priority、世界
@@ -195,7 +210,9 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - `scene::CameraPipeline` 固定顺序：`CameraRigSystem` 更新 → 有帧则
   `setCameraFrame`、无帧则 `clearCameraFrame` → `CameraSyncSystem` 写入
   RenderScene；`render_smoke` 已接入该路径（无 rig 时回退 ECS 相机），其他
-  游戏/渲染会话仍应使用它或保持同样顺序。
+  游戏/渲染会话仍应使用它或保持同样顺序。`CameraPipeline` 首次 update 时创建
+  `SceneOcclusionQuery` 并交给 service，`occlusionEnabled` 的 rig 默认使用
+  `Collider` AABB 遮挡查询。
 
 ## 6. Timeline
 
@@ -216,11 +233,20 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
     play/pause/stop/time/speed 写回该组件；服务按层级深度先更新父 player，被控制
     的嵌套 player 同一帧只 evaluate、不额外累加 `dt`。Prefab Control 使用
     `TimelineService::registerPrefabInstance()` 注册的预实例化对象池，clip 进入时
-    激活、退出时停用，图销毁归还；Particle Control 使用
+    激活、退出时停用，图销毁归还；池为空时可用 `registerPrefabSource()` 在运行时
+    创建实例，来源负责实际资产加载与销毁；内置 `PrefabAssetSource` 从 Parcel
+    场景资产加载并实例化子树。Particle Control 使用
     `registerParticleTarget()` 适配外部粒子运行时，按 clip 时间调用
-    simulate/stop/seed。运行时 prefab 资产生成与真实粒子后端后置。
-  - Audio 目前只发 `TimelineAudioEvent`（schedule/pause/volume 等），真实音频后端由
-    M7 消费；专用相机轨仍待接入。
+    simulate/stop/seed；内置 `CpuParticleTarget` 复用 `hbn_vfx::VfxSimulation`，与场景
+    `VfxEmitter` 共用曲线/发射/运动实现，不再维护第二套粒子模拟。
+  - Audio 事件目前由 `hbn_audio::AudioService::consumeTimelineEvent()` 消费：
+    OpenAL 后端按 clip 路径播放 WAV/OGG，处理 schedule/seek/pause/resume/stop/
+    speed/volume/pan/spatial blend。服务尚未接入游戏主循环。
+  - 专用相机轨使用 `kind: "custom"`、`typeId: "HBN.CameraTrack"`，绑定目标需有
+    `LocalTransform`（镜头参数需 `CameraRig`）。clip 的 `params` 支持
+    positionX/Y/Z、rotationX/Y/Z（度）、enabled、priority、fieldOfView/fov、
+    nearClip/farClip、orthographic/orthographicSize、dutchDegrees/dutch、
+    cullingMask 与 clearR/G/B/A；clip 退出后恢复进入前的 transform/rig。
   - `TimelineSystem::update` 负责播放/暂停/seek/速度；seek 与 Unity 一致不触发
     marker。Video 轨道后置。
 - 时间源：游戏时钟（暂停/缩放），音频 DSP 不反向驱动时间线。
@@ -232,7 +258,7 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 | 动画 Clip | `.anim` / glTF -> `.ab` | RawFileAsset（按 GUID 查地址） | `hbn::animation::AnimationClip` |
 | 骨架 | glTF skeleton / 场景 joint 层级 | 场景 `SkinBinding` + `LocalTransform` | `hbn::animation::Skeleton` |
 | Timeline | JSON（TimelineCpp 格式） | RawFile/自定义 | `timeline::TimelineAsset` |
-| 控制器 | 后置 | - | beta 用 `AnimationPlayer.clips` |
+| 控制器 | 1D/2D 混合树、手/脚 IK 核心已落地 | - | beta 用 `AnimationPlayer.clips`；`AnimationBlendTree` 已支持 metadata/Prefab/编辑器，IK 规划与剩余项见 `docs/24-animation-advanced.md` |
 
 ## 8. 测试与验收
 
@@ -246,7 +272,9 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   时长缩放与目标 time 归零、自定义 `fadeCurve` 的二次曲线权重、非循环 Clip
   的 End 事件只触发一次，`sequenceMode=Once/Loop` 的自动推进、跨 Clip
   淡化与序列边界 End 抑制、带 `boneMask` 的 override/additive 层与层权重
-  `fadeSpeed` 淡化，以及状态机 End/Marker 转移与跨 Clip 淡化。
+  `fadeSpeed` 淡化，以及状态机 End/Marker 转移与跨 Clip 淡化；两骨 IK 的可达/
+  不可达钳制、手部 World/Entity 目标、脚部 ground query/无 query 回退与头部
+  look-at 的 yaw/pitch 钳制。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -261,8 +289,11 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 - `hbn.camera.*`：最高优先级 rig 选择、`Cut` 立即切换、2 秒 EaseInOut 混合中点、
   活动 rig priority/镜头/clear color/culling mask/Dutch 输出、实体目标
   follow/lookAt（含 offset、目标移动与无 CineRig fallback）、CineRig 目标组
-  加权聚合/成员移动、rig/目标组销毁清理与 reset；无 CineRig 的标准链覆盖
-  fallback 选择、跟随与 Dutch 朝向。
+  加权聚合/成员移动、`ThirdPersonFollow` body 与 `ThirdPersonAim` procedural aim
+  在 CineRig/fallback 两条路径上的切换、`CameraOcclusionQuery` 驱动的
+  deocclusion、rig/目标组销毁清理与 reset；无 CineRig 的标准链覆盖 fallback
+  选择、跟随与 Dutch 朝向；`SceneOcclusionQuery` 覆盖 Collider AABB、层级
+  transform、layer/ignore 与 sphere cast。
 - `hbn.asset.camera sync`（全量链）：CineRig `CameraFrame` 覆盖为 RenderScene
   首相机，校验透视/正交镜头、aspect、near/far、xmag/ymag、旋转矩阵、priority、
   clear color/culling mask，以及 `clearCameraFrame()` 后回退到 ECS 相机。
@@ -273,14 +304,19 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   joint `LocalTransform`，Activation 在 `endFrame` 删除 `Disabled`，Control 轨
   驱动绑定 target 的 Start/SetTime/Stop，验证 `searchHierarchy` 递归到孙对象，
   并验证嵌套 `TimelinePlayer` 被父 Control 轨同步到 0.5s；预实例化 prefab 池
-  在 clip 进入/退出时切换 `Disabled`，且不创建新实体；注册的 particle target
-  适配器按 clip 时间收到 simulate/stop/seed。
+  在 clip 进入/退出时切换 `Disabled`，且不创建新实体；运行时 prefab source
+  在池为空时创建实例并在图销毁时回收；注册的 particle target 适配器按 clip
+  时间收到 simulate/stop/seed；CPU 粒子模拟确定性、`PrefabAssetSource` 从场景
+  资产实例化，以及 `HBN.CameraTrack` 写入/恢复相机参数。
+- `hbn.audio.*`：内存 WAV/OGG 解码、clip/voice 生命周期与 OpenAL 初始化，以及
+  Schedule/Volume/Stop Timeline 事件映射。
 
 待完成：
 
-1. 实体目标 Follow/HardLookAt 与 CineRig target group 已接入；procedural
-   body/aim、physics deocclusion 后置；
-   `render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入（或保持
-   `CameraRigSystem -> CameraSyncSystem` 的调度顺序）。
-2. Timeline：真实音频后端消费 audio 事件、真实粒子后端消费 particle 适配器、
-   Prefab 运行时资产生成/实例化与专用相机轨；Video 轨道后置。
+1. 实体目标 Follow/HardLookAt、CineRig target group、procedural body/aim、
+   `CameraOcclusionQuery` deocclusion 与 `SceneOcclusionQuery` 物理 provider
+   已接入；`render_smoke` 已接入 `CameraPipeline`，游戏与其他渲染会话仍需接入
+   （或保持 `CameraRigSystem -> CameraSyncSystem` 的调度顺序）。
+2. Timeline：GPU 粒子/VFX 按 D029/D036 在 hdrp-bgfx 与 ecs-graphics 双后端启用；D030 的 hbn_vfx CPU 便携后端两套渲染器共用，B1 hdrp `.vfxb` GPU 路径已接，B2 ecs `.vfxb` 通过共享 VFX runtime 接入（当前 unlit）；原生 Parcel audio 组件与包级 raw range streaming 已落地；`TimelineAudioEvent` 已由
+   `hbn_audio::AudioService` 消费，音频总线、ECS `AudioSystem` 与游戏主循环
+   接线、CPU 粒子、`PrefabAssetSource` 与专用相机轨已接入；Video 轨道后置。

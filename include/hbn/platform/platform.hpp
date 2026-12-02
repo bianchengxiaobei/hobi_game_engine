@@ -8,6 +8,7 @@
 #include <hbn/platform/dynamic_library.hpp>
 #include <hbn/platform/file_system.hpp>
 #include <hbn/platform/process.hpp>
+#include <hbn/platform/shared_memory.hpp>
 #include <hbn/platform/window.hpp>
 
 namespace hbn::platform {
@@ -56,6 +57,8 @@ std::unique_ptr<IWindow> createWindow();
 std::unique_ptr<IFileSystem> createFileSystem();
 std::unique_ptr<IClipboard> createClipboard();
 std::unique_ptr<IProcess> createProcess();
+std::unique_ptr<IChildProcess> createChildProcess();
+std::unique_ptr<ISharedMemory> createSharedMemory();
 std::unique_ptr<ICrashHandler> createCrashHandler();
 
 } // namespace hbn::platform

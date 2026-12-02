@@ -12,4 +12,8 @@ std::unique_ptr<IClipboard> createClipboard() { return nullptr; }
 
 std::unique_ptr<IProcess> createProcess() { return nullptr; }
 
+std::unique_ptr<IChildProcess> createChildProcess() { return nullptr; }
+
+std::unique_ptr<ISharedMemory> createSharedMemory() { return nullptr; }
+
 } // namespace hbn::platform

@@ -5,8 +5,11 @@
 
 #if defined(HBN_HAS_CINERIG)
 #include <cinerig/cinerig.hpp>
+#include <cinerig/components/deoccluder.hpp>
 #include <cinerig/components/follow.hpp>
 #include <cinerig/components/hard_look_at.hpp>
+#include <cinerig/components/third_person_aim.hpp>
+#include <cinerig/components/third_person_follow.hpp>
 #endif
 
 #include <algorithm>
@@ -160,6 +163,22 @@ const LocalTransform* targetTransform(World& world, const PersistentId target) {
     return entity == entt::null ? nullptr : world.registry().try_get<LocalTransform>(entity);
 }
 
+Vec3 thirdPersonFallbackPosition(const LocalTransform& target, const CameraRig& rig) {
+    const float side = std::isfinite(rig.thirdPersonCameraSide)
+                           ? std::clamp(rig.thirdPersonCameraSide, -1.0f, 1.0f)
+                           : 0.0f;
+    const float distance = std::isfinite(rig.thirdPersonCameraDistance)
+                               ? std::max(0.0f, rig.thirdPersonCameraDistance)
+                               : 0.0f;
+    const float armLength =
+        std::isfinite(rig.thirdPersonVerticalArmLength) ? rig.thirdPersonVerticalArmLength : 0.0f;
+    Vec3 shoulderOffset = rig.thirdPersonShoulderOffset;
+    shoulderOffset.x = -shoulderOffset.x + 2.0f * shoulderOffset.x * side;
+    const Vec3 shoulder = addVec(target.position, rotateVec(target.rotation, shoulderOffset));
+    const Vec3 hand = addVec(shoulder, rotateVec(target.rotation, Vec3{0.0f, armLength, 0.0f}));
+    const Vec3 forward = rotateVec(target.rotation, Vec3{0.0f, 0.0f, -1.0f});
+    return addVec(hand, scaleVec(forward, -distance));
+}
 bool sameTargetMembers(const std::vector<CameraTargetGroupMember>& lhs,
                        const std::vector<CameraTargetGroupMember>& rhs) {
     if (lhs.size() != rhs.size()) {
@@ -313,6 +332,76 @@ class CameraOutputAdapter final : public cinerig::ICameraOutput {
     float aspect_ = 1.7777778f;
 };
 
+class OcclusionAdapter final : public cinerig::IPhysicsWorld {
+  public:
+    void setQuery(std::shared_ptr<CameraOcclusionQuery> query) { query_ = std::move(query); }
+    void reset() noexcept { query_.reset(); }
+
+    std::optional<cinerig::RaycastHit> raycast(const cinerig::Ray& ray, const float maxDistance,
+                                               const cinerig::QueryFilter& filter) const override {
+        if (query_ == nullptr) {
+            return std::nullopt;
+        }
+        CameraOcclusionHit hit;
+        if (!query_->raycast(fromCineRig(ray.origin), fromCineRig(ray.direction), maxDistance,
+                             filter.layers.bits, PersistentId(filter.ignoreEntity), &hit)) {
+            return std::nullopt;
+        }
+        cinerig::RaycastHit result;
+        result.entity = hit.target.value;
+        result.point = toCineRig(hit.point);
+        result.normal = toCineRig(hit.normal);
+        result.distance = hit.distance;
+        return result;
+    }
+
+    std::optional<cinerig::SphereCastHit>
+    sphereCast(const cinerig::Ray& ray, const float radius, const float maxDistance,
+               const cinerig::QueryFilter& filter) const override {
+        if (query_ == nullptr) {
+            return std::nullopt;
+        }
+        CameraOcclusionHit hit;
+        if (!query_->sphereCast(fromCineRig(ray.origin), fromCineRig(ray.direction), radius,
+                                maxDistance, filter.layers.bits, PersistentId(filter.ignoreEntity),
+                                &hit)) {
+            return std::nullopt;
+        }
+        cinerig::SphereCastHit result;
+        result.entity = hit.target.value;
+        result.point = toCineRig(hit.point);
+        result.normal = toCineRig(hit.normal);
+        result.distance = hit.distance;
+        result.radius = radius;
+        return result;
+    }
+
+    std::vector<cinerig::OverlapHit> overlapSphere(const cinerig::math::Vec3, const float,
+                                                   const cinerig::QueryFilter&) const override {
+        return {};
+    }
+
+    std::optional<cinerig::Bounds> bounds(const cinerig::EntityId id) const override {
+        if (query_ == nullptr) {
+            return std::nullopt;
+        }
+        Vec3 minimum{};
+        Vec3 maximum{};
+        if (!query_->bounds(PersistentId(id), &minimum, &maximum)) {
+            return std::nullopt;
+        }
+        cinerig::Bounds result;
+        result.center = {(minimum.x + maximum.x) * 0.5f, (minimum.y + maximum.y) * 0.5f,
+                         (minimum.z + maximum.z) * 0.5f};
+        result.extents = {(maximum.x - minimum.x) * 0.5f, (maximum.y - minimum.y) * 0.5f,
+                          (maximum.z - minimum.z) * 0.5f};
+        return result;
+    }
+
+  private:
+    std::shared_ptr<CameraOcclusionQuery> query_;
+};
+
 #endif
 
 } // namespace
@@ -330,6 +419,7 @@ class CameraService::Impl {
     void setAspect(float aspect) noexcept;
     void setViewportSize(float width, float height) noexcept;
     void setWorldUp(Vec3 up) noexcept;
+    void setOcclusionQuery(std::shared_ptr<CameraOcclusionQuery> query);
 
     const CameraFrame& frame() const noexcept { return frame_; }
     const CameraServiceStats& stats() const noexcept { return stats_; }
@@ -380,7 +470,8 @@ class CameraService::Impl {
 #if defined(HBN_HAS_CINERIG)
     EntityWorldAdapter entityWorld_{};
     CameraOutputAdapter output_{};
-    cinerig::CameraSystem system_{entityWorld_};
+    OcclusionAdapter occlusion_{};
+    cinerig::CameraSystem system_{entityWorld_, &occlusion_};
     cinerig::BrainId brainId_ = 0;
     cinerig::CameraBrain* brain_ = nullptr;
     cinerig::BrainConfig brainConfig_{};
@@ -487,35 +578,110 @@ void CameraService::Impl::configureTargets(cinerig::VirtualCamera& camera, const
     const PersistentId self = PersistentId(camera.ownerEntity);
     const cinerig::TargetRef follow = targetRef(world, rig.followTarget, self);
     const cinerig::TargetRef lookAt = targetRef(world, rig.lookAtTarget, self);
-    auto* body = dynamic_cast<cinerig::Follow*>(camera.component(cinerig::Stage::Body));
-    auto* aim = dynamic_cast<cinerig::HardLookAt*>(camera.component(cinerig::Stage::Aim));
-    const bool bodyMatches = (body != nullptr) == follow.isValid();
-    const bool aimMatches = (aim != nullptr) == lookAt.isValid();
+    const bool wantsThirdPersonFollow =
+        rig.bodyMode == CameraBodyMode::ThirdPersonFollow && follow.isValid();
+    const bool wantsFollow = !wantsThirdPersonFollow && follow.isValid();
+    const bool wantsThirdPersonAim = rig.aimMode == CameraAimMode::ThirdPersonAim;
+    const bool wantsHardLookAt = !wantsThirdPersonAim && lookAt.isValid();
+
+    cinerig::CameraComponent* body = camera.component(cinerig::Stage::Body);
+    cinerig::CameraComponent* aim = camera.component(cinerig::Stage::Aim);
+    const bool bodyMatches =
+        wantsThirdPersonFollow
+            ? dynamic_cast<cinerig::ThirdPersonFollow*>(body) != nullptr
+            : (wantsFollow ? dynamic_cast<cinerig::Follow*>(body) != nullptr : body == nullptr);
+    const bool aimMatches =
+        wantsHardLookAt ? dynamic_cast<cinerig::HardLookAt*>(aim) != nullptr : aim == nullptr;
     if (!bodyMatches || !aimMatches) {
         camera.pipeline().clear();
         body = nullptr;
         aim = nullptr;
-        if (follow.isValid()) {
-            body = static_cast<cinerig::Follow*>(
-                camera.pipeline().set(cinerig::Stage::Body, std::make_unique<cinerig::Follow>()));
+        if (wantsThirdPersonFollow) {
+            body = camera.pipeline().set(cinerig::Stage::Body,
+                                         std::make_unique<cinerig::ThirdPersonFollow>());
+        } else if (wantsFollow) {
+            body = camera.pipeline().set(cinerig::Stage::Body, std::make_unique<cinerig::Follow>());
         }
-        if (lookAt.isValid()) {
-            aim = static_cast<cinerig::HardLookAt*>(camera.pipeline().set(
-                cinerig::Stage::Aim, std::make_unique<cinerig::HardLookAt>()));
+        if (wantsHardLookAt) {
+            aim =
+                camera.pipeline().set(cinerig::Stage::Aim, std::make_unique<cinerig::HardLookAt>());
         }
     }
 
-    if (body != nullptr) {
+    if (auto* followBody = dynamic_cast<cinerig::Follow*>(body)) {
         const float damping =
             std::isfinite(rig.followDamping) ? std::max(0.0f, rig.followDamping) : 0.0f;
-        body->followOffset = toCineRig(rig.followOffset);
-        body->trackerSettings.bindingMode = cinerig::BindingMode::WorldSpace;
-        body->trackerSettings.positionDamping = {damping, damping, damping};
-        body->trackerSettings.rotationDamping = {damping, damping, damping};
-        body->trackerSettings.validate();
+        followBody->followOffset = toCineRig(rig.followOffset);
+        followBody->trackerSettings.bindingMode = cinerig::BindingMode::WorldSpace;
+        followBody->trackerSettings.positionDamping = {damping, damping, damping};
+        followBody->trackerSettings.rotationDamping = {damping, damping, damping};
+        followBody->trackerSettings.validate();
+    } else if (auto* thirdPersonBody = dynamic_cast<cinerig::ThirdPersonFollow*>(body)) {
+        thirdPersonBody->shoulderOffset = toCineRig(rig.thirdPersonShoulderOffset);
+        thirdPersonBody->damping = toCineRig(rig.thirdPersonDamping);
+        thirdPersonBody->verticalArmLength = rig.thirdPersonVerticalArmLength;
+        thirdPersonBody->cameraSide = rig.thirdPersonCameraSide;
+        thirdPersonBody->cameraDistance = std::max(0.0f, rig.thirdPersonCameraDistance);
+        thirdPersonBody->avoidObstacles.enabled = false;
+        thirdPersonBody->validate();
     }
-    if (aim != nullptr) {
-        aim->lookAtOffset = toCineRig(rig.lookAtOffset);
+    if (auto* hardLookAt = dynamic_cast<cinerig::HardLookAt*>(aim)) {
+        hardLookAt->lookAtOffset = toCineRig(rig.lookAtOffset);
+    }
+
+    cinerig::ThirdPersonAim* proceduralAim = nullptr;
+    for (std::size_t index = 0; index < camera.extensionCount(); ++index) {
+        proceduralAim = dynamic_cast<cinerig::ThirdPersonAim*>(camera.extension(index));
+        if (proceduralAim != nullptr) {
+            break;
+        }
+    }
+    if (wantsThirdPersonAim && proceduralAim == nullptr) {
+        auto extension = std::make_unique<cinerig::ThirdPersonAim>();
+        proceduralAim = extension.get();
+        camera.addExtension(std::move(extension));
+    } else if (!wantsThirdPersonAim && proceduralAim != nullptr) {
+        camera.removeExtension(proceduralAim);
+        proceduralAim = nullptr;
+    }
+    if (proceduralAim != nullptr) {
+        proceduralAim->aimDistance = rig.thirdPersonAimDistance;
+        proceduralAim->noiseCancellation = rig.thirdPersonNoiseCancellation;
+        proceduralAim->validate();
+    }
+
+    cinerig::Deoccluder* deoccluder = nullptr;
+    for (std::size_t index = 0; index < camera.extensionCount(); ++index) {
+        deoccluder = dynamic_cast<cinerig::Deoccluder*>(camera.extension(index));
+        if (deoccluder != nullptr) {
+            break;
+        }
+    }
+    if (rig.occlusionEnabled && deoccluder == nullptr) {
+        auto extension = std::make_unique<cinerig::Deoccluder>();
+        deoccluder = extension.get();
+        camera.addExtension(std::move(extension));
+    } else if (!rig.occlusionEnabled && deoccluder != nullptr) {
+        camera.removeExtension(deoccluder);
+        deoccluder = nullptr;
+    }
+    if (deoccluder != nullptr) {
+        deoccluder->collideAgainst = cinerig::LayerMask{rig.occlusionMask};
+        deoccluder->ignoreEntity = camera.ownerEntity;
+        deoccluder->minimumDistanceFromTarget = std::isfinite(rig.occlusionMinimumDistance)
+                                                    ? std::max(0.01f, rig.occlusionMinimumDistance)
+                                                    : 0.3f;
+        deoccluder->avoidObstacles.enabled = true;
+        deoccluder->avoidObstacles.cameraRadius =
+            std::isfinite(rig.occlusionRadius) ? std::max(0.0f, rig.occlusionRadius) : 0.0f;
+        deoccluder->avoidObstacles.damping =
+            std::isfinite(rig.occlusionDamping) ? std::max(0.0f, rig.occlusionDamping) : 0.0f;
+        deoccluder->avoidObstacles.dampingWhenOccluded =
+            std::isfinite(rig.occlusionDampingWhenOccluded)
+                ? std::max(0.0f, rig.occlusionDampingWhenOccluded)
+                : 0.0f;
+        deoccluder->avoidObstacles.useFollowTarget.enabled = false;
+        deoccluder->validate();
     }
 
     camera.targets.tracking = follow;
@@ -625,15 +791,21 @@ void CameraService::Impl::updateFallbackFrame(World& world) {
 
     Vec3 position{};
     Quat rotation = Quat::identity();
+    const bool thirdPersonBody =
+        followTransform != nullptr && best->rig.bodyMode == CameraBodyMode::ThirdPersonFollow;
     if (followTransform != nullptr) {
-        position = addVec(followTransform->position,
-                          rotateVec(followTransform->rotation, best->rig.followOffset));
+        position = thirdPersonBody
+                       ? thirdPersonFallbackPosition(*followTransform, best->rig)
+                       : addVec(followTransform->position,
+                                rotateVec(followTransform->rotation, best->rig.followOffset));
         rotation = followTransform->rotation;
     } else {
         position = rigTransform->position;
         rotation = rigTransform->rotation;
     }
-    if (lookAtTransform != nullptr) {
+    const bool proceduralAim =
+        thirdPersonBody && best->rig.aimMode == CameraAimMode::ThirdPersonAim;
+    if (lookAtTransform != nullptr && !proceduralAim) {
         const Vec3 lookAtPosition =
             addVec(lookAtTransform->position,
                    rotateVec(lookAtTransform->rotation, best->rig.lookAtOffset));
@@ -779,6 +951,14 @@ void CameraService::Impl::setWorldUp(const Vec3 up) noexcept {
 #endif
 }
 
+void CameraService::Impl::setOcclusionQuery(std::shared_ptr<CameraOcclusionQuery> query) {
+#if defined(HBN_HAS_CINERIG)
+    occlusion_.setQuery(std::move(query));
+#else
+    (void)query;
+#endif
+}
+
 void CameraService::Impl::clearFrame() noexcept {
     frame_ = {};
     frame_.aspect = aspect_;
@@ -802,6 +982,7 @@ void CameraService::Impl::reset() noexcept {
     groups_.clear();
     output_.reset();
     entityWorld_.reset();
+    occlusion_.reset();
 #endif
     rigs_.clear();
     frame_ = {};
@@ -830,6 +1011,10 @@ void CameraService::setViewportSize(const float width, const float height) noexc
 }
 
 void CameraService::setWorldUp(const Vec3 up) noexcept { impl_->setWorldUp(up); }
+
+void CameraService::setOcclusionQuery(std::shared_ptr<CameraOcclusionQuery> query) {
+    impl_->setOcclusionQuery(std::move(query));
+}
 
 const CameraFrame& CameraService::frame() const noexcept { return impl_->frame(); }
 

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-11-23",
+  "updated": "2026-12-03",
   "policy": {
     "dev_mode": "HBN_USE_LOCAL_DEPS=ON uses HBN_*_ROOT cache variables",
     "ci_mode": "HBN_USE_LOCAL_DEPS=OFF fetches each module url at commit",
@@ -11,7 +11,7 @@
     "ecs_graphics": {
       "url": "https://github.com/bianchengxiaobei/ecs_bgfx_render.git",
       "ref": "main",
-      "commit": "ca3f9c26dd61752a420b5b37e16abbe6f4bfacf1",
+      "commit": "d60c5985e28194fcc6c5a7bade4f8530b409e263",
       "status": "pinned",
       "local_hint": "E:/Learn/ecs-graphics",
       "used_for": ["renderer", "ecs_core", "ecs_gpu"],
@@ -20,7 +20,7 @@
     "parcel": {
       "url": "https://github.com/bianchengxiaobei/resource_manager.git",
       "ref": "main",
-      "commit": "b066cfc4ac67e838b7569992b1148d925fb01b41",
+      "commit": "f210a8a94a8c2f427028b6b7ebbedd28239f7667",
       "status": "pinned",
       "local_hint": "E:/Learn/Parcel",
       "used_for": ["asset", "scene", "pack"],
@@ -56,7 +56,7 @@
     "timeline": {
       "url": "https://github.com/bianchengxiaobei/hobo_timeline.git",
       "ref": "main",
-      "commit": "92a68e2b3323fe4979d98eb83b912b19f58687a6",
+      "commit": "3d1302a4ff6c589ce9c98885ebd83b0a89ea2fe1",
       "status": "pinned",
       "local_hint": "E:/Learn/TimelineCpp",
       "used_for": ["timeline"],
@@ -69,7 +69,8 @@
       "ref": "master",
       "commit": "be1ed57435f9ab4efdb074d92ddee2106f8c30fd",
       "status": "reference",
-      "notes": "hdrp-bgfx 上游参考，不参与引擎构建；VFX 运行时代码从该仓库移植"
+      "optional_backend": "HBN_HDRP_ROOT",
+      "notes": "hdrp-bgfx 上游参考；设置 HBN_HDRP_ROOT 且 HBN_ECS_ROOT 为空时作为降级渲染后端引入，见 cmake/HdrpBgfx.cmake"
     }
   },
   "vendored": {
@@ -98,3 +99,4 @@
     }
   }
 }
+

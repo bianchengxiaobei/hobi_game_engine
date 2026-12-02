@@ -36,6 +36,7 @@ class World {
 
     void runPhase(FramePhase phase, float dt);
     void runFrame(float dt);
+    void flushStructural();
     void endFrame(float dt = 0.0f);
 
   private:

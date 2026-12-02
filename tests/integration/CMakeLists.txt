@@ -48,21 +48,535 @@ set_tests_properties(hbn.integration.app_window PROPERTIES
 
 if(WIN32 AND TARGET hbn_sample_pack AND TARGET hobi_new_game AND TARGET hbg_asset)
     set(hbn_sample_fixture_root "${CMAKE_CURRENT_BINARY_DIR}/sample_assets")
+    set(hbn_sample_pack_command hbn_sample_pack "${hbn_sample_fixture_root}")
+    set(hbn_game_gpu_effect "")
+    set(hbn_game_gpu_label "hdrp")
+    if(HBN_HAS_HDRP)
+        set(hbn_game_gpu_effect "${HBN_HDRP_ROOT}/vfx/tests/assets/minimal_unlit.vfxb")
+    elseif(HBN_ECS_VFX_ROOT)
+        set(hbn_game_gpu_effect "${HBN_ECS_VFX_ROOT}/tests/assets/minimal_unlit.vfxb")
+        set(hbn_game_gpu_label "ecs")
+    endif()
+    if(hbn_game_gpu_effect AND EXISTS "${hbn_game_gpu_effect}")
+        list(APPEND hbn_sample_pack_command "--gpu-effect=${hbn_game_gpu_effect}")
+    else()
+        set(hbn_game_gpu_effect "")
+    endif()
     add_test(NAME hbn.asset.sample_pack_create
-        COMMAND hbn_sample_pack "${hbn_sample_fixture_root}")
+        COMMAND ${hbn_sample_pack_command})
     set_tests_properties(hbn.asset.sample_pack_create PROPERTIES
         LABELS "asset;fixture"
         FIXTURES_SETUP hbn_sample_assets
         TIMEOUT 30)
 
+    if(TARGET hbn_packager AND HBN_SCRIPTING_DOTNET_AVAILABLE AND HBN_SCRIPTING_NETHOST_DLL)
+        set(hbn_packager_fixture_root "${CMAKE_CURRENT_BINARY_DIR}/packaged_game")
+        add_test(NAME hbn.packager.package_game
+            COMMAND $<TARGET_FILE:hbn_packager>
+                "--game=$<TARGET_FILE:hobi_new_game>"
+                "--assets=${hbn_sample_fixture_root}/package/windows/hbn_sample/1.0.0"
+                "--output=${hbn_packager_fixture_root}/output"
+                --package=hbn_sample --package-version=1.0.0 --force
+                "--script-assembly=${HBN_SCRIPTING_MANAGED_OUTPUT}/Hobi.Scripting.TestScripts.dll"
+                "--script-runtime-config=${HBN_SCRIPTING_MANAGED_OUTPUT}/Hobi.Scripting.runtimeconfig.json"
+                "--script-bootstrap=${HBN_SCRIPTING_MANAGED_OUTPUT}/Hobi.Scripting.dll"
+                --script-class=CounterScript)
+        set_tests_properties(hbn.packager.package_game PROPERTIES
+            LABELS "integration;packager"
+            FIXTURES_REQUIRED hbn_sample_assets
+            FIXTURES_SETUP hbn_packaged_game
+            TIMEOUT 60)
+
+        add_test(NAME hbn.packager.run_packaged_game
+            COMMAND "${CMAKE_COMMAND}" -E chdir "${hbn_packager_fixture_root}/output"
+                cmd /c run.bat --headless --frames=6 --no-audio --expect-scene
+                --script-expect-instances=1
+                --vfx-effect=effects/minimal.vfx.json --vfx-expect-particles=1)
+        set_tests_properties(hbn.packager.run_packaged_game PROPERTIES
+            LABELS "integration;packager"
+            FIXTURES_REQUIRED hbn_packaged_game
+            TIMEOUT 30)
+    endif()
     add_test(NAME hbn.integration.game_assets
         COMMAND hobi_new_game --headless --frames=3
             "--assets-root=${hbn_sample_fixture_root}/package/windows/hbn_sample/1.0.0"
-            --package=hbn_sample --expect-scene)
+            --package=hbn_sample --expect-scene --expect-scene-objects=1
+            --vfx-effect=effects/minimal.vfx.json --vfx-expect-particles=1
+            --asset-budget-ms=2.0 --max-scene-update-ms=8.0)
     set_tests_properties(hbn.integration.game_assets PROPERTIES
         LABELS integration
         FIXTURES_REQUIRED hbn_sample_assets
         TIMEOUT 30)
+
+    add_test(NAME hbn.integration.game_scene_vfx
+        COMMAND hobi_new_game --headless --frames=3 --no-audio --expect-scene
+            --expect-scene-objects=1
+            "--assets-root=${hbn_sample_fixture_root}/package/windows/hbn_sample/1.0.0"
+            --package=hbn_sample --scene=scenes/minimal.hbnscene
+            --vfx-expect-particles=1)
+    set_tests_properties(hbn.integration.game_scene_vfx PROPERTIES
+        LABELS "integration;vfx"
+        FIXTURES_REQUIRED hbn_sample_assets
+        TIMEOUT 30)
+
+    add_test(NAME hbn.integration.game_vfx_render
+        COMMAND hobi_new_game --window --frames=6 --no-audio --expect-scene
+            --expect-scene-objects=1
+            "--assets-root=${hbn_sample_fixture_root}/package/windows/hbn_sample/1.0.0"
+            --package=hbn_sample --scene=scenes/minimal.hbnscene
+            --vfx-expect-particles=1 --render
+            "--screenshot=${hbn_sample_fixture_root}/game_vfx_render.png")
+    set_tests_properties(hbn.integration.game_vfx_render PROPERTIES
+        LABELS "integration;vfx;render"
+        FIXTURES_REQUIRED hbn_sample_assets
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 60)
+
+    if(TARGET bimg_decode)
+        add_executable(hbn_game_screenshot_check game_screenshot_check.cpp)
+        target_link_libraries(hbn_game_screenshot_check PRIVATE bimg_decode bimg)
+        hbn_set_engine_warnings(hbn_game_screenshot_check)
+        hbn_set_runtime_library(hbn_game_screenshot_check)
+        set_target_properties(hbn_game_screenshot_check PROPERTIES FOLDER tests)
+
+        add_test(NAME hbn.integration.game_render_pixels
+            COMMAND hbn_game_screenshot_check
+                "--screenshot=${hbn_sample_fixture_root}/game_vfx_render.png")
+        set_tests_properties(hbn.integration.game_render_pixels PROPERTIES
+            LABELS "integration;vfx;render"
+            DEPENDS hbn.integration.game_vfx_render
+            SKIP_RETURN_CODE 77
+            TIMEOUT 20)
+    endif()
+
+    if(WIN32 AND hbn_game_gpu_effect)
+        add_test(NAME hbn.integration.game_gpu_vfx
+            COMMAND hobi_new_game --window --frames=6 --no-audio --expect-scene
+                --expect-scene-objects=1
+                "--assets-root=${hbn_sample_fixture_root}/package/windows/hbn_sample/1.0.0"
+                --package=hbn_sample --vfx-effect=effects/minimal_unlit.vfxb
+                --vfx-expect-gpu=1 --render
+                "--screenshot=${hbn_sample_fixture_root}/game_gpu_vfx.png")
+        set_tests_properties(hbn.integration.game_gpu_vfx PROPERTIES
+            LABELS "integration;vfx;render;${hbn_game_gpu_label}"
+            FIXTURES_REQUIRED hbn_sample_assets
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 60)
+        if(TARGET hbn_game_screenshot_check)
+            add_test(NAME hbn.integration.game_gpu_pixels
+                COMMAND hbn_game_screenshot_check
+                    "--screenshot=${hbn_sample_fixture_root}/game_gpu_vfx.png")
+            set_tests_properties(hbn.integration.game_gpu_pixels PROPERTIES
+                LABELS "integration;vfx;render;${hbn_game_gpu_label}"
+                DEPENDS hbn.integration.game_gpu_vfx
+                SKIP_RETURN_CODE 77
+                TIMEOUT 20)
+        endif()
+        add_test(NAME hbn.integration.game_gpu_json
+            COMMAND hobi_new_game --window --frames=6 --no-audio --expect-scene
+                --expect-scene-objects=1
+                "--assets-root=${hbn_sample_fixture_root}/package/windows/hbn_sample/1.0.0"
+                --package=hbn_sample --vfx-effect=effects/minimal_gpu.vfx.json
+                --vfx-expect-gpu=1 --render
+                "--screenshot=${hbn_sample_fixture_root}/game_gpu_json.png")
+        set_tests_properties(hbn.integration.game_gpu_json PROPERTIES
+            LABELS "integration;vfx;render;${hbn_game_gpu_label}"
+            FIXTURES_REQUIRED hbn_sample_assets
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 60)
+        if(TARGET hbn_game_screenshot_check)
+            add_test(NAME hbn.integration.game_gpu_json_pixels
+                COMMAND hbn_game_screenshot_check
+                    "--screenshot=${hbn_sample_fixture_root}/game_gpu_json.png")
+            set_tests_properties(hbn.integration.game_gpu_json_pixels PROPERTIES
+                LABELS "integration;vfx;render;${hbn_game_gpu_label}"
+                DEPENDS hbn.integration.game_gpu_json
+                SKIP_RETURN_CODE 77
+                TIMEOUT 20)
+        endif()
+    endif()
+endif()
+
+add_library(hbn_test_support STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../support/screenshot_compare.cpp")
+target_include_directories(hbn_test_support PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../support")
+if(TARGET bimg_decode)
+    target_link_libraries(hbn_test_support PUBLIC bimg_decode)
+    target_compile_definitions(hbn_test_support PUBLIC HBN_TEST_SCREENSHOT_TOLERANCE=1)
+endif()
+hbn_set_engine_warnings(hbn_test_support)
+hbn_set_runtime_library(hbn_test_support)
+set_target_properties(hbn_test_support PROPERTIES FOLDER "tests")
+
+if(TARGET hbn_terrain AND TARGET hbn_render AND TARGET hbn_scene AND TARGET hbn_asset AND
+   TARGET hbg_app AND TARGET bimg_decode)
+    add_executable(hbn_terrain_render_smoke terrain_render_smoke.cpp)
+    target_link_libraries(hbn_terrain_render_smoke PRIVATE
+        hbn_test_support hbn_terrain hbn_scene hbn_asset hbn_render hbg_app)
+    if(TARGET ecs_core)
+        target_link_libraries(hbn_terrain_render_smoke PRIVATE ecs_core)
+    endif()
+    if(TARGET ecs_gpu)
+        target_link_libraries(hbn_terrain_render_smoke PRIVATE ecs_gpu)
+    endif()
+    hbn_set_engine_warnings(hbn_terrain_render_smoke)
+    hbn_set_runtime_library(hbn_terrain_render_smoke)
+    set_target_properties(hbn_terrain_render_smoke PROPERTIES FOLDER "tests")
+
+    add_executable(hbn_terrain_lod_render_smoke terrain_lod_render_smoke.cpp)
+    target_link_libraries(hbn_terrain_lod_render_smoke PRIVATE
+        hbn_test_support hbn_terrain hbn_scene hbn_asset hbn_render hbg_app)
+    if(TARGET ecs_core)
+        target_link_libraries(hbn_terrain_lod_render_smoke PRIVATE ecs_core)
+    endif()
+    if(TARGET ecs_gpu)
+        target_link_libraries(hbn_terrain_lod_render_smoke PRIVATE ecs_gpu)
+    endif()
+    hbn_set_engine_warnings(hbn_terrain_lod_render_smoke)
+    hbn_set_runtime_library(hbn_terrain_lod_render_smoke)
+    set_target_properties(hbn_terrain_lod_render_smoke PROPERTIES FOLDER "tests")
+
+    set(hbn_terrain_lod_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_terrain_lod.png")
+    if(TARGET ecs_core)
+        set(hbn_terrain_character_d3d11_golden
+            "${PROJECT_SOURCE_DIR}/tests/golden/hbn_terrain_character_d3d11.png")
+        set(hbn_terrain_character_vulkan_golden
+            "${PROJECT_SOURCE_DIR}/tests/golden/hbn_terrain_character_d3d11.png")
+    else()
+        set(hbn_terrain_character_d3d11_golden
+            "${PROJECT_SOURCE_DIR}/tests/golden/hbn_terrain_character_hdrp_d3d11.png")
+    endif()
+
+    if(TARGET hbn_physics)
+        add_executable(hbn_terrain_character_render_smoke terrain_character_render_smoke.cpp)
+        target_link_libraries(hbn_terrain_character_render_smoke PRIVATE
+            hbn_test_support hbn_terrain hbn_scene hbn_asset hbn_physics hbn_render hbg_app)
+        if(TARGET ecs_core)
+            target_link_libraries(hbn_terrain_character_render_smoke PRIVATE ecs_core)
+        endif()
+        if(TARGET ecs_gpu)
+            target_link_libraries(hbn_terrain_character_render_smoke PRIVATE ecs_gpu)
+        endif()
+        hbn_set_engine_warnings(hbn_terrain_character_render_smoke)
+        hbn_set_runtime_library(hbn_terrain_character_render_smoke)
+        set_target_properties(hbn_terrain_character_render_smoke PROPERTIES FOLDER "tests")
+    endif()
+
+    if(WIN32)
+        add_test(NAME hbn.render.terrain_d3d11
+            COMMAND hbn_terrain_render_smoke --backend=d3d11 --frames=3
+                --screenshot=hbn_terrain_render_smoke_d3d11.png)
+        set_tests_properties(hbn.render.terrain_d3d11 PROPERTIES
+            LABELS "render;terrain"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 60)
+
+        add_test(NAME hbn.render.terrain_lod_d3d11
+            COMMAND hbn_terrain_lod_render_smoke --backend=d3d11 --frames=3
+                --screenshot=hbn_terrain_lod_render_smoke_d3d11.png
+                "--golden=${hbn_terrain_lod_golden}"
+                "--golden-tolerance=4" "--golden-max-diff-percent=0.5")
+        set_tests_properties(hbn.render.terrain_lod_d3d11 PROPERTIES
+            LABELS "render;terrain"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 60)
+
+        if(TARGET hbn_physics)
+            add_test(NAME hbn.render.terrain_character_d3d11
+                COMMAND hbn_terrain_character_render_smoke --backend=d3d11 --frames=3
+                    --screenshot=hbn_terrain_character_render_smoke_d3d11.png
+                    "--golden=${hbn_terrain_character_d3d11_golden}"
+                    "--golden-tolerance=4" "--golden-max-diff-percent=0.5")
+            set_tests_properties(hbn.render.terrain_character_d3d11 PROPERTIES
+                LABELS "render;terrain;physics"
+                RESOURCE_LOCK hbn_gpu
+                SKIP_RETURN_CODE 77
+                TIMEOUT 60)
+        endif()
+
+        if(TARGET ecs_core)
+            add_test(NAME hbn.render.terrain_vulkan
+                COMMAND hbn_terrain_render_smoke --backend=vulkan --frames=3
+                    --screenshot=hbn_terrain_render_smoke_vulkan.png)
+            set_tests_properties(hbn.render.terrain_vulkan PROPERTIES
+                LABELS "render;terrain"
+                RESOURCE_LOCK hbn_gpu
+                SKIP_RETURN_CODE 77
+                TIMEOUT 60)
+
+            add_test(NAME hbn.render.terrain_lod_vulkan
+                COMMAND hbn_terrain_lod_render_smoke --backend=vulkan --frames=3
+                    --screenshot=hbn_terrain_lod_render_smoke_vulkan.png
+                    "--golden=${hbn_terrain_lod_golden}"
+                    "--golden-tolerance=4" "--golden-max-diff-percent=0.5")
+            set_tests_properties(hbn.render.terrain_lod_vulkan PROPERTIES
+                LABELS "render;terrain"
+                RESOURCE_LOCK hbn_gpu
+                SKIP_RETURN_CODE 77
+                TIMEOUT 60)
+
+            if(TARGET hbn_physics)
+                add_test(NAME hbn.render.terrain_character_vulkan
+                    COMMAND hbn_terrain_character_render_smoke --backend=vulkan --frames=3
+                        --screenshot=hbn_terrain_character_render_smoke_vulkan.png
+                        "--golden=${hbn_terrain_character_vulkan_golden}"
+                        "--golden-tolerance=4" "--golden-max-diff-percent=0.5")
+                set_tests_properties(hbn.render.terrain_character_vulkan PROPERTIES
+                    LABELS "render;terrain;physics"
+                    RESOURCE_LOCK hbn_gpu
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 60)
+            endif()
+        endif()
+    endif()
+endif()
+
+if(WIN32 AND TARGET hbg_app AND TARGET hbn_render AND NOT TARGET ecs_core)
+    add_executable(hbn_hdrp_render_smoke render_hdrp_smoke.cpp)
+    target_link_libraries(hbn_hdrp_render_smoke PRIVATE hbn_test_support hbn_render hbn_scene hbg_app)
+    if(TARGET bimg_decode)
+        target_link_libraries(hbn_hdrp_render_smoke PRIVATE bimg_decode)
+    endif()
+    hbn_set_engine_warnings(hbn_hdrp_render_smoke)
+    hbn_set_runtime_library(hbn_hdrp_render_smoke)
+    set_target_properties(hbn_hdrp_render_smoke PROPERTIES FOLDER "tests")
+
+    set(hbn_hdrp_sprite_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_hdrp_sprite_d3d11.png")
+    add_test(NAME hbn.render.hdrp_smoke_d3d11
+        COMMAND hbn_hdrp_render_smoke "--golden=${hbn_hdrp_sprite_golden}")
+    set_tests_properties(hbn.render.hdrp_smoke_d3d11 PROPERTIES
+        LABELS "render;hdrp;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "HBN_INPUT_ROOT=${HBN_INPUT_ROOT}"
+        TIMEOUT 60)
+
+    set(hbn_hdrp_sprite_alpha_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_hdrp_sprite_alpha_d3d11.png")
+    add_test(NAME hbn.render.hdrp_sprite_alpha_d3d11
+        COMMAND hbn_hdrp_render_smoke --sprite-alpha
+            "--golden=${hbn_hdrp_sprite_alpha_golden}")
+    set_tests_properties(hbn.render.hdrp_sprite_alpha_d3d11 PROPERTIES
+        LABELS "render;hdrp;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "HBN_INPUT_ROOT=${HBN_INPUT_ROOT}"
+        TIMEOUT 60)
+
+    set(hbn_hdrp_sprite_skin_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_hdrp_sprite_skin_d3d11.png")
+    add_test(NAME hbn.render.hdrp_sprite_skin_d3d11
+        COMMAND hbn_hdrp_render_smoke --sprite-skin
+            "--golden=${hbn_hdrp_sprite_skin_golden}")
+    set_tests_properties(hbn.render.hdrp_sprite_skin_d3d11 PROPERTIES
+        LABELS "render;hdrp;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "HBN_INPUT_ROOT=${HBN_INPUT_ROOT}"
+        TIMEOUT 60)
+
+    set(hbn_hdrp_sprite_mask_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_hdrp_sprite_mask_d3d11.png")
+    add_test(NAME hbn.render.hdrp_sprite_mask_d3d11
+        COMMAND hbn_hdrp_render_smoke --sprite-mask
+            "--golden=${hbn_hdrp_sprite_mask_golden}")
+    set_tests_properties(hbn.render.hdrp_sprite_mask_d3d11 PROPERTIES
+        LABELS "render;hdrp;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "HBN_INPUT_ROOT=${HBN_INPUT_ROOT}"
+        TIMEOUT 60)
+
+    if(TARGET hbn_scene)
+        add_executable(hbn_hdrp_scene_sync hdrp_scene_sync.cpp)
+        target_link_libraries(hbn_hdrp_scene_sync PRIVATE hbn_scene hbn_asset hbn_render hbg_app)
+        hbn_set_engine_warnings(hbn_hdrp_scene_sync)
+        hbn_set_runtime_library(hbn_hdrp_scene_sync)
+        set_target_properties(hbn_hdrp_scene_sync PROPERTIES FOLDER "tests")
+
+        add_test(NAME hbn.scene.hdrp_sync COMMAND hbn_hdrp_scene_sync)
+        set_tests_properties(hbn.scene.hdrp_sync PROPERTIES
+            LABELS "scene;hdrp"
+            TIMEOUT 30)
+    endif()
+
+    add_executable(hbn_ui_hdrp_smoke ui_hdrp_smoke.cpp)
+    target_link_libraries(hbn_ui_hdrp_smoke PRIVATE hbn_render hbg_app)
+    if(TARGET bimg_decode)
+        target_link_libraries(hbn_ui_hdrp_smoke PRIVATE bimg_decode)
+    endif()
+    hbn_set_engine_warnings(hbn_ui_hdrp_smoke)
+    hbn_set_runtime_library(hbn_ui_hdrp_smoke)
+    set_target_properties(hbn_ui_hdrp_smoke PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.ui.hdrp_d3d11 COMMAND hbn_ui_hdrp_smoke)
+    set_tests_properties(hbn.ui.hdrp_d3d11 PROPERTIES
+        LABELS "ui;hdrp"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_executable(hbn_hdrp_culling_smoke hdrp_culling_smoke.cpp)
+    target_link_libraries(hbn_hdrp_culling_smoke PRIVATE hbn_render hbg_app)
+    if(TARGET bimg_decode)
+        target_link_libraries(hbn_hdrp_culling_smoke PRIVATE bimg_decode)
+    endif()
+    hbn_set_engine_warnings(hbn_hdrp_culling_smoke)
+    hbn_set_runtime_library(hbn_hdrp_culling_smoke)
+    set_target_properties(hbn_hdrp_culling_smoke PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.render.hdrp_culling_mask COMMAND hbn_hdrp_culling_smoke)
+    set_tests_properties(hbn.render.hdrp_culling_mask PROPERTIES
+        LABELS "render;hdrp"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.hdrp_culling_mask_all
+        COMMAND hbn_hdrp_culling_smoke --mask-all)
+    set_tests_properties(hbn.render.hdrp_culling_mask_all PROPERTIES
+        LABELS "render;hdrp"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_executable(hbn_hdrp_fog_smoke hdrp_fog_smoke.cpp)
+    target_link_libraries(hbn_hdrp_fog_smoke PRIVATE hbn_render hbg_app)
+    if(TARGET bimg_decode)
+        target_link_libraries(hbn_hdrp_fog_smoke PRIVATE bimg_decode)
+    endif()
+    hbn_set_engine_warnings(hbn_hdrp_fog_smoke)
+    hbn_set_runtime_library(hbn_hdrp_fog_smoke)
+    set_target_properties(hbn_hdrp_fog_smoke PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.render.hdrp_fog_d3d11 COMMAND hbn_hdrp_fog_smoke)
+    set_tests_properties(hbn.render.hdrp_fog_d3d11 PROPERTIES
+        LABELS "render;hdrp"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_executable(hbn_hdrp_settings_smoke hdrp_settings_smoke.cpp)
+    target_link_libraries(hbn_hdrp_settings_smoke PRIVATE hbn_scene hbn_render hbg_app)
+    hbn_set_engine_warnings(hbn_hdrp_settings_smoke)
+    hbn_set_runtime_library(hbn_hdrp_settings_smoke)
+    set_target_properties(hbn_hdrp_settings_smoke PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.render.hdrp_scene_settings COMMAND hbn_hdrp_settings_smoke)
+    set_tests_properties(hbn.render.hdrp_scene_settings PROPERTIES
+        LABELS "render;hdrp"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    if(TARGET hbn_vfx)
+        add_executable(hbn_hdrp_vfx_smoke vfx_smoke.cpp)
+        target_link_libraries(hbn_hdrp_vfx_smoke PRIVATE
+            hbn_vfx hbn_scene hbn_asset hbn_render hbg_app)
+        if(TARGET bimg_decode)
+            target_link_libraries(hbn_hdrp_vfx_smoke PRIVATE bimg_decode)
+        endif()
+        hbn_set_engine_warnings(hbn_hdrp_vfx_smoke)
+        hbn_set_runtime_library(hbn_hdrp_vfx_smoke)
+        set_target_properties(hbn_hdrp_vfx_smoke PROPERTIES FOLDER "tests")
+
+        add_test(NAME hbn.vfx.hdrp_d3d11
+            COMMAND hbn_hdrp_vfx_smoke --screenshot=hbn_vfx_hdrp_d3d11.png)
+        set_tests_properties(hbn.vfx.hdrp_d3d11 PROPERTIES
+            LABELS "vfx;render;hdrp"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30)
+        add_test(NAME hbn.vfx.hdrp_soft_d3d11
+            COMMAND hbn_hdrp_vfx_smoke --occluder --screenshot=hbn_vfx_hdrp_soft_d3d11.png)
+        set_tests_properties(hbn.vfx.hdrp_soft_d3d11 PROPERTIES
+            LABELS "vfx;render;hdrp"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30)
+
+        set(hbn_vfx_gpu_asset_dir
+            "${HBN_HDRP_ROOT}/vfx/tests/assets")
+        set(hbn_vfx_gpu_asset
+            "${hbn_vfx_gpu_asset_dir}/minimal_unlit.vfxb")
+        if(EXISTS "${hbn_vfx_gpu_asset}")
+            add_test(NAME hbn.vfx.hdrp_gpu_d3d11
+                COMMAND hbn_hdrp_vfx_smoke
+                    --screenshot=hbn_vfx_hdrp_gpu_d3d11.png
+                    "--asset-root=${hbn_vfx_gpu_asset_dir}"
+                    --asset=minimal_unlit.vfxb)
+            set_tests_properties(hbn.vfx.hdrp_gpu_d3d11 PROPERTIES
+                LABELS "vfx;render;hdrp"
+                RESOURCE_LOCK hbn_gpu
+                SKIP_RETURN_CODE 77
+                TIMEOUT 30)
+        endif()
+        set(hbn_vfx_json_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/vfx")
+        if(EXISTS "${hbn_vfx_json_asset_dir}/minimal_gpu.vfx.json" AND
+           EXISTS "${hbn_vfx_json_asset_dir}/minimal_unlit.vfxb")
+            add_test(NAME hbn.vfx.hdrp_gpu_json_d3d11
+                COMMAND hbn_hdrp_vfx_smoke
+                    --screenshot=hbn_vfx_hdrp_gpu_json_d3d11.png
+                    "--asset-root=${hbn_vfx_json_asset_dir}"
+                    --asset=minimal_gpu.vfx.json)
+            set_tests_properties(hbn.vfx.hdrp_gpu_json_d3d11 PROPERTIES
+                LABELS "vfx;render;hdrp"
+                RESOURCE_LOCK hbn_gpu
+                SKIP_RETURN_CODE 77
+                TIMEOUT 30)
+        endif()
+    endif()
+endif()
+
+if(WIN32 AND TARGET hbn_render AND TARGET hbg_app)
+    add_executable(hbn_video_surface_smoke video_surface_smoke.cpp)
+    target_link_libraries(hbn_video_surface_smoke PRIVATE hbn_render hbg_app hbn_test_support)
+    hbn_set_engine_warnings(hbn_video_surface_smoke)
+    hbn_set_runtime_library(hbn_video_surface_smoke)
+    set_target_properties(hbn_video_surface_smoke PROPERTIES FOLDER "tests")
+
+    set(hbn_video_surface_golden "${PROJECT_SOURCE_DIR}/tests/golden/hbn_video_surface.png")
+    if(HBN_HAS_HDRP)
+        set(hbn_video_surface_golden "${PROJECT_SOURCE_DIR}/tests/golden/hbn_video_surface_hdrp.png")
+    endif()
+    set(hbn_video_surface_screenshot "${CMAKE_CURRENT_BINARY_DIR}/hbn_video_surface_smoke.png")
+    set(hbn_video_fullscreen_screenshot "${CMAKE_CURRENT_BINARY_DIR}/hbn_video_fullscreen_smoke.png")
+    set(hbn_video_fullscreen_golden "${PROJECT_SOURCE_DIR}/tests/golden/hbn_video_fullscreen.png")
+    if(HBN_HAS_HDRP)
+        set(hbn_video_fullscreen_golden
+            "${PROJECT_SOURCE_DIR}/tests/golden/hbn_video_fullscreen_hdrp.png")
+    endif()
+    add_test(NAME hbn.render.video_surface_smoke
+        COMMAND hbn_video_surface_smoke --backend=d3d11
+            "--screenshot=${hbn_video_surface_screenshot}"
+            "--golden=${hbn_video_surface_golden}"
+            "--fullscreen-screenshot=${hbn_video_fullscreen_screenshot}"
+            "--fullscreen-golden=${hbn_video_fullscreen_golden}")
+    set_tests_properties(hbn.render.video_surface_smoke PROPERTIES
+        LABELS "video;render"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 60)
+
+    add_test(NAME hbn.render.video_surface_vulkan
+        COMMAND hbn_video_surface_smoke --backend=vulkan
+            "--screenshot=${hbn_video_surface_screenshot}"
+            "--golden=${hbn_video_surface_golden}"
+            "--fullscreen-screenshot=${hbn_video_fullscreen_screenshot}"
+            "--fullscreen-golden=${hbn_video_fullscreen_golden}")
+    set_tests_properties(hbn.render.video_surface_vulkan PROPERTIES
+        LABELS "video;render"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 60)
 endif()
 
 if(NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu OR NOT TARGET hbn_render OR
@@ -71,14 +585,124 @@ if(NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu OR NOT TARGET
 endif()
 
 add_executable(hbn_render_smoke render_smoke.cpp)
-target_link_libraries(hbn_render_smoke PRIVATE hbn_render hbn_scene hbg_app ecs_core ecs_gpu)
+target_link_libraries(hbn_render_smoke PRIVATE hbn_test_support hbn_render hbn_scene hbg_app ecs_core ecs_gpu)
 hbn_set_engine_warnings(hbn_render_smoke)
 hbn_set_runtime_library(hbn_render_smoke)
 set_target_properties(hbn_render_smoke PROPERTIES FOLDER "tests")
 
+add_executable(hbn_render_pick_smoke render_pick_smoke.cpp)
+target_link_libraries(hbn_render_pick_smoke PRIVATE hbn_render hbg_app)
+hbn_set_engine_warnings(hbn_render_pick_smoke)
+hbn_set_runtime_library(hbn_render_pick_smoke)
+set_target_properties(hbn_render_pick_smoke PROPERTIES FOLDER "tests")
+
+if(TARGET hbn_vfx)
+    add_executable(hbn_vfx_smoke vfx_smoke.cpp)
+    target_link_libraries(hbn_vfx_smoke PRIVATE
+        hbn_vfx hbn_scene hbn_asset hbn_render hbg_app ecs_core ecs_gpu)
+    if(TARGET bimg_decode)
+        target_link_libraries(hbn_vfx_smoke PRIVATE bimg_decode)
+    endif()
+    hbn_set_engine_warnings(hbn_vfx_smoke)
+    hbn_set_runtime_library(hbn_vfx_smoke)
+    set_target_properties(hbn_vfx_smoke PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.vfx.ecs_d3d11
+        COMMAND hbn_vfx_smoke --screenshot=hbn_vfx_ecs_d3d11.png)
+    set_tests_properties(hbn.vfx.ecs_d3d11 PROPERTIES
+        LABELS "vfx;render;ecs"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+    add_test(NAME hbn.vfx.ecs_soft_d3d11
+        COMMAND hbn_vfx_smoke --occluder --screenshot=hbn_vfx_ecs_soft_d3d11.png)
+    set_tests_properties(hbn.vfx.ecs_soft_d3d11 PROPERTIES
+        LABELS "vfx;render;ecs"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+    if(TARGET hbg_vfx_adapter AND HBN_ECS_VFX_ROOT)
+        set(hbn_ecs_vfx_gpu_asset_dir "${HBN_ECS_VFX_ROOT}/tests/assets")
+        set(hbn_ecs_vfx_gpu_asset "${hbn_ecs_vfx_gpu_asset_dir}/minimal_unlit.vfxb")
+        if(EXISTS "${hbn_ecs_vfx_gpu_asset}")
+            add_test(NAME hbn.vfx.ecs_gpu_d3d11
+                COMMAND hbn_vfx_smoke
+                    --screenshot=hbn_vfx_ecs_gpu_d3d11.png
+                    "--asset-root=${hbn_ecs_vfx_gpu_asset_dir}"
+                    --asset=minimal_unlit.vfxb)
+            set_tests_properties(hbn.vfx.ecs_gpu_d3d11 PROPERTIES
+                LABELS "vfx;render;ecs"
+                RESOURCE_LOCK hbn_gpu
+                SKIP_RETURN_CODE 77
+                TIMEOUT 30)
+        endif()
+        set(hbn_vfx_json_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/vfx")
+        if(EXISTS "${hbn_vfx_json_asset_dir}/minimal_gpu.vfx.json" AND
+           EXISTS "${hbn_vfx_json_asset_dir}/minimal_unlit.vfxb")
+            add_test(NAME hbn.vfx.ecs_gpu_json_d3d11
+                COMMAND hbn_vfx_smoke
+                    --screenshot=hbn_vfx_ecs_gpu_json_d3d11.png
+                    "--asset-root=${hbn_vfx_json_asset_dir}"
+                    --asset=minimal_gpu.vfx.json)
+            set_tests_properties(hbn.vfx.ecs_gpu_json_d3d11 PROPERTIES
+                LABELS "vfx;render;ecs"
+                RESOURCE_LOCK hbn_gpu
+                SKIP_RETURN_CODE 77
+                TIMEOUT 30)
+        endif()
+    endif()
+endif()
+
+if(TARGET hbn_ui AND HBN_ENABLE_UI AND TARGET RmlUi::RmlUi)
+    add_executable(hbn_ui_smoke ui_smoke.cpp)
+    target_link_libraries(hbn_ui_smoke PRIVATE hbn_test_support hbn_ui hbn_render hbg_app)
+    target_compile_definitions(hbn_ui_smoke PRIVATE
+        HBN_UI_SMOKE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    hbn_set_engine_warnings(hbn_ui_smoke)
+    hbn_set_runtime_library(hbn_ui_smoke)
+    set_target_properties(hbn_ui_smoke PROPERTIES FOLDER "tests")
+
+    if(WIN32)
+        set(hbn_ui_golden_compare_args)
+        if(TARGET bimg_decode)
+            list(APPEND hbn_ui_golden_compare_args
+                "--golden-tolerance=2"
+                "--golden-max-diff-percent=0.1")
+        endif()
+        set(hbn_ui_golden
+            "${PROJECT_SOURCE_DIR}/tests/golden/hbn_ui_smoke_d3d11.png")
+        add_test(NAME hbn.ui.render_d3d11
+            COMMAND hbn_ui_smoke --screenshot=hbn_ui_smoke_d3d11.png
+                "--golden=${hbn_ui_golden}"
+                ${hbn_ui_golden_compare_args})
+        set_tests_properties(hbn.ui.render_d3d11 PROPERTIES
+            LABELS "render;ui"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30)
+        set(hbn_ui_effects_golden
+            "${PROJECT_SOURCE_DIR}/tests/golden/hbn_ui_effects_d3d11.png")
+        add_test(NAME hbn.ui.render_effects_d3d11
+            COMMAND hbn_ui_smoke --effects --documents=1
+                --screenshot=hbn_ui_effects_d3d11.png
+                "--golden=${hbn_ui_effects_golden}"
+                ${hbn_ui_golden_compare_args})
+        set_tests_properties(hbn.ui.render_effects_d3d11 PROPERTIES
+            LABELS "render;ui"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30)
+    endif()
+endif()
+
 if(TARGET anim)
     target_compile_definitions(hbn_render_smoke PRIVATE HBN_HAS_ANIM=1)
     target_link_libraries(hbn_render_smoke PRIVATE anim)
+endif()
+
+if(TARGET anim_converter_core)
+    target_compile_definitions(hbn_render_smoke PRIVATE HBN_HAS_ANIM_CONVERTER=1)
+    target_link_libraries(hbn_render_smoke PRIVATE anim_converter_core)
 endif()
 
 if(EXISTS "${HBN_ECS_ROOT}/renderer/src/app/window.h")
@@ -89,6 +713,13 @@ if(EXISTS "${HBN_ECS_ROOT}/renderer/src/app/window.h")
 endif()
 
 if(WIN32)
+    add_test(NAME hbn.render.scene_pick_d3d11 COMMAND hbn_render_pick_smoke)
+    set_tests_properties(hbn.render.scene_pick_d3d11 PROPERTIES
+        LABELS "render;pick"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
     set(hbn_render_golden "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_smoke.png")
     set(hbn_reference_golden_d3d11
         "${PROJECT_SOURCE_DIR}/tests/golden/ecs_graphics_reference_d3d11.png")
@@ -101,6 +732,95 @@ if(WIN32)
             "--golden=${hbn_render_golden}")
     set_tests_properties(hbn.render.smoke_d3d11 PROPERTIES
         LABELS "render;smoke"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    set(hbn_sprite_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_sprite_nine_slice.png")
+
+    add_test(NAME hbn.render.sprite_nine_slice_d3d11
+        COMMAND hbn_render_smoke --backend=d3d11 --frames=2 --scene=sprite
+            --screenshot=hbn_render_sprite_nine_slice_d3d11.png
+            "--golden=${hbn_sprite_golden}")
+    set_tests_properties(hbn.render.sprite_nine_slice_d3d11 PROPERTIES
+        LABELS "render;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.sprite_nine_slice_vulkan
+        COMMAND hbn_render_smoke --backend=vulkan --frames=2 --scene=sprite
+            --screenshot=hbn_render_sprite_nine_slice_vulkan.png
+            "--golden=${hbn_sprite_golden}")
+    set_tests_properties(hbn.render.sprite_nine_slice_vulkan PROPERTIES
+        LABELS "render;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    set(hbn_sprite_alpha_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_sprite_alpha.png")
+    add_test(NAME hbn.render.sprite_alpha_d3d11
+        COMMAND hbn_render_smoke --backend=d3d11 --frames=2 --scene=sprite_alpha
+            --screenshot=hbn_render_sprite_alpha_d3d11.png
+            "--golden=${hbn_sprite_alpha_golden}")
+    set_tests_properties(hbn.render.sprite_alpha_d3d11 PROPERTIES
+        LABELS "render;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.sprite_alpha_vulkan
+        COMMAND hbn_render_smoke --backend=vulkan --frames=2 --scene=sprite_alpha
+            --screenshot=hbn_render_sprite_alpha_vulkan.png
+            "--golden=${hbn_sprite_alpha_golden}")
+    set_tests_properties(hbn.render.sprite_alpha_vulkan PROPERTIES
+        LABELS "render;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    set(hbn_sprite_skin_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_sprite_skin.png")
+    add_test(NAME hbn.render.sprite_skin_d3d11
+        COMMAND hbn_render_smoke --backend=d3d11 --frames=2 --scene=sprite_skin
+            --screenshot=hbn_render_sprite_skin_d3d11.png
+            "--golden=${hbn_sprite_skin_golden}")
+    set_tests_properties(hbn.render.sprite_skin_d3d11 PROPERTIES
+        LABELS "render;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.sprite_skin_vulkan
+        COMMAND hbn_render_smoke --backend=vulkan --frames=2 --scene=sprite_skin
+            --screenshot=hbn_render_sprite_skin_vulkan.png
+            "--golden=${hbn_sprite_skin_golden}")
+    set_tests_properties(hbn.render.sprite_skin_vulkan PROPERTIES
+        LABELS "render;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    set(hbn_sprite_mask_golden
+        "${PROJECT_SOURCE_DIR}/tests/golden/hbn_render_sprite_mask.png")
+    add_test(NAME hbn.render.sprite_mask_d3d11
+        COMMAND hbn_render_smoke --backend=d3d11 --frames=2 --scene=sprite_mask
+            --screenshot=hbn_render_sprite_mask_d3d11.png
+            "--golden=${hbn_sprite_mask_golden}")
+    set_tests_properties(hbn.render.sprite_mask_d3d11 PROPERTIES
+        LABELS "render;sprite"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 30)
+
+    add_test(NAME hbn.render.sprite_mask_vulkan
+        COMMAND hbn_render_smoke --backend=vulkan --frames=2 --scene=sprite_mask
+            --screenshot=hbn_render_sprite_mask_vulkan.png
+            "--golden=${hbn_sprite_mask_golden}")
+    set_tests_properties(hbn.render.sprite_mask_vulkan PROPERTIES
+        LABELS "render;sprite"
         RESOURCE_LOCK hbn_gpu
         SKIP_RETURN_CODE 77
         TIMEOUT 30)
@@ -290,4 +1010,42 @@ if(WIN32)
             SKIP_RETURN_CODE 77
             TIMEOUT 30)
     endif()
+endif()
+
+if(TARGET hobi_new_game AND TARGET hbn_hello_plugin)
+    add_test(NAME hbn.plugin.game_runtime
+        COMMAND hobi_new_game --headless --frames=3 --no-audio
+            "--plugin=$<TARGET_FILE:hbn_hello_plugin>")
+    set_tests_properties(hbn.plugin.game_runtime PROPERTIES
+        LABELS integration
+        TIMEOUT 30)
+endif()
+
+if(TARGET hbn_plugin AND TARGET hbn_hello_plugin)
+    add_executable(hbn_plugin_smoke plugin_smoke.cpp)
+    target_link_libraries(hbn_plugin_smoke PRIVATE hbn_plugin)
+    target_compile_definitions(hbn_plugin_smoke PRIVATE
+        HBN_HELLO_PLUGIN="$<TARGET_FILE:hbn_hello_plugin>")
+    add_dependencies(hbn_plugin_smoke hbn_hello_plugin)
+    hbn_set_engine_warnings(hbn_plugin_smoke)
+    hbn_set_runtime_library(hbn_plugin_smoke)
+    set_target_properties(hbn_plugin_smoke PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.plugin.smoke COMMAND hbn_plugin_smoke)
+    set_tests_properties(hbn.plugin.smoke PROPERTIES
+        LABELS integration
+        TIMEOUT 30)
+endif()
+
+if(TARGET hbn_packager AND TARGET hbn_nav_bake AND TARGET hobi_editor)
+    add_test(NAME hbn.packager.ai_assets
+        COMMAND "${CMAKE_COMMAND}"
+            "-DPACKAGER=$<TARGET_FILE:hbn_packager>"
+            "-DNAV_BAKE=$<TARGET_FILE:hbn_nav_bake>"
+            "-DGAME=$<TARGET_FILE:hobi_editor>"
+            "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/packager_ai_assets"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/packager_ai_assets.cmake")
+    set_tests_properties(hbn.packager.ai_assets PROPERTIES
+        LABELS "integration;packager"
+        TIMEOUT 60)
 endif()

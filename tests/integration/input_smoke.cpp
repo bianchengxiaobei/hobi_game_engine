@@ -56,6 +56,21 @@ int main() {
         return 1;
     }
 
+    const hbn::InputUiFrame ui = input.uiFrame();
+    if (!ui.available || !ui.keys[0x57] || !ui.keys[0x44]) {
+        std::fprintf(stderr, "input smoke: UI keyboard frame missing W/D\n");
+        return 1;
+    }
+
+    input.setUiCapture(false, true, false);
+    snapshot = input.snapshot();
+    if (!input.uiCapturesKeyboard() || !near(snapshot.move.x, 0.0f) ||
+        !near(snapshot.move.y, 0.0f)) {
+        std::fprintf(stderr, "input smoke: UI keyboard capture did not mask movement\n");
+        return 1;
+    }
+    input.setUiCapture(false, false, false);
+
     input.injectKey('w', false);
     input.update(1.0 / 60.0);
     snapshot = input.snapshot();

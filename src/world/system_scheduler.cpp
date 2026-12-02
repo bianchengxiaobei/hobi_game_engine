@@ -1,4 +1,7 @@
 #include "hbn/world/system_scheduler.hpp"
+#include <hbn/core/profile.hpp>
+
+#include <tracy/Tracy.hpp>
 
 #include <algorithm>
 #include <utility>
@@ -157,12 +160,14 @@ std::size_t SystemScheduler::size(FramePhase phase) const noexcept {
 }
 
 void SystemScheduler::run(FramePhase phase, World& world, float dt) {
+    ZoneNamedN(hbnSchedulerZone, "SystemScheduler::run", hbn::profile::tracyEnabled());
     const std::size_t index = phaseIndex(phase);
     if (index >= kFramePhaseCount) {
         return;
     }
 
-    std::vector<std::pair<std::uint64_t, SystemFn>> snapshot;
+    auto& snapshot = runSnapshot_[index];
+    snapshot.clear();
     snapshot.reserve(phases_[index].size());
     for (const auto& entry : phases_[index]) {
         if (entry->active) {
@@ -180,6 +185,9 @@ void SystemScheduler::run(FramePhase phase, World& world, float dt) {
 void SystemScheduler::clear() noexcept {
     for (auto& entries : phases_) {
         entries.clear();
+    }
+    for (auto& snapshot : runSnapshot_) {
+        snapshot.clear();
     }
 }
 

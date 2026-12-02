@@ -8,11 +8,16 @@ its upstream license before a public release.
 | Component | Version / pin | License | Usage |
 |---|---|---|---|
 | EnTT | 3.16.0 (vcpkg) | MIT | ECS registry |
+| Box2D | 3.1.1 (vcpkg, optional) | MIT | Independent 2D physics (`HBN_ENABLE_PHYSICS2D`) |
 | bgfx / bx / bimg | fork pinned in `deps.lock.json` | BSD-2-Clause | Rendering backend |
 | GLFW | 3.4#1 (vcpkg override) | zlib | Window/input host |
 | Dear ImGui | v1.92.8-docking (`third_party/imgui`) | MIT | Debug UI |
 | glm | 1.0.3 (vcpkg) | MIT | Math |
 | FlatBuffers | 25.12.19 (vcpkg) | Apache-2.0 | Serialized data |
+| Recast Navigation | 1.6.0#1 (vcpkg) | Zlib | Navmesh bake/query (post-beta AI) |
+| BehaviorTree.CPP | 4.10.0 (vcpkg) | MIT | Behavior trees (post-beta AI) |
+| minitrace | 2023-04-23 (vcpkg) | MIT | BehaviorTree.CPP dependency |
+| tinyxml2 | 11.0.0 (vcpkg) | Zlib | BehaviorTree.CPP XML parser |
 | RmlUi | 6.3 (vcpkg) | MIT | UI documents |
 | OpenAL Soft | 1.25.2 (vcpkg) | LGPL-2.0-or-later AND BSD-3-Clause AND MIT | Audio runtime (dynamic library) |
 | sol2 | 3.5.0 (vcpkg) | MIT | Lua binding (post-beta) |
@@ -28,11 +33,20 @@ its upstream license before a public release.
 | lz4 | 1.9.x | BSD-2-Clause | Bundle compression |
 | stb_image / stb_image_resize | vendored | MIT or public domain | Image decode |
 | bc7enc | vendored | MIT | BC7 encode |
-| miniaudio / FFmpeg / VP9 / Opus | 后置 | 待核对 | 视频/音频解码 |
+| FFmpeg | 9.0.2#1 (vcpkg, dynamic) | LGPL-2.1-or-later (verify bundled codec licenses) | Video demux/decode; runtime allowlist VP9/Opus/WebM |
 
 ## Distribution notes
 
 - OpenAL Soft is linked dynamically; ship its license and allow replacement of
   the DLL as required by the LGPL.
+- Box2D is linked dynamically on Windows when `HBN_ENABLE_PHYSICS2D=ON`; ship
+  its MIT copyright notice with the `box2d.dll` copy.
+- FFmpeg is linked dynamically through vcpkg; ship the FFmpeg license/notice,
+  provide the corresponding source or written offer, and allow replacement of
+  the DLLs. Release review must confirm the default vcpkg build's H.264/AAC
+  decoders and the LGPL obligations; runtime video loading only allows
+  VP9/Opus/WebM.
+- `tests/fixtures/video/*.webm` are FFmpeg FATE sample vectors used only by
+  tests; source URLs and hashes are recorded in `tests/fixtures/video/SOURCE.md`.
 - Vendored sources retain their upstream license files under their directories.
 - Do not add a dependency without updating this file and `deps.lock.json`.

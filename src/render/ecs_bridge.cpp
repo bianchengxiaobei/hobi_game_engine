@@ -199,6 +199,11 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 item.instanceCount = batch->highWater;
                 item.batchKey = drawBatchKey(id, submeshIndex);
                 item.sortKey.renderQueue = material.renderQueue;
+                if (filter != nullptr) {
+                    item.sortKey.sortingLayer = filter->sortingLayer;
+                    item.sortKey.sortingOrder = filter->sortingOrder;
+                    item.sortKey.rendererPriority = filter->rendererPriority;
+                }
                 item.sortKey.stateKey = item.batchKey;
                 applyFilter(item, filter);
                 items_.push_back(item);
@@ -279,6 +284,11 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 item.instanceCount = 1;
                 item.batchKey = drawBatchKey(batchId, submeshIndex);
                 item.sortKey.renderQueue = material.renderQueue;
+                if (filter != nullptr) {
+                    item.sortKey.sortingLayer = filter->sortingLayer;
+                    item.sortKey.sortingOrder = filter->sortingOrder;
+                    item.sortKey.rendererPriority = filter->rendererPriority;
+                }
                 item.sortKey.stateKey = item.batchKey;
                 applyFilter(item, filter);
                 applyFrozenMotion(item, renderWorld_->flags()[slot]);
@@ -359,6 +369,11 @@ class EcsBatchDrawSourceAdapter final : public hbg::render::EcsDrawSource {
                 item.instanceCount = 1;
                 item.batchKey = drawBatchKey(batchId, submeshIndex);
                 item.sortKey.renderQueue = material.renderQueue;
+                if (filter != nullptr) {
+                    item.sortKey.sortingLayer = filter->sortingLayer;
+                    item.sortKey.sortingOrder = filter->sortingOrder;
+                    item.sortKey.rendererPriority = filter->rendererPriority;
+                }
                 item.sortKey.stateKey = item.batchKey;
                 applyFilter(item, filter);
                 applyFrozenMotion(item, renderWorld_->flags()[slot]);
@@ -1005,6 +1020,9 @@ struct EcsBridge::Impl {
     std::uint32_t cameraCullingMask = 0xffffffffU;
     EcsBridgeStats stats;
     bool initialized = false;
+#elif defined(HBN_HAS_HDRP)
+    EcsBridgeStats stats;
+    bool initialized = false;
 #endif
 };
 
@@ -1019,9 +1037,19 @@ bool EcsBridge::initialize(const EcsBridgeConfig& config, std::string* error) {
 bool EcsBridge::initializeWithResources(hbg::gfx::ResourceManager* resources,
                                         const EcsBridgeConfig& config, std::string* error) {
 #if !defined(HBN_HAS_HBG)
+#if defined(HBN_HAS_HDRP)
+    (void)resources;
+    (void)config;
+    impl_->initialized = true;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+#else
     (void)resources;
     (void)config;
     return fail(error, "hbg renderer is unavailable");
+#endif
 #else
     if (impl_->initialized) {
         if ((resources != nullptr) != impl_->store.gpuBacked()) {
@@ -1077,12 +1105,21 @@ void EcsBridge::shutdown() {
     impl_->cameraCullingMask = 0xffffffffU;
     impl_->stats = {};
     impl_->initialized = false;
+#elif defined(HBN_HAS_HDRP)
+    if (impl_ != nullptr) {
+        impl_->stats = {};
+        impl_->initialized = false;
+    }
 #endif
 }
 
 bool EcsBridge::initialized() const noexcept {
 #if !defined(HBN_HAS_HBG)
+#if defined(HBN_HAS_HDRP)
+    return impl_->initialized;
+#else
     return false;
+#endif
 #else
     return impl_->initialized;
 #endif
@@ -1090,8 +1127,16 @@ bool EcsBridge::initialized() const noexcept {
 
 bool EcsBridge::update(World& world, std::string* error) {
 #if !defined(HBN_HAS_HBG)
+#if defined(HBN_HAS_HDRP)
+    (void)world;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return impl_->initialized;
+#else
     (void)world;
     return fail(error, "hbg renderer is unavailable");
+#endif
 #else
     if (!impl_->initialized) {
         return fail(error, "render ECS bridge is not initialized");

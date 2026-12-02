@@ -1,4 +1,7 @@
 #include "hbn/world/world.hpp"
+#include <hbn/core/profile.hpp>
+
+#include <tracy/Tracy.hpp>
 
 #include <hbn/world/persistent_id_index.hpp>
 
@@ -39,6 +42,7 @@ PersistentId World::persistentId(entt::entity entity) const noexcept {
 void World::runPhase(FramePhase phase, float dt) { scheduler_.run(phase, *this, dt); }
 
 void World::runFrame(float dt) {
+    ZoneNamedN(hbnRunFrameZone, "World::runFrame", hbn::profile::tracyEnabled());
     for (std::size_t i = 0; i < static_cast<std::size_t>(FramePhase::EndFrame); ++i) {
         scheduler_.run(static_cast<FramePhase>(i), *this, dt);
     }
@@ -46,7 +50,12 @@ void World::runFrame(float dt) {
 }
 
 void World::endFrame(float dt) {
+    ZoneNamedN(hbnEndFrameZone, "World::endFrame", hbn::profile::tracyEnabled());
     scheduler_.run(FramePhase::EndFrame, *this, dt);
+    flushStructural();
+}
+
+void World::flushStructural() {
     commands_.flush(registry_);
     events_.update();
 }

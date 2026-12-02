@@ -1,5 +1,7 @@
 #include <hbn/render/transform.hpp>
 
+#include <hbn/render/lod_system.hpp>
+#include <hbn/render/world_transform.hpp>
 #include <hbn/world/components.hpp>
 
 #include <cmath>
@@ -23,7 +25,7 @@ bool fail(std::string* error, std::string message) {
     return false;
 }
 
-#if defined(HBN_HAS_HBG)
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
 
 Mat4 localMatrix(const LocalTransform& transform) {
     Quat rotation = transform.rotation;
@@ -74,7 +76,7 @@ Mat4 localMatrix(const LocalTransform& transform) {
 } // namespace
 
 bool updateLocalToWorld(entt::registry& registry, std::string* error) {
-#if !defined(HBN_HAS_HBG)
+#if !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
     (void)registry;
     return fail(error, "hbg renderer is unavailable");
 #else
@@ -122,10 +124,15 @@ bool updateLocalToWorld(entt::registry& registry, std::string* error) {
     }
 
     for (const auto& [entity, matrix] : matrices) {
+#if defined(HBN_HAS_HBG)
         components::LocalToWorld component;
+#else
+        WorldTransform component;
+#endif
         component.value = matrix;
-        registry.emplace_or_replace<components::LocalToWorld>(entity, component);
+        registry.emplace_or_replace<std::decay_t<decltype(component)>>(entity, component);
     }
+    LODSystem::update(registry);
     return true;
 #endif
 }

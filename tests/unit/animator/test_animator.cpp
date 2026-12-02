@@ -1,11 +1,13 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -32,10 +34,29 @@ hbn::asset::AssetGuid clipGuid(const std::uint8_t marker = 0x42) {
     return guid;
 }
 
+hbn::Quat multiply(const hbn::Quat& lhs, const hbn::Quat& rhs) {
+    return hbn::Quat{lhs.w * rhs.x + lhs.x * rhs.w + lhs.y * rhs.z - lhs.z * rhs.y,
+                     lhs.w * rhs.y - lhs.x * rhs.z + lhs.y * rhs.w + lhs.z * rhs.x,
+                     lhs.w * rhs.z + lhs.x * rhs.y - lhs.y * rhs.x + lhs.z * rhs.w,
+                     lhs.w * rhs.w - lhs.x * rhs.x - lhs.y * rhs.y - lhs.z * rhs.z};
+}
+
+hbn::Vec3 rotate(const hbn::Quat& rotation, const hbn::Vec3& value) {
+    const hbn::Vec3 u{rotation.x, rotation.y, rotation.z};
+    const hbn::Vec3 uv{u.y * value.z - u.z * value.y, u.z * value.x - u.x * value.z,
+                       u.x * value.y - u.y * value.x};
+    const hbn::Vec3 uuv{u.y * uv.z - u.z * uv.y, u.z * uv.x - u.x * uv.z, u.x * uv.y - u.y * uv.x};
+    return hbn::Vec3{value.x + 2.0f * (rotation.w * uv.x + uuv.x),
+                     value.y + 2.0f * (rotation.w * uv.y + uuv.y),
+                     value.z + 2.0f * (rotation.w * uv.z + uuv.z)};
+}
+
 #if defined(HBN_HAS_ANIM)
-std::vector<std::uint8_t> encodePositionClip(const float x, const float length = 1.0f) {
+std::vector<std::uint8_t> encodePositionClip(const float x, const float length = 1.0f,
+                                             const bool looping = false) {
     anim::BoneLocalClip clip;
     clip.length = length;
+    clip.looping = looping;
     anim::BoneChannel channel;
     channel.boneIndex = 0;
     channel.hasPosition = 1;
@@ -49,9 +70,11 @@ std::vector<std::uint8_t> encodePositionClip(const float x, const float length =
 
 std::vector<std::uint8_t> encodeMarkerPositionClip(const float x, const float markerNormalized,
                                                    const std::uint64_t marker,
-                                                   const float length = 1.0f) {
+                                                   const float length = 1.0f,
+                                                   const bool looping = false) {
     anim::BoneLocalClip clip;
     clip.length = length;
+    clip.looping = looping;
     anim::BoneChannel channel;
     channel.boneIndex = 0;
     channel.hasPosition = 1;
@@ -99,6 +122,31 @@ encodeMorphClip(const std::initializer_list<std::pair<const char*, float>> value
     }
     return anim::encodeClip(clip);
 }
+
+std::vector<std::uint8_t> encodeMorphPoseClip(const char* name, const float morphValue,
+                                              const float positionX, const float length = 1.0f,
+                                              const bool looping = true) {
+    anim::BoneLocalClip clip;
+    clip.length = length;
+    clip.looping = looping;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, positionX, 0.0f, 0.0f},
+        anim::Keyframe{length, positionX, 0.0f, 0.0f},
+    };
+    clip.channels.push_back(channel);
+    anim::PropertyChannel property;
+    property.path = anim::hashString("Mesh");
+    property.attribute = anim::hashString(name);
+    property.curve.keys = {
+        anim::Keyframe{0.0f, morphValue, 0.0f, 0.0f},
+        anim::Keyframe{length, morphValue, 0.0f, 0.0f},
+    };
+    clip.properties.push_back(property);
+    return anim::encodeClip(clip);
+}
 #endif
 
 hbn::PersistentId createJoint(hbn::World& world, hbn::PersistentId parent, const char* name,
@@ -113,6 +161,42 @@ hbn::PersistentId createJoint(hbn::World& world, hbn::PersistentId parent, const
     world.commands().flush(world.registry());
     return id;
 }
+
+struct JointWorld {
+    hbn::Vec3 position{};
+    hbn::Quat rotation{};
+};
+
+JointWorld jointWorld(hbn::World& world, const entt::entity entity) {
+    const hbn::LocalTransform* transform = world.registry().try_get<hbn::LocalTransform>(entity);
+    if (transform == nullptr) {
+        return {};
+    }
+    const hbn::Parent* parent = world.registry().try_get<hbn::Parent>(entity);
+    if (parent == nullptr || parent->value == entt::null) {
+        return JointWorld{transform->position, transform->rotation};
+    }
+    const JointWorld parentWorld = jointWorld(world, parent->value);
+    const hbn::Vec3 offset = rotate(parentWorld.rotation, transform->position);
+    return JointWorld{hbn::Vec3{parentWorld.position.x + offset.x,
+                                parentWorld.position.y + offset.y,
+                                parentWorld.position.z + offset.z},
+                      multiply(parentWorld.rotation, transform->rotation)};
+}
+
+struct TestGroundQuery : hbn::scene::AnimationGroundQuery {
+    hbn::scene::AnimationGroundHit result{};
+    mutable std::size_t calls = 0;
+
+    bool raycast(hbn::Vec3, hbn::Vec3, float, std::uint32_t, hbn::PersistentId,
+                 hbn::scene::AnimationGroundHit* hit) const override {
+        ++calls;
+        if (hit != nullptr) {
+            *hit = result;
+        }
+        return result.hit;
+    }
+};
 
 struct AnimationEventRecorder {
     std::vector<hbn::scene::AnimationEvent> events;
@@ -222,6 +306,730 @@ TEST_CASE("animator samples a clip onto skin joint local transforms") {
 
     REQUIRE(animator.update(world, 1.0f, &error));
     CHECK(hips.position.x == doctest::Approx(10.0f));
+#endif
+}
+
+TEST_CASE("animator installs an async decoded clip on update") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid(0x65);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &guid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+    REQUIRE(world.registry().valid(world.lookup(entityId)));
+
+    const std::vector<std::uint8_t> source = encodeMorphPoseClip("Async", 0.0f, 3.0f);
+    std::vector<std::byte> bytes(source.size());
+    for (std::size_t index = 0; index < source.size(); ++index) {
+        bytes[index] = std::byte{source[index]};
+    }
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setDecodeWorkerCount(2);
+    CHECK(animator.decodeWorkerCount() == 2);
+    std::string error;
+    REQUIRE(animator.decodeClipAsync(guid, std::move(bytes), &error));
+    CHECK(error.empty());
+
+    bool sampled = false;
+    for (int attempt = 0; attempt < 200 && !sampled; ++attempt) {
+        REQUIRE(animator.update(world, 0.0f, &error));
+        sampled = animator.stats().sampled > 0;
+        if (!sampled) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    REQUIRE(sampled);
+    CHECK(error.empty());
+    CHECK(animator.stats().residentClips == 1);
+    CHECK(animator.stats().decodeMs >= 0.0);
+#endif
+}
+
+TEST_CASE("animator caps async clip installs per update") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    std::vector<hbn::asset::AssetGuid> guids;
+    for (std::uint8_t index = 0; index < 4; ++index) {
+        const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+        const hbn::asset::AssetGuid guid = clipGuid(static_cast<std::uint8_t>(0x70 + index));
+        guids.push_back(guid);
+        world.commands().create({}, [&world, joint, guid](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    }
+    world.commands().flush(world.registry());
+
+    const std::vector<std::uint8_t> source = encodeMorphPoseClip("Budget", 0.0f, 1.0f);
+    hbn::scene::AnimatorSystem animator;
+    animator.setDecodeBudget(1);
+    CHECK(animator.decodeBudget() == 1);
+    std::string error;
+    for (const hbn::asset::AssetGuid& guid : guids) {
+        std::vector<std::byte> bytes(source.size());
+        for (std::size_t index = 0; index < source.size(); ++index) {
+            bytes[index] = std::byte{source[index]};
+        }
+        REQUIRE(animator.decodeClipAsync(guid, std::move(bytes), &error));
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().decodeBudgetSkipped > 0);
+    CHECK(animator.stats().sampled == 1);
+    CHECK(animator.stats().residentClips == 1);
+
+    for (int update = 0; update < 8 && animator.stats().residentClips < guids.size(); ++update) {
+        REQUIRE(animator.update(world, 0.0f, &error));
+    }
+    CHECK(error.empty());
+    CHECK(animator.stats().residentClips == guids.size());
+    CHECK(animator.stats().sampled == guids.size());
+#endif
+}
+
+TEST_CASE("animator keeps clips referenced by players resident") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x63);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x64);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &firstGuid, &secondGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+    REQUIRE(world.registry().valid(world.lookup(entityId)));
+
+    const std::vector<std::uint8_t> firstBytes = encodeMorphPoseClip("First", 0.0f, 0.0f);
+    const std::vector<std::uint8_t> secondBytes = encodeMorphPoseClip("Second", 1.0f, 0.0f);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+    animator.setClipCacheBudget(0, 1);
+    REQUIRE(animator.update(world, 0.1f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().residentClips == 2);
+    CHECK(animator.stats().evictedClips == 0);
+    CHECK(animator.stats().streamingBytes > 0);
+#endif
+}
+
+TEST_CASE("animator evicts idle clips to honor the cache budget") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x61);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x62);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &firstGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+    REQUIRE(world.registry().valid(world.lookup(entityId)));
+
+    const std::vector<std::uint8_t> firstBytes = encodeMorphPoseClip("First", 0.0f, 0.0f);
+    const std::vector<std::uint8_t> secondBytes = encodeMorphPoseClip("Second", 1.0f, 0.0f);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+    animator.setClipCacheBudget(0, 1);
+    REQUIRE(animator.update(world, 0.1f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().residentClips == 1);
+    CHECK(animator.stats().evictedClips == 1);
+    CHECK(animator.stats().streamingBytes > 0);
+
+    REQUIRE(animator.update(world, 0.1f, &error));
+    CHECK(animator.stats().residentClips == 1);
+    CHECK(animator.stats().evictedClips == 0);
+#endif
+}
+
+TEST_CASE("animator refreshes cached clips when the asset changes") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid(0x31);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &guid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &guid, &error](const float x) {
+        const std::vector<std::uint8_t> bytes = encodePositionClip(x);
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    const auto localX = [&world, joint]() {
+        return world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x;
+    };
+
+    decode(2.0f);
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(2.0f));
+
+    decode(7.0f);
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(7.0f));
+
+    animator.clearClips();
+    decode(9.0f);
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(9.0f));
+    CHECK(world.registry().valid(world.lookup(entityId)));
+#endif
+}
+
+TEST_CASE("animator blends a 1D blend tree") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x41);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x42);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &firstGuid, &secondGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.parameterX = 0.5f;
+            tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid, const float x) {
+        const std::vector<std::uint8_t> bytes = encodePositionClip(x, 1.0f, true);
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(firstGuid, 0.0f);
+    decode(secondGuid, 10.0f);
+
+    const auto localX = [&world, joint]() {
+        return world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x;
+    };
+    const entt::entity entity = world.lookup(entityId);
+    hbn::AnimationBlendTree* tree = world.registry().try_get<hbn::AnimationBlendTree>(entity);
+    REQUIRE(tree != nullptr);
+
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(5.0f));
+    CHECK(animator.stats().sampled == 1);
+    CHECK(animator.stats().bonesWritten == 1);
+    CHECK(animator.stats().blendTreeSamples == 2);
+    CHECK(animator.stats().failed == 0);
+
+    tree->parameterX = 0.25f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(2.5f));
+
+    tree->parameterX = 0.0f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(0.0f));
+
+    tree->parameterX = 1.0f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(10.0f));
+
+    tree->samples = {{1, 1.0f, 0.0f}, {0, 0.0f, 0.0f}};
+    tree->parameterX = 0.5f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(localX() == doctest::Approx(5.0f));
+
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(world.registry().get<hbn::AnimationPlayer>(entity).time == doctest::Approx(0.25f));
+    CHECK(localX() == doctest::Approx(5.0f));
+#endif
+}
+
+TEST_CASE("animator blends a directional 2D blend tree") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid rightGuid = clipGuid(0x50);
+    const hbn::asset::AssetGuid upGuid = clipGuid(0x51);
+    const hbn::asset::AssetGuid leftGuid = clipGuid(0x52);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &rightGuid, &upGuid, &leftGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {rightGuid, upGuid, leftGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.mode = hbn::AnimationBlendMode::Directional2D;
+            tree.parameterX = 0.70710678f;
+            tree.parameterY = 0.70710678f;
+            tree.samples = {{0, 1.0f, 0.0f}, {1, 0.0f, 1.0f}, {2, -1.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid,
+                                            const std::vector<std::uint8_t>& bytes) {
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(rightGuid, encodePositionClip(0.0f, 1.0f, true));
+    decode(upGuid, encodePositionClip(10.0f, 1.0f, true));
+    decode(leftGuid, encodePositionClip(20.0f, 1.0f, true));
+
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().failed == 0);
+    CHECK(animator.stats().blendTreeSamples == 2);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(5.0f));
+
+    hbn::AnimationBlendTree* tree =
+        world.registry().try_get<hbn::AnimationBlendTree>(world.lookup(entityId));
+    REQUIRE(tree != nullptr);
+    tree->parameterX = 0.8660254f;
+    tree->parameterY = 0.5f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(10.0f / 3.0f));
+#endif
+}
+
+TEST_CASE("animator blends a cartesian 2D blend tree") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x53);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x54);
+    const hbn::asset::AssetGuid thirdGuid = clipGuid(0x55);
+    const hbn::asset::AssetGuid fourthGuid = clipGuid(0x56);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &firstGuid, &secondGuid, &thirdGuid, &fourthGuid,
+                                     joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid, thirdGuid, fourthGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.mode = hbn::AnimationBlendMode::Cartesian2D;
+            tree.parameterX = 0.5f;
+            tree.parameterY = 0.5f;
+            tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}, {2, 0.0f, 1.0f}, {3, 1.0f, 1.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid,
+                                            const std::vector<std::uint8_t>& bytes) {
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(firstGuid, encodePositionClip(0.0f, 1.0f, true));
+    decode(secondGuid, encodePositionClip(10.0f, 1.0f, true));
+    decode(thirdGuid, encodePositionClip(20.0f, 1.0f, true));
+    decode(fourthGuid, encodePositionClip(30.0f, 1.0f, true));
+
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().failed == 0);
+    CHECK(animator.stats().blendTreeSamples == 4);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(15.0f));
+#endif
+}
+
+TEST_CASE("animator fires blend tree events from the dominant clip") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x43);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x44);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &firstGuid, &secondGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.parameterX = 0.0f;
+            tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const std::vector<std::uint8_t> firstBytes =
+        encodeMarkerPositionClip(0.0f, 0.5f, hbn::fnv1a64("Hit"), 1.0f, true);
+    const std::vector<std::uint8_t> secondBytes = encodePositionClip(10.0f, 1.0f, true);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().eventsFired == 1);
+    CHECK(animator.stats().blendTreeSamples == 1);
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events[0].entity == world.lookup(entityId));
+    CHECK(recorder.events[0].name == hbn::fnv1a64("Hit"));
+    CHECK(recorder.events[0].normalizedTime == doctest::Approx(0.5f));
+#endif
+}
+
+TEST_CASE("animator rejects unsupported blend tree combinations") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x45);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x46);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &firstGuid, &secondGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const std::vector<std::uint8_t> firstBytes = encodePositionClip(0.0f, 1.0f, true);
+    const std::vector<std::uint8_t> secondBytes = encodePositionClip(10.0f, 1.0f, true);
+    const std::span<const std::byte> firstData(
+        reinterpret_cast<const std::byte*>(firstBytes.data()), firstBytes.size());
+    const std::span<const std::byte> secondData(
+        reinterpret_cast<const std::byte*>(secondBytes.data()), secondBytes.size());
+    REQUIRE(animator.decodeClip(firstGuid, firstData, &error));
+    REQUIRE(animator.decodeClip(secondGuid, secondData, &error));
+
+    const entt::entity entity = world.lookup(entityId);
+    hbn::AnimationBlendTree* tree = world.registry().try_get<hbn::AnimationBlendTree>(entity);
+    REQUIRE(tree != nullptr);
+    tree->synchronizePhase = false;
+    CHECK_FALSE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().failed == 1);
+    CHECK(error.find("synchronized") != std::string::npos);
+
+    tree->synchronizePhase = true;
+
+    hbn::AnimationStateMachine machine;
+    machine.enabled = true;
+    world.registry().emplace<hbn::AnimationStateMachine>(entity, machine);
+    CHECK_FALSE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().failed == 1);
+    CHECK(error.find("state machine") != std::string::npos);
+#endif
+}
+
+TEST_CASE("animator blends a 1D blend tree with layers") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x47);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x48);
+    const hbn::asset::AssetGuid layerGuid = clipGuid(0x49);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &firstGuid, &secondGuid, &layerGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid, layerGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.parameterX = 0.5f;
+            tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid, const float x) {
+        const std::vector<std::uint8_t> bytes = encodePositionClip(x, 1.0f, true);
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(firstGuid, 0.0f);
+    decode(secondGuid, 10.0f);
+    decode(layerGuid, 20.0f);
+
+    const entt::entity entity = world.lookup(entityId);
+    hbn::AnimationPlayer& player = world.registry().get<hbn::AnimationPlayer>(entity);
+    hbn::AnimationLayer layer;
+    layer.clipIndex = 2;
+    layer.speed = 0.0f;
+    layer.weight = 1.0f;
+    layer.targetWeight = 1.0f;
+    player.layers.push_back(layer);
+
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0f));
+    CHECK(animator.stats().blendTreeSamples == 2);
+    CHECK(animator.stats().layersSampled == 1);
+    CHECK(animator.stats().layerBonesBlended == 1);
+    CHECK(animator.stats().failed == 0);
+#endif
+}
+
+TEST_CASE("animator applies dominant blend tree root motion") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid motionGuid = clipGuid(0x4a);
+    const hbn::asset::AssetGuid staticGuid = clipGuid(0x4b);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &motionGuid, &staticGuid, joint](const entt::entity entity) {
+            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {motionGuid, staticGuid};
+            player.applyRootMotion = true;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.parameterX = 0.0f;
+            tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+        });
+    world.commands().flush(world.registry());
+
+    anim::BoneLocalClip motion;
+    motion.length = 1.0f;
+    motion.looping = true;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 10.0f},
+        anim::Keyframe{1.0f, 10.0f, 10.0f, 0.0f},
+    };
+    motion.channels.push_back(channel);
+    const std::vector<std::uint8_t> motionBytes = anim::encodeClip(motion);
+    const std::vector<std::uint8_t> staticBytes = encodePositionClip(0.0f, 1.0f, true);
+    const std::span<const std::byte> motionData(
+        reinterpret_cast<const std::byte*>(motionBytes.data()), motionBytes.size());
+    const std::span<const std::byte> staticData(
+        reinterpret_cast<const std::byte*>(staticBytes.data()), staticBytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(motionGuid, motionData, &error));
+    REQUIRE(animator.decodeClip(staticGuid, staticData, &error));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().rootMotionApplied == 0);
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(animator.stats().rootMotionApplied == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(entityId)).position.x ==
+          doctest::Approx(5.0f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(0.0f));
+#endif
+}
+
+TEST_CASE("animator blends morph weights in a 1D blend tree") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid firstGuid = clipGuid(0x4c);
+    const hbn::asset::AssetGuid secondGuid = clipGuid(0x4d);
+    const hbn::asset::AssetGuid layerGuid = clipGuid(0x4e);
+    const hbn::asset::AssetGuid additiveGuid = clipGuid(0x4f);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &firstGuid, &secondGuid, &layerGuid, &additiveGuid,
+                                     joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {firstGuid, secondGuid, layerGuid, additiveGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationBlendTree tree;
+            tree.enabled = true;
+            tree.parameterX = 0.5f;
+            tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(tree));
+            hbn::MorphWeights morph;
+            morph.weights = {0.0f};
+            morph.targetNames = {"Shift"};
+            world.registry().emplace<hbn::MorphWeights>(entity, std::move(morph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid,
+                                            const std::vector<std::uint8_t>& bytes) {
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(firstGuid, encodeMorphPoseClip("Shift", 0.0f, 0.0f));
+    decode(secondGuid, encodeMorphPoseClip("Shift", 1.0f, 10.0f));
+    decode(layerGuid, encodeMorphPoseClip("Shift", 0.8f, 20.0f));
+    decode(additiveGuid, encodeMorphPoseClip("Shift", 0.1f, 30.0f));
+
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().failed == 0);
+    CHECK(animator.stats().morphChannelsApplied == 2);
+    CHECK(animator.stats().morphWeightsUpdated == 1);
+    CHECK(world.registry().get<hbn::MorphWeights>(world.lookup(entityId)).weights[0] ==
+          doctest::Approx(0.5f));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(5.0f));
+
+    hbn::AnimationPlayer& player =
+        world.registry().get<hbn::AnimationPlayer>(world.lookup(entityId));
+    hbn::AnimationLayer layer;
+    layer.clipIndex = 2;
+    layer.speed = 0.0f;
+    layer.weight = 1.0f;
+    layer.targetWeight = 1.0f;
+    player.layers.push_back(layer);
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().failed == 0);
+    CHECK(animator.stats().layersSampled == 1);
+    CHECK(animator.stats().morphChannelsApplied == 3);
+    CHECK(world.registry().get<hbn::MorphWeights>(world.lookup(entityId)).weights[0] ==
+          doctest::Approx(0.8f));
+
+    hbn::AnimationLayer additiveLayer;
+    additiveLayer.clipIndex = 3;
+    additiveLayer.speed = 0.0f;
+    additiveLayer.weight = 1.0f;
+    additiveLayer.targetWeight = 1.0f;
+    additiveLayer.additive = true;
+    player.layers.push_back(additiveLayer);
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().failed == 0);
+    CHECK(animator.stats().layersSampled == 2);
+    CHECK(animator.stats().morphChannelsApplied == 4);
+    CHECK(world.registry().get<hbn::MorphWeights>(world.lookup(entityId)).weights[0] ==
+          doctest::Approx(0.9f));
 #endif
 }
 
@@ -1127,6 +1935,7 @@ TEST_CASE("animator reports missing clips and rejects invalid skeletons") {
     CHECK_FALSE(error.empty());
 
     invalid.joints = {joint};
+    invalid.inverseBindMatrices = {hbn::Mat4::identity(), hbn::Mat4::identity()};
     CHECK_FALSE(hbn::scene::buildSkeleton(world, invalid, skeleton, &error));
 #endif
 }
@@ -1292,6 +2101,43 @@ TEST_CASE("animator applies root motion from the root bone") {
             player.applyRootMotion = true;
             world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
         });
+    const hbn::PersistentId drivenId =
+        world.commands().create({}, [&world, joint, guid](const entt::entity entity) {
+            hbn::LocalTransform owner;
+            world.registry().emplace<hbn::LocalTransform>(entity, owner);
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            player.applyRootMotion = true;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            world.registry().emplace<hbn::CharacterController>(entity, hbn::CharacterController{});
+        });
+    const hbn::PersistentId ikId =
+        world.commands().create({}, [&world, joint, guid](const entt::entity entity) {
+            hbn::LocalTransform owner;
+            world.registry().emplace<hbn::LocalTransform>(entity, owner);
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            player.applyRootMotion = true;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationRig rig;
+            rig.bones = {{hbn::AnimationBoneRole::Hips, "Root"}};
+            world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+            hbn::AnimationFootIK foot;
+            foot.useGroundQuery = false;
+            foot.left.space = hbn::AnimationIKSpace::World;
+            foot.left.position = hbn::Vec3{0.0f, -1.0f, 0.0f};
+            foot.right.positionWeight = 0.0f;
+            foot.hipOffset = 0.1f;
+            world.registry().emplace<hbn::AnimationFootIK>(entity, std::move(foot));
+        });
     world.commands().flush(world.registry());
 
     anim::Skeleton source;
@@ -1320,10 +2166,413 @@ TEST_CASE("animator applies root motion from the root bone") {
           doctest::Approx(0.0f));
 
     REQUIRE(animator.update(world, 0.5f, &error));
-    CHECK(animator.stats().rootMotionApplied == 1);
+    CHECK(animator.stats().rootMotionApplied == 3);
     CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(renderableId)).position.x ==
           doctest::Approx(5.0f));
     CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
           doctest::Approx(0.0f));
+
+    const hbn::LocalTransform& ikTransform =
+        world.registry().get<hbn::LocalTransform>(world.lookup(ikId));
+    CHECK(ikTransform.position.x == doctest::Approx(5.0f));
+    CHECK(ikTransform.position.y == doctest::Approx(0.0f));
+
+    const entt::entity driven = world.lookup(drivenId);
+    const hbn::LocalTransform& drivenTransform = world.registry().get<hbn::LocalTransform>(driven);
+    const hbn::CharacterController& controller =
+        world.registry().get<hbn::CharacterController>(driven);
+    CHECK(drivenTransform.position.x == doctest::Approx(0.0f));
+    CHECK(controller.rootMotionTranslation.x == doctest::Approx(5.0f));
+    CHECK(controller.rootMotionRotation == hbn::Quat::identity());
+    CHECK(controller.hasRootMotion);
+#endif
+}
+
+TEST_CASE("animator applies hand IK in world and entity target spaces") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId upper = createJoint(world, {}, "UpperArm", hbn::Vec3{});
+    const hbn::PersistentId lower =
+        createJoint(world, upper, "LowerArm", hbn::Vec3{1.0f, 0.0f, 0.0f});
+    const hbn::PersistentId hand = createJoint(world, lower, "Hand", hbn::Vec3{1.0f, 0.0f, 0.0f});
+    const hbn::asset::AssetGuid guid = clipGuid(0x71);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &guid, upper, lower, hand](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {upper, lower, hand};
+            binding.inverseBindMatrices = {hbn::Mat4::identity(), hbn::Mat4::identity(),
+                                           hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationRig rig;
+            rig.bones = {{hbn::AnimationBoneRole::LeftUpperArm, "UpperArm"},
+                         {hbn::AnimationBoneRole::LeftLowerArm, "LowerArm"},
+                         {hbn::AnimationBoneRole::LeftHand, "Hand"}};
+            world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+            hbn::AnimationHandIK ik;
+            ik.left.space = hbn::AnimationIKSpace::World;
+            ik.left.position = hbn::Vec3{1.0f, 1.0f, 0.0f};
+            world.registry().emplace<hbn::AnimationHandIK>(entity, std::move(ik));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 1.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 1);
+    CHECK(animator.stats().ikFailures == 0);
+    const JointWorld reached = jointWorld(world, world.lookup(hand));
+    CHECK(reached.position.x == doctest::Approx(1.0f));
+    CHECK(reached.position.y == doctest::Approx(1.0f));
+    CHECK(reached.position.z == doctest::Approx(0.0f));
+
+    const hbn::PersistentId target =
+        world.commands().create({}, [&world](const entt::entity entity) {
+            world.registry().emplace<hbn::LocalTransform>(
+                entity, hbn::LocalTransform{hbn::Vec3{0.5f, 1.5f, 0.0f}});
+        });
+    world.commands().flush(world.registry());
+    hbn::AnimationHandIK* ik =
+        world.registry().try_get<hbn::AnimationHandIK>(world.lookup(entityId));
+    REQUIRE(ik != nullptr);
+    ik->left.space = hbn::AnimationIKSpace::Entity;
+    ik->left.entity = target;
+
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 1);
+    const JointWorld entityReached = jointWorld(world, world.lookup(hand));
+    CHECK(entityReached.position.x == doctest::Approx(0.5f));
+    CHECK(entityReached.position.y == doctest::Approx(1.5f));
+    CHECK(entityReached.position.z == doctest::Approx(0.0f));
+#endif
+}
+
+TEST_CASE("animator caps IK chains by budget") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId leftUpper = createJoint(world, {}, "LeftUpperArm", hbn::Vec3{});
+    const hbn::PersistentId leftLower =
+        createJoint(world, leftUpper, "LeftLowerArm", hbn::Vec3{1.0f, 0.0f, 0.0f});
+    const hbn::PersistentId leftHand =
+        createJoint(world, leftLower, "LeftHand", hbn::Vec3{1.0f, 0.0f, 0.0f});
+    const hbn::PersistentId rightUpper =
+        createJoint(world, {}, "RightUpperArm", hbn::Vec3{0.0f, 0.0f, 2.0f});
+    const hbn::PersistentId rightLower =
+        createJoint(world, rightUpper, "RightLowerArm", hbn::Vec3{1.0f, 0.0f, 0.0f});
+    const hbn::PersistentId rightHand =
+        createJoint(world, rightLower, "RightHand", hbn::Vec3{1.0f, 0.0f, 0.0f});
+    const hbn::asset::AssetGuid guid = clipGuid(0x75);
+    world.commands().create({}, [&world, &guid, leftUpper, leftLower, leftHand, rightUpper,
+                                 rightLower, rightHand](const entt::entity entity) {
+        hbn::SkinBinding binding;
+        binding.joints = {leftUpper, leftLower, leftHand, rightUpper, rightLower, rightHand};
+        binding.inverseBindMatrices.assign(binding.joints.size(), hbn::Mat4::identity());
+        world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+        hbn::AnimationPlayer player;
+        player.clips = {guid};
+        world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        hbn::AnimationRig rig;
+        rig.bones = {{hbn::AnimationBoneRole::LeftUpperArm, "LeftUpperArm"},
+                     {hbn::AnimationBoneRole::LeftLowerArm, "LeftLowerArm"},
+                     {hbn::AnimationBoneRole::LeftHand, "LeftHand"},
+                     {hbn::AnimationBoneRole::RightUpperArm, "RightUpperArm"},
+                     {hbn::AnimationBoneRole::RightLowerArm, "RightLowerArm"},
+                     {hbn::AnimationBoneRole::RightHand, "RightHand"}};
+        world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+        hbn::AnimationHandIK ik;
+        ik.left.space = hbn::AnimationIKSpace::World;
+        ik.left.position = hbn::Vec3{1.5f, 1.0f, 0.0f};
+        ik.right.space = hbn::AnimationIKSpace::World;
+        ik.right.position = hbn::Vec3{1.5f, 1.0f, 2.0f};
+        world.registry().emplace<hbn::AnimationHandIK>(entity, std::move(ik));
+    });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setIKChainBudget(1);
+    CHECK(animator.ikChainBudget() == 1);
+    std::string error;
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 1.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().animators == 1);
+    CHECK(animator.stats().missingSkeletons == 0);
+    CHECK(animator.stats().ikChains == 1);
+    CHECK(animator.stats().ikFailures == 0);
+    CHECK(animator.stats().ikChainBudgetSkipped == 1);
+    CHECK(animator.stats().lastIKIssue == hbn::scene::AnimationIKIssue::BudgetExceeded);
+    CHECK(jointWorld(world, world.lookup(leftHand)).position.y == doctest::Approx(1.0f));
+    CHECK(jointWorld(world, world.lookup(rightHand)).position.y == doctest::Approx(0.0f));
+
+    animator.setIKChainBudget(0);
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 2);
+    CHECK(animator.stats().ikChainBudgetSkipped == 0);
+    CHECK(jointWorld(world, world.lookup(rightHand)).position.y == doctest::Approx(1.0f));
+#endif
+}
+
+TEST_CASE("animator applies foot IK through a ground query and target fallback") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId hips = createJoint(world, {}, "Hips", hbn::Vec3{});
+    const hbn::PersistentId upper = createJoint(world, hips, "LeftUpperLeg", hbn::Vec3{});
+    const hbn::PersistentId lower =
+        createJoint(world, upper, "LeftLowerLeg", hbn::Vec3{0.0f, -1.0f, 0.0f});
+    const hbn::PersistentId foot =
+        createJoint(world, lower, "LeftFoot", hbn::Vec3{0.0f, -1.0f, 0.0f});
+    const hbn::asset::AssetGuid guid = clipGuid(0x72);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &guid, hips, upper, lower, foot](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {hips, upper, lower, foot};
+            binding.inverseBindMatrices = {hbn::Mat4::identity(), hbn::Mat4::identity(),
+                                           hbn::Mat4::identity(), hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationRig rig;
+            rig.bones = {{hbn::AnimationBoneRole::Hips, "Hips"},
+                         {hbn::AnimationBoneRole::LeftUpperLeg, "LeftUpperLeg"},
+                         {hbn::AnimationBoneRole::LeftLowerLeg, "LeftLowerLeg"},
+                         {hbn::AnimationBoneRole::LeftFoot, "LeftFoot"}};
+            world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+            hbn::AnimationFootIK ik;
+            ik.useGroundQuery = true;
+            ik.maxStepHeight = 0.5f;
+            ik.footOffset = 0.1f;
+            ik.right.positionWeight = 0.0f;
+            world.registry().emplace<hbn::AnimationFootIK>(entity, std::move(ik));
+        });
+    world.commands().flush(world.registry());
+
+    TestGroundQuery ground;
+    ground.result.hit = true;
+    ground.result.position = hbn::Vec3{0.0f, -2.0f, 0.0f};
+    ground.result.normal = hbn::Vec3{0.0f, 1.0f, 0.0f};
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setGroundQuery(&ground);
+    std::string error;
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 1.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(ground.calls == 1);
+    CHECK(animator.stats().ikChains == 1);
+    CHECK(animator.stats().ikFailures == 0);
+    CHECK(animator.stats().ikGroundQueries == 1);
+    CHECK(animator.stats().ikGroundHits == 1);
+    CHECK(animator.stats().lastIKIssue == hbn::scene::AnimationIKIssue::None);
+    const JointWorld grounded = jointWorld(world, world.lookup(foot));
+    CHECK(grounded.position.y == doctest::Approx(-1.9f));
+
+    hbn::AnimationFootIK* ik =
+        world.registry().try_get<hbn::AnimationFootIK>(world.lookup(entityId));
+    REQUIRE(ik != nullptr);
+    ik->left.rotationWeight = 1.0f;
+    ground.result.normal = hbn::Vec3{0.0f, 0.8f, 0.6f};
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikFailures == 0);
+    const hbn::Vec3 footUp =
+        rotate(jointWorld(world, world.lookup(foot)).rotation, hbn::Vec3{0.0f, 1.0f, 0.0f});
+    CHECK(footUp.y == doctest::Approx(0.8f));
+    CHECK(footUp.z == doctest::Approx(0.6f));
+
+    ik->left.rotationWeight = 0.0f;
+    ik->hipOffset = 0.1f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikFailures == 0);
+    CHECK(jointWorld(world, world.lookup(upper)).position.y == doctest::Approx(-0.1f));
+
+    ground.result.hit = false;
+    ik->hipOffset = 0.0f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 0);
+    CHECK(animator.stats().ikFailures == 0);
+    CHECK(animator.stats().ikGroundMisses == 1);
+    CHECK(animator.stats().lastIKIssue == hbn::scene::AnimationIKIssue::GroundMiss);
+
+    ground.result.hit = true;
+    animator.setGroundQuery(nullptr);
+    ik->right.positionWeight = 0.0f;
+    ik->left.space = hbn::AnimationIKSpace::World;
+    ik->left.position = hbn::Vec3{0.0f, -1.5f, 0.0f};
+    ik->left.rotation = hbn::Quat{0.0f, 0.0f, 0.258819f, 0.965926f};
+    ik->left.rotationWeight = 1.0f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 1);
+    CHECK(animator.stats().ikFailures == 0);
+    CHECK(animator.stats().ikMissingGroundQueries == 1);
+    CHECK(animator.stats().lastIKIssue == hbn::scene::AnimationIKIssue::GroundQueryMissing);
+    const JointWorld fallback = jointWorld(world, world.lookup(foot));
+    CHECK(fallback.position.y == doctest::Approx(-1.5f));
+    const hbn::Vec3 fallbackUp = rotate(fallback.rotation, hbn::Vec3{0.0f, 1.0f, 0.0f});
+    CHECK(fallbackUp.x == doctest::Approx(-0.5f).epsilon(0.001));
+    CHECK(fallbackUp.y == doctest::Approx(0.866025f).epsilon(0.001));
+#endif
+}
+
+TEST_CASE("animator applies clamped head look-at") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId head = createJoint(world, {}, "Head", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid(0x73);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &guid, head](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {head};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationRig rig;
+            rig.bones = {{hbn::AnimationBoneRole::Head, "Head"}};
+            world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+            hbn::AnimationLookAtIK ik;
+            ik.target.space = hbn::AnimationIKSpace::World;
+            ik.target.position = hbn::Vec3{10.0f, 0.0f, 0.0f};
+            ik.maxYawDegrees = 90.0f;
+            ik.maxPitchDegrees = 60.0f;
+            ik.clampWeight = 1.0f;
+            world.registry().emplace<hbn::AnimationLookAtIK>(entity, std::move(ik));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 1.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 1);
+    hbn::Vec3 forward =
+        rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(forward.x == doctest::Approx(1.0f).epsilon(0.001));
+    CHECK(forward.y == doctest::Approx(0.0f).epsilon(0.001));
+    CHECK(forward.z == doctest::Approx(0.0f).epsilon(0.001));
+
+    hbn::AnimationLookAtIK* ik =
+        world.registry().try_get<hbn::AnimationLookAtIK>(world.lookup(entityId));
+    REQUIRE(ik != nullptr);
+    ik->target.position = hbn::Vec3{0.0f, 10.0f, 0.0f};
+    REQUIRE(animator.update(world, 0.0f, &error));
+    forward = rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(forward.y == doctest::Approx(std::sin(1.0471975512f)).epsilon(0.001));
+    CHECK(forward.z == doctest::Approx(std::cos(1.0471975512f)).epsilon(0.001));
+
+    ik->clampWeight = 0.0f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    forward = rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(forward.y == doctest::Approx(1.0f).epsilon(0.001));
+
+    ik->clampWeight = 0.5f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    forward = rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(forward.y == doctest::Approx(std::sin(1.308996939f)).epsilon(0.001));
+
+    ik->clampWeight = 1.0f;
+    ik->target.position = hbn::Vec3{0.0f, 0.0f, -10.0f};
+    REQUIRE(animator.update(world, 0.0f, &error));
+    forward = rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(std::abs(forward.z) == doctest::Approx(0.0f).epsilon(0.001));
+    CHECK(std::abs(forward.x) == doctest::Approx(1.0f).epsilon(0.001));
+#endif
+}
+
+TEST_CASE("animator distributes look-at across body and eyes") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId hips = createJoint(world, {}, "Hips", hbn::Vec3{});
+    const hbn::PersistentId spine = createJoint(world, hips, "Spine", hbn::Vec3{0.0f, 1.0f, 0.0f});
+    const hbn::PersistentId chest = createJoint(world, spine, "Chest", hbn::Vec3{0.0f, 1.0f, 0.0f});
+    const hbn::PersistentId neck = createJoint(world, chest, "Neck", hbn::Vec3{0.0f, 0.5f, 0.0f});
+    const hbn::PersistentId head = createJoint(world, neck, "Head", hbn::Vec3{0.0f, 0.5f, 0.0f});
+    const hbn::PersistentId leftEye =
+        createJoint(world, head, "LeftEye", hbn::Vec3{0.1f, 0.0f, 0.4f});
+    const hbn::PersistentId rightEye =
+        createJoint(world, head, "RightEye", hbn::Vec3{-0.1f, 0.0f, 0.4f});
+    const hbn::asset::AssetGuid guid = clipGuid(0x74);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &guid, hips, spine, chest, neck, head, leftEye,
+                                     rightEye](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {hips, spine, chest, neck, head, leftEye, rightEye};
+            binding.inverseBindMatrices.assign(binding.joints.size(), hbn::Mat4::identity());
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationRig rig;
+            rig.bones = {{hbn::AnimationBoneRole::Hips, "Hips"},
+                         {hbn::AnimationBoneRole::Spine, "Spine"},
+                         {hbn::AnimationBoneRole::Chest, "Chest"},
+                         {hbn::AnimationBoneRole::Neck, "Neck"},
+                         {hbn::AnimationBoneRole::Head, "Head"},
+                         {hbn::AnimationBoneRole::LeftEye, "LeftEye"},
+                         {hbn::AnimationBoneRole::RightEye, "RightEye"}};
+            world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+            hbn::AnimationLookAtIK ik;
+            ik.target.space = hbn::AnimationIKSpace::World;
+            ik.target.position = hbn::Vec3{10.0f, 0.0f, 0.0f};
+            ik.bodyWeight = 0.5f;
+            ik.headWeight = 0.0f;
+            ik.clampWeight = 1.0f;
+            world.registry().emplace<hbn::AnimationLookAtIK>(entity, std::move(ik));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 1.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 1);
+    const hbn::Vec3 headForward =
+        rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    const hbn::Vec3 hipsForward =
+        rotate(jointWorld(world, world.lookup(hips)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(headForward.x > 0.6f);
+    CHECK(hipsForward.x > 0.05f);
+
+    hbn::AnimationLookAtIK* ik =
+        world.registry().try_get<hbn::AnimationLookAtIK>(world.lookup(entityId));
+    REQUIRE(ik != nullptr);
+    ik->bodyWeight = 0.0f;
+    ik->eyesWeight = 1.0f;
+    REQUIRE(animator.update(world, 0.0f, &error));
+    const hbn::Vec3 stillHead =
+        rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    const hbn::Vec3 leftForward =
+        rotate(jointWorld(world, world.lookup(leftEye)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    const hbn::Vec3 rightForward =
+        rotate(jointWorld(world, world.lookup(rightEye)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(stillHead.z > 0.99f);
+    CHECK(leftForward.x > 0.9f);
+    CHECK(rightForward.x > 0.9f);
 #endif
 }

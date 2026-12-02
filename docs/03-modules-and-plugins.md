@@ -1,4 +1,4 @@
-# 03 模块与插件
+﻿# 03 模块与插件
 
 ## 1. 两级模块
 
@@ -92,23 +92,28 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 
 | 模块 | Target | 依赖 | 提供服务 | 关键系统 |
 |---|---|---|---|---|
-| core | `hbn_core` | 无 | 日志/断言/时间/线程/ID/math 别名 | - |
+| core | `hbn_core` | 无 | 日志/断言/时间/线程/ID/math 别名/Job 系统（`jobs::parallelFor`） | - |
 | platform | `hbn_platform` | core | `PlatformService` | - |
 | world | `hbn_world` | core | `World`、调度、命令缓冲 | - |
-| plugin | `hbn_plugin` | core, platform, world | `PluginHost`、`ForeignComponentStore` | 插件加载/系统/POD 组件 |
+| plugin | `hbn_plugin` | core, platform, world | `PluginHost`、`PluginManager`、`PluginLibraryCache`、`ForeignComponentStore` | 插件加载/系统/POD 组件/热重载 |
 | reflection | `hbn_reflection` | core | `ComponentBinder`、meta 注册 | - |
 | diagnostics | `hbn_diagnostics` | core, platform | `DiagnosticsService` | 统计、崩溃、Tracy |
+| l10n | `hbn_l10n` | core | `LocalizationService`、`Catalog`、`TranslationTable` | 平铺文案表、catalog、fallback、占位符校验 |
 | input | `hbn_input` | core, platform | `InputService`（insys） | InputSystem |
 | asset | `hbn_asset` | core, platform | `AssetService`（Parcel） | Streaming |
 | render | `hbn_render` | core, platform, world | `EcsBridge`、`RenderDevice`（Capability/截图）、`RenderSubmitSystem` | TransformSystem/Extraction/EcsBatchBuilder/ForwardRenderer |
 | scene | `hbn_scene` | world, asset, animation, camera, platform, render(private) | 场景/设置/存档/Prefab、SceneResolve、相机/灯同步、动画播放 | SceneLoader/SceneSettingsLoader/SceneWriter/Prefab/SceneResolveSystem/CameraSyncSystem/LightSyncSystem/AnimatorSystem |
+| physics | `hbn_physics` | core, world, scene; Jolt(private) | `PhysicsWorld` | Jolt 刚体/碰撞、height field、角色/射线 layer mask、ECS Transform 同步 |
+| physics2d | `hbn_physics2d` | core, world, scene; Box2D(private, optional) | `Physics2DWorld` | Box2D 2D 刚体/碰撞、sprite 形状、层掩码、sensor、raycast、2D joint、ECS Transform 同步 |
 | animation | `hbn_animation` | core; AnimancerCpp(private, optional) | `AnimationClip`/`Skeleton`/`Pose` 采样 | - |
 | camera | `hbn_camera` | world | `CameraService` | CameraRigSystem |
 | timeline | `hbn_timeline` | world, asset, scene; anim(private) | `TimelineService` | TimelineSystem |
+| vfx | `hbn_vfx` | core, world, asset, scene, render(private) | `VfxSystem`、`VfxEmitter`、`VfxSimulation`、`VfxCaps`（统一 API；A CPU 粒子，B1 hdrp `.vfxb` GPU） | CPU 粒子共享 billboard sprite 批处理、曲线/排序、scene-depth 软粒子与 unlit；便携 `.vfx.json` effect asset；hdrp `assetPath` 走实例 handle，支持动态生命周期/播放控制/属性；ecs 走便携降级或缺失资产回退；场景/Prefab/编辑器/C# 已接 |
 | audio | `hbn_audio` | core, asset | `AudioService` | AudioSystem |
-| ui | `hbn_ui` | core, render, input | `UiService` | UiLayout/Render |
-| script_csharp | `hbn_script_csharp` | world, reflection, asset | `ScriptService` | ScriptUpdate/Late |
-| editor | `hbn_editor` | 全部（可选） | 编辑器 | 编辑期系统 |
+| ui | `hbn_ui` | core, input, render（l10n 可选） | `UiService`（RmlUi 文档/输入捕获/本地化 attach/setLocalizedText） | UiLayout/RmlUi render pass |
+| script_csharp | `hbn_script_csharp` | core、world、scene；FlatBuffers private；组件桥 manifest 生成 | `ScriptService`、`ScriptUpdateSystem`、`ScriptCompiler`、`ScriptHotReloadController` | hostfxr/ALC + FlatBuffers PropertyBag + ECS Script + managed Entity/Transform 生命周期 + manifest 生成的组件 Get/Set/Has（LocalTransform/Layer/Camera）+ Physics/Character host callback + dotnet build 触发 |
+| session | `hbn_session` | core、world、platform、asset、scene、render、physics、camera、animation、script_csharp；app public | `RuntimeSession`、`RuntimeSystems`（P1 v0：场景、变换、物理、脚本、动画、相机、渲染、截图） | 持有/组合单 World 的运行时阶段，供 CLI run、game、PIE 共用；可选 VFX/audio/timeline/UI/nav/AI/streaming 待 SESSION-004 |
+| editor | `hbn_editor` | script_csharp、scene、world、asset、platform、core（可选） | `EditorConsole`、`ScriptBuildPanel`、`EditorPackPanel`、`EditorAssetBrowser`、`EditorAssetDrop`、`EditorHierarchy`、`EditorInspector`、`EditorCommandStack`、`EditorEntityOps`、`EditorViewportCamera`、`EditorPieSession`、`EditorSceneSnapshot`、`CSharpEditorUiHost` | `hobi_editor` ImGui 脚本编译/热重载/可点击与过滤/上下排序/拖拽改父级/Shift/Ctrl 多选/Ctrl+A 全选/多选中心 gizmo/可编辑变换/Transform 增删与 Name/Layer/Disabled/Script 检查器/脚本类型列表/编辑快照 Undo/Redo/相机轨道缩放聚焦/PIE 独立 World 快照 + play World 脚本 tick/场景快照保存加载/Package 面板调用 hbn_packager/Parcel manifest 资产列表过滤选择/MeshAsset 插入场景；LocalTransform 实体立方体预览/地面网格/统计/选中高亮/鼠标轨道缩放/GPU 场景点选（CPU 回退）/X/Y/Z 移动/旋转/缩放 gizmo/世界本地坐标/Shift 吸附/递归删实体/浅拷贝；通用 MeshRenderer 桥接、GPU 场景点选与 ImGui 编辑器壳、主菜单/Viewport/Panels/Inspector 停靠、C# 声明式工具面板（含 collectible ALC 热重载、实体可选列表、Name/Disabled/Transform/MeshRenderer/SpriteRenderer/Camera/Light/AudioSource/RigidBody/Collider/RigidBody2D/Collider2D/Joint2D/Joint/CharacterController/WheeledVehicle/Ragdoll/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/Morph/Animation/BlendTree/IK/CompoundCollider/VideoPlayer/Script/SpriteMask/VfxEmitter 编辑与组件增删）已接入 |
 | game | `hobi_new_game` | 全部 | 可执行 | - |
 
 M0-13 的 `hbn_full` 是接口聚合 target：`hbn_min` + `hbn_plugin` + `hbg_app`/`ecs_core`/
@@ -122,8 +127,40 @@ M4 起加入 `hbn_render`（TransformSystem、RenderWorld 提取、EcsBatchBuild
 链接这些 target。
 真正的服务模块在 M1/M4 逐步替换这些底层 target。
 
-后置模块：`hbn_vfx`、`hbn_video`、`hbn_terrain`、`hbn_water`、`hbn_vegetation`、
-`hbn_net`、`hbn_ai`、`hbn_script_lua`、`hbn_script_python`。
+后置模块：`hbn_streaming`（世界分区/流式/HLOD）、`hbn_terrain`、`hbn_water`、
+`hbn_vegetation`、`hbn_video`、`hbn_net`、`hbn_nav`、`hbn_ai`、`hbn_script_lua`、
+`hbn_script_python`。`hbn_terrain` 已落地 `.hbnterrain` schema、R16/R32
+heightfield、RGBA8 splat 解码、descriptor+payload 装配置、4 级 LOD/skirt 网格、
+CPU 高度采样/LOD 滞回、程序化 mesh 注册、chunk cache 预算、MeshRenderer 实体与
+heightfield 碰撞接线；文件与 `AssetService` 包内 payload 加载、程序化 mesh
+延迟移除队列、自动 LOD 接缝裙边、splat atlas/标准材质已完成，atlas 已按
+固定槽位自动接入 chunk cache；Tier 1 atlas 初始上传与 `imageRevisions` 驱动的
+槽位重传已由双端 render smoke 验证，双端接缝渲染后续。`hbn_vfx` 已进入
+A(P1) + B1 阶段（CPU 便携后端批处理/曲线/场景编辑/C# + hdrp `.vfxb` GPU），ecs GPU 仍后置；
+`hbn_streaming` 已有 cell 槽位、`WorldPartition`、`CellState`、`StreamingPlan`、
+`.hbnworld` 解析、同步/异步 `StreamingService` 与 `AssetCellSceneSource`；
+异步 Ready 文档经 `SceneLoader::instantiateDeferred` 在 EndFrame 提交；
+cell 生命周期事件经 `World::events()` 派发，`ICellContentProvider` 可注入
+sidecar 内容，`.hbnworld` 支持 `registerWorldMigration` 迁移链；
+`bakeWorldPartition` 提供确定性 cell 切分核心，`hbn_world_bake --partition`
+输出 cell `.hbns` 与 `.hbnworld`，`--package` 额外输出 Parcel SceneAsset 包与
+`sceneMetadata` sidecar，`--manifest-cache` 输出二进制 `.hbnworldc`；
+跨 cell 组件引用默认保留并标记两侧 cell 为 `alwaysLoaded`；
+`WorldPartitionPanel` 提供编辑器 cell 列表/状态数据模型；
+`WorldPartitionCellEditor` 支持 `.hbns` cell 的独立 World 打开/保存；
+`LocalCellSceneSource` 为编辑器 PIE 读取本地 cell；
+`StreamingService` 支持 pin、一次性 force load/unload 与调试统计/最后错误。
+`HBN_ENABLE_STREAMING` 默认 OFF。
+大世界模块规划见 `docs/23-large-world.md`。
+AI 与导航模块（`hbn_nav`、`hbn_ai`）规划见 `docs/25-ai-navigation.md`；
+`hbn_nav` 已以 `HBN_ENABLE_NAV`（默认 OFF）落地单 tile 构建/查询与
+`NavAgentSystem`；`hbn_ai` 已以 `HBN_ENABLE_AI`（默认 OFF）落地
+BehaviorTree.CPP XML/JSON、内置节点与黑板/输出队列，测试待复跑。
+视频模块（`hbn_video`）按 D038 规划：FFmpeg(vcpkg 默认动态库) + VP9/Opus/WebM，
+双后端 GPU YUV，运行时 codec 白名单；模块边界、阶段与验收见 `docs/27-video.md`。
+V0 骨架、V1 VP9 解码、V2 Opus/PCM/A-V、V3a fullscreen GPU YUV、V3b
+ecs/hdrp surface pass、V4a 字幕/UI overlay 与 V4b Timeline `HBN.VideoTrack`
+已落地，默认 `HBN_ENABLE_VIDEO=OFF`；golden 已覆盖双后端 surface/fullscreen。
 
 ## 4. 服务接口（跨模块唯一通道）
 
@@ -255,6 +292,11 @@ core/platform/world/diagnostics。
 | PIE 重启 | 先 detach 全部插件系统，释放插件资产，再重载脚本域；不 FreeLibrary |
 | 退出 | detach -> 卸载资产 -> FreeLibrary |
 | 崩溃隔离 | 插件异常被宿主捕获并禁用该插件；记录日志 |
+
+当前代码已落地 V1 单插件 `PluginHost` 清理与 `PluginManager` 多插件、帧边界
+quiesce、热重载、PIE suspend 与基础状态/统计；V2 第一阶段已加入主线程校验、
+异常/SEH 包裹、资源配额、看门狗与组件字节统计，长时 soak/详细泄漏报告待补；
+进程外沙箱属 V3。规划与验收见 `docs/28-plugin-lifecycle.md`。
 
 ## 6. 模块清单文件
 

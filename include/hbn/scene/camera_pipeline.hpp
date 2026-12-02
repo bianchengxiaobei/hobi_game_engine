@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 
 #include <hbn/camera/camera.hpp>
@@ -14,6 +15,8 @@ namespace hbn {
 class World;
 
 namespace scene {
+
+class SceneOcclusionQuery;
 
 class CameraPipeline {
   public:
@@ -42,6 +45,8 @@ class CameraPipeline {
     camera::CameraService service_;
     camera::CameraRigSystem rigs_;
     CameraSyncSystem sync_;
+    std::shared_ptr<SceneOcclusionQuery> occlusion_;
+    World* occlusionWorld_ = nullptr;
 };
 
 } // namespace scene

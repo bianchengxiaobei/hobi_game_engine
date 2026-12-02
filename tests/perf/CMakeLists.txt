@@ -1,3 +1,35 @@
+if(TARGET hbn_core)
+    add_executable(hbn_jobs_bench jobs_bench.cpp)
+    target_link_libraries(hbn_jobs_bench PRIVATE hbn_core)
+    hbn_set_engine_warnings(hbn_jobs_bench)
+    hbn_set_runtime_library(hbn_jobs_bench)
+    set_target_properties(hbn_jobs_bench PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.jobs.bench_parallel
+        COMMAND hbn_jobs_bench --items=1000000 --repeats=5
+            --budget-ms=$<IF:$<CONFIG:Debug>,1000.0,500.0>)
+    set_tests_properties(hbn.jobs.bench_parallel PROPERTIES
+        LABELS "core;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+endif()
+
+if(TARGET hbn_scene)
+    add_executable(hbn_vfx_particles_bench vfx_particles_bench.cpp)
+    target_link_libraries(hbn_vfx_particles_bench PRIVATE hbn_scene)
+    hbn_set_engine_warnings(hbn_vfx_particles_bench)
+    hbn_set_runtime_library(hbn_vfx_particles_bench)
+    set_target_properties(hbn_vfx_particles_bench PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.vfx.bench_particles
+        COMMAND hbn_vfx_particles_bench --particles=50000 --repeats=7
+            --budget-ms=$<IF:$<CONFIG:Debug>,200.0,50.0>)
+    set_tests_properties(hbn.vfx.bench_particles PROPERTIES
+        LABELS "vfx;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+endif()
+
 if(TARGET hbn_scene AND TARGET hbn_animation)
     add_executable(hbn_animator_bench animator_bench.cpp)
     target_link_libraries(hbn_animator_bench PRIVATE hbn_scene hbn_animation)
@@ -18,13 +50,48 @@ if(TARGET hbn_scene AND TARGET hbn_animation)
         LABELS "anim;perf"
         SKIP_RETURN_CODE 77
         TIMEOUT 120)
+
+    add_test(NAME hbn.animator.bench_ik_100
+        COMMAND hbn_animator_bench --instances=100 --bones=11 --warmup=10
+            --frames=$<IF:$<CONFIG:Debug>,20,60> --ik
+            --budget-ms=$<IF:$<CONFIG:Debug>,20.0,4.0>)
+    set_tests_properties(hbn.animator.bench_ik_100 PROPERTIES
+        LABELS "anim;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+
+    add_test(NAME hbn.animator.bench_blend_1000
+        COMMAND hbn_animator_bench --instances=1000 --bones=8 --warmup=10
+            --frames=$<IF:$<CONFIG:Debug>,20,60> --blend
+            --budget-ms=$<IF:$<CONFIG:Debug>,20.0,8.0>)
+    set_tests_properties(hbn.animator.bench_blend_1000 PROPERTIES
+        LABELS "anim;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
 endif()
 
-if(NOT WIN32 OR NOT TARGET hbg_app OR NOT TARGET ecs_core OR NOT TARGET ecs_gpu OR
-   NOT TARGET hbn_render)
-    return()
+if(TARGET hbn_streaming AND TARGET hbn_scene)
+    add_executable(hbn_streaming_bench streaming_bench.cpp)
+    target_link_libraries(hbn_streaming_bench PRIVATE hbn_streaming hbn_scene)
+    hbn_set_engine_warnings(hbn_streaming_bench)
+    hbn_set_runtime_library(hbn_streaming_bench)
+    set_target_properties(hbn_streaming_bench PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.streaming.bench_stream
+        COMMAND hbn_streaming_bench --frames=$<IF:$<CONFIG:Debug>,120,240>
+            --budget-ms=$<IF:$<CONFIG:Debug>,200.0,16.0>)
+    set_tests_properties(hbn.streaming.bench_stream PROPERTIES
+        LABELS "streaming;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
 endif()
 
+set(hbn_render_bench_available FALSE)
+if(WIN32 AND TARGET hbg_app AND TARGET ecs_core AND TARGET ecs_gpu AND TARGET hbn_render)
+    set(hbn_render_bench_available TRUE)
+endif()
+
+if(hbn_render_bench_available)
 add_executable(hbn_render_static_bench static_bench.cpp)
 target_link_libraries(hbn_render_static_bench PRIVATE hbn_render hbg_app ecs_core ecs_gpu)
 hbn_set_engine_warnings(hbn_render_static_bench)
@@ -36,6 +103,15 @@ if(EXISTS "${HBN_ECS_ROOT}/renderer/src/app/window.h")
     if(hbn_ecs_window_header MATCHES "glfwWindow")
         target_compile_definitions(hbn_render_static_bench PRIVATE HBN_ECS_HAS_WINDOW_GLFW_HANDLE=1)
     endif()
+endif()
+
+set(hbn_static_bench_has_ui FALSE)
+if(TARGET hbn_ui AND HBN_ENABLE_UI AND TARGET RmlUi::RmlUi)
+    set(hbn_static_bench_has_ui TRUE)
+    target_link_libraries(hbn_render_static_bench PRIVATE hbn_ui)
+    target_compile_definitions(hbn_render_static_bench PRIVATE
+        HBN_STATIC_BENCH_HAS_UI=1
+        HBN_STATIC_BENCH_UI_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../integration")
 endif()
 
 foreach(backend d3d11 vulkan)
@@ -51,3 +127,69 @@ foreach(backend d3d11 vulkan)
         SKIP_RETURN_CODE 77
         TIMEOUT 240)
 endforeach()
+
+if(hbn_static_bench_has_ui)
+    add_test(NAME hbn.render.bench_composite_d3d11
+        COMMAND hbn_render_static_bench --backend=d3d11
+            --count=$<IF:$<CONFIG:Debug>,200000,1000000>
+            --visible=100000 --batch=1000 --width=1920 --height=1080
+            --ui-documents=10 --warmup=10
+            --frames=$<IF:$<CONFIG:Debug>,20,60>
+            --budget-ms=$<IF:$<CONFIG:Debug>,40,16.6>)
+    set_tests_properties(hbn.render.bench_composite_d3d11 PROPERTIES
+        LABELS "render;perf;ui"
+        RESOURCE_LOCK hbn_gpu
+        SKIP_RETURN_CODE 77
+        TIMEOUT 240)
+endif()
+
+endif()
+
+if(TARGET hbn_ai AND TARGET hbn_nav)
+    add_executable(hbn_ai_nav_bench ai_nav_bench.cpp)
+    target_link_libraries(hbn_ai_nav_bench PRIVATE hbn_ai hbn_nav hbn_scene hbn_world hbn_core)
+    if(WIN32)
+        target_link_libraries(hbn_ai_nav_bench PRIVATE psapi)
+    endif()
+    hbn_set_engine_warnings(hbn_ai_nav_bench)
+    hbn_set_runtime_library(hbn_ai_nav_bench)
+    set_target_properties(hbn_ai_nav_bench PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.ai.bench_bt_nav_200
+        COMMAND hbn_ai_nav_bench --mode=bt_nav --agents=200 --frames=60 --warmup=10
+            --budget-ms=$<IF:$<CONFIG:Debug>,100.0,8.0>)
+    set_tests_properties(hbn.ai.bench_bt_nav_200 PROPERTIES
+        LABELS "ai;nav;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+
+    add_test(NAME hbn.nav.bench_agents_1000
+        COMMAND hbn_ai_nav_bench --mode=nav --agents=1000 --frames=60 --warmup=10
+            --budget-ms=$<IF:$<CONFIG:Debug>,100.0,6.0>)
+    set_tests_properties(hbn.nav.bench_agents_1000 PROPERTIES
+        LABELS "nav;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+    add_test(NAME hbn.ai.soak_bt_nav_200
+        COMMAND hbn_ai_nav_bench --mode=bt_nav --agents=200 --frames=600 --warmup=10
+            --budget-ms=$<IF:$<CONFIG:Debug>,100.0,8.0>)
+    set_tests_properties(hbn.ai.soak_bt_nav_200 PROPERTIES
+        LABELS "ai;nav;perf;soak"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 180)
+
+    add_test(NAME hbn.nav.bench_build_1km
+        COMMAND hbn_ai_nav_bench --mode=build --half-size=500 --cell-size=1.0
+            --budget-ms=$<IF:$<CONFIG:Debug>,30000.0,30000.0>)
+    set_tests_properties(hbn.nav.bench_build_1km PROPERTIES
+        LABELS "nav;perf;slow"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+    add_test(NAME hbn.nav.bench_path_1000
+        COMMAND hbn_ai_nav_bench --mode=path --queries=1000
+            --budget-ms=$<IF:$<CONFIG:Debug>,5.0,1.0>)
+    set_tests_properties(hbn.nav.bench_path_1000 PROPERTIES
+        LABELS "nav;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+endif()

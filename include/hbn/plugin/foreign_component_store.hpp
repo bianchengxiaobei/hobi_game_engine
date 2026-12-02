@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include <hbn/plugin/abi.h>
 
@@ -16,6 +17,13 @@ struct ForeignComponentType {
     std::uint32_t alignment = 0;
     std::uint32_t version = 0;
     std::uint32_t flags = 0;
+};
+
+struct ForeignComponentAllocation {
+    std::uint64_t typeId = 0;
+    std::string name;
+    std::size_t count = 0;
+    std::size_t bytes = 0;
 };
 
 class ForeignComponentStore {
@@ -43,6 +51,8 @@ class ForeignComponentStore {
     void clear() noexcept;
 
     std::size_t entityCount() const noexcept;
+    std::size_t allocatedBytes() const noexcept;
+    std::vector<ForeignComponentAllocation> allocations() const;
 
   private:
     void releaseValue(std::uint64_t typeId, void* data) const noexcept;
@@ -53,6 +63,7 @@ class ForeignComponentStore {
 
     std::unordered_map<std::uint64_t, ForeignComponentType> types_;
     std::unordered_map<HbnEntity, EntityComponents> entities_;
+    mutable std::size_t allocatedBytes_ = 0;
 };
 
 } // namespace hbn::plugin

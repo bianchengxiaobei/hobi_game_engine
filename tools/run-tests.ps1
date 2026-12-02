@@ -1,10 +1,17 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
-    [ValidateSet("auto", "quick", "anim", "camera", "timeline", "vfx", "data", "render", "ui", "editor", "full")]
+    [ValidateSet("auto", "quick", "physics", "anim", "camera", "timeline", "vfx", "audio", "data", "render", "ui", "editor", "cli", "video", "sandbox", "ai", "full")]
     [string]$Mode = "auto",
     [ValidateSet("Debug", "Release")]
     [string]$Config = "Release",
     [string]$Filter = "",
+    [string]$Agent = "",
+    [string]$BuildDir = "",
+    [string]$Scope = "",
+    [int]$Parallel = 0,
+    [switch]$Ninja,
+    [switch]$Reconfigure,
+    [switch]$Reset,
     [switch]$SkipBuild,
     [switch]$DryRun
 )
@@ -17,26 +24,568 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $StdDir = Join-Path $RepoRoot "build\win-$($Config.ToLowerInvariant())"
 $FullDir = Join-Path $RepoRoot "build\render-smoke"
 
+if (-not $Agent -and $env:HBN_AGENT) {
+    $Agent = $env:HBN_AGENT
+}
+if (-not $Agent -and -not $BuildDir -and $env:OPENCODE -and $env:OPENCODE_PID) {
+    $Agent = "opencode-$env:OPENCODE_PID"
+}
+if ($Agent) {
+    if ($Agent -notmatch '^[A-Za-z0-9._-]+$') {
+        throw "invalid -Agent '$Agent': use letters, digits, '.', '_' or '-'"
+    }
+    $sccacheDir = Join-Path $RepoRoot "build\_sccache"
+    if (-not $DryRun -and -not (Test-Path -LiteralPath $sccacheDir)) {
+        $null = New-Item -ItemType Directory -Path $sccacheDir -Force
+    }
+    if (-not $env:SCCACHE_DIR) {
+        $env:SCCACHE_DIR = $sccacheDir
+    }
+    if (-not $env:SCCACHE_CACHE_SIZE) {
+        $env:SCCACHE_CACHE_SIZE = "20G"
+    }
+}
+if ($Reconfigure -and -not $Agent) {
+    throw "-Reconfigure requires -Agent"
+}
+if ($Ninja -and -not $Agent) {
+    throw "-Ninja requires -Agent"
+}
+if ($Reset -and -not $Agent) {
+    throw "-Reset requires -Agent (or set HBN_AGENT/OPENCODE_PID)"
+}
+if ($Reset -and $SkipBuild) {
+    throw "-Reset cannot be combined with -SkipBuild"
+}
+if ($BuildDir -and -not [System.IO.Path]::IsPathRooted($BuildDir)) {
+    $BuildDir = Join-Path $RepoRoot $BuildDir
+}
+
 function Invoke-Tool {
     param(
         [Parameter(Mandatory = $true)][string]$Exe,
-        [Parameter(Mandatory = $true)][string[]]$Arguments
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [string]$WorkDir = ""
     )
     $line = "$Exe $($Arguments -join ' ')"
     Write-Host "==> $line"
     if ($DryRun) {
         return
     }
-    & $Exe @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "command failed with exit code ${LASTEXITCODE}: $line"
+    $exitCode = 0
+    $previousErrorAction = $ErrorActionPreference
+    $nativePreference = $null
+    if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+        $nativePreference = $PSNativeCommandUseErrorActionPreference
+        $PSNativeCommandUseErrorActionPreference = $false
+    }
+    if ($WorkDir) {
+        Push-Location -LiteralPath $WorkDir
+    }
+    try {
+        $ErrorActionPreference = "Continue"
+        & $Exe @Arguments
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+        if ($null -ne $nativePreference) {
+            $PSNativeCommandUseErrorActionPreference = $nativePreference
+        }
+        if ($WorkDir) {
+            Pop-Location
+        }
+    }
+    if ($exitCode -ne 0) {
+        throw "command failed with exit code ${exitCode}: $line"
     }
 }
 
 function Require-BuildDir {
     param([string]$Path)
+    if ($DryRun) {
+        return
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $Path "CMakeCache.txt"))) {
         throw "build directory is not configured: $Path"
+    }
+}
+
+function Test-PathInScope {
+    param([string]$Path, [string[]]$Prefixes)
+    $normalized = $Path.Replace('\', '/').ToLowerInvariant()
+    foreach ($prefix in $Prefixes) {
+        $normalizedPrefix = $prefix.ToLowerInvariant()
+        if ($normalized -eq $normalizedPrefix -or $normalized.StartsWith($normalizedPrefix + '/')) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-ScopePrefixes {
+    param([string]$Value)
+    if (-not $Value) {
+        return @()
+    }
+    return @($Value -split '[;,]' |
+        ForEach-Object { $_.Trim().Replace('\', '/').TrimEnd('/') } |
+        Where-Object { $_ })
+}
+
+function Get-AgentTier {
+    param([string]$Mode)
+    switch ($Mode) {
+        "physics" { return "cpu" }
+        "anim" { return "cpu" }
+        "camera" { return "cpu" }
+        "timeline" { return "cpu" }
+        "audio" { return "cpu" }
+        "ai" { return "ai" }
+        "video" { return "video" }
+        "sandbox" { return "cpu" }
+        "full" { return "full" }
+        default { return "base" }
+    }
+}
+
+function Get-LaneExpectation {
+    param([string]$Tier)
+    $expected = [ordered]@{
+        HBN_ENABLE_NAV = "OFF"
+        HBN_ENABLE_AI = "OFF"
+        HBN_ENABLE_VIDEO = "OFF"
+        HBN_ENABLE_STREAMING = "OFF"
+        HBN_ENABLE_EDITOR = "ON"
+        HBN_ENABLE_AUDIO = "ON"
+        HBN_ENABLE_UI = "ON"
+        HBN_ENABLE_SCRIPT_CSHARP = "ON"
+        HBN_ENABLE_VFX = "ON"
+        HBN_BUILD_TESTS = "ON"
+        VCPKG_MANIFEST_INSTALL = "OFF"
+    }
+    switch ($Tier) {
+        "ai" {
+            $expected["HBN_ENABLE_NAV"] = "ON"
+            $expected["HBN_ENABLE_AI"] = "ON"
+            $expected["HBN_BUILD_NAV_BAKE"] = "ON"
+        }
+        "video" {
+            $expected["HBN_ENABLE_VIDEO"] = "ON"
+        }
+        "full" {
+            $expected["HBN_ENABLE_NAV"] = "ON"
+            $expected["HBN_ENABLE_AI"] = "ON"
+            $expected["HBN_ENABLE_VIDEO"] = "ON"
+            $expected["HBN_ENABLE_STREAMING"] = "ON"
+            $expected["HBN_BUILD_NAV_BAKE"] = "ON"
+            $expected["HBN_BUILD_WORLD_BAKE"] = "ON"
+        }
+    }
+    if ($Tier -in @("cpu", "ai")) {
+        $expected["HBN_HDRP_AUTO"] = "OFF"
+        $expected["HBN_ECS_ROOT"] = ""
+        $expected["HBN_HDRP_ROOT"] = ""
+    }
+    return $expected
+}
+
+function Get-CacheValues {
+    param([string]$Path)
+    $values = @{}
+    foreach ($line in [System.IO.File]::ReadLines($Path)) {
+        if ($line -match '^([A-Za-z0-9_]+):[A-Za-z]+=(.*)$') {
+            $values[$matches[1]] = $matches[2]
+        }
+    }
+    return $values
+}
+
+function Get-LocalDependencyArgs {
+    param([switch]$NoRenderer)
+    $cacheCandidates = @(
+        (Join-Path $RepoRoot "build\render-smoke\CMakeCache.txt"),
+        (Join-Path $RepoRoot "build\full-debug\CMakeCache.txt"),
+        (Join-Path $RepoRoot "build\win-debug\CMakeCache.txt"),
+        (Join-Path $RepoRoot "build\win-release\CMakeCache.txt")
+    )
+    $keys = @(
+        "HBN_ECS_ROOT",
+        "HBN_HDRP_ROOT",
+        "HBN_ECS_VFX_ROOT",
+        "HBN_PARCEL_ROOT",
+        "HBN_INPUT_ROOT",
+        "HBN_ANIM_ROOT",
+        "HBN_CAMERA_ROOT",
+        "HBN_TIMELINE_ROOT",
+        "HBN_FFMPEG_ROOT",
+        "HBG_BGFX_CMAKE_DIR",
+        "HBG_BGFX_SOURCE_DIR",
+        "HBG_GLFW_DIR",
+        "HBG_CGLTF_DIR",
+        "HBG_MIKKTSPACE_DIR",
+        "HBG_NLOHMANN_JSON_DIR",
+        "BGFX_DIR",
+        "BIMG_DIR",
+        "BX_DIR"
+    )
+    $rendererKeys = @(
+        "HBN_ECS_ROOT",
+        "HBN_HDRP_ROOT",
+        "HBN_ECS_VFX_ROOT",
+        "HBG_BGFX_CMAKE_DIR",
+        "HBG_BGFX_SOURCE_DIR",
+        "HBG_GLFW_DIR",
+        "HBG_CGLTF_DIR",
+        "HBG_MIKKTSPACE_DIR",
+        "HBG_NLOHMANN_JSON_DIR",
+        "BGFX_DIR",
+        "BIMG_DIR",
+        "BX_DIR"
+    )
+    $pairs = [ordered]@{}
+    foreach ($cache in $cacheCandidates) {
+        if (-not (Test-Path -LiteralPath $cache)) {
+            continue
+        }
+        try {
+            $values = Get-CacheValues $cache
+        }
+        catch {
+            continue
+        }
+        foreach ($key in $keys) {
+            if ($NoRenderer -and $key -in $rendererKeys) {
+                continue
+            }
+            $value = $values[$key]
+            if ($value -and -not $pairs.Contains($key) -and (Test-Path -LiteralPath $value)) {
+                $pairs[$key] = $value
+            }
+        }
+    }
+
+    $hdrpRoot = $null
+    if (-not $NoRenderer) {
+        $hdrpRoot = $pairs["HBN_HDRP_ROOT"]
+    }
+    if ($hdrpRoot) {
+        $hdrpDeps = Join-Path $hdrpRoot "build\vs2022\_deps"
+        $hdrpMap = [ordered]@{
+            HBG_BGFX_CMAKE_DIR = "bgfx.cmake-src"
+            HBG_BGFX_SOURCE_DIR = "bgfx-src"
+            HBG_GLFW_DIR = "glfw-src"
+            HBG_CGLTF_DIR = "cgltf-src"
+            HBG_MIKKTSPACE_DIR = "mikktspace-src"
+            HBG_NLOHMANN_JSON_DIR = "nlohmann_json-src"
+            BGFX_DIR = "bgfx-src"
+            BIMG_DIR = "bimg-src"
+            BX_DIR = "bx-src"
+        }
+        foreach ($entry in $hdrpMap.GetEnumerator()) {
+            $candidate = Join-Path $hdrpDeps $entry.Value
+            if (-not $pairs.Contains($entry.Key) -and (Test-Path -LiteralPath $candidate)) {
+                $pairs[$entry.Key] = $candidate
+            }
+        }
+    }
+
+    $result = @()
+    foreach ($entry in $pairs.GetEnumerator()) {
+        $result += "-D$($entry.Key)=$($entry.Value)"
+    }
+    return $result
+}
+
+function Assert-LaneCache {
+    param([string]$Directory, [string]$Tier)
+    $cache = Join-Path $Directory "CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cache)) {
+        if ($DryRun) {
+            Write-Host "skip lane check for $Directory (dry run, not configured yet)"
+            return
+        }
+        throw "build directory is not configured: $Directory"
+    }
+    $values = Get-CacheValues $cache
+    $mismatches = @()
+    foreach ($entry in (Get-LaneExpectation $Tier).GetEnumerator()) {
+        $actual = $values[$entry.Key]
+        if ($null -eq $actual) {
+            if ($entry.Key -in @("HBN_ENABLE_NAV", "HBN_ENABLE_AI", "HBN_ENABLE_VIDEO", "HBN_ENABLE_STREAMING")) {
+                $actual = "OFF"
+            }
+            else {
+                $actual = "<missing>"
+            }
+        }
+        if ($actual -ne $entry.Value) {
+            $mismatches += "$($entry.Key)=$actual (expected $($entry.Value))"
+        }
+    }
+    if ($mismatches.Count -gt 0) {
+        throw "build directory '$Directory' was configured for a different lane: $($mismatches -join ', '). Use a fresh -Agent name or remove the directory; do not reconfigure a shared lane in place."
+    }
+}
+
+function New-PathMutexName {
+    param([string]$Path, [string]$Prefix)
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Path.ToLowerInvariant()))
+    }
+    finally {
+        $sha.Dispose()
+    }
+    $hash = -join ($bytes[0..7] | ForEach-Object { $_.ToString("x2") })
+    return "$Prefix$hash"
+}
+
+function Invoke-WithBuildLock {
+    param([string]$Directory, [scriptblock]$Action)
+    $name = New-PathMutexName $Directory "Local\hbn-build-"
+    $mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, $name
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne([TimeSpan]::FromMinutes(60))
+        }
+        catch [System.Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        if (-not $acquired) {
+            throw "timed out waiting for another build in $Directory"
+        }
+        & $Action
+    }
+    finally {
+        if ($acquired) {
+            $mutex.ReleaseMutex()
+        }
+        $mutex.Dispose()
+    }
+}
+
+function Enable-CompilerCache {
+    if (-not $Agent) {
+        return
+    }
+    if ($env:HBN_COMPILER_CACHE_EXECUTABLE) {
+        return
+    }
+    $sccache = $null
+    $command = Get-Command sccache.exe -ErrorAction SilentlyContinue
+    if ($command -and $command.Source) {
+        $sccache = $command.Source
+    }
+    if (-not $sccache) {
+        foreach ($root in @(Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter "Mozilla.sccache_*" -ErrorAction SilentlyContinue)) {
+            $candidate = Get-ChildItem -LiteralPath $root.FullName -Recurse -Filter "sccache.exe" -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            if ($candidate) {
+                $sccache = $candidate.FullName
+                break
+            }
+        }
+    }
+    if (-not $sccache) {
+        Write-Host "compiler cache: sccache not found; agent builds continue without a cache"
+        return
+    }
+    $directory = Split-Path -Parent $sccache
+    if (@($env:PATH -split ';') -notcontains $directory) {
+        $env:PATH = "$directory;$env:PATH"
+    }
+    Write-Host "compiler cache: $sccache"
+}
+
+function Enter-VsDevEnvironment {
+    if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
+        return
+    }
+    $programFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")
+    $vswhere = Join-Path $programFilesX86 "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path -LiteralPath $vswhere)) {
+        throw "vswhere.exe not found; run from a Developer PowerShell or install Visual Studio C++ tools"
+    }
+    $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $installation) {
+        throw "Visual Studio C++ tools not found"
+    }
+    $devCmd = Join-Path $installation "Common7\Tools\VsDevCmd.bat"
+    if (-not (Test-Path -LiteralPath $devCmd)) {
+        throw "VsDevCmd.bat not found: $devCmd"
+    }
+    $lines = & cmd.exe /c "`"$devCmd`" -arch=x64 -host_arch=x64 >nul && set"
+    if ($LASTEXITCODE -ne 0) {
+        throw "VsDevCmd.bat failed with exit code $LASTEXITCODE"
+    }
+    foreach ($line in $lines) {
+        if ($line -match '^([^=]+)=(.*)$') {
+            Set-Item -Path "env:$($matches[1])" -Value $matches[2]
+        }
+    }
+    if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+        throw "cl.exe is still unavailable after VsDevCmd.bat"
+    }
+    if ($env:CL -notmatch '(^|\s)/FS(\s|$)') {
+        $env:CL = "$env:CL /FS".Trim()
+    }
+}
+
+function Enable-Ninja {
+    if (Get-Command ninja.exe -ErrorAction SilentlyContinue) {
+        return
+    }
+    foreach ($root in @(Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Directory -Filter "Ninja-build.Ninja_*" -ErrorAction SilentlyContinue)) {
+        $candidate = Get-ChildItem -LiteralPath $root.FullName -Recurse -Filter "ninja.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($candidate) {
+            $env:PATH = "$(Split-Path -Parent $candidate.FullName);$env:PATH"
+            return
+        }
+    }
+    throw "ninja.exe not found; install Ninja or run from a shell that has it on PATH"
+}
+
+function Test-AgentConfigured {
+    param([string]$Directory)
+    $cache = Join-Path $Directory "CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cache)) {
+        return $false
+    }
+    if ($Ninja) {
+        return Test-Path -LiteralPath (Join-Path $Directory "build.ninja")
+    }
+    $solution = Get-ChildItem -LiteralPath $Directory -Filter "*.sln" -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    return [bool]$solution
+}
+
+function Ensure-AgentConfigured {
+    param([string]$Directory, [string]$Tier, [switch]$Reconfigure)
+    $cache = Join-Path $Directory "CMakeCache.txt"
+    if ((Test-AgentConfigured $Directory) -and -not $Reconfigure) {
+        if ($Ninja) {
+            $values = Get-CacheValues $cache
+            $currentType = $values["CMAKE_BUILD_TYPE"]
+            if ($currentType -and $currentType -ne $Config) {
+                throw "ninja build directory '$Directory' is configured for $currentType, not $Config; use -Reconfigure"
+            }
+        }
+        return
+    }
+    $preset = if ($Ninja) { "agent-ninja-$Tier" } else { "agent-$Tier" }
+    $configureArgs = @("--preset", $preset)
+    if ($Ninja) {
+        $configureArgs += "-DCMAKE_BUILD_TYPE=$Config"
+    }
+    $depArgs = @(Get-LocalDependencyArgs -NoRenderer:($Tier -in @("cpu", "ai")))
+    if ($depArgs.Count -gt 0) {
+        $configureArgs += $depArgs
+        Write-Host "local deps: $($depArgs -join ' ')"
+    }
+    $cmakeVersionLine = (& cmake --version | Select-Object -First 1)
+    if ($cmakeVersionLine -match '(\d+)\.(\d+)') {
+        $cmakeMajor = [int]$matches[1]
+        $cmakeMinor = [int]$matches[2]
+        if ($cmakeMajor -gt 3 -or ($cmakeMajor -eq 3 -and $cmakeMinor -ge 27)) {
+            $configureArgs += "-Wno-unused-cli"
+        }
+    }
+    $previousAgent = $env:HBN_AGENT
+    $env:HBN_AGENT = $Agent
+    try {
+        Write-Host "configuring $Directory via preset $preset (HBN_AGENT=$Agent)"
+        Invoke-Tool "cmake" $configureArgs -WorkDir $RepoRoot
+    }
+    finally {
+        $env:HBN_AGENT = $previousAgent
+    }
+    if ($DryRun) {
+        return
+    }
+    if (-not (Test-Path -LiteralPath $cache)) {
+        throw "configure did not create $cache; check HBN_AGENT=$Agent and preset $preset"
+    }
+}
+
+function Test-VcpkgTreeReady {
+    param([string]$Shared, [string[]]$Required)
+    $ready = Join-Path $Shared ".hbn-ready"
+    if (Test-Path -LiteralPath $ready) {
+        return $true
+    }
+    $share = Join-Path $Shared "x64-windows\share"
+    if (-not (Test-Path -LiteralPath $share)) {
+        return $false
+    }
+    foreach ($package in $Required) {
+        if (-not (Test-Path -LiteralPath (Join-Path $share $package))) {
+            return $false
+        }
+    }
+    $null = New-Item -ItemType File -Path $ready -Force
+    return $true
+}
+
+function Ensure-SharedVcpkg {
+    $shared = Join-Path $RepoRoot "build\vcpkg_installed"
+    $required = @("box2d", "ffmpeg-bin2c", "recastnavigation", "behaviortree_cpp", "openal-soft", "rmlui", "Jolt", "glfw3", "entt", "spdlog")
+    if (Test-Path -LiteralPath (Join-Path $shared ".hbn-ready")) {
+        return
+    }
+    if ($DryRun) {
+        Write-Host "shared vcpkg tree missing or unverified: $shared (dry run)"
+        return
+    }
+    if (Test-VcpkgTreeReady -Shared $shared -Required $required) {
+        return
+    }
+    $source = Join-Path $RepoRoot "build\render-smoke\vcpkg_installed"
+    if (-not (Test-Path -LiteralPath (Join-Path $source "x64-windows\share"))) {
+        throw "shared vcpkg tree not found at $shared and no usable source at $source. Configure one build dir once (for example cmake --preset win-debug) and copy its vcpkg_installed to $shared."
+    }
+    $mutexName = New-PathMutexName $shared "Local\hbn-vcpkg-"
+    $mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, $mutexName
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne([TimeSpan]::FromMinutes(30))
+        }
+        catch [System.Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        if (-not $acquired) {
+            throw "timed out waiting to prepare the shared vcpkg tree"
+        }
+        if (Test-VcpkgTreeReady -Shared $shared -Required $required) {
+            return
+        }
+        Write-Host "seeding shared vcpkg tree from $source"
+        $parent = Split-Path -Parent $shared
+        if (-not (Test-Path -LiteralPath $parent)) {
+            $null = New-Item -ItemType Directory -Path $parent -Force
+        }
+        $robocopy = Get-Command robocopy -ErrorAction SilentlyContinue
+        if ($robocopy) {
+            & robocopy $source $shared /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) {
+                throw "robocopy failed with exit code $LASTEXITCODE while seeding $shared"
+            }
+        }
+        else {
+            Copy-Item -LiteralPath $source -Destination $shared -Recurse -Force
+        }
+        if (-not (Test-VcpkgTreeReady -Shared $shared -Required $required)) {
+            throw "shared vcpkg tree at $shared is incomplete after seeding; missing one of: $($required -join ', ')"
+        }
+    }
+    finally {
+        if ($acquired) {
+            $mutex.ReleaseMutex()
+        }
+        $mutex.Dispose()
     }
 }
 
@@ -58,7 +607,24 @@ function Get-ChangedFiles {
 }
 
 function Select-Mode {
+    param([string]$Scope = "")
     $changed = @(Get-ChangedFiles)
+    $prefixes = @(Get-ScopePrefixes $Scope)
+    if ($prefixes.Count -gt 0) {
+        $outside = @($changed | Where-Object { -not (Test-PathInScope $_ $prefixes) })
+        $changed = @($changed | Where-Object { Test-PathInScope $_ $prefixes })
+        if ($outside.Count -gt 0) {
+            Write-Host "warning: $($outside.Count) changed file(s) outside -Scope are ignored:"
+            $outside | Select-Object -First 10 | ForEach-Object { Write-Host "  $_" }
+            if ($outside.Count -gt 10) {
+                Write-Host "  ..."
+            }
+        }
+        if ($changed.Count -eq 0) {
+            Write-Host "no changed files inside -Scope"
+            return "none"
+        }
+    }
     if ($changed.Count -eq 0) {
         Write-Host "no changed files; using quick mode"
         return "quick"
@@ -73,15 +639,39 @@ function Select-Mode {
     Write-Host "changed files:"
     $nonDocs | ForEach-Object { Write-Host "  $_" }
 
+    $physicsChanges = @($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]physics2d[\\/]|^include[\\/]hbn[\\/]physics2d[\\/]|^tests[\\/]unit[\\/]physics2d[\\/])"
+        })
+    if ($physicsChanges.Count -eq $nonDocs.Count) {
+        return "physics"
+    }
     $editorChanges = @($nonDocs | Where-Object {
             $_ -match "(^editor[\\/]|^src[\\/]editor[\\/]|^include[\\/]hbn[\\/]editor[\\/]|^tests[\\/]unit[\\/]editor[\\/])"
         })
     if ($editorChanges.Count -eq $nonDocs.Count) {
         return "editor"
     }
+    $cliChanges = @($nonDocs | Where-Object {
+            $_ -match "(^tools[\\/]hobi_cli[\\/]|^tools[\\/]hobi\.ps1$|^tests[\\/]integration[\\/]cli_smoke\.cmake$|^src[\\/]session[\\/]|^include[\\/]hbn[\\/]session[\\/]|^tests[\\/]unit[\\/]session[\\/])"
+        })
+    if ($cliChanges.Count -eq $nonDocs.Count) {
+        return "cli"
+    }
+    $aiChanges = @($nonDocs | Where-Object {
+            $_ -match "(^src[\\/](ai|nav)[\\/]|^include[\\/]hbn[\\/](ai|nav)[\\/]|^tools[\\/]nav_bake[\\/]|^tests[\\/]unit[\\/](ai|nav)[\\/]|^include[\\/]hbn[\\/]scene[\\/]ai_components\.hpp$|^tests[\\/]integration[\\/]packager_ai_assets\.cmake$)"
+        })
+    if ($aiChanges.Count -eq $nonDocs.Count) {
+        return "ai"
+    }
+    $sandboxChanges = @($nonDocs | Where-Object {
+            $_ -match "(^src[\\/](platform|plugin)[\\/]|^include[\\/]hbn[\\/](platform|plugin)[\\/]|^tests[\\/]unit[\\/](platform|plugin)[\\/])"
+        })
+    if ($sandboxChanges.Count -eq $nonDocs.Count) {
+        return "sandbox"
+    }
 
     if ($nonDocs | Where-Object {
-            $_ -match "(CMakeLists\.txt$|^cmake[\\/]|^\.github[\\/]|^tests[\\/]perf[\\/]|^src[\\/]input[\\/]|^include[\\/]hbn[\\/]input[\\/])"
+            $_ -match "(CMakeLists\.txt$|^cmake[\\/]|^\.github[\\/]|^tests[\\/]perf[\\/]|^src[\\/]input[\\/]|^include[\\/]hbn[\\/]input[\\/]|^vcpkg\.json$|^vcpkg-configuration\.json$|^deps\.lock\.json$)"
         }) {
         return "full"
     }
@@ -104,7 +694,7 @@ function Select-Mode {
         $modes += "render"
     }
     if ($nonDocs | Where-Object {
-            $_ -match "(^src[\\/]animation[\\/]|^include[\\/]hbn[\\/]animation[\\/]|^src[\\/]scene[\\/]animator\.cpp$|^include[\\/]hbn[\\/]scene[\\/]animator\.hpp$|^include[\\/]hbn[\\/]scene[\\/]components\.hpp$|^tests[\\/]unit[\\/](animation|animator)[\\/])"
+            $_ -match "(^src[\\/]animation[\\/]|^include[\\/]hbn[\\/]animation[\\/]|^tools[\\/](anim_retarget|anim_compress)[\\/]|^src[\\/]scene[\\/]animator\.cpp$|^include[\\/]hbn[\\/]scene[\\/]animator\.hpp$|^include[\\/]hbn[\\/]scene[\\/]components\.hpp$|^tests[\\/]unit[\\/](animation|animator|anim_retarget|anim_compress)[\\/])"
         }) {
         $modes += "anim"
     }
@@ -122,6 +712,22 @@ function Select-Mode {
             $_ -match "(^src[\\/]vfx[\\/]|^include[\\/]hbn[\\/]vfx[\\/]|^tests[\\/]unit[\\/]vfx[\\/])"
         }) {
         $modes += "vfx"
+    }
+    if ($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]audio[\\/]|^include[\\/]hbn[\\/]audio[\\/]|^tests[\\/]unit[\\/]audio[\\/])"
+        }) {
+        $modes += "audio"
+    }
+    if ($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]video[\\/]|^include[\\/]hbn[\\/]video[\\/]|^include[\\/]hbn[\\/]scene[\\/]video_components\.hpp$|^tests[\\/]unit[\\/]video[\\/]|^tests[\\/]fixtures[\\/]video[\\/])"
+        }) {
+        $modes += "video"
+    }
+    $videoChanges = @($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]video[\\/]|^include[\\/]hbn[\\/]video[\\/]|^include[\\/]hbn[\\/]scene[\\/]video_components\.hpp$|^tests[\\/]unit[\\/]video[\\/]|^tests[\\/]fixtures[\\/]video[\\/])"
+        })
+    if ($videoChanges.Count -eq $nonDocs.Count) {
+        return "video"
     }
     if ($nonDocs | Where-Object {
             $_ -match "(^src[\\/]asset[\\/]|^include[\\/]hbn[\\/]asset[\\/]|^src[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.cpp$|^include[\\/]hbn[\\/]scene[\\/](scene_resolve|scene_loader|scene_writer|prefab)\.hpp$|^tests[\\/]unit[\\/](asset|scene)[\\/]|^tests[\\/]fixtures[\\/])"
@@ -145,10 +751,16 @@ function Build-Config {
         return
     }
     Require-BuildDir $Directory
-    $arguments = @("--build", $Directory, "--config", $Label)
+    $arguments = @("--build", $Directory)
+    if (-not $Ninja) {
+        $arguments += @("--config", $Label)
+    }
     if ($Targets.Count -gt 0) {
         $arguments += "--target"
         $arguments += $Targets
+    }
+    if ($Parallel -gt 0) {
+        $arguments += @("--parallel", "$Parallel")
     }
     Invoke-Tool "cmake" $arguments
 }
@@ -167,7 +779,10 @@ function Test-Config {
 }
 
 if ($Mode -eq "auto") {
-    $Mode = Select-Mode
+    if ($Agent -and -not $Scope) {
+        Write-Host "warning: -Agent with -Mode auto and no -Scope sees the whole working tree; pass -Mode <lane> or -Scope <paths>"
+    }
+    $Mode = Select-Mode -Scope $Scope
 }
 if ($Mode -eq "none") {
     return
@@ -182,10 +797,14 @@ switch ($Mode) {
     "quick" {
         $testDir = $StdDir
     }
+    "physics" {
+        $buildTargets = @("hbn_physics2d_tests", "hbn_script_tests", "hbn_scene_tests")
+        $testFilter = "^hbn\.(physics2d|script|scene)\."
+    }
     "anim" {
         # HBN_HAS_ANIM only exists in the full build; build just the animation targets.
-        $buildTargets = @("hbn_animation_tests", "hbn_animator_tests", "hbn_animator_bench")
-        $testFilter = "^hbn\.(animation|animator)\."
+        $buildTargets = @("hbn_animation_tests", "hbn_animator_tests", "hbn_anim_retarget_tests", "hbn_anim_retarget", "hbn_anim_compress_tests", "hbn_anim_compress", "hbn_animator_bench")
+        $testFilter = "^hbn\.(animation|animator|anim_retarget|anim_compress)\."
     }
     "camera" {
         $buildTargets = @("hbn_camera_tests")
@@ -199,13 +818,17 @@ switch ($Mode) {
         $buildTargets = @("hbn_vfx_tests", "hbn_vfx_smoke")
         $testFilter = "^hbn\.vfx\."
     }
+    "audio" {
+        $buildTargets = @("hbn_audio_tests")
+        $testFilter = "^hbn\.audio\."
+    }
     "data" {
         $buildTargets = @("hbn_asset_tests", "hbn_scene_tests")
         $testFilter = "^hbn\.(asset|scene)\."
         $testExclude = "^hbn\.asset\.sample_pack_create$"
     }
     "render" {
-        $buildTargets = @("hbn_render_tests", "hbn_scene_tests", "hbn_asset_tests", "hbn_render_smoke", "hbn_render_pick_smoke", "hbn_ui_tests", "hbn_ui_smoke")
+        $buildTargets = @("hbn_render_tests", "hbn_scene_tests", "hbn_asset_tests", "hbn_render_smoke", "hbn_render_pick_smoke", "hbn_terrain_render_smoke", "hbn_terrain_lod_render_smoke", "hbn_terrain_character_render_smoke", "hbn_video_surface_smoke", "hbn_ui_tests", "hbn_ui_smoke")
         $testFilter = "^hbn\.(render|scene|asset|ui)\."
         $testExclude = "bench_|sample_pack_create"
     }
@@ -214,12 +837,59 @@ switch ($Mode) {
         $testFilter = "^hbn\.ui\."
     }
     "editor" {
-        $buildTargets = @("hbn_editor_tests", "hobi_editor", "hbn_packager")
+        $buildTargets = @("hbn_editor_tests", "hbn_editor_l10n_tests", "hobi_editor", "hbn_packager")
         $testFilter = "^hbn\.editor\."
+    }
+    "cli" {
+        $testDir = $StdDir
+        $buildTargets = @("hobi_cli", "hbn_editor_tests")
+        if (Test-Path -LiteralPath (Join-Path $RepoRoot "src\session\CMakeLists.txt")) {
+            $buildTargets += "hbn_session_tests"
+        }
+        $testFilter = "^hbn\.cli\.|^hbn\.editor\..*command (service|stack)|^hbn\.session\."
+    }
+    "video" {
+        $testDir = $StdDir
+        $buildTargets = @("hbn_video_tests")
+        $testFilter = "^hbn\.video\."
+    }
+    "sandbox" {
+        $buildTargets = @("hbn_platform_tests", "hbn_platform_smoke", "hbn_plugin_tests")
+        $testFilter = "^hbn\.(platform|plugin)\."
+    }
+    "ai" {
+        $testDir = $StdDir
+        $buildTargets = @("hbn_nav_tests", "hbn_ai_tests", "hbn_nav_bake", "hbn_ai_nav_bench")
+        $testFilter = "^hbn\.(nav|ai)\.|^hbn\.contract\.(nav|ai)_matrix$"
     }
     "full" {
         # The full build already contains the standard suite; do not run it twice.
     }
+}
+
+$agentTier = ""
+if ($Agent) {
+    $agentTier = Get-AgentTier $Mode
+    $agentLeaf = if ($Ninja) { "ninja-$agentTier" } else { $agentTier }
+    $agentDirectory = Join-Path (Join-Path $RepoRoot "build\agents") (Join-Path $Agent $agentLeaf)
+    if ($BuildDir) {
+        $same = [string]::Equals(
+            [System.IO.Path]::GetFullPath($BuildDir).TrimEnd('\'),
+            [System.IO.Path]::GetFullPath($agentDirectory).TrimEnd('\'),
+            [System.StringComparison]::OrdinalIgnoreCase)
+        if (-not $same) {
+            throw "-BuildDir is not supported with -Agent; the agent preset controls the build directory ($agentDirectory)"
+        }
+    }
+    $testDir = $agentDirectory
+    $normalized = $testDir.Replace('\', '/')
+    if ($normalized -match '/build/(win-(debug|release)|render-smoke|full-debug)(/|$)') {
+        throw "refusing to use shared build directory '$testDir' with -Agent"
+    }
+}
+
+if (-not $Agent -and -not $BuildDir -and $Mode -notin @("quick", "full")) {
+    Write-Host "hint: multi-agent use '-Agent <name>' (or set HBN_AGENT); shared build dirs are for humans/CI"
 }
 
 if ($Filter) {
@@ -228,6 +898,10 @@ if ($Filter) {
 }
 
 Write-Host "test mode: $Mode ($Config)"
+if ($Agent) {
+    Write-Host "agent: $Agent (lane $agentTier)"
+    Write-Host "build dir: $testDir"
+}
 if ($buildTargets.Count -gt 0) {
     Write-Host "build targets: $($buildTargets -join ', ')"
 } else {
@@ -240,5 +914,30 @@ if ($testExclude) {
     Write-Host "test exclude: $testExclude"
 }
 
-Build-Config $testDir $Config $buildTargets
-Test-Config $testDir $Config $testFilter $testExclude
+if ($Agent) {
+    Invoke-WithBuildLock $testDir {
+        if ($Reset) {
+            if ($DryRun) {
+                Write-Host "would reset $testDir"
+            }
+            elseif (Test-Path -LiteralPath $testDir) {
+                Write-Host "resetting $testDir"
+                Remove-Item -LiteralPath $testDir -Recurse -Force
+            }
+        }
+        if ($Ninja) {
+            Enter-VsDevEnvironment
+            Enable-Ninja
+        }
+        Enable-CompilerCache
+        Ensure-SharedVcpkg
+        Ensure-AgentConfigured -Directory $testDir -Tier $agentTier -Reconfigure:$Reconfigure
+        Assert-LaneCache $testDir $agentTier
+        Build-Config $testDir $Config $buildTargets
+        Test-Config $testDir $Config $testFilter $testExclude
+    }
+}
+else {
+    Build-Config $testDir $Config $buildTargets
+    Test-Config $testDir $Config $testFilter $testExclude
+}

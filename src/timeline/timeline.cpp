@@ -1,6 +1,8 @@
 #include <hbn/timeline/timeline.hpp>
 
+#include <hbn/camera/camera.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/video_components.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/skin.hpp>
 #include <hbn/world/world.hpp>
@@ -19,6 +21,7 @@
 #include <timeline/TimelineAsset.h>
 #include <timeline/TimelineJsonLoader.h>
 #include <timeline/TimelinePlayer.h>
+#include <timeline/TrackTypeRegistry.h>
 #endif
 
 #include <algorithm>
@@ -87,6 +90,29 @@ namespace detail {
 
 #if defined(HBN_HAS_TIMELINE)
 
+// Camera tracks are evaluated by TimelineRuntime against the bound CameraRig.
+// Registering this no-op factory keeps TimelineCpp from warning about the
+// custom track type while the graph itself stays empty.
+class CameraTrackStub final : public ::timeline::ICustomTrack {
+  public:
+    void compile(const ::timeline::TrackDesc&, ::timeline::TrackCompileContext&) override {}
+    void destroy() override {}
+};
+
+class CameraTrackStubFactory final : public ::timeline::ICustomTrackFactory {
+  public:
+    std::unique_ptr<::timeline::ICustomTrack> create() override {
+        return std::make_unique<CameraTrackStub>();
+    }
+};
+
+class VideoTrackStubFactory final : public ::timeline::ICustomTrackFactory {
+  public:
+    std::unique_ptr<::timeline::ICustomTrack> create() override {
+        return std::make_unique<CameraTrackStub>();
+    }
+};
+
 class RuntimeHooks {
   public:
     virtual ~RuntimeHooks() = default;
@@ -103,6 +129,7 @@ class RuntimeHooks {
     virtual void markDirectorControlled(PersistentId target) = 0;
     virtual void setActivation(PersistentId target, bool active) = 0;
     virtual ::timeline::IParticleTarget* particleTarget(PersistentId target) = 0;
+    virtual std::shared_ptr<TimelinePrefabSource> prefabSource(std::string_view path) = 0;
     virtual void warn(const char* message) = 0;
 };
 
@@ -528,11 +555,34 @@ struct PrefabInstance {
     std::string path;
     PersistentId root{};
     std::unique_ptr<ActivationTarget> activation;
+    std::shared_ptr<TimelinePrefabSource> source;
 };
 
 struct ParticleTargetEntry {
     std::shared_ptr<TimelineParticleTarget> target;
     std::unique_ptr<ParticleTargetAdapter> adapter;
+};
+
+struct CameraTrackState {
+    PersistentId target{};
+    bool overridden = false;
+    bool hadTransform = false;
+    bool hadRig = false;
+    LocalTransform transform{};
+    camera::CameraRig rig{};
+};
+
+struct VideoTrackState {
+    PersistentId target{};
+    bool active = false;
+    bool paused = false;
+    std::string clip;
+    double localTime = 0.0;
+    double duration = 0.0;
+    float speed = 1.0f;
+    float volume = 1.0f;
+    bool loop = false;
+    bool mute = false;
 };
 
 class Host final : public ::timeline::ITimelineHost {
@@ -727,18 +777,41 @@ class Host final : public ::timeline::ITimelineHost {
     }
 
     ::timeline::ObjectHandle instantiate(::timeline::AssetId prefab,
-                                         ::timeline::ObjectHandle) override {
+                                         ::timeline::ObjectHandle parent) override {
         if (!prefab.valid()) {
             return {};
         }
-        const PersistentId root = takePrefab(prefab.path);
+        PersistentId root = takePrefab(prefab.path);
+        std::shared_ptr<TimelinePrefabSource> source;
         if (!root.valid()) {
+            source = hooks_->prefabSource(prefab.path);
+        }
+        if (!root.valid() && source != nullptr) {
+            if (world_ == nullptr) {
+                return {};
+            }
+            std::string error;
+            root = source->instantiate(*world_, parentRoot(parent), &error);
+            if (!root.valid()) {
+                const std::string message = "timeline prefab source failed: " + prefab.path +
+                                            (error.empty() ? std::string() : " (" + error + ")");
+                hooks_->warn(message.c_str());
+                return {};
+            }
+        }
+        if (!root.valid()) {
+            const std::string message = "timeline prefab has no pool or source: " + prefab.path;
+            hooks_->warn(message.c_str());
             return {};
+        }
+        if (source != nullptr) {
+            hooks_->setActivation(root, false);
         }
         auto instance = std::make_unique<PrefabInstance>();
         instance->path = prefab.path;
         instance->root = root;
         instance->activation = std::make_unique<ActivationTarget>(hooks_, player_, root);
+        instance->source = std::move(source);
         PrefabInstance* view = instance.get();
         prefabInstances_.push_back(std::move(instance));
         return ::timeline::ObjectHandle{view};
@@ -749,7 +822,7 @@ class Host final : public ::timeline::ITimelineHost {
         if (instance == nullptr) {
             return;
         }
-        releasePrefab(instance->path, instance->root);
+        destroyPrefabInstance(*instance);
         for (auto iterator = prefabInstances_.begin(); iterator != prefabInstances_.end();
              ++iterator) {
             if (iterator->get() == instance) {
@@ -774,6 +847,11 @@ class Host final : public ::timeline::ITimelineHost {
         return nullptr;
     }
 
+    PersistentId parentRoot(const ::timeline::ObjectHandle handle) const {
+        const PrefabInstance* instance = findPrefabInstance(handle);
+        return instance != nullptr ? instance->root : PersistentId::invalid();
+    }
+
     PersistentId takePrefab(const std::string& path) {
         if (pools_ == nullptr) {
             return {};
@@ -788,8 +866,6 @@ class Host final : public ::timeline::ITimelineHost {
             hooks_->setActivation(candidate, false);
             return candidate;
         }
-        const std::string message = "timeline prefab pool is empty: " + path;
-        hooks_->warn(message.c_str());
         return {};
     }
 
@@ -806,10 +882,20 @@ class Host final : public ::timeline::ITimelineHost {
         }
     }
 
+    void destroyPrefabInstance(PrefabInstance& instance) {
+        if (instance.source != nullptr) {
+            if (world_ != nullptr) {
+                instance.source->destroy(*world_, instance.root);
+            }
+            return;
+        }
+        releasePrefab(instance.path, instance.root);
+    }
+
     void releasePrefabInstances() {
         for (const std::unique_ptr<PrefabInstance>& instance : prefabInstances_) {
             if (instance != nullptr) {
-                releasePrefab(instance->path, instance->root);
+                destroyPrefabInstance(*instance);
             }
         }
         prefabInstances_.clear();
@@ -908,10 +994,548 @@ struct PlayerEntry {
     asset::AssetGuid guid{};
     const ::timeline::TimelineAsset* asset = nullptr;
     std::vector<PersistentId> bindings;
+    std::vector<CameraTrackState> cameraTracks;
+    std::vector<VideoTrackState> videoTracks;
     std::unique_ptr<Host> host;
     std::unique_ptr<::timeline::TimelinePlayer> runtime;
     double lastTime = 0.0;
 };
+
+const ::timeline::ParamValue* cameraParam(const ::timeline::ParamMap& params,
+                                          const std::string_view key) {
+    return ::timeline::findParam(params, key);
+}
+
+bool cameraNumber(const ::timeline::ParamMap& params, const std::string_view key, float& out) {
+    const ::timeline::ParamValue* value = cameraParam(params, key);
+    if (value == nullptr || value->type != ::timeline::ParamValue::Type::Number) {
+        return false;
+    }
+    out = static_cast<float>(value->number);
+    return true;
+}
+
+bool cameraBool(const ::timeline::ParamMap& params, const std::string_view key, bool& out) {
+    const ::timeline::ParamValue* value = cameraParam(params, key);
+    if (value == nullptr || value->type != ::timeline::ParamValue::Type::Bool) {
+        return false;
+    }
+    out = value->boolean;
+    return true;
+}
+
+bool videoString(const ::timeline::ParamMap& params, const std::string_view key, std::string& out) {
+    const ::timeline::ParamValue* value = cameraParam(params, key);
+    if (value == nullptr || value->type != ::timeline::ParamValue::Type::String) {
+        return false;
+    }
+    out = value->text;
+    return true;
+}
+
+bool videoNumber(const ::timeline::ParamMap& params, const std::string_view key, float& out) {
+    const ::timeline::ParamValue* value = cameraParam(params, key);
+    if (value == nullptr || value->type != ::timeline::ParamValue::Type::Number) {
+        return false;
+    }
+    out = static_cast<float>(value->number);
+    return true;
+}
+
+bool videoBool(const ::timeline::ParamMap& params, const std::string_view key, bool& out) {
+    const ::timeline::ParamValue* value = cameraParam(params, key);
+    if (value == nullptr || value->type != ::timeline::ParamValue::Type::Bool) {
+        return false;
+    }
+    out = value->boolean;
+    return true;
+}
+
+Quat eulerToQuat(const Vec3 degrees) {
+    constexpr float kDegreesToRadians = 0.017453292519943295f;
+    const float x = degrees.x * kDegreesToRadians * 0.5f;
+    const float y = degrees.y * kDegreesToRadians * 0.5f;
+    const float z = degrees.z * kDegreesToRadians * 0.5f;
+    const float cx = std::cos(x);
+    const float sx = std::sin(x);
+    const float cy = std::cos(y);
+    const float sy = std::sin(y);
+    const float cz = std::cos(z);
+    const float sz = std::sin(z);
+    return Quat{sx * cy * cz - cx * sy * sz, cx * sy * cz + sx * cy * sz,
+                cx * cy * sz - sx * sy * cz, cx * cy * cz + sx * sy * sz};
+}
+
+void applyCameraParams(const ::timeline::ParamMap& params, LocalTransform& transform,
+                       camera::CameraRig& rig) {
+    float value = 0.0f;
+    bool flag = false;
+    if (cameraNumber(params, "positionX", value)) {
+        transform.position.x = value;
+    }
+    if (cameraNumber(params, "positionY", value)) {
+        transform.position.y = value;
+    }
+    if (cameraNumber(params, "positionZ", value)) {
+        transform.position.z = value;
+    }
+    Vec3 euler{};
+    bool hasEuler = false;
+    if (cameraNumber(params, "rotationX", value)) {
+        euler.x = value;
+        hasEuler = true;
+    }
+    if (cameraNumber(params, "rotationY", value)) {
+        euler.y = value;
+        hasEuler = true;
+    }
+    if (cameraNumber(params, "rotationZ", value)) {
+        euler.z = value;
+        hasEuler = true;
+    }
+    if (hasEuler) {
+        transform.rotation = eulerToQuat(euler);
+    }
+    if (cameraBool(params, "enabled", flag)) {
+        rig.enabled = flag;
+    }
+    if (cameraNumber(params, "priority", value)) {
+        rig.priority = static_cast<std::int32_t>(value);
+    }
+    if (cameraNumber(params, "fieldOfView", value) || cameraNumber(params, "fov", value)) {
+        rig.fieldOfView = value;
+    }
+    if (cameraNumber(params, "nearClip", value)) {
+        rig.nearClip = value;
+    }
+    if (cameraNumber(params, "farClip", value)) {
+        rig.farClip = value;
+    }
+    if (cameraBool(params, "orthographic", flag)) {
+        rig.orthographic = flag;
+    }
+    if (cameraNumber(params, "orthographicSize", value)) {
+        rig.orthographicSize = value;
+    }
+    if (cameraNumber(params, "dutchDegrees", value) || cameraNumber(params, "dutch", value)) {
+        rig.dutchDegrees = value;
+    }
+    if (cameraNumber(params, "cullingMask", value)) {
+        rig.cullingMask = static_cast<std::uint32_t>(value);
+    }
+    if (cameraNumber(params, "clearR", value)) {
+        rig.clearColor.x = value;
+    }
+    if (cameraNumber(params, "clearG", value)) {
+        rig.clearColor.y = value;
+    }
+    if (cameraNumber(params, "clearB", value)) {
+        rig.clearColor.z = value;
+    }
+    if (cameraNumber(params, "clearA", value)) {
+        rig.clearColor.w = value;
+    }
+}
+
+const ::timeline::ClipDesc* activeCameraClip(const ::timeline::TimelineAsset& asset,
+                                             const ::timeline::TrackDesc& track,
+                                             const double time) {
+    const ::timeline::ClipDesc* active = nullptr;
+    for (const std::int32_t index : track.clips) {
+        if (index < 0 || static_cast<std::size_t>(index) >= asset.clips.size()) {
+            continue;
+        }
+        const ::timeline::ClipDesc& clip = asset.clips[static_cast<std::size_t>(index)];
+        const double start = clip.time.start;
+        const double end = clip.time.end();
+        if (time + kTimeEpsilon < start) {
+            continue;
+        }
+        if (end > start ? time >= end - kTimeEpsilon : time > start + kTimeEpsilon) {
+            continue;
+        }
+        if (active == nullptr || start >= active->time.start) {
+            active = &clip;
+        }
+    }
+    return active;
+}
+
+const ::timeline::ClipDesc* activeVideoClip(const ::timeline::TimelineAsset& asset,
+                                            const ::timeline::TrackDesc& track, const double time) {
+    const ::timeline::ClipDesc* active = nullptr;
+    for (const std::int32_t index : track.clips) {
+        if (index < 0 || static_cast<std::size_t>(index) >= asset.clips.size()) {
+            continue;
+        }
+        const ::timeline::ClipDesc& clip = asset.clips[static_cast<std::size_t>(index)];
+        const double start = clip.time.start;
+        const double end = clip.time.end();
+        if (time + kTimeEpsilon < start) {
+            continue;
+        }
+        if (end > start ? time >= end - kTimeEpsilon : time > start + kTimeEpsilon) {
+            continue;
+        }
+        if (active == nullptr || start >= active->time.start) {
+            active = &clip;
+        }
+    }
+    return active;
+}
+
+void restoreCameraTrack(World& world, CameraTrackState& state) {
+    if (!state.overridden) {
+        return;
+    }
+    if (state.target.valid()) {
+        const entt::entity entity = world.lookup(state.target);
+        if (entity != entt::null) {
+            if (state.hadTransform) {
+                world.registry().emplace_or_replace<LocalTransform>(entity, state.transform);
+            } else {
+                world.registry().remove<LocalTransform>(entity);
+            }
+            if (state.hadRig) {
+                world.registry().emplace_or_replace<camera::CameraRig>(entity, state.rig);
+            } else {
+                world.registry().remove<camera::CameraRig>(entity);
+            }
+        }
+    }
+    state.overridden = false;
+    state.hadTransform = false;
+    state.hadRig = false;
+}
+
+void restoreCameraTracks(World& world, PlayerEntry& entry) {
+    for (CameraTrackState& state : entry.cameraTracks) {
+        restoreCameraTrack(world, state);
+    }
+}
+
+void applyCameraTracks(World& world, PlayerEntry& entry, const PersistentId player,
+                       const double time, std::vector<TimelineCameraEvent>& events) {
+    if (entry.asset == nullptr) {
+        return;
+    }
+    if (entry.cameraTracks.size() < entry.asset->tracks.size()) {
+        entry.cameraTracks.resize(entry.asset->tracks.size());
+    }
+    for (std::size_t index = 0; index < entry.asset->tracks.size(); ++index) {
+        const ::timeline::TrackDesc& track = entry.asset->tracks[index];
+        if (track.kind != ::timeline::TrackKind::Custom ||
+            track.typeId != kTimelineCameraTrackType) {
+            continue;
+        }
+        CameraTrackState& state = entry.cameraTracks[index];
+        if (track.binding == ::timeline::kInvalidBindingSlot ||
+            static_cast<std::size_t>(track.binding) >= entry.bindings.size()) {
+            restoreCameraTrack(world, state);
+            continue;
+        }
+        const PersistentId target = entry.bindings[static_cast<std::size_t>(track.binding)];
+        if (!target.valid()) {
+            restoreCameraTrack(world, state);
+            continue;
+        }
+
+        const ::timeline::ClipDesc* clip = activeCameraClip(*entry.asset, track, time);
+        const entt::entity entity = world.lookup(target);
+        LocalTransform* transform =
+            entity != entt::null ? world.registry().try_get<LocalTransform>(entity) : nullptr;
+        if (clip == nullptr || transform == nullptr) {
+            restoreCameraTrack(world, state);
+            continue;
+        }
+
+        if (state.target != target) {
+            restoreCameraTrack(world, state);
+            state.target = target;
+        }
+        if (!state.overridden) {
+            state.overridden = true;
+            state.hadTransform = true;
+            state.transform = *transform;
+            if (const camera::CameraRig* rig =
+                    world.registry().try_get<camera::CameraRig>(entity)) {
+                state.hadRig = true;
+                state.rig = *rig;
+            } else {
+                state.hadRig = false;
+                state.rig = {};
+            }
+        }
+
+        LocalTransform nextTransform = state.transform;
+        camera::CameraRig nextRig = state.rig;
+        applyCameraParams(track.params, nextTransform, nextRig);
+        applyCameraParams(clip->asset.params, nextTransform, nextRig);
+        *transform = nextTransform;
+        if (state.hadRig) {
+            world.registry().emplace_or_replace<camera::CameraRig>(entity, nextRig);
+        }
+
+        TimelineCameraEvent event;
+        event.player = player;
+        event.target = target;
+        event.active = true;
+        event.position = nextTransform.position;
+        event.rotation = nextTransform.rotation;
+        event.fieldOfView = nextRig.fieldOfView;
+        event.nearClip = nextRig.nearClip;
+        event.farClip = nextRig.farClip;
+        event.orthographic = nextRig.orthographic;
+        event.orthographicSize = nextRig.orthographicSize;
+        event.dutchDegrees = nextRig.dutchDegrees;
+        event.priority = nextRig.priority;
+        event.cullingMask = nextRig.cullingMask;
+        event.clearColor = nextRig.clearColor;
+        events.push_back(event);
+    }
+}
+
+VideoPlayer* videoPlayer(World& world, const PersistentId target) {
+    if (!target.valid()) {
+        return nullptr;
+    }
+    const entt::entity entity = world.lookup(target);
+    if (entity == entt::null) {
+        return nullptr;
+    }
+    return world.registry().try_get<VideoPlayer>(entity);
+}
+
+std::string videoClipPath(const ::timeline::TrackDesc& track, const ::timeline::ClipDesc& clip) {
+    std::string path;
+    videoString(track.params, "clip", path);
+    videoString(track.params, "path", path);
+    videoString(clip.asset.params, "clip", path);
+    videoString(clip.asset.params, "path", path);
+    return path;
+}
+
+void stopVideoTarget(World& world, const PersistentId target) {
+    if (VideoPlayer* video = videoPlayer(world, target)) {
+        video->paused = true;
+    }
+}
+
+void stopVideoTracks(World& world, PlayerEntry& entry) {
+    for (VideoTrackState& state : entry.videoTracks) {
+        if (!state.active) {
+            continue;
+        }
+        stopVideoTarget(world, state.target);
+        state.active = false;
+        state.clip.clear();
+    }
+}
+
+void applyVideoTracks(World& world, PlayerEntry& entry, const PersistentId player,
+                      const double time, const float dt, const TimelinePlaybackState playback,
+                      std::vector<TimelineVideoEvent>& events) {
+    if (entry.asset == nullptr) {
+        return;
+    }
+    if (entry.videoTracks.size() < entry.asset->tracks.size()) {
+        entry.videoTracks.resize(entry.asset->tracks.size());
+    }
+    const bool stopped = playback == TimelinePlaybackState::Stopped;
+    const bool paused = playback == TimelinePlaybackState::Paused;
+
+    for (std::size_t index = 0; index < entry.asset->tracks.size(); ++index) {
+        const ::timeline::TrackDesc& track = entry.asset->tracks[index];
+        if (track.kind != ::timeline::TrackKind::Custom ||
+            track.typeId != kTimelineVideoTrackType) {
+            continue;
+        }
+        VideoTrackState& state = entry.videoTracks[index];
+        const PersistentId target =
+            track.binding != ::timeline::kInvalidBindingSlot &&
+                    static_cast<std::size_t>(track.binding) < entry.bindings.size()
+                ? entry.bindings[static_cast<std::size_t>(track.binding)]
+                : PersistentId::invalid();
+        const ::timeline::ClipDesc* clip =
+            !track.muted && !stopped ? activeVideoClip(*entry.asset, track, time) : nullptr;
+
+        if (clip == nullptr || !target.valid()) {
+            if (state.active) {
+                TimelineVideoEvent event;
+                event.action = TimelineVideoEvent::Action::Stop;
+                event.player = player;
+                event.target = state.target;
+                event.clip = state.clip;
+                event.time = state.localTime;
+                event.duration = state.duration;
+                events.push_back(std::move(event));
+                stopVideoTarget(world, state.target);
+                state.active = false;
+                state.clip.clear();
+            }
+            continue;
+        }
+
+        const double duration = clip->time.duration;
+        double localTime = time - clip->time.start;
+        localTime = std::max(0.0, localTime);
+        if (duration > 0.0) {
+            localTime = std::min(localTime, duration);
+        }
+
+        const std::string clipPath = videoClipPath(track, *clip);
+        bool loop = false;
+        float speed = 1.0f;
+        float volume = 1.0f;
+        bool mute = false;
+        videoBool(track.params, "loop", loop);
+        videoBool(clip->asset.params, "loop", loop);
+        videoNumber(track.params, "speed", speed);
+        videoNumber(clip->asset.params, "speed", speed);
+        videoNumber(track.params, "volume", volume);
+        videoNumber(clip->asset.params, "volume", volume);
+        videoBool(track.params, "mute", mute);
+        videoBool(clip->asset.params, "mute", mute);
+        speed = std::max(0.0f, speed);
+        volume = std::max(0.0f, volume);
+
+        VideoPlayer* video = videoPlayer(world, target);
+        const bool start = !state.active || state.target != target || state.clip != clipPath;
+        if (start) {
+            if (state.active && state.target != target) {
+                stopVideoTarget(world, state.target);
+            }
+            state.active = true;
+            state.target = target;
+            state.clip = clipPath;
+            state.localTime = localTime;
+            state.duration = duration;
+            state.speed = speed;
+            state.volume = volume;
+            state.loop = loop;
+            state.mute = mute;
+            state.paused = paused;
+            if (video != nullptr) {
+                if (!clipPath.empty()) {
+                    video->assetPath = clipPath;
+                }
+                video->playOnAwake = true;
+                video->paused = paused;
+                video->loop = loop;
+                video->muted = mute;
+                video->muteEmbeddedAudio = mute;
+                video->volume = volume;
+                video->playbackSpeed = speed;
+                video->restartRequested = false;
+                video->seekRequested = true;
+                video->seekTime = localTime;
+            }
+
+            TimelineVideoEvent event;
+            event.action = TimelineVideoEvent::Action::Start;
+            event.player = player;
+            event.target = target;
+            event.clip = clipPath;
+            event.time = localTime;
+            event.duration = duration;
+            event.loop = loop;
+            event.missing = clipPath.empty();
+            events.push_back(std::move(event));
+            continue;
+        }
+
+        if (video != nullptr) {
+            video->loop = loop;
+            video->muted = mute;
+            video->muteEmbeddedAudio = mute;
+            video->volume = volume;
+            video->playbackSpeed = speed;
+        }
+
+        if (state.paused != paused) {
+            TimelineVideoEvent event;
+            event.action =
+                paused ? TimelineVideoEvent::Action::Pause : TimelineVideoEvent::Action::Resume;
+            event.player = player;
+            event.target = target;
+            event.clip = clipPath;
+            event.time = localTime;
+            event.duration = duration;
+            events.push_back(std::move(event));
+            state.paused = paused;
+            if (video != nullptr) {
+                video->paused = paused;
+            }
+        }
+        if (state.speed != speed) {
+            TimelineVideoEvent event;
+            event.action = TimelineVideoEvent::Action::Speed;
+            event.player = player;
+            event.target = target;
+            event.clip = clipPath;
+            event.value = speed;
+            event.time = localTime;
+            event.duration = duration;
+            events.push_back(std::move(event));
+            state.speed = speed;
+        }
+        if (state.volume != volume) {
+            TimelineVideoEvent event;
+            event.action = TimelineVideoEvent::Action::Volume;
+            event.player = player;
+            event.target = target;
+            event.clip = clipPath;
+            event.value = volume;
+            event.time = localTime;
+            event.duration = duration;
+            events.push_back(std::move(event));
+            state.volume = volume;
+        }
+        if (state.loop != loop) {
+            TimelineVideoEvent event;
+            event.action = TimelineVideoEvent::Action::Loop;
+            event.player = player;
+            event.target = target;
+            event.clip = clipPath;
+            event.loop = loop;
+            event.time = localTime;
+            event.duration = duration;
+            events.push_back(std::move(event));
+            state.loop = loop;
+        }
+        if (state.mute != mute) {
+            TimelineVideoEvent event;
+            event.action = TimelineVideoEvent::Action::Mute;
+            event.player = player;
+            event.target = target;
+            event.clip = clipPath;
+            event.value = mute ? 1.0f : 0.0f;
+            event.time = localTime;
+            event.duration = duration;
+            events.push_back(std::move(event));
+            state.mute = mute;
+        }
+
+        const double expected =
+            state.localTime + (state.paused ? 0.0 : static_cast<double>(dt) * state.speed);
+        const bool jump = std::abs(localTime - expected) > 1e-4;
+        TimelineVideoEvent event;
+        event.action = TimelineVideoEvent::Action::SetTime;
+        event.player = player;
+        event.target = target;
+        event.clip = clipPath;
+        event.time = localTime;
+        event.duration = duration;
+        event.loop = loop;
+        events.push_back(std::move(event));
+        if (jump && video != nullptr) {
+            video->seekRequested = true;
+            video->seekTime = localTime;
+        }
+        state.localTime = localTime;
+        state.duration = duration;
+    }
+}
 
 #endif
 
@@ -929,6 +1553,9 @@ class TimelineRuntime final
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error);
     bool registerPrefabInstance(std::string_view path, PersistentId instance, std::string* error);
+    bool registerPrefabSource(std::string_view path, std::shared_ptr<TimelinePrefabSource> source,
+                              std::string* error);
+    void unregisterPrefabSource(std::string_view path) noexcept;
     bool registerParticleTarget(PersistentId target,
                                 std::shared_ptr<TimelineParticleTarget> particle,
                                 std::string* error);
@@ -941,6 +1568,8 @@ class TimelineRuntime final
 
     const std::vector<TimelineSignalEvent>& signals() const noexcept { return signals_; }
     const std::vector<TimelineAudioEvent>& audioEvents() const noexcept { return audioEvents_; }
+    const std::vector<TimelineVideoEvent>& videoEvents() const noexcept { return videoEvents_; }
+    const std::vector<TimelineCameraEvent>& cameraEvents() const noexcept { return cameraEvents_; }
     const std::vector<TimelineActivationEvent>& activationEvents() const noexcept {
         return activationEvents_;
     }
@@ -957,12 +1586,14 @@ class TimelineRuntime final
     const ::timeline::AudioClip* audioClip(std::uint64_t hash, std::string_view path) override;
     void emitSignal(const TimelineSignalEvent& event) override;
     void emitAudio(const TimelineAudioEvent& event) override;
+    void emitVideo(const TimelineVideoEvent& event);
     void emitActivation(const TimelineActivationEvent& event) override;
     void emitControl(const TimelineControlEvent& event) override;
     bool timelineDuration(asset::AssetGuid guid, double* duration) const override;
     void markDirectorControlled(PersistentId target) override;
     void setActivation(PersistentId target, bool active) override;
     ::timeline::IParticleTarget* particleTarget(PersistentId target) override;
+    std::shared_ptr<TimelinePrefabSource> prefabSource(std::string_view path) override;
     void warn(const char* message) override;
 #endif
 
@@ -979,6 +1610,8 @@ class TimelineRuntime final
     TimelineServiceStats stats_{};
     std::vector<TimelineSignalEvent> signals_;
     std::vector<TimelineAudioEvent> audioEvents_;
+    std::vector<TimelineVideoEvent> videoEvents_;
+    std::vector<TimelineCameraEvent> cameraEvents_;
     std::vector<TimelineActivationEvent> activationEvents_;
     std::vector<TimelineControlEvent> controlEvents_;
     std::string lastWarning_;
@@ -987,6 +1620,7 @@ class TimelineRuntime final
     std::unordered_map<std::uint64_t, std::unique_ptr<anim::Clip>> clips_;
     std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::AudioClip>> audioClips_;
     std::unordered_set<PersistentId, PersistentIdHash> controlledDirectors_;
+    std::unordered_map<std::string, std::shared_ptr<TimelinePrefabSource>> prefabSources_;
     std::unordered_map<PersistentId, ParticleTargetEntry, PersistentIdHash> particleTargets_;
     std::vector<ParticleTargetEntry> retiredParticleTargets_;
     std::unordered_map<PersistentId, PlayerEntry, PersistentIdHash> players_;
@@ -1004,6 +1638,8 @@ TimelineRuntime::~TimelineRuntime() = default;
 void TimelineRuntime::clearEvents() {
     signals_.clear();
     audioEvents_.clear();
+    videoEvents_.clear();
+    cameraEvents_.clear();
     activationEvents_.clear();
     controlEvents_.clear();
 }
@@ -1060,6 +1696,13 @@ void TimelineRuntime::emitAudio(const TimelineAudioEvent& event) {
     }
 }
 
+void TimelineRuntime::emitVideo(const TimelineVideoEvent& event) {
+    videoEvents_.push_back(event);
+    if (world_ != nullptr) {
+        world_->events().enqueue(event);
+    }
+}
+
 void TimelineRuntime::emitActivation(const TimelineActivationEvent& event) {
     activationEvents_.push_back(event);
     if (world_ != nullptr) {
@@ -1093,15 +1736,11 @@ void TimelineRuntime::markDirectorControlled(const PersistentId target) {
 }
 
 void TimelineRuntime::setActivation(const PersistentId target, const bool active) {
-    if (world_ == nullptr) {
-        return;
-    }
-    const entt::entity entity = world_->lookup(target);
-    if (entity == entt::null) {
+    if (world_ == nullptr || !target.valid()) {
         return;
     }
     World* world = world_;
-    world_->commands().withComponent(entity, [world, active](const entt::entity value) {
+    world_->commands().withComponent(target, [world, active](const entt::entity value) {
         if (active) {
             world->registry().remove<Disabled>(value);
         } else {
@@ -1113,6 +1752,11 @@ void TimelineRuntime::setActivation(const PersistentId target, const bool active
 ::timeline::IParticleTarget* TimelineRuntime::particleTarget(const PersistentId target) {
     const auto found = particleTargets_.find(target);
     return found != particleTargets_.end() ? found->second.adapter.get() : nullptr;
+}
+
+std::shared_ptr<TimelinePrefabSource> TimelineRuntime::prefabSource(const std::string_view path) {
+    const auto found = prefabSources_.find(std::string(path));
+    return found != prefabSources_.end() ? found->second : nullptr;
 }
 
 void TimelineRuntime::warn(const char* message) {
@@ -1148,6 +1792,39 @@ bool TimelineRuntime::registerPrefabInstance(const std::string_view path,
     }
     pool.push_back(instance);
     return true;
+}
+
+bool TimelineRuntime::registerPrefabSource(const std::string_view path,
+                                           std::shared_ptr<TimelinePrefabSource> source,
+                                           std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (path.empty()) {
+        if (error != nullptr) {
+            *error = "prefab source path is empty";
+        }
+        return false;
+    }
+    if (source == nullptr) {
+        if (error != nullptr) {
+            *error = "prefab source is null";
+        }
+        return false;
+    }
+    std::string key(path);
+    if (prefabSources_.contains(key)) {
+        if (error != nullptr) {
+            *error = "prefab source is already registered";
+        }
+        return false;
+    }
+    prefabSources_.emplace(std::move(key), std::move(source));
+    return true;
+}
+
+void TimelineRuntime::unregisterPrefabSource(const std::string_view path) noexcept {
+    prefabSources_.erase(std::string(path));
 }
 
 bool TimelineRuntime::registerParticleTarget(const PersistentId target,
@@ -1201,6 +1878,19 @@ bool TimelineRuntime::registerPrefabInstance(const std::string_view path,
     }
     return false;
 }
+
+bool TimelineRuntime::registerPrefabSource(const std::string_view path,
+                                           std::shared_ptr<TimelinePrefabSource> source,
+                                           std::string* error) {
+    (void)path;
+    (void)source;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+}
+
+void TimelineRuntime::unregisterPrefabSource(const std::string_view path) noexcept { (void)path; }
 
 bool TimelineRuntime::registerParticleTarget(const PersistentId target,
                                              std::shared_ptr<TimelineParticleTarget> particle,
@@ -1289,11 +1979,17 @@ bool TimelineRuntime::rebuildPlayer(const PersistentId id, const TimelinePlayer&
         return false;
     }
     AssetRecord& record = *assetIt->second;
+    if (const auto existing = players_.find(id); existing != players_.end()) {
+        restoreCameraTracks(*world_, existing->second);
+        stopVideoTracks(*world_, existing->second);
+    }
 
     PlayerEntry entry;
     entry.guid = source.asset;
     entry.asset = &record.asset;
     entry.bindings = source.bindings;
+    entry.cameraTracks.resize(record.asset.tracks.size());
+    entry.videoTracks.resize(record.asset.tracks.size());
     entry.host = std::make_unique<Host>(this, id, pools_);
     if (!entry.host->prepare(record.asset, entry.bindings, *world_)) {
         return false;
@@ -1301,6 +1997,10 @@ bool TimelineRuntime::rebuildPlayer(const PersistentId id, const TimelinePlayer&
 
     entry.runtime = std::make_unique<::timeline::TimelinePlayer>();
     entry.runtime->initialize(*entry.host);
+    entry.runtime->trackTypes().registerFactory(::timeline::typeIdOf(kTimelineCameraTrackType),
+                                                std::make_unique<CameraTrackStubFactory>());
+    entry.runtime->trackTypes().registerFactory(::timeline::typeIdOf(kTimelineVideoTrackType),
+                                                std::make_unique<VideoTrackStubFactory>());
     for (std::size_t slot = 0; slot < record.asset.bindings.size(); ++slot) {
         const ::timeline::BindingId binding{entry.host->bindingHandle(slot), 1};
         entry.runtime->setBinding(static_cast<::timeline::BindingSlot>(slot), binding);
@@ -1365,6 +2065,10 @@ bool TimelineRuntime::updatePlayer(const PersistentId id, TimelinePlayer& source
         runtime.state() == ::timeline::DirectorState::Playing  ? TimelinePlaybackState::Playing
         : runtime.state() == ::timeline::DirectorState::Paused ? TimelinePlaybackState::Paused
                                                                : TimelinePlaybackState::Stopped;
+    if (world_ != nullptr) {
+        applyCameraTracks(*world_, entry, id, source.time, cameraEvents_);
+        applyVideoTracks(*world_, entry, id, source.time, dt, source.state, videoEvents_);
+    }
     entry.lastTime = source.time;
     return true;
 }
@@ -1379,6 +2083,8 @@ bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
     clearEvents();
     stats_.signals = 0;
     stats_.audioEvents = 0;
+    stats_.videoEvents = 0;
+    stats_.cameraEvents = 0;
     stats_.activationEvents = 0;
     stats_.controlEvents = 0;
     stats_.playing = 0;
@@ -1422,7 +2128,11 @@ bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
 
         const auto assetIt = assets_.find(source.asset);
         if (assetIt == assets_.end() || !assetIt->second) {
-            players_.erase(id);
+            if (const auto previous = players_.find(id); previous != players_.end()) {
+                restoreCameraTracks(world, previous->second);
+                stopVideoTracks(world, previous->second);
+                players_.erase(previous);
+            }
             ++stats_.warnings;
             continue;
         }
@@ -1444,6 +2154,13 @@ bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
             ++stats_.playing;
         }
     }
+    stats_.signals = signals_.size();
+    stats_.audioEvents = audioEvents_.size();
+    stats_.videoEvents = videoEvents_.size();
+    stats_.cameraEvents = cameraEvents_.size();
+    stats_.activationEvents = activationEvents_.size();
+    stats_.controlEvents = controlEvents_.size();
+    return true;
 #else
     (void)dt;
     if (error != nullptr) {
@@ -1451,11 +2168,6 @@ bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
     }
     return false;
 #endif
-    stats_.signals = signals_.size();
-    stats_.audioEvents = audioEvents_.size();
-    stats_.activationEvents = activationEvents_.size();
-    stats_.controlEvents = controlEvents_.size();
-    return true;
 }
 
 void TimelineRuntime::removeMissingPlayers(const std::unordered_set<PersistentId>& seen) {
@@ -1464,6 +2176,10 @@ void TimelineRuntime::removeMissingPlayers(const std::unordered_set<PersistentId
         if (seen.contains(iterator->first)) {
             ++iterator;
             continue;
+        }
+        if (world_ != nullptr) {
+            restoreCameraTracks(*world_, iterator->second);
+            stopVideoTracks(*world_, iterator->second);
         }
         iterator = players_.erase(iterator);
     }
@@ -1527,11 +2243,19 @@ bool TimelineRuntime::setTime(World& world, const PersistentId player, const dou
 
 void TimelineRuntime::reset() noexcept {
 #if defined(HBN_HAS_TIMELINE)
+    if (world_ != nullptr) {
+        for (auto& [id, entry] : players_) {
+            (void)id;
+            restoreCameraTracks(*world_, entry);
+            stopVideoTracks(*world_, entry);
+        }
+    }
     players_.clear();
     controlledDirectors_.clear();
     assets_.clear();
     clips_.clear();
     audioClips_.clear();
+    prefabSources_.clear();
     particleTargets_.clear();
     retiredParticleTargets_.clear();
     pools_->instances.clear();
@@ -1564,6 +2288,16 @@ bool TimelineService::loadAnimationClip(const std::string_view path,
 bool TimelineService::registerPrefabInstance(const std::string_view path,
                                              const PersistentId instance, std::string* error) {
     return impl_->registerPrefabInstance(path, instance, error);
+}
+
+bool TimelineService::registerPrefabSource(const std::string_view path,
+                                           std::shared_ptr<TimelinePrefabSource> source,
+                                           std::string* error) {
+    return impl_->registerPrefabSource(path, std::move(source), error);
+}
+
+void TimelineService::unregisterPrefabSource(const std::string_view path) noexcept {
+    impl_->unregisterPrefabSource(path);
 }
 
 bool TimelineService::registerParticleTarget(const PersistentId target,
@@ -1602,6 +2336,14 @@ const std::vector<TimelineSignalEvent>& TimelineService::signals() const noexcep
 
 const std::vector<TimelineAudioEvent>& TimelineService::audioEvents() const noexcept {
     return impl_->audioEvents();
+}
+
+const std::vector<TimelineVideoEvent>& TimelineService::videoEvents() const noexcept {
+    return impl_->videoEvents();
+}
+
+const std::vector<TimelineCameraEvent>& TimelineService::cameraEvents() const noexcept {
+    return impl_->cameraEvents();
 }
 
 const std::vector<TimelineActivationEvent>& TimelineService::activationEvents() const noexcept {

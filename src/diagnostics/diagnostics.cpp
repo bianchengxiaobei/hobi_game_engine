@@ -1,3 +1,4 @@
+#include <hbn/core/profile.hpp>
 #include <hbn/diagnostics/diagnostics.hpp>
 
 #include <filesystem>
@@ -102,6 +103,7 @@ Result<void> Diagnostics::initialize(const DiagnosticsConfig& config,
 
 #if defined(TRACY_ENABLE)
     if (config.enableTracy) {
+        hbn::profile::setTracyEnabled(true);
         TracySetProgramName(appName_.c_str());
         tracyEnabled_ = true;
     }

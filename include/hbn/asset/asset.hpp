@@ -33,6 +33,7 @@ enum class AssetKind : std::uint8_t {
     ShadowSettings,
     VolumetricFogProfile,
     IesProfile,
+    Sprite,
 };
 
 struct AssetGuid {
@@ -67,12 +68,46 @@ struct AssetInfo {
     std::vector<std::string> tags;
 };
 
+struct AssetDependency {
+    AssetGuid guid{};
+    std::string address;
+    std::string type;
+};
+
 struct AssetConfig {
     std::string packageName = "game";
     std::string root;
     std::uint32_t workerThreads = 0;
     double frameBudgetMs = 4.0;
     bool verifyBundleOnLoad = true;
+};
+
+struct AssetUpdateStats {
+    double lastUpdateMs = 0.0;
+    double maxUpdateMs = 0.0;
+    std::uint64_t updateCount = 0;
+};
+
+// Synchronous range reader for a raw asset. The reader keeps the package and
+// bundle alive for its lifetime; reads are not valid after AssetService::shutdown.
+class RawAssetReader {
+  public:
+    ~RawAssetReader();
+
+    RawAssetReader(const RawAssetReader&) = delete;
+    RawAssetReader& operator=(const RawAssetReader&) = delete;
+
+    bool valid() const noexcept;
+    std::uint64_t size() const noexcept;
+    bool read(std::uint64_t offset, std::span<std::byte> out, std::string* error = nullptr) const;
+
+  private:
+    friend class AssetService;
+
+    struct Impl;
+    explicit RawAssetReader(std::unique_ptr<Impl> impl);
+
+    std::unique_ptr<Impl> impl_;
 };
 
 class AssetService {
@@ -90,17 +125,24 @@ class AssetService {
     bool initialized() const noexcept;
 
     void update(double budgetMs = -1.0);
+    const AssetUpdateStats& updateStats() const noexcept;
 
     AssetHandle load(std::string_view location, int priority = 0);
     AssetHandle load(std::string_view location, AssetKind kind, int priority = 0);
     AssetHandle loadAsync(std::string_view location, int priority = 0);
     AssetHandle loadAsync(std::string_view location, AssetKind kind, int priority = 0);
+    // Opens a raw asset for synchronous range reads. Archive raw assets read
+    // directly from bundle blocks; non-archive raw assets fall back to one
+    // materialized copy. The reader keeps the package bundle alive.
+    std::unique_ptr<RawAssetReader> openRaw(std::string_view location,
+                                            std::string* error = nullptr);
     AssetState state(AssetHandle handle) const noexcept;
     bool ready(AssetHandle handle) const noexcept;
     std::span<const std::byte> bytes(AssetHandle handle) const noexcept;
     void release(AssetHandle handle) noexcept;
 
     std::vector<AssetInfo> assets() const;
+    std::vector<AssetDependency> dependencies(std::string_view location) const;
     std::optional<AssetInfo> find(std::string_view location) const;
     std::optional<AssetInfo> findByGuid(AssetGuid guid) const;
 

@@ -1,8 +1,10 @@
 #include "hbn/plugin/foreign_component_store.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <new>
+#include <utility>
 
 namespace hbn::plugin {
 
@@ -74,9 +76,20 @@ bool ForeignComponentStore::add(HbnEntity entity, std::uint64_t typeId, const vo
         return true;
     }
 
-    void* memory = ::operator new(typeIt->second.size, std::align_val_t(typeIt->second.alignment));
+    void* memory = nullptr;
+    try {
+        memory = ::operator new(typeIt->second.size, std::align_val_t(typeIt->second.alignment));
+    } catch (...) {
+        return false;
+    }
     std::memcpy(memory, data, typeIt->second.size);
-    values.emplace(typeId, memory);
+    try {
+        values.emplace(typeId, memory);
+    } catch (...) {
+        ::operator delete(memory, std::align_val_t(typeIt->second.alignment));
+        return false;
+    }
+    allocatedBytes_ += typeIt->second.size;
     return true;
 }
 
@@ -138,13 +151,45 @@ void ForeignComponentStore::clear() noexcept {
     }
     entities_.clear();
     types_.clear();
+    allocatedBytes_ = 0;
 }
 
 std::size_t ForeignComponentStore::entityCount() const noexcept { return entities_.size(); }
 
+std::size_t ForeignComponentStore::allocatedBytes() const noexcept { return allocatedBytes_; }
+
+std::vector<ForeignComponentAllocation> ForeignComponentStore::allocations() const {
+    std::unordered_map<std::uint64_t, std::size_t> counts;
+    for (const auto& [entity, components] : entities_) {
+        (void)entity;
+        for (const auto& [typeId, data] : components.values) {
+            (void)data;
+            ++counts[typeId];
+        }
+    }
+
+    std::vector<ForeignComponentAllocation> result;
+    result.reserve(types_.size());
+    for (const auto& [typeId, type] : types_) {
+        ForeignComponentAllocation allocation;
+        allocation.typeId = typeId;
+        allocation.name = type.name;
+        const auto countIt = counts.find(typeId);
+        allocation.count = countIt == counts.end() ? 0 : countIt->second;
+        allocation.bytes = allocation.count * type.size;
+        result.push_back(std::move(allocation));
+    }
+    std::sort(result.begin(), result.end(),
+              [](const ForeignComponentAllocation& left, const ForeignComponentAllocation& right) {
+                  return left.typeId < right.typeId;
+              });
+    return result;
+}
+
 void ForeignComponentStore::releaseValue(std::uint64_t typeId, void* data) const noexcept {
     const auto typeIt = types_.find(typeId);
     if (typeIt != types_.end()) {
+        allocatedBytes_ -= typeIt->second.size;
         ::operator delete(data, std::align_val_t(typeIt->second.alignment));
     } else {
         ::operator delete(data);

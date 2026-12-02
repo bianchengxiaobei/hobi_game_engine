@@ -19,6 +19,8 @@ Testing/
 # Local tooling and logs
 *.user
 *.suo
+editor-layout.ini
+editor-settings.ini
 *.pdb
 *.ilk
 *.idb
@@ -33,3 +35,13 @@ desktop.ini
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# C# intermediate outputs
+managed/**/obj/
+managed/**/bin/
+examples/**/obj/
+examples/**/bin/
+
+# Local smoke screenshots and generated meshes
+/*.png
+/*.obj

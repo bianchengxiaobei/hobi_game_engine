@@ -1,4 +1,5 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -14,7 +15,10 @@
 #include <anim/clip/ClipIO.h>
 
 #include <hbn/asset/asset.hpp>
+#include <hbn/camera/camera.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/video_components.hpp>
+#include <hbn/timeline/cpu_particles.hpp>
 #include <hbn/timeline/timeline.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/skin.hpp>
@@ -217,6 +221,92 @@ constexpr std::string_view kPrefabControlJson = R"json(
 }
 )json";
 
+constexpr std::string_view kCameraTrackJson = R"json(
+{
+  "version": 1,
+  "name": "TimelineCameraTest",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "Camera", "kind": "gameObject" }
+  ],
+  "tracks": [
+    {
+      "index": 0,
+      "kind": "custom",
+      "typeId": "HBN.CameraTrack",
+      "name": "Camera",
+      "binding": 0,
+      "clips": [0]
+    }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Shot",
+      "start": 0.0,
+      "duration": 1.0,
+      "asset": {
+        "type": "custom",
+        "typeId": "HBN.CameraClip",
+        "params": {
+          "positionX": 1.0,
+          "positionY": 2.0,
+          "positionZ": 3.0,
+          "rotationY": 90.0,
+          "fieldOfView": 0.5,
+          "priority": 7,
+          "enabled": true
+        }
+      }
+    }
+  ],
+  "markers": []
+}
+)json";
+
+constexpr std::string_view kVideoTrackJson = R"json(
+{
+  "version": 1,
+  "name": "TimelineVideoTest",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "Video", "kind": "gameObject" }
+  ],
+  "tracks": [
+    {
+      "index": 0,
+      "kind": "custom",
+      "typeId": "HBN.VideoTrack",
+      "name": "Video",
+      "binding": 0,
+      "clips": [0]
+    }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Intro",
+      "start": 0.0,
+      "duration": 1.0,
+      "asset": {
+        "type": "custom",
+        "typeId": "HBN.VideoClip",
+        "params": {
+          "clip": "video/intro.webm",
+          "loop": true,
+          "speed": 1.5,
+          "volume": 0.5,
+          "mute": false
+        }
+      }
+    }
+  ],
+  "markers": []
+}
+)json";
+
 constexpr std::string_view kParticleControlJson = R"json(
 {
   "version": 1,
@@ -248,6 +338,32 @@ constexpr std::string_view kParticleControlJson = R"json(
   "markers": []
 }
 )json";
+
+class MockPrefabSource final : public hbn::timeline::TimelinePrefabSource {
+  public:
+    hbn::PersistentId instantiate(hbn::World& world, const hbn::PersistentId parent,
+                                  std::string* error) override {
+        ++instantiateCalls;
+        lastParent = parent;
+        if (error != nullptr) {
+            error->clear();
+        }
+        lastRoot = world.commands().create(parent);
+        return lastRoot;
+    }
+
+    void destroy(hbn::World& world, const hbn::PersistentId root) noexcept override {
+        ++destroyCalls;
+        lastDestroyed = root;
+        world.commands().destroy(root);
+    }
+
+    std::size_t instantiateCalls = 0;
+    std::size_t destroyCalls = 0;
+    hbn::PersistentId lastParent{};
+    hbn::PersistentId lastRoot{};
+    hbn::PersistentId lastDestroyed{};
+};
 
 class MockParticleTarget final : public hbn::timeline::TimelineParticleTarget {
   public:
@@ -702,6 +818,251 @@ TEST_CASE("timeline control track activates a pooled prefab instance") {
     CHECK(deactivated);
     CHECK(world.registry().valid(world.lookup(prefab)));
     CHECK(world.registry().valid(world.lookup(player)));
+}
+
+TEST_CASE("timeline control track instantiates a prefab from a runtime source") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid guid = makeGuid();
+    std::string error;
+    REQUIRE(service.loadAsset(
+        guid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kPrefabControlJson.data()),
+                                   kPrefabControlJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, guid](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+
+    auto source = std::make_shared<MockPrefabSource>();
+    REQUIRE(service.registerPrefabSource("fx/test.prefab", source, &error));
+    CHECK(error.empty());
+
+    REQUIRE(service.update(world, 0.1f, &error));
+    CHECK(error.empty());
+    world.endFrame();
+    CHECK(source->instantiateCalls == 1);
+    CHECK(source->lastRoot.valid());
+    CHECK(source->lastParent == hbn::PersistentId::invalid());
+    const entt::entity instanceEntity = world.lookup(source->lastRoot);
+    REQUIRE(world.registry().valid(instanceEntity));
+    CHECK(world.registry().try_get<hbn::Disabled>(instanceEntity) == nullptr);
+
+    REQUIRE(service.update(world, 1.0f, &error));
+    CHECK(error.empty());
+    world.endFrame();
+    CHECK(world.registry().valid(instanceEntity));
+    CHECK(world.registry().try_get<hbn::Disabled>(instanceEntity) != nullptr);
+
+    service.reset();
+    world.endFrame();
+    CHECK(source->destroyCalls == 1);
+    CHECK(source->lastDestroyed == source->lastRoot);
+    CHECK_FALSE(world.registry().valid(instanceEntity));
+    CHECK(world.registry().valid(world.lookup(player)));
+}
+
+TEST_CASE("cpu particle target simulates deterministically") {
+    hbn::timeline::CpuParticleSettings settings;
+    settings.emissionRate = 100.0f;
+    settings.lifetime = 1.0f;
+    settings.startSpeed = 0.0f;
+    settings.gravity = {};
+    settings.maxParticles = 1000;
+    settings.duration = 2.0;
+    settings.seed = 7;
+
+    hbn::timeline::CpuParticleTarget first(settings);
+    hbn::timeline::CpuParticleTarget second(settings);
+    first.simulate(0.5, true, false);
+    second.simulate(0.5, true, false);
+    REQUIRE(first.particles().size() == 50);
+    REQUIRE(second.particles().size() == first.particles().size());
+    for (std::size_t index = 0; index < first.particles().size(); ++index) {
+        CHECK(first.particles()[index].velocity.x ==
+              doctest::Approx(second.particles()[index].velocity.x));
+        CHECK(first.particles()[index].velocity.y ==
+              doctest::Approx(second.particles()[index].velocity.y));
+        CHECK(first.particles()[index].velocity.z ==
+              doctest::Approx(second.particles()[index].velocity.z));
+    }
+    CHECK(first.time() == doctest::Approx(0.5));
+    CHECK(first.active());
+
+    first.simulate(2.0, false, false);
+    CHECK_FALSE(first.active());
+    CHECK(first.time() == doctest::Approx(2.0));
+    CHECK(first.particles().size() <= static_cast<std::size_t>(settings.maxParticles));
+
+    first.stop(true);
+    CHECK(first.particles().empty());
+    CHECK(first.time() == doctest::Approx(0.0));
+}
+
+TEST_CASE("timeline camera track drives a bound camera rig") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid guid = makeGuid();
+    std::string error;
+    REQUIRE(service.loadAsset(
+        guid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kCameraTrackJson.data()),
+                                   kCameraTrackJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId target =
+        world.commands().create({}, [&world](const entt::entity entity) {
+            hbn::LocalTransform transform;
+            transform.position = {9.0f, 9.0f, 9.0f};
+            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+            hbn::camera::CameraRig rig;
+            rig.fieldOfView = 1.0f;
+            rig.priority = 1;
+            world.registry().emplace<hbn::camera::CameraRig>(entity, rig);
+        });
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, guid, target](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            component.bindings = {target};
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+
+    REQUIRE(service.update(world, 0.1f, &error));
+    CHECK(error.empty());
+    const entt::entity targetEntity = world.lookup(target);
+    REQUIRE(world.registry().valid(targetEntity));
+    const hbn::LocalTransform* transform =
+        world.registry().try_get<hbn::LocalTransform>(targetEntity);
+    const hbn::camera::CameraRig* rig =
+        world.registry().try_get<hbn::camera::CameraRig>(targetEntity);
+    REQUIRE(transform != nullptr);
+    REQUIRE(rig != nullptr);
+    CHECK(transform->position.x == doctest::Approx(1.0f));
+    CHECK(transform->position.y == doctest::Approx(2.0f));
+    CHECK(transform->position.z == doctest::Approx(3.0f));
+    CHECK(transform->rotation.y == doctest::Approx(0.70710678f));
+    CHECK(rig->enabled);
+    CHECK(rig->fieldOfView == doctest::Approx(0.5f));
+    CHECK(rig->priority == 7);
+    REQUIRE(service.cameraEvents().size() == 1);
+    CHECK(service.cameraEvents().front().active);
+    CHECK(service.cameraEvents().front().target == target);
+    CHECK(service.cameraEvents().front().player == player);
+
+    REQUIRE(service.update(world, 1.0f, &error));
+    CHECK(error.empty());
+    transform = world.registry().try_get<hbn::LocalTransform>(targetEntity);
+    rig = world.registry().try_get<hbn::camera::CameraRig>(targetEntity);
+    REQUIRE(transform != nullptr);
+    REQUIRE(rig != nullptr);
+    CHECK(transform->position.x == doctest::Approx(9.0f));
+    CHECK(transform->position.y == doctest::Approx(9.0f));
+    CHECK(transform->position.z == doctest::Approx(9.0f));
+    CHECK(rig->fieldOfView == doctest::Approx(1.0f));
+    CHECK(rig->priority == 1);
+    CHECK(service.cameraEvents().empty());
+}
+
+TEST_CASE("timeline video track drives a bound VideoPlayer") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    const hbn::asset::AssetGuid guid = makeGuid(0x92);
+    std::string error;
+    REQUIRE(service.loadAsset(
+        guid,
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(kVideoTrackJson.data()),
+                                   kVideoTrackJson.size()),
+        &error));
+    CHECK(error.empty());
+
+    const hbn::PersistentId target =
+        world.commands().create({}, [&world](const entt::entity entity) {
+            hbn::VideoPlayer video;
+            video.assetPath = "old.webm";
+            video.paused = true;
+            world.registry().emplace<hbn::VideoPlayer>(entity, std::move(video));
+        });
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, guid, target](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            component.bindings = {target};
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+
+    REQUIRE(service.update(world, 0.25f, &error));
+    CHECK(error.empty());
+    REQUIRE_FALSE(service.videoEvents().empty());
+    const hbn::timeline::TimelineVideoEvent& first = service.videoEvents().front();
+    CHECK(first.action == hbn::timeline::TimelineVideoEvent::Action::Start);
+    CHECK(first.player == player);
+    CHECK(first.target == target);
+    CHECK(first.clip == "video/intro.webm");
+    CHECK(first.loop);
+    CHECK(first.time == doctest::Approx(0.25));
+    CHECK(first.duration == doctest::Approx(1.0));
+    CHECK(service.stats().videoEvents == service.videoEvents().size());
+
+    const entt::entity targetEntity = world.lookup(target);
+    REQUIRE(world.registry().valid(targetEntity));
+    hbn::VideoPlayer* video = world.registry().try_get<hbn::VideoPlayer>(targetEntity);
+    REQUIRE(video != nullptr);
+    CHECK(video->assetPath == "video/intro.webm");
+    CHECK_FALSE(video->paused);
+    CHECK(video->loop);
+    CHECK(video->playbackSpeed == doctest::Approx(1.5f));
+    CHECK(video->volume == doctest::Approx(0.5f));
+    CHECK(video->seekRequested);
+    CHECK(video->seekTime == doctest::Approx(0.25));
+
+    REQUIRE(service.update(world, 0.25f, &error));
+    CHECK(error.empty());
+    CHECK(std::any_of(service.videoEvents().begin(), service.videoEvents().end(),
+                      [](const hbn::timeline::TimelineVideoEvent& event) {
+                          return event.action == hbn::timeline::TimelineVideoEvent::Action::SetTime;
+                      }));
+    CHECK(video->assetPath == "video/intro.webm");
+
+    REQUIRE(service.pause(world, player));
+    REQUIRE(service.update(world, 0.1f, &error));
+    CHECK(video->paused);
+    CHECK(std::any_of(service.videoEvents().begin(), service.videoEvents().end(),
+                      [](const hbn::timeline::TimelineVideoEvent& event) {
+                          return event.action == hbn::timeline::TimelineVideoEvent::Action::Pause;
+                      }));
+
+    REQUIRE(service.stop(world, player));
+    REQUIRE(service.update(world, 0.1f, &error));
+    CHECK(video->paused);
+    CHECK(std::any_of(service.videoEvents().begin(), service.videoEvents().end(),
+                      [](const hbn::timeline::TimelineVideoEvent& event) {
+                          return event.action == hbn::timeline::TimelineVideoEvent::Action::Stop;
+                      }));
 }
 
 TEST_CASE("timeline animation track applies the decoded clip pose") {

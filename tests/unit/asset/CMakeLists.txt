@@ -20,9 +20,22 @@ if(TARGET hbn_scene)
     target_link_libraries(hbn_asset_tests PRIVATE hbn_scene)
 endif()
 
+if(TARGET hbn_timeline)
+    target_link_libraries(hbn_asset_tests PRIVATE hbn_timeline)
+endif()
+
+if(TARGET hbn_audio)
+    target_compile_definitions(hbn_asset_tests PRIVATE HBN_ASSET_TEST_AUDIO=1)
+    target_link_libraries(hbn_asset_tests PRIVATE hbn_audio)
+endif()
+
 if(TARGET hbg_asset)
-    target_compile_definitions(hbn_asset_tests PRIVATE HBN_HAS_HBG=1)
     target_link_libraries(hbn_asset_tests PRIVATE hbg_asset)
+    if(TARGET ecs_core)
+        target_compile_definitions(hbn_asset_tests PRIVATE HBN_HAS_HBG=1)
+    elseif(TARGET hbg_app)
+        target_compile_definitions(hbn_asset_tests PRIVATE HBN_HAS_HDRP=1)
+    endif()
 endif()
 
 if(TARGET hbn_render)
