@@ -79,6 +79,7 @@ struct Options {
     bool spriteMaskScene = false;
     std::string humanoidClipPath;
     std::string humanoidSkeletonPath;
+    std::string humanoidMeshPath;
     std::string screenshotPath;
     std::string goldenPath;
     hbn::test::GoldenCompareOptions goldenOptions;
@@ -153,6 +154,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.humanoidClipPath = argv[i] + 16;
         } else if (std::strncmp(argv[i], "--humanoid-skeleton=", 20) == 0) {
             options.humanoidSkeletonPath = argv[i] + 20;
+        } else if (std::strncmp(argv[i], "--humanoid-mesh=", 16) == 0) {
+            options.humanoidMeshPath = argv[i] + 16;
         } else if (std::strncmp(argv[i], "--screenshot=", 13) == 0) {
             options.screenshotPath = argv[i] + 13;
             if (options.screenshotPath.empty()) {
@@ -597,16 +600,153 @@ hbg::asset::Mesh makeHumanoidMesh(const anim::converter::SkeletonAsset& skeleton
     return mesh;
 }
 
-void buildHumanoidScene(hbg::render::RenderScene& scene,
-                        const anim::converter::SkeletonAsset& skeleton) {
+bool loadHumanoidMeshFile(const std::string& path, const std::uint32_t expectedBones,
+                          hbg::asset::Mesh& mesh, std::string* error) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        if (error != nullptr) {
+            *error = "cannot open humanoid mesh: " + path;
+        }
+        return false;
+    }
+    char magic[4]{};
+    std::uint32_t version = 0;
+    std::uint32_t vertexCount = 0;
+    std::uint32_t indexCount = 0;
+    std::uint32_t boneCount = 0;
+    file.read(magic, sizeof(magic));
+    file.read(reinterpret_cast<char*>(&version), sizeof(version));
+    file.read(reinterpret_cast<char*>(&vertexCount), sizeof(vertexCount));
+    file.read(reinterpret_cast<char*>(&indexCount), sizeof(indexCount));
+    file.read(reinterpret_cast<char*>(&boneCount), sizeof(boneCount));
+    if (!file || std::memcmp(magic, "HBM1", 4) != 0 || version != 1 || vertexCount == 0 ||
+        boneCount != expectedBones) {
+        if (error != nullptr) {
+            *error = "invalid humanoid mesh header";
+        }
+        return false;
+    }
+
+    mesh = hbg::asset::Mesh{};
+    mesh.name = "humanoid_character";
+    mesh.hasSkin = true;
+    mesh.hasNormals = true;
+    mesh.hasTangents = true;
+    mesh.hasUv0 = true;
+    mesh.vertices.resize(vertexCount);
+    mesh.boneWeights.resize(vertexCount);
+    mesh.skinInfluenceRanges.resize(vertexCount);
+    mesh.indices.resize(indexCount);
+    for (std::uint32_t index = 0; index < vertexCount; ++index) {
+        hbg::Vec3 position;
+        hbg::Vec3 normal;
+        hbg::Vec2 uv;
+        std::uint32_t joints[4]{};
+        float weights[4]{};
+        file.read(reinterpret_cast<char*>(&position), sizeof(position));
+        file.read(reinterpret_cast<char*>(&normal), sizeof(normal));
+        file.read(reinterpret_cast<char*>(&uv), sizeof(uv));
+        file.read(reinterpret_cast<char*>(joints), sizeof(joints));
+        file.read(reinterpret_cast<char*>(weights), sizeof(weights));
+        if (!file) {
+            if (error != nullptr) {
+                *error = "humanoid mesh vertex data is truncated";
+            }
+            return false;
+        }
+        float total = 0.0f;
+        for (float weight : weights) {
+            total += weight;
+        }
+        if (!(total > 1.0e-6f)) {
+            joints[0] = 0;
+            weights[0] = 1.0f;
+            total = 1.0f;
+        }
+        for (std::size_t influence = 0; influence < 4; ++influence) {
+            if (joints[influence] >= boneCount) {
+                if (error != nullptr) {
+                    *error = "humanoid mesh joint is out of range";
+                }
+                return false;
+            }
+            weights[influence] /= total;
+        }
+
+        hbg::asset::MeshVertex& vertex = mesh.vertices[index];
+        vertex.position = position;
+        vertex.normal = normal;
+        vertex.tangent = hbg::Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        vertex.texcoord0 = uv;
+        vertex.skinJoints = hbg::Vec4(static_cast<float>(joints[0]), static_cast<float>(joints[1]),
+                                      static_cast<float>(joints[2]), static_cast<float>(joints[3]));
+        vertex.skinWeights = hbg::Vec4(weights[0], weights[1], weights[2], weights[3]);
+        hbg::asset::BoneWeight& bone = mesh.boneWeights[index];
+        bone.joints = {static_cast<std::uint16_t>(joints[0]), static_cast<std::uint16_t>(joints[1]),
+                       static_cast<std::uint16_t>(joints[2]),
+                       static_cast<std::uint16_t>(joints[3])};
+        bone.weights = vertex.skinWeights;
+        const std::uint32_t first = static_cast<std::uint32_t>(mesh.skinInfluences.size());
+        std::uint32_t count = 0;
+        for (std::size_t influence = 0; influence < 4; ++influence) {
+            if (weights[influence] > 0.0f) {
+                mesh.skinInfluences.push_back(
+                    hbg::asset::SkinInfluence{weights[influence], joints[influence]});
+                ++count;
+            }
+        }
+        mesh.skinInfluenceRanges[index] = hbg::asset::SkinInfluenceRange{first, count};
+    }
+    for (std::uint32_t index = 0; index < indexCount; ++index) {
+        file.read(reinterpret_cast<char*>(&mesh.indices[index]), sizeof(std::uint32_t));
+        if (!file || mesh.indices[index] >= vertexCount) {
+            if (error != nullptr) {
+                *error = "humanoid mesh indices are invalid";
+            }
+            return false;
+        }
+    }
+    mesh.bounds.min = mesh.vertices.front().position;
+    mesh.bounds.max = mesh.vertices.front().position;
+    for (const hbg::asset::MeshVertex& vertex : mesh.vertices) {
+        mesh.bounds.min.x = std::min(mesh.bounds.min.x, vertex.position.x);
+        mesh.bounds.min.y = std::min(mesh.bounds.min.y, vertex.position.y);
+        mesh.bounds.min.z = std::min(mesh.bounds.min.z, vertex.position.z);
+        mesh.bounds.max.x = std::max(mesh.bounds.max.x, vertex.position.x);
+        mesh.bounds.max.y = std::max(mesh.bounds.max.y, vertex.position.y);
+        mesh.bounds.max.z = std::max(mesh.bounds.max.z, vertex.position.z);
+    }
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = indexCount;
+    submesh.bounds = mesh.bounds;
+    mesh.submeshes.push_back(submesh);
+    return true;
+}
+
+bool buildHumanoidScene(hbg::render::RenderScene& scene,
+                        const anim::converter::SkeletonAsset& skeleton, const std::string& meshPath,
+                        std::string* error) {
     scene.sourcePath = "humanoid";
-    scene.meshes.push_back(makeHumanoidMesh(skeleton));
+    hbg::asset::Mesh mesh;
+    const bool actualMesh = !meshPath.empty();
+    if (actualMesh) {
+        if (!loadHumanoidMeshFile(meshPath,
+                                  static_cast<std::uint32_t>(skeleton.skeleton.bones.size()), mesh,
+                                  error)) {
+            return false;
+        }
+    } else {
+        mesh = makeHumanoidMesh(skeleton);
+    }
+    scene.meshes.push_back(std::move(mesh));
     hbg::asset::Material material;
-    material.name = "humanoid_bones";
-    material.type = hbg::asset::MaterialType::Unlit;
-    material.baseColorFactor = hbg::Vec4(0.20f, 0.90f, 0.95f, 1.0f);
+    material.name = actualMesh ? "humanoid_character" : "humanoid_bones";
+    material.type = actualMesh ? hbg::asset::MaterialType::Lit : hbg::asset::MaterialType::Unlit;
+    material.baseColorFactor =
+        actualMesh ? hbg::Vec4(0.64f, 0.78f, 0.86f, 1.0f) : hbg::Vec4(0.20f, 0.90f, 0.95f, 1.0f);
     scene.materials.push_back(std::move(material));
     scene.bounds = scene.meshes.front().bounds;
+    return true;
 }
 #endif
 
@@ -737,7 +877,13 @@ int main(int argc, char** argv) {
         buildAnimatedSparseScene(scene);
 #if defined(HBN_HAS_ANIM_CONVERTER)
     } else if (options.humanoidScene) {
-        buildHumanoidScene(scene, humanoidSkeleton);
+        std::string meshError;
+        if (!buildHumanoidScene(scene, humanoidSkeleton, options.humanoidMeshPath, &meshError)) {
+            std::fprintf(stderr, "humanoid mesh load failed: %s\n", meshError.c_str());
+            window.shutdown();
+            hbg::log::shutdown();
+            return 1;
+        }
 #endif
     } else if (options.morphScene || options.animatedMorphScene) {
         buildMorphScene(scene);

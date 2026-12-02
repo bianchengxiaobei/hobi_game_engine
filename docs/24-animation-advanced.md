@@ -303,8 +303,10 @@ AnimancerCpp `anim_pack` 生成 18 骨、1 个 2.54167s clip 的 `.ab` 与 skele
 `--epsilon 0.0011` 可成功（29,518 → 11,710 bytes）。已用
 `hbn_render_smoke --scene=humanoid --humanoid-clip=... --humanoid-skeleton=...`
 在 D3D11 下播放 retargeted `.ab`（18 骨 debug stick mesh + SkinBinding/
-AnimationPlayer），不同帧截图的手臂/腿部姿态有变化；实际 GLB 角色网格仍需接
-Parcel SceneAsset 后做正式角色播放截图。Blender 预览已确认原始 FBX mesh 动画。
+AnimationPlayer），不同帧截图的手臂/腿部姿态有变化；随后用 GLB 导出的临时
+`Take001.mesh.bin`（带 JOINTS_0/WEIGHTS_0）替换 debug mesh，`--humanoid-mesh`
+播放实际 787 顶点角色网格，D3D11 75 帧截图显示真实角色手臂/腿部动画。正式
+Parcel SceneAsset 网格/材质管线仍待接，Blender 预览已确认原始 FBX mesh 动画。
 
 ### WP1.5 动画图（可选，后置，2-3 周）
 
