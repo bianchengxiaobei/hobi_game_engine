@@ -32,7 +32,7 @@ if(NOT HBN_ECS_PREBUILT_SHADERS)
         endif()
         message(STATUS "ecs-graphics: extracting shader pack ${HBN_ECS_SHADER_PACK}")
         file(ARCHIVE_EXTRACT INPUT "${HBN_ECS_SHADER_PACK}"
-             DESTINATION "${HBN_ECS_ROOT}/renderer/shaders/build")
+             DESTINATION "${HBN_ECS_ROOT}/renderer/shaders")
         if(EXISTS "${HBN_ECS_ROOT}/renderer/shaders/build/dxbc/forward_instanced.vs.bin" AND
            EXISTS "${HBN_ECS_ROOT}/renderer/shaders/build/spirv/forward_instanced.vs.bin")
             set(HBN_ECS_PREBUILT_SHADERS ON)
