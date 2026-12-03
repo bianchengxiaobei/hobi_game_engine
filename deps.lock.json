@@ -67,7 +67,7 @@
     "renderer_upstream": {
       "url": "https://github.com/bianchengxiaobei/render_bgfx.git",
       "ref": "master",
-      "commit": "be1ed57435f9ab4efdb074d92ddee2106f8c30fd",
+      "commit": "be7e3b7a00d1911bcec523d3da8ddb464c1a6178",
       "status": "reference",
       "optional_backend": "HBN_HDRP_ROOT",
       "notes": "hdrp-bgfx 上游参考；设置 HBN_HDRP_ROOT 且 HBN_ECS_ROOT 为空时作为降级渲染后端引入，见 cmake/HdrpBgfx.cmake"
