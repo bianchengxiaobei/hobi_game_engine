@@ -11,7 +11,7 @@
     "ecs_graphics": {
       "url": "https://github.com/bianchengxiaobei/ecs_bgfx_render.git",
       "ref": "main",
-      "commit": "dc67b60e64bd2eb9d37267940d34d90ab430196b",
+      "commit": "2b3185931c992c6b308a5f0e2b0e3f33082e6bb6",
       "status": "pinned",
       "local_hint": "E:/Learn/ecs-graphics",
       "used_for": ["renderer", "ecs_core", "ecs_gpu"],
@@ -20,7 +20,7 @@
     "parcel": {
       "url": "https://github.com/bianchengxiaobei/resource_manager.git",
       "ref": "main",
-      "commit": "f210a8a94a8c2f427028b6b7ebbedd28239f7667",
+      "commit": "a6e6cfd99339dd848b89430ebfdcf40e34443926",
       "status": "pinned",
       "local_hint": "E:/Learn/Parcel",
       "used_for": ["asset", "scene", "pack"],

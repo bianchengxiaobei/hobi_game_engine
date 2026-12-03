@@ -79,7 +79,8 @@ Release 使用同名 `win-release` preset 与 `Release` 配置。日常只跑相
 | [docs/31-physics2d.md](docs/31-physics2d.md) | S4B 独立 Box2D 2D 物理：组件、sprite 形状、层掩码、sensor、关节、C# API、数据格式与限制 |
 | [docs/34-planar-light.md](docs/34-planar-light.md) | 2D 光照（PlanarLight）：4 blend style、cookie、法线、阴影、体积光、sorting/light layer、双后端与全数据链路 |
 | [docs/35-ai-scripting.md](docs/35-ai-scripting.md) | AI 脚本快速开始：Nav/BehaviorTree C# API、ScriptAction 自定义节点、示例与打包 |
-| [docs/27-video.md](docs/27-video.md) | 视频模块：FFmpeg/VP9/Opus 解码、AVIO/probe/帧队列/seek/loop、PCM/A-V 同步、fullscreen+surface GPU YUV；V5d 已落地，surface/fullscreen golden、字幕/overlay、HBN.VideoTrack、Scene/Prefab、编辑器 Inspector、C# Video API 与 raw 打包已完成 |
+| [docs/42-input-system-v2.md](docs/42-input-system-v2.md) | Input 2.0 规划：动作资产、手柄/原始输入、重绑定、C#、编辑器与 CLI 输入计划 |
+| [docs/27-video.md](docs/27-video.md) | 视频模块：FFmpeg/VP9/Opus 解码、AVIO/probe/帧队列/seek/loop、PCM/A-V 同步、fullscreen+surface GPU YUV；V5e 已落地，surface/fullscreen golden、字幕/overlay、HBN.VideoTrack、Scene/Prefab、编辑器 Inspector、C# Video API、raw 打包与 game/editor 接线已完成 |
 | [AGENTS.md](AGENTS.md) | 实现期编码代理规则与完成定义 |
 
 ## 关键约束

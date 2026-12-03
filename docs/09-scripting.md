@@ -11,8 +11,10 @@
   保留基础 State，1000 实例 OnUpdate 基准本机中位约 0.05ms（预算 1.5ms）；
   托管 `Time` 已提供 DeltaTime/UnscaledDeltaTime/Elapsed/Frame，按帧去重推进；
   `Input` 已提供 Available/Move/Jump*/Fire*/Frame 的 native snapshot 读取；
+  Input 2.0（动作资产、手柄/原始输入、重绑定、CLI 输入计划）按
+  `docs/42-input-system-v2.md` 规划，落地前当前仍只有三个固定动作；
   `Scene.Load(path)` 通过 `ScriptService::setSceneLoadCallback` 委托宿主场景服务；
-  `Assets.Exists(address)`、`Audio.Play(clip, loop)`、`Ui.SetText/SetVisible`、
+  `Assets.Exists(address)`、`Audio.Play(clip, loop)`、`Ui.SetText/SetVisible`（session）、
   `Physics.Raycast`/force/impulse/velocity、`Physics.CreateJoint/DestroyJoint/HasJoint`、
   `Physics.CreateRagdoll/DestroyRagdoll`、`Physics.CreateVehicle/DestroyVehicle/HasVehicle/SetVehicleInput`、
   `Physics2D.Raycast`/force/impulse/linear velocity/runtime joint/contact/
@@ -26,12 +28,14 @@
   `CommandBuffer` 延迟结构变更。`Video` API 使用固定布局 `HbnVideoPlayerV1`
   桥接 `VideoPlayer`，支持 `Add/Remove/Has/TryGet/Set` 与
   `Play/Pause/Stop/Restart/Seek`；路径/字幕/渲染模式/音量/速度/sorting 均跨 ABI。
+  `TryGetStatus`/`Time`/`Duration` 经 `ScriptVideoStatusCallback` 读取；
+  game runtime 与 editor PIE 已接到各自的 `VideoSystem`。
 `Nav` helper 通过 `NavAgent` 的 runtime
-  `Destination/DestinationSet` 驱动导航，并提供 ABI v7 的
+  `Destination/DestinationSet` 驱动导航，并提供 ABI v7 引入、v8 保留的
   `SamplePosition`/`IsPathPending`/`Warp`；`BehaviorTree` helper 通过
   `behaviorTreeSet/Get/Control/Enabled/Status` 读写黑板、重启/停止/启停树，
   无服务回调时回退到 `BehaviorTreeAgent` 组件黑板。Host callback 表已升级到
-  ABI v7；native 与 `Hobi.Scripting` 必须一起重建，旧托管 DLL 会被拒绝。
+  ABI v8；native 与 `Hobi.Scripting` 必须一起重建，旧托管 DLL 会被拒绝。
 - C# 自定义行为树节点：XML `<ScriptAction script="NodeName"/>` 调用实体脚本的
   `OnBehaviorTreeNode`，返回 `BehaviorTreeStatus`；无脚本实例时节点失败。
 - AI 脚本快速开始/示例：`docs/35-ai-scripting.md`、`examples/ai-scripts/`。
@@ -120,13 +124,50 @@ public readonly struct Entity {
   组件使用 `Pack = 4`，字段布局必须与 C++ 一致。示例：
   `using Hobi.Scripting.Components; var transform = Entity.Get<LocalTransform>();`
   `transform.Position.X += 1; Entity.Set(transform);`
-- 当前已接线 `Entity.Exists`、`Entity.Destroy`、`TryGetTransform`/`SetTransform` 与
+- 当前已接线 `Entities.Create/Destroy`、`Entity.Add/Remove`（仅 POD）、
+  `Entities.Count/FindAll/TryFindByName`、`Entity.Name`、`Entity.Parent`、
+  `Entity.SetParent`、`Entity.GetChildren`、`Entity.Exists`、`Entity.Destroy`、
+  `TryGetTransform`/`SetTransform` 与
   `Position`/`Rotation`/`Scale`（`LocalTransform`）；`Debug.Log` 走 host log callback。
   非 POD 组件使用专用 API：`Vfx.Add(entity)` 后下一帧 `Vfx.Set(entity, settings)`，
   `Vfx.TryGet` 读取，`Vfx.Play/Pause/Restart/Step/SetPlayRate` 控制播放。
 - `Entity` 内部是 `PersistentId`（u64），每次访问经宿主 API 解析，天然兼容热重载。
-- `Time`、`Input`、`Scene.Load`、`Assets.Exists`、`Audio.Play`、`Ui.SetText/SetVisible`、`Physics.Raycast`/force/impulse/velocity、`Physics2D.Raycast`/force/impulse/linear velocity/runtime joint/contact、`Character` 已接；`Debug.Log` 已接。
+- `Time`、`Input`、`Scene.Load`、`Assets.Exists`、`Audio.Play`、`Physics.Raycast`/force/impulse/velocity、`Physics2D.Raycast`/force/impulse/linear velocity/runtime joint/contact、`Character` 已接；`Ui.SetText/SetVisible` 在 `hbn_session`/普通 `hobi_new_game --scene`/CLI 接真实 `UiService`，legacy 技术演示路径与编辑器 PIE 未接；`Debug.Log` 已接。
+- 运行时组合层通过 `hbn::session::ScriptRuntimeBindings` 统一下发回调；`hbn_session`
+  已接入 asset/audio、UI 文档映射（session）、Scene.Load、Nav 与 BehaviorTree。
 - 禁止：原生指针、线程、文件系统直接访问（只能走 Assets/Platform 服务）。
+
+### 3.1 Host ABI v8 回调表与版本策略
+
+`HostApiV1` 是 native → managed 的 C 函数表；当前 `kScriptHostAbiVersion = 8`。
+Windows x64 下 `sizeof(HostApiV1) = 720`，`abiVersion` 偏移 432；`abiVersion` 之后
+的 2D/车辆回调属于 v7 布局，v8 实体/Prefab 回调追加在结构尾部。
+
+| 组 | 字段 |
+|---|---|
+| 基础/生命周期 | `size`、`log`、`user`、`getTransform`、`setTransform`、`entityAlive`、`destroyEntity` |
+| 属性/State/组件 | `propertyCount`、`propertyName`、`propertyType`、`propertyBool`、`propertyInt`、`propertyFloat`、`propertyString`、`propertyVec4`、`stateBegin`、`stateSetInt`、`stateSetFloat`、`stateSetBool`、`stateSetString`、`stateSetVec3`、`stateSetVec2`、`stateSetVec4`、`stateSetEntity`、`stateEnd`、`componentHas`、`componentGet`、`componentSet` |
+| 场景/输入/资产/音频/UI | `getInput`、`loadScene`、`assetExists`、`audioPlay`、`uiSetText`、`uiSetVisible` |
+| 物理 | `physicsRaycast`、`physicsApply`、`physicsVelocity`、`joint`、`character`、`ragdoll`、`vehicle` |
+| VFX/Video | `vfxGet`、`vfxSet`、`vfxAdd`、`vfxRemove`、`vfxOp`、`videoGet`、`videoSet`、`videoAdd`、`videoRemove`、`videoOp`、`videoStatus` |
+| BehaviorTree | `behaviorTreeSet`、`behaviorTreeGet`、`behaviorTreeControl`、`behaviorTreeEnabled`、`behaviorTreeStatus` |
+| Nav（v7 新增） | `navSamplePosition`、`navPathPending`、`navWarp` |
+| 版本 | `abiVersion`（偏移 432） |
+| Physics2D/车辆（`abiVersion` 之后） | `physics2DRaycast`、`physics2DApply`、`physics2DVelocity`、`physics2DJoint`、`physics2DContactCount`、`physics2DContact`、`physics2DContactEventCount`、`physics2DContactEvent`、`physics2DCharacter`、`physics2DContactV2`、`physics2DContactEventV2`、`physics2DLayerCollision`、`physics2DLayerCollisionQuery`、`physics2DVehicle` |
+| 实体/组件/Prefab（v8 新增） | `createEntity`、`addComponent`、`removeComponent`、`getEntityName`、`setEntityName`、`findEntityByName`、`componentCount`、`queryComponent`、`getParent`、`setParent`、`getChildren`、`attachScript`、`detachScript`、`prefabExists`、`prefabInstantiate` |
+
+版本策略：
+
+- native 与 `Hobi.Scripting` 必须使用同一 ABI 版本；native 只接受
+  `GetAbiVersion() == kScriptHostAbiVersion`，旧托管 DLL（v7 及以下）直接拒绝初始化。
+- managed 只接受 `api->Size == sizeof(HostApiV1)`；结构大小不匹配同样拒绝，避免
+  同一版本内的布局漂移。错误信息为
+  `managed script ABI version does not match native host` 或
+  `managed script bootstrap initialization failed`。
+- 修改字段类型、顺序、语义或新增回调时必须同时 bump native/C# ABI 版本并更新
+  `docs/09`、`docs/21` 与 ABI 契约测试；未 bump 版本时禁止改变布局。
+- 发布包必须把同版本的 `Hobi.Scripting.dll`、runtimeconfig 与 native 一起打包，
+  不支持只替换其中一侧。
 
 ## 4. 原生侧
 
@@ -148,7 +189,18 @@ public readonly struct Entity {
   `State`（int 为 long，Vec2/3/4 为 System.Numerics 类型，Guid 为 hex string）。
 - 每次调用传入 `dt`、`frameIndex`、`entity PersistentId`。
 - 异常：托管异常被捕获，输出 C# 堆栈；连续 5 次异常禁用该脚本实例并保留实体。
-- 脚本可以创建/销毁实体，但内部转成 `CommandBuffer`，在 EndFrame 生效。
+- `Entities.Create()` 当前支持 Name（可选）与 `LocalTransform` 初始化，返回的
+  `PersistentId` 在 `EndFrame` flush 前 `Exists()` 为 false；创建/销毁都走
+  `CommandBuffer`。`Entity.Add/Remove<T>` 支持生成清单中的 POD 组件（经
+  `CommandBuffer` 排队），`Collider2D`/`WheeledVehicle2D` 等 bridge 组件返回 false；
+  实例化 Prefab 仍未开放。
+- `Entities.Count<T>()` 返回拥有组件 T 且带 `PersistentId` 的实体数；
+  `FindAll<T>(Entity[])` 只填充调用方缓冲区并返回总数（可大于数组长度）；
+  `TryFindByName(name)` 精确匹配 `Name`，重复名字返回遍历到的第一个实体。
+  `Count/FindAll` 支持 POD 与 bridge 组件；名字查找要求实体已有 `Name`。
+- `Entity.Name` 走专用字符串回调，空字符串会移除 `Name`；`Parent`/`GetChildren`
+  读取已 flush 的层级。`SetParent` 经 `CommandBuffer` 维护 `Parent` 与 `Children`
+  两侧，拒绝自引用/环；`keepWorld` 保持世界位置/旋转（非均匀缩放近似）。
 
 ## 5. PropertyBag 与热重载
 
@@ -230,5 +282,5 @@ public:
 2. 热重载后字段值、实体引用、资产引用保持。
 3. 新程序集语法错误/类型缺失时回滚成功。
 4. 托管异常不导致进程崩溃，连续异常触发禁用。
-5. 脚本创建/销毁实体经 CommandBuffer 生效，遍历安全。
+5. 脚本创建/销毁实体、增删 POD 组件、SetParent 均经 CommandBuffer 生效，遍历安全；bridge 组件不走通用添加/删除；查询/父子读取只反映已 flush 状态。
 6. API 面（组件 get/set、输入、时间、音频播放、物理查询/施力）各有冒烟测试。

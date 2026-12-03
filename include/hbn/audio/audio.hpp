@@ -281,6 +281,13 @@ class AudioSystem {
     // The asset service must outlive this system; pass nullptr before teardown.
     void setAssetService(asset::AssetService* assets) noexcept;
     void setMaxVoices(std::size_t maxVoices) noexcept;
+    // Unloads clips resolved by this system so a later update reloads them from
+    // the current AssetService pack. Does not stop already-playing voices.
+    void clearClipCache() noexcept;
+    // Stops all AudioService voices, unloads the system clip cache, and keeps
+    // existing AudioSource slots from auto-restarting on playOnAwake. Call after
+    // switching the AssetService active language pack.
+    void handleLocaleChanged() noexcept;
 
     bool update(World& world, std::string* error = nullptr);
     bool update(World& world, float deltaSeconds, std::string* error = nullptr);

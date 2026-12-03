@@ -12,6 +12,7 @@
 #include <bx/error.h>
 #include <core/log.h>
 #include <core/math.h>
+#include <render/scene/planar_light_mesh.h>
 #include <render/scene/render_scene.h>
 
 #include <algorithm>
@@ -31,10 +32,13 @@ constexpr std::uint16_t kHeight = 180;
 constexpr int kFrames = 2;
 constexpr int kDeviceUnavailable = 77;
 
+enum class PlanarTest { None, Light, Cookie, Normal, Shadow, Volume };
+
 struct Options {
     bool spriteAlpha = false;
     bool spriteSkin = false;
     bool spriteMask = false;
+    PlanarTest planar = PlanarTest::None;
     std::string screenshotPath = kScreenshotPath;
     std::string goldenPath;
     hbn::test::GoldenCompareOptions goldenOptions;
@@ -58,6 +62,16 @@ bool parseOptions(const int argc, char** argv, Options& options) {
             options.spriteSkin = true;
         } else if (std::strcmp(argv[index], "--sprite-mask") == 0) {
             options.spriteMask = true;
+        } else if (std::strcmp(argv[index], "--planar") == 0) {
+            options.planar = PlanarTest::Light;
+        } else if (std::strcmp(argv[index], "--planar-cookie") == 0) {
+            options.planar = PlanarTest::Cookie;
+        } else if (std::strcmp(argv[index], "--planar-normal") == 0) {
+            options.planar = PlanarTest::Normal;
+        } else if (std::strcmp(argv[index], "--planar-shadow") == 0) {
+            options.planar = PlanarTest::Shadow;
+        } else if (std::strcmp(argv[index], "--planar-volume") == 0) {
+            options.planar = PlanarTest::Volume;
         } else if (std::strncmp(argv[index], "--screenshot=", 13) == 0) {
             options.screenshotPath = argv[index] + 13;
             if (options.screenshotPath.empty()) {
@@ -421,6 +435,131 @@ void buildCubeScene(hbg::render::RenderScene& scene, const bool spriteAlpha,
     scene.recomputeBounds();
 }
 
+void buildPlanarScene(hbg::render::RenderScene& scene, PlanarTest test) {
+    hbg::asset::ImageAsset image;
+    image.name = "hdrp.planar.sprite";
+    image.width = 16;
+    image.height = 16;
+    image.format = hbg::gfx::TextureFormat::RGBA8;
+    image.pixels.resize(16U * 16U * 4U);
+    for (std::uint32_t y = 0; y < 16; ++y) {
+        for (std::uint32_t x = 0; x < 16; ++x) {
+            const std::size_t index = (static_cast<std::size_t>(y) * 16U + x) * 4U;
+            const bool border = x < 2U || y < 2U || x >= 14U || y >= 14U;
+            image.pixels[index + 0U] = border ? 255U : 180U;
+            image.pixels[index + 1U] = border ? 255U : 180U;
+            image.pixels[index + 2U] = border ? 255U : 180U;
+            image.pixels[index + 3U] = 255U;
+        }
+    }
+    scene.images.push_back(std::move(image));
+
+    hbg::render::Sprite sprite;
+    sprite.imageIndex = 0;
+    sprite.uvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+    sprite.size = hbg::Vec2{2.4F, 2.4F};
+    sprite.pivot = hbg::Vec2{0.5F, 0.5F};
+    sprite.color = hbg::Vec4{1.0F, 1.0F, 1.0F, 1.0F};
+    sprite.world = hbg::Mat4::identity();
+    sprite.worldBounds.min = hbg::Vec3{-1.2F, -1.2F, 0.0F};
+    sprite.worldBounds.max = hbg::Vec3{1.2F, 1.2F, 0.0F};
+    sprite.sortingLayer = 0;
+    sprite.sortingOrder = 0;
+    sprite.lit = true;
+
+    int extraImageIndex = -1;
+    if (test == PlanarTest::Cookie || test == PlanarTest::Normal) {
+        hbg::asset::ImageAsset extra;
+        extra.name = test == PlanarTest::Cookie ? "hdrp.planar.cookie" : "hdrp.planar.normal";
+        extra.width = 8;
+        extra.height = 8;
+        extra.format = hbg::gfx::TextureFormat::RGBA8;
+        extra.pixels.resize(8U * 8U * 4U);
+        for (std::uint32_t y = 0; y < 8; ++y) {
+            for (std::uint32_t x = 0; x < 8; ++x) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 8U + x) * 4U;
+                if (test == PlanarTest::Cookie) {
+                    const std::uint8_t value = ((x + y) % 2U) == 0U ? 255U : 40U;
+                    extra.pixels[index + 0U] = value;
+                    extra.pixels[index + 1U] = value;
+                    extra.pixels[index + 2U] = value;
+                    extra.pixels[index + 3U] = 255U;
+                } else {
+                    extra.pixels[index + 0U] = static_cast<std::uint8_t>(x * 255U / 7U);
+                    extra.pixels[index + 1U] = 128U;
+                    extra.pixels[index + 2U] = 255U;
+                    extra.pixels[index + 3U] = 255U;
+                }
+            }
+        }
+        scene.images.push_back(std::move(extra));
+        extraImageIndex = 1;
+    }
+    if (test == PlanarTest::Normal) {
+        sprite.normalImageIndex = extraImageIndex;
+        sprite.normalMapStrength = 1.0F;
+    }
+    scene.sprites.push_back(sprite);
+
+    hbg::render::PlanarLightStyle& style = scene.planarLightStyles[0];
+    style.enabled = true;
+    style.blendMode = hbg::render::PlanarLightBlendMode::Additive;
+
+    hbg::render::PlanarLight light;
+    light.shape = hbg::render::PlanarLightShape::Point;
+    light.world = hbg::Mat4::identity();
+    light.color = hbg::Vec4{0.9F, 0.6F, 0.35F, 1.0F};
+    light.intensity = 1.0F;
+    light.falloffIntensity = 0.5F;
+    light.pointInnerRadius = 0.0F;
+    light.pointOuterRadius = 1.8F;
+    light.blendStyle = 0;
+    light.lightOrder = 0;
+    light.shadowsEnabled = test == PlanarTest::Shadow;
+    light.lightLayerMask = 0xffffU;
+    if (test == PlanarTest::Cookie) {
+        light.cookieImageIndex = extraImageIndex;
+        light.cookieUvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+    } else if (test == PlanarTest::Normal) {
+        light.useNormalMap = true;
+        light.normalMapDistance = 2.5F;
+        light.world.values[12] = -0.8F;
+    } else if (test == PlanarTest::Shadow) {
+        light.shadowIntensity = 0.9F;
+        light.shadowSoftness = 0.2F;
+        light.shadowSoftnessFalloff = 0.5F;
+    } else if (test == PlanarTest::Volume) {
+        light.volumetricEnabled = true;
+        light.volumeIntensity = 0.8F;
+    }
+    const hbg::render::PlanarLightMesh mesh = hbg::render::buildPlanarPointLightMesh(light);
+    scene.planarLights.push_back(light);
+    hbg::render::appendPlanarLightMesh(scene, scene.planarLights.back(), mesh);
+
+    if (test == PlanarTest::Shadow) {
+        scene.planarShadowPoints = {hbg::Vec2{0.5F, -0.4F}, hbg::Vec2{1.3F, -0.4F},
+                                    hbg::Vec2{1.3F, 0.4F}, hbg::Vec2{0.5F, 0.4F}};
+        hbg::render::PlanarShadowCaster caster;
+        caster.pointOffset = 0;
+        caster.pointCount = 4;
+        caster.castsShadows = true;
+        caster.selfShadows = false;
+        caster.lightLayerMask = 0xffffU;
+        scene.planarShadowCasters.push_back(caster);
+    }
+
+    hbg::render::Camera camera;
+    camera.world = hbg::inverse(hbg::lookAtRH(hbg::Vec3(0.0F, 0.0F, 4.0F), hbg::Vec3(0.0F, 0.0F, 0.0F),
+                                             hbg::Vec3(0.0F, 1.0F, 0.0F)));
+    camera.yfov = 1.0471975512F;
+    camera.aspect = static_cast<float>(kWidth) / static_cast<float>(kHeight);
+    camera.nearClip = 0.1F;
+    camera.farClip = 20.0F;
+    camera.clearColor = hbg::Vec4(0.0F, 0.0F, 0.0F, 1.0F);
+    scene.cameras.push_back(std::move(camera));
+    scene.recomputeBounds();
+}
+
 std::uint32_t readBigEndian32(const std::uint8_t* bytes) {
     return (static_cast<std::uint32_t>(bytes[0]) << 24U) |
            (static_cast<std::uint32_t>(bytes[1]) << 16U) |
@@ -450,7 +589,7 @@ bool verifyScreenshot(const std::string& path) {
     return true;
 }
 
-bool verifyBackground(const std::string& path) {
+bool verifyBackground(const std::string& path, bool dark) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         std::fprintf(stderr, "hdrp smoke: screenshot missing for pixel check\n");
@@ -483,6 +622,9 @@ bool verifyBackground(const std::string& path) {
     const int blue = pixels[index + 2];
     bimg::imageFree(image);
     std::printf("hdrp smoke: background=(%d,%d,%d)\n", red, green, blue);
+    if (dark) {
+        return red < 40 && green < 40 && blue < 40;
+    }
     return red > 90 && red > green + 50 && red > blue + 50;
 }
 
@@ -510,7 +652,11 @@ int main(int argc, char** argv) {
     }
 
     hbg::render::RenderScene scene;
-    buildCubeScene(scene, options.spriteAlpha, options.spriteSkin, options.spriteMask);
+    if (options.planar != PlanarTest::None) {
+        buildPlanarScene(scene, options.planar);
+    } else {
+        buildCubeScene(scene, options.spriteAlpha, options.spriteSkin, options.spriteMask);
+    }
 
     hbn::render::RenderDeviceConfig config;
     config.nativeWindow = window.nativeHandle();
@@ -593,9 +739,11 @@ int main(int argc, char** argv) {
         }
     }
 
+    const bool planar = options.planar != PlanarTest::None;
+    const bool pickOk = planar || (pickHitOk && pickMissOk);
+    const bool deformOk = planar || skinningOk;
     const bool ok = verifyScreenshot(options.screenshotPath) &&
-                    verifyBackground(options.screenshotPath) && pickHitOk && pickMissOk &&
-                    skinningOk && goldenOk;
+                    verifyBackground(options.screenshotPath, planar) && pickOk && deformOk && goldenOk;
     hbg::log::shutdown();
     return ok ? 0 : 1;
 }

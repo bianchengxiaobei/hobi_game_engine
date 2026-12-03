@@ -12,13 +12,14 @@ namespace {
 void printUsage() {
     std::cout << "Usage:\n"
                  "  hbn_anim_compress --input <clip.ab> --output <clip.abh> [--epsilon 0.001]\n"
-                 "      [--chunk-size 16384] [--no-verify]\n"
+                 "      [--chunk-size 16384] [--no-verify] [--no-adaptive-epsilon]\n"
                  "  hbn_anim_compress --decompress --input <clip.abh> --output <clip.ab>\n"
                  "  hbn_anim_compress --info --input <clip.abh>\n"
                  "\n"
                  "  --epsilon     Maximum per-curve component error (default 0.001)\n"
                  "  --chunk-size  Chunk payload bytes, 0 disables (default 16384)\n"
                  "  --no-verify   Skip the post-reduction error check\n"
+                 "  --no-adaptive-epsilon  Fail instead of retrying with a smaller epsilon\n"
                  "  --decompress  Restore the embedded .ab payload\n"
                  "  --info        Print header/statistics only\n";
 }
@@ -73,6 +74,10 @@ int main(int argc, char** argv) {
         }
         if (argument == "--verify") {
             settings.verify = true;
+            continue;
+        }
+        if (argument == "--no-adaptive-epsilon") {
+            settings.adaptiveEpsilon = false;
             continue;
         }
         if (index + 1 >= argc) {
@@ -141,7 +146,8 @@ int main(int argc, char** argv) {
     }
     std::cout << "compressed " << report.sourceBytes << " -> " << report.payloadBytes
               << " bytes, keys " << report.originalKeys << " -> " << report.reducedKeys
-              << ", chunks " << report.chunkCount << ", max error " << report.maxError << " -> "
-              << output << "\n";
+              << ", chunks " << report.chunkCount << ", max error " << report.maxError
+              << ", epsilon " << report.epsilon << " (requested " << report.requestedEpsilon
+              << ", attempts " << report.attempts << ") -> " << output << "\n";
     return 0;
 }

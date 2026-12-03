@@ -10,6 +10,9 @@ struct CompressSettings {
     float epsilon = 1.0e-3f;
     std::size_t chunkBytes = 16 * 1024;
     bool verify = true;
+    bool adaptiveEpsilon = true;
+    float adaptiveEpsilonStep = 0.9f;
+    std::uint32_t maxAdaptiveAttempts = 4;
 };
 
 struct CompressReport {
@@ -21,6 +24,8 @@ struct CompressReport {
     std::size_t chunkCount = 1;
     float maxError = 0.0f;
     float epsilon = 0.0f;
+    float requestedEpsilon = 0.0f;
+    std::uint32_t attempts = 1;
 };
 
 struct AbhInfo {

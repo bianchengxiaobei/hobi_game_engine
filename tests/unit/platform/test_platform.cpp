@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <variant>
@@ -16,10 +17,20 @@
 #include <hbn/platform/crash_handler.hpp>
 #include <hbn/platform/paths.hpp>
 #include <hbn/platform/platform.hpp>
+#include <hbn/platform/process_memory.hpp>
+#include <hbn/plugin/sandbox_asset_bridge.hpp>
 #include <hbn/plugin/sandbox_command_wire.hpp>
+#include <hbn/plugin/sandbox_component_snapshot.hpp>
 #include <hbn/plugin/sandbox_event_wire.hpp>
+#include <hbn/plugin/sandbox_host_controller.hpp>
+#include <hbn/plugin/sandbox_host_session.hpp>
 #include <hbn/plugin/sandbox_ipc.hpp>
+#include <hbn/plugin/sandbox_plugin_runtime.hpp>
 #include <hbn/plugin/sandbox_snapshot.hpp>
+#include <hbn/plugin/sandbox_world_applier.hpp>
+#include <hbn/world/world.hpp>
+
+#include "hello_component.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -33,6 +44,13 @@
 
 namespace {
 
+struct HostSpin {
+    float speed = 0.0f;
+    float angle = 0.0f;
+};
+
+bool isNull(entt::entity entity) { return entity == entt::null; }
+
 std::string systemExecutable(const char* relativePath) {
     char* root = nullptr;
     std::size_t rootSize = 0;
@@ -43,7 +61,36 @@ std::string systemExecutable(const char* relativePath) {
     return result;
 }
 
+std::unique_ptr<hbn::plugin::sandbox::SandboxAssetBridge>
+makeSandboxAssetBridge(const std::filesystem::path& resolvedPath) {
+    hbn::plugin::sandbox::SandboxAssetBridgeConfig config;
+    config.allowedRoots = {resolvedPath.parent_path().string()};
+    config.backend.load = [resolvedPath](std::string_view) {
+        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::success(
+            hbn::plugin::sandbox::SandboxAssetRecord{1, resolvedPath.string()});
+    };
+    config.backend.release = [](std::uint64_t) {};
+    auto bridge = std::make_unique<hbn::plugin::sandbox::SandboxAssetBridge>(std::move(config));
+    REQUIRE(bridge->initialize().hasValue());
+    return bridge;
+}
+
+bool isSandboxAssetCommand(hbn::plugin::sandbox::SandboxCommandKind kind) {
+    return hbn::plugin::sandbox::isSandboxAssetCommandKind(kind);
+}
+
 } // namespace
+
+TEST_CASE("process memory reports the current process usage") {
+    const hbn::platform::ProcessMemoryStats stats = hbn::platform::processMemoryStats();
+#if defined(_WIN32)
+    CHECK(stats.workingSetBytes > 0);
+    CHECK(stats.privateBytes > 0);
+#else
+    CHECK(stats.workingSetBytes == 0);
+    CHECK(stats.privateBytes == 0);
+#endif
+}
 
 TEST_CASE("system locale is normalized for the editor") {
     const std::string locale = hbn::platform::systemLocale();
@@ -822,6 +869,714 @@ TEST_CASE("sandbox child round trips a queued command and ack") {
     CHECK(exit.value() == 0);
 }
 #endif
+#if defined(_WIN32) && defined(HBN_SANDBOX_ECHO_CHILD)
+TEST_CASE("sandbox host session performs a hello handshake with an echo child") {
+    auto child = hbn::platform::createChildProcess();
+    REQUIRE(child != nullptr);
+    hbn::plugin::sandbox::SandboxHostSession session(std::move(child));
+
+    hbn::plugin::sandbox::SandboxHostSessionConfig config;
+    config.child.executable = std::filesystem::absolute(HBN_SANDBOX_ECHO_CHILD).string();
+    config.child.transport = hbn::platform::ChildProcessTransport::NamedPipe;
+    config.expected.abiVersion = 1;
+    config.expected.sessionId = 0x1122334455667788ull;
+    config.expected.pluginHash = 0x8877665544332211ull;
+    config.expected.processId = 0;
+    REQUIRE(session.start(config).hasValue());
+    CHECK(session.processId() != 0);
+
+    const hbn::Result<int> exit = session.waitForExit(10000);
+    REQUIRE(exit.hasValue());
+    CHECK(exit.value() == 0);
+}
+#endif
+
+#if defined(_WIN32) && defined(HBN_SANDBOX_IPC_CHILD)
+TEST_CASE("sandbox host session routes command ack and typed events") {
+    auto child = hbn::platform::createChildProcess();
+    REQUIRE(child != nullptr);
+    hbn::plugin::sandbox::SandboxHostSession session(std::move(child));
+
+    hbn::plugin::sandbox::SandboxHostSessionConfig config;
+    config.child.executable = HBN_SANDBOX_IPC_CHILD;
+    config.child.transport = hbn::platform::ChildProcessTransport::NamedPipe;
+    config.handshake = false;
+    REQUIRE(session.start(config).hasValue());
+
+    hbn::plugin::sandbox::SandboxCommand command;
+    command.kind = hbn::plugin::sandbox::SandboxCommandKind::CreateEntity;
+    REQUIRE(session.sendCommand(command).hasValue());
+    const hbn::Result<hbn::plugin::sandbox::SandboxCommandAck> ack = session.waitForAck(5000);
+    REQUIRE(ack.hasValue());
+    CHECK(ack.value().commandSequence == session.lastCommandSequence());
+    CHECK(ack.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Ok);
+
+    const auto logEvent = session.readEvent(5000);
+    REQUIRE(logEvent.hasValue());
+    REQUIRE(logEvent.value().has_value());
+    CHECK(std::holds_alternative<hbn::plugin::sandbox::SandboxLogEvent>(logEvent.value().value()));
+    const auto heartbeatEvent = session.readEvent(5000);
+    REQUIRE(heartbeatEvent.hasValue());
+    REQUIRE(heartbeatEvent.value().has_value());
+    CHECK(std::holds_alternative<hbn::plugin::sandbox::SandboxHeartbeatEvent>(
+        heartbeatEvent.value().value()));
+
+    const hbn::Result<int> exit = session.waitForExit(10000);
+    REQUIRE(exit.hasValue());
+    CHECK(exit.value() == 0);
+}
+#endif
+
+#if defined(_WIN32) && defined(HBN_PLUGIN_HOST) && defined(HBN_HELLO_PLUGIN)
+TEST_CASE("sandbox host controller stops and restarts the plugin host") {
+    hbn::plugin::sandbox::SandboxHostController controller(
+        [] { return hbn::platform::createChildProcess(); });
+    hbn::plugin::sandbox::SandboxHostControllerConfig config;
+    config.session.child.executable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.session.child.arguments =
+        "--plugin \"" + std::filesystem::absolute(HBN_HELLO_PLUGIN).string() + "\"";
+    config.session.child.transport = hbn::platform::ChildProcessTransport::NamedPipe;
+    config.session.expected.abiVersion = 1;
+    config.session.expected.sessionId = 0x2233445566778899ull;
+    config.session.expected.pluginHash = 0x9988776655443322ull;
+    config.shutdownTimeoutMs = 5000;
+    config.pollSliceMs = 10;
+    config.terminateWaitMs = 2000;
+
+    const auto assetBridge = makeSandboxAssetBridge(std::filesystem::absolute(HBN_HELLO_PLUGIN));
+    const auto handler =
+        [&assetBridge](const hbn::plugin::sandbox::SandboxReceivedCommand& received)
+        -> hbn::Result<hbn::plugin::sandbox::SandboxCommandOutcome> {
+        if (isSandboxAssetCommand(received.command.kind)) {
+            return assetBridge->handle(received);
+        }
+        hbn::plugin::sandbox::SandboxCommandOutcome outcome;
+        if (received.command.kind == hbn::plugin::sandbox::SandboxCommandKind::CreateEntity) {
+            outcome.entity = 1;
+        }
+        return hbn::Result<hbn::plugin::sandbox::SandboxCommandOutcome>::success(outcome);
+    };
+
+    const auto serviceAttach = [&] {
+        for (int index = 0; index < 4; ++index) {
+            const auto command = controller.readCommand(5000);
+            REQUIRE(command.hasValue());
+            REQUIRE(command.value().has_value());
+            const auto outcome = handler(command.value().value());
+            REQUIRE(outcome.hasValue());
+            REQUIRE(controller
+                        .sendAck(command.value().value().sequence, outcome.value().status,
+                                 outcome.value().entity)
+                        .hasValue());
+        }
+        const auto attached = controller.readEvent(5000);
+        REQUIRE(attached.hasValue());
+        REQUIRE(attached.value().has_value());
+        REQUIRE(std::holds_alternative<hbn::plugin::sandbox::SandboxLogEvent>(
+            attached.value().value()));
+        CHECK(std::get<hbn::plugin::sandbox::SandboxLogEvent>(attached.value().value()).message ==
+              "plugin attached");
+    };
+
+    const auto startResult = controller.start(config);
+    const std::string startError = startResult.hasValue() ? std::string() : startResult.error();
+    CAPTURE(startError);
+    REQUIRE(startResult.hasValue());
+    CHECK(controller.state() == hbn::plugin::sandbox::SandboxHostState::Running);
+    serviceAttach();
+    REQUIRE(controller.stop(handler).hasValue());
+    CHECK(controller.state() == hbn::plugin::sandbox::SandboxHostState::Stopped);
+    REQUIRE(controller.exitCode().has_value());
+    CHECK(*controller.exitCode() == 0);
+    CHECK_FALSE(controller.running());
+    assetBridge->releaseAll();
+
+    REQUIRE(controller.restart(handler).hasValue());
+    CHECK(controller.state() == hbn::plugin::sandbox::SandboxHostState::Running);
+    serviceAttach();
+    REQUIRE(controller.stop(handler).hasValue());
+    CHECK(controller.state() == hbn::plugin::sandbox::SandboxHostState::Stopped);
+}
+
+TEST_CASE("sandbox plugin runtime loads, ticks, and stops a plugin") {
+    const std::filesystem::path pluginPath = std::filesystem::absolute(HBN_HELLO_PLUGIN);
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = pluginPath.string();
+    config.allowedPluginRoots = {pluginPath.parent_path().string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+    config.attachTimeoutMs = 5000;
+    config.frameTimeoutMs = 5000;
+    config.stopTimeoutMs = 5000;
+    config.assetBridge.allowedRoots = {pluginPath.parent_path().string()};
+    config.assetBridge.backend.load = [pluginPath](std::string_view) {
+        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::success(
+            hbn::plugin::sandbox::SandboxAssetRecord{1, pluginPath.string()});
+    };
+    config.assetBridge.backend.release = [](std::uint64_t) {};
+
+    hbn::plugin::sandbox::SandboxComponentBinding binding;
+    binding.typeId = hello_spin_type_id();
+    binding.size = sizeof(HostSpin);
+    binding.write = [](entt::registry& registry, entt::entity entity,
+                       std::span<const std::byte> bytes) {
+        auto& spin = registry.get_or_emplace<HostSpin>(entity);
+        if (bytes.size() >= sizeof(spin)) {
+            std::memcpy(&spin, bytes.data(), sizeof(spin));
+        }
+    };
+    binding.remove = [](entt::registry& registry, entt::entity entity) {
+        registry.remove<HostSpin>(entity);
+    };
+    binding.read = [](const entt::registry& registry, entt::entity entity,
+                      std::span<std::byte> bytes) {
+        const HostSpin* spin = registry.try_get<HostSpin>(entity);
+        if (spin == nullptr || bytes.size() < sizeof(*spin)) {
+            return false;
+        }
+        std::memcpy(bytes.data(), spin, sizeof(*spin));
+        return true;
+    };
+    config.componentBindings.push_back(std::move(binding));
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    const hbn::Result<void> started = runtime.start(world, std::move(config));
+    const std::string startError = started.hasValue() ? std::string() : started.error();
+    CAPTURE(startError);
+    REQUIRE(started.hasValue());
+    CHECK(runtime.ready());
+    CHECK(runtime.assetCount() == 1);
+
+    auto view = world.registry().view<HostSpin>();
+    REQUIRE(view.begin() != view.end());
+    const entt::entity entity = *view.begin();
+    auto& spin = view.get<HostSpin>(entity);
+    spin.angle = 2.0f;
+
+    const auto frameResult = runtime.beginFrame(0.5f);
+    const std::string frameError = frameResult.hasValue() ? std::string() : frameResult.error();
+    CAPTURE(frameError);
+    CAPTURE(runtime.lastError());
+    REQUIRE(frameResult.hasValue());
+    CHECK(spin.angle == doctest::Approx(2.5f));
+    REQUIRE(runtime.stop().hasValue());
+    CHECK_FALSE(runtime.ready());
+    CHECK_FALSE(runtime.running());
+    world.endFrame();
+    const auto finalView = world.registry().view<HostSpin>();
+    CHECK(finalView.begin() == finalView.end());
+}
+
+TEST_CASE("sandbox plugin runtime rejects a plugin outside allowed roots") {
+    std::error_code error;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path(error) /
+        ("hbn_runtime_plugin_root_" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = std::filesystem::absolute(HBN_HELLO_PLUGIN).string();
+    config.allowedPluginRoots = {root.string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    const hbn::Result<void> started = runtime.start(world, std::move(config));
+    REQUIRE_FALSE(started.hasValue());
+    CHECK(started.error().find("outside the allowed plugin roots") != std::string::npos);
+    CHECK_FALSE(runtime.running());
+
+    std::filesystem::remove_all(root, error);
+}
+#endif
+
+#if defined(_WIN32) && defined(HBN_SANDBOX_ECHO_CHILD)
+TEST_CASE("sandbox host controller terminates a child that ignores stop") {
+    hbn::plugin::sandbox::SandboxHostController controller(
+        [] { return hbn::platform::createChildProcess(); });
+    hbn::plugin::sandbox::SandboxHostControllerConfig config;
+    config.session.child.executable = std::filesystem::absolute(HBN_SANDBOX_ECHO_CHILD).string();
+    config.session.child.arguments = "--ignore-stop";
+    config.session.child.transport = hbn::platform::ChildProcessTransport::NamedPipe;
+    config.session.expected.abiVersion = 1;
+    config.session.expected.sessionId = 0x33445566778899aaull;
+    config.session.expected.pluginHash = 0xaa99887766554433ull;
+    config.shutdownTimeoutMs = 150;
+    config.pollSliceMs = 10;
+    config.terminateWaitMs = 2000;
+
+    REQUIRE(controller.start(config).hasValue());
+    CHECK(controller.running());
+    const auto started = std::chrono::steady_clock::now();
+    const hbn::Result<void> stopped = controller.stop({});
+    REQUIRE_FALSE(stopped.hasValue());
+    CHECK(stopped.error().find("did not stop") != std::string::npos);
+    CHECK_FALSE(controller.running());
+    CHECK(controller.state() == hbn::plugin::sandbox::SandboxHostState::Failed);
+    CHECK(controller.exitCode().has_value());
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+}
+#endif
+
+#if defined(_WIN32) && defined(HBN_PLUGIN_HOST) && defined(HBN_SEH_PLUGIN)
+TEST_CASE("sandbox host controller detects an isolated child crash") {
+    hbn::plugin::sandbox::SandboxHostController controller(
+        [] { return hbn::platform::createChildProcess(); });
+    hbn::plugin::sandbox::SandboxHostControllerConfig config;
+    config.session.child.executable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.session.child.arguments =
+        "--plugin \"" + std::filesystem::absolute(HBN_SEH_PLUGIN).string() + "\"";
+    config.session.child.transport = hbn::platform::ChildProcessTransport::NamedPipe;
+    config.session.expected.abiVersion = 1;
+    config.session.expected.sessionId = 0x445566778899aabbull;
+    config.session.expected.pluginHash = 0xbbaa998877665544ull;
+    config.shutdownTimeoutMs = 2000;
+    config.pollSliceMs = 10;
+    config.terminateWaitMs = 2000;
+
+    REQUIRE(controller.start(config).hasValue());
+    CHECK(controller.beginFrame(0.016f).hasValue());
+    const hbn::Result<int> exit = controller.waitForExit(5000);
+    REQUIRE_FALSE(exit.hasValue());
+    CHECK_FALSE(controller.running());
+    CHECK(controller.state() == hbn::plugin::sandbox::SandboxHostState::Failed);
+    REQUIRE(controller.exitCode().has_value());
+    CHECK(*controller.exitCode() != 0);
+}
+#endif
+
+#if defined(_WIN32) && defined(HBN_PLUGIN_HOST) && defined(HBN_HELLO_PLUGIN)
+TEST_CASE("sandbox plugin host loads a DLL and routes host-authoritative commands") {
+    static std::atomic<unsigned> snapshotSequence{0};
+    const std::string snapshotSuffix =
+        std::to_string(GetCurrentProcessId()) + "_" +
+        std::to_string(snapshotSequence.fetch_add(1)) + "_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::string inputName = "Local\\hbn_plugin_input_" + snapshotSuffix;
+    const std::string resultName = "Local\\hbn_plugin_result_" + snapshotSuffix;
+    constexpr std::size_t kSnapshotSlotBytes = 4096;
+    const std::size_t snapshotBytes =
+        sizeof(hbn::plugin::sandbox::SandboxSnapshotHeader) + 2 * kSnapshotSlotBytes;
+
+    const auto inputOwner = hbn::platform::createSharedMemory();
+    REQUIRE(inputOwner != nullptr);
+    hbn::platform::SharedMemoryDesc inputDesc;
+    inputDesc.name = inputName;
+    inputDesc.bytes = snapshotBytes;
+    REQUIRE(inputOwner->create(inputDesc).hasValue());
+    hbn::plugin::sandbox::SandboxSnapshotWriter inputWriter(*inputOwner, kSnapshotSlotBytes);
+    REQUIRE(inputWriter.initialize().hasValue());
+
+    const auto resultOwner = hbn::platform::createSharedMemory();
+    REQUIRE(resultOwner != nullptr);
+    hbn::platform::SharedMemoryDesc resultDesc;
+    resultDesc.name = resultName;
+    resultDesc.bytes = snapshotBytes;
+    resultDesc.writable = true;
+    REQUIRE(resultOwner->create(resultDesc).hasValue());
+    hbn::plugin::sandbox::SandboxSnapshotReader resultReader(*resultOwner, kSnapshotSlotBytes);
+
+    auto child = hbn::platform::createChildProcess();
+    REQUIRE(child != nullptr);
+    hbn::plugin::sandbox::SandboxHostSession session(std::move(child));
+
+    hbn::plugin::sandbox::SandboxHostSessionConfig config;
+    config.child.executable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.child.arguments =
+        "--plugin \"" + std::filesystem::absolute(HBN_HELLO_PLUGIN).string() + "\"";
+    config.child.transport = hbn::platform::ChildProcessTransport::NamedPipe;
+    config.child.sharedMemoryName = inputName;
+    config.child.sharedMemoryBytes = snapshotBytes;
+    config.child.childSharedMemoryName = resultName;
+    config.child.childSharedMemoryBytes = snapshotBytes;
+    config.expected.abiVersion = 1;
+    config.expected.sessionId = 0x123456789abcdef0ull;
+    config.expected.pluginHash = 0x0fedcba987654321ull;
+    REQUIRE(session.start(config).hasValue());
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxWorldApplier applier(world);
+    hbn::plugin::sandbox::SandboxComponentBinding binding;
+    binding.typeId = hello_spin_type_id();
+    binding.size = sizeof(HostSpin);
+    binding.write = [](entt::registry& registry, entt::entity entity,
+                       std::span<const std::byte> bytes) {
+        auto& spin = registry.get_or_emplace<HostSpin>(entity);
+        if (bytes.size() >= sizeof(spin)) {
+            std::memcpy(&spin, bytes.data(), sizeof(spin));
+        }
+    };
+    binding.remove = [](entt::registry& registry, entt::entity entity) {
+        registry.remove<HostSpin>(entity);
+    };
+    binding.read = [](const entt::registry& registry, entt::entity entity,
+                      std::span<std::byte> bytes) {
+        const HostSpin* spin = registry.try_get<HostSpin>(entity);
+        if (spin == nullptr || bytes.size() < sizeof(*spin)) {
+            return false;
+        }
+        std::memcpy(bytes.data(), spin, sizeof(*spin));
+        return true;
+    };
+    REQUIRE(applier.addComponentBinding(binding));
+    const auto assetBridge = makeSandboxAssetBridge(std::filesystem::absolute(HBN_HELLO_PLUGIN));
+
+    hbn::PersistentId createdId{};
+    std::uint64_t createdHandle = 0;
+    auto service = [&](const hbn::plugin::sandbox::SandboxReceivedCommand& received) {
+        if (isSandboxAssetCommand(received.command.kind)) {
+            const auto outcome = assetBridge->handle(received);
+            REQUIRE(outcome.hasValue());
+            REQUIRE(
+                session.sendAck(received.sequence, outcome.value().status, outcome.value().entity)
+                    .hasValue());
+            return;
+        }
+        REQUIRE(applier.enqueue(received.command).hasValue());
+        const hbn::plugin::sandbox::SandboxApplyResult applied = applier.applyPending();
+        world.endFrame();
+        std::uint64_t handle = 0;
+        if (!applied.created.empty()) {
+            createdId = applied.created.back().id;
+            handle = applied.created.back().handle;
+            createdHandle = handle;
+        }
+        REQUIRE(
+            session
+                .sendAck(received.sequence, hbn::plugin::sandbox::SandboxCommandStatus::Ok, handle)
+                .hasValue());
+    };
+
+    for (int index = 0; index < 4; ++index) {
+        const auto received = session.readCommand(5000);
+        REQUIRE(received.hasValue());
+        REQUIRE(received.value().has_value());
+        service(received.value().value());
+    }
+    CHECK(createdHandle != 0);
+
+    const auto attached = session.readEvent(5000);
+    REQUIRE(attached.hasValue());
+    REQUIRE(attached.value().has_value());
+    REQUIRE(
+        std::holds_alternative<hbn::plugin::sandbox::SandboxLogEvent>(attached.value().value()));
+    const auto& attachedLog =
+        std::get<hbn::plugin::sandbox::SandboxLogEvent>(attached.value().value());
+    CHECK(attachedLog.message == "plugin attached");
+
+    const entt::entity entity = world.lookup(createdId);
+    REQUIRE_FALSE(isNull(entity));
+    HostSpin* hostSpin = world.registry().try_get<HostSpin>(entity);
+    REQUIRE(hostSpin != nullptr);
+    CHECK(hostSpin->angle == 0.0f);
+    hostSpin->angle = 2.0f;
+
+    auto publishSnapshot = [&] {
+        const auto states = applier.captureSnapshot();
+        const auto encoded = hbn::plugin::sandbox::encodeSandboxComponentSnapshot(states);
+        REQUIRE(encoded.hasValue());
+        REQUIRE(inputWriter.write(encoded.value()).hasValue());
+    };
+    auto readResultSnapshot = [&] {
+        const auto bytes = resultReader.read();
+        REQUIRE(bytes.hasValue());
+        const auto states = hbn::plugin::sandbox::decodeSandboxComponentSnapshot(bytes.value());
+        REQUIRE(states.hasValue());
+        REQUIRE(applier.applySnapshot(states.value()).hasValue());
+        world.endFrame();
+    };
+
+    float dt = 0.5f;
+    std::array<std::byte, sizeof(float)> framePayload{};
+    std::memcpy(framePayload.data(), &dt, sizeof(dt));
+    for (int tick = 1; tick <= 2; ++tick) {
+        publishSnapshot();
+        REQUIRE(session
+                    .sendFrame(hbn::plugin::sandbox::IpcMessageType::BeginFrame,
+                               std::span<const std::byte>(framePayload))
+                    .hasValue());
+        const auto heartbeat = session.readEvent(5000);
+        REQUIRE(heartbeat.hasValue());
+        REQUIRE(heartbeat.value().has_value());
+        CHECK(std::holds_alternative<hbn::plugin::sandbox::SandboxHeartbeatEvent>(
+            heartbeat.value().value()));
+        readResultSnapshot();
+        const HostSpin* spin = world.registry().try_get<HostSpin>(world.lookup(createdId));
+        REQUIRE(spin != nullptr);
+        CHECK(spin->angle == doctest::Approx(2.0f + static_cast<float>(tick) * dt));
+    }
+
+    REQUIRE(session.sendFrame(hbn::plugin::sandbox::IpcMessageType::Stop, {}).hasValue());
+    for (int index = 0; index < 2; ++index) {
+        const auto detachCommand = session.readCommand(5000);
+        REQUIRE(detachCommand.hasValue());
+        REQUIRE(detachCommand.value().has_value());
+        service(detachCommand.value().value());
+    }
+
+    const auto stopped = session.readEvent(5000);
+    REQUIRE(stopped.hasValue());
+    REQUIRE(stopped.value().has_value());
+    CHECK(std::holds_alternative<hbn::plugin::sandbox::SandboxStopEvent>(stopped.value().value()));
+
+    const hbn::Result<int> exit = session.waitForExit(10000);
+    REQUIRE(exit.hasValue());
+    CHECK(exit.value() == 0);
+    world.endFrame();
+    CHECK(isNull(world.lookup(createdId)));
+}
+#endif
+
+#if defined(_WIN32) && defined(HBN_PLUGIN_HOST) && defined(HBN_HELLO_PLUGIN)
+TEST_CASE("app container plugin host loads a DLL and synchronizes snapshots") {
+    static std::atomic<unsigned> sequence{0};
+    const std::wstring profileName = L"hbn-ac-plugin-" + std::to_wstring(GetCurrentProcessId()) +
+                                     L"-" + std::to_wstring(sequence.fetch_add(1));
+    PSID packageSid = nullptr;
+    const HRESULT created = CreateAppContainerProfile(profileName.c_str(), profileName.c_str(),
+                                                      profileName.c_str(), nullptr, 0, &packageSid);
+    REQUIRE(SUCCEEDED(created));
+    REQUIRE(packageSid != nullptr);
+
+    wchar_t* packagePathRaw = nullptr;
+    wchar_t* packageSidText = nullptr;
+    REQUIRE(ConvertSidToStringSidW(packageSid, &packageSidText) != FALSE);
+    const HRESULT folderResult = GetAppContainerFolderPath(packageSidText, &packagePathRaw);
+    LocalFree(packageSidText);
+    REQUIRE(SUCCEEDED(folderResult));
+    REQUIRE(packagePathRaw != nullptr);
+
+    std::string profileNarrow;
+    for (const wchar_t character : profileName) {
+        profileNarrow.push_back(static_cast<char>(character));
+    }
+
+    const std::filesystem::path packagePath(packagePathRaw);
+    LocalFree(packagePathRaw);
+    const std::filesystem::path testDirectory = packagePath / "hbn_plugin_host_test";
+    std::error_code error;
+    std::filesystem::create_directories(testDirectory, error);
+    REQUIRE_FALSE(error);
+
+    const std::filesystem::path sourceHost = std::filesystem::absolute(HBN_PLUGIN_HOST);
+    const std::filesystem::path sourcePlugin = std::filesystem::absolute(HBN_HELLO_PLUGIN);
+    const std::filesystem::path destinationHost = testDirectory / "hbn_plugin_host.exe";
+    const std::filesystem::path destinationPlugin = testDirectory / "hello_plugin.dll";
+    REQUIRE(std::filesystem::copy_file(sourceHost, destinationHost,
+                                       std::filesystem::copy_options::overwrite_existing, error));
+    REQUIRE_FALSE(error);
+    REQUIRE(std::filesystem::copy_file(sourcePlugin, destinationPlugin,
+                                       std::filesystem::copy_options::overwrite_existing, error));
+    REQUIRE_FALSE(error);
+
+    for (const auto& entry : std::filesystem::directory_iterator(sourceHost.parent_path(), error)) {
+        if (error) {
+            break;
+        }
+        if (!entry.is_regular_file() || entry.path().extension() != ".dll") {
+            continue;
+        }
+        std::filesystem::copy_file(entry.path(), testDirectory / entry.path().filename(),
+                                   std::filesystem::copy_options::overwrite_existing, error);
+        REQUIRE_FALSE(error);
+    }
+    REQUIRE_FALSE(error);
+
+    bool allFilesGranted = true;
+    for (const auto& entry : std::filesystem::directory_iterator(testDirectory, error)) {
+        if (error) {
+            break;
+        }
+        if (entry.is_regular_file() && !grantAppContainerFileAccess(entry.path(), packageSid)) {
+            allFilesGranted = false;
+        }
+    }
+    REQUIRE_FALSE(error);
+    REQUIRE(allFilesGranted);
+
+    const std::string snapshotSuffix =
+        std::to_string(GetCurrentProcessId()) + "_" + std::to_string(sequence.fetch_add(1)) + "_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::string inputName = "Local\\hbn_ac_plugin_input_" + snapshotSuffix;
+    const std::string resultName = "Local\\hbn_ac_plugin_result_" + snapshotSuffix;
+    constexpr std::size_t kSnapshotSlotBytes = 4096;
+    const std::size_t snapshotBytes =
+        sizeof(hbn::plugin::sandbox::SandboxSnapshotHeader) + 2 * kSnapshotSlotBytes;
+
+    const auto inputOwner = hbn::platform::createSharedMemory();
+    REQUIRE(inputOwner != nullptr);
+    hbn::platform::SharedMemoryDesc inputDesc;
+    inputDesc.name = inputName;
+    inputDesc.bytes = snapshotBytes;
+    inputDesc.appContainerName = profileNarrow;
+    REQUIRE(inputOwner->create(inputDesc).hasValue());
+    hbn::plugin::sandbox::SandboxSnapshotWriter inputWriter(*inputOwner, kSnapshotSlotBytes);
+    REQUIRE(inputWriter.initialize().hasValue());
+
+    const auto resultOwner = hbn::platform::createSharedMemory();
+    REQUIRE(resultOwner != nullptr);
+    hbn::platform::SharedMemoryDesc resultDesc;
+    resultDesc.name = resultName;
+    resultDesc.bytes = snapshotBytes;
+    resultDesc.appContainerName = profileNarrow;
+    resultDesc.writable = true;
+    REQUIRE(resultOwner->create(resultDesc).hasValue());
+    hbn::plugin::sandbox::SandboxSnapshotReader resultReader(*resultOwner, kSnapshotSlotBytes);
+
+    auto child = hbn::platform::createChildProcess();
+    REQUIRE(child != nullptr);
+    auto session = std::make_unique<hbn::plugin::sandbox::SandboxHostSession>(std::move(child));
+    hbn::plugin::sandbox::SandboxHostSessionConfig config;
+    config.child.executable = destinationHost.string();
+    config.child.arguments = "--plugin \"" + destinationPlugin.string() + "\"";
+    config.child.workingDirectory = packagePath.string();
+    config.child.transport = hbn::platform::ChildProcessTransport::NamedPipe;
+    config.child.security = hbn::platform::ChildProcessSecurity::AppContainer;
+    config.child.appContainerName = profileNarrow;
+    config.child.sharedMemoryName = inputName;
+    config.child.sharedMemoryBytes = snapshotBytes;
+    config.child.childSharedMemoryName = resultName;
+    config.child.childSharedMemoryBytes = snapshotBytes;
+    config.expected.abiVersion = 1;
+    config.expected.sessionId = 0x123456789abcdef0ull;
+    config.expected.pluginHash = 0x0fedcba987654321ull;
+    const auto startResult = session->start(config);
+    const std::string startError = startResult.hasValue() ? std::string() : startResult.error();
+    CAPTURE(startError);
+    REQUIRE(startResult.hasValue());
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxWorldApplier applier(world);
+    hbn::plugin::sandbox::SandboxComponentBinding binding;
+    binding.typeId = hello_spin_type_id();
+    binding.size = sizeof(HostSpin);
+    binding.write = [](entt::registry& registry, entt::entity entity,
+                       std::span<const std::byte> bytes) {
+        auto& spin = registry.get_or_emplace<HostSpin>(entity);
+        if (bytes.size() >= sizeof(spin)) {
+            std::memcpy(&spin, bytes.data(), sizeof(spin));
+        }
+    };
+    binding.remove = [](entt::registry& registry, entt::entity entity) {
+        registry.remove<HostSpin>(entity);
+    };
+    binding.read = [](const entt::registry& registry, entt::entity entity,
+                      std::span<std::byte> bytes) {
+        const HostSpin* spin = registry.try_get<HostSpin>(entity);
+        if (spin == nullptr || bytes.size() < sizeof(*spin)) {
+            return false;
+        }
+        std::memcpy(bytes.data(), spin, sizeof(*spin));
+        return true;
+    };
+    REQUIRE(applier.addComponentBinding(binding));
+    const auto assetBridge = makeSandboxAssetBridge(destinationPlugin);
+
+    hbn::PersistentId createdId{};
+    std::uint64_t createdHandle = 0;
+    auto service = [&](const hbn::plugin::sandbox::SandboxReceivedCommand& received) {
+        if (isSandboxAssetCommand(received.command.kind)) {
+            const auto outcome = assetBridge->handle(received);
+            REQUIRE(outcome.hasValue());
+            REQUIRE(
+                session->sendAck(received.sequence, outcome.value().status, outcome.value().entity)
+                    .hasValue());
+            return;
+        }
+        REQUIRE(applier.enqueue(received.command).hasValue());
+        const hbn::plugin::sandbox::SandboxApplyResult applied = applier.applyPending();
+        world.endFrame();
+        std::uint64_t handle = 0;
+        if (!applied.created.empty()) {
+            createdId = applied.created.back().id;
+            handle = applied.created.back().handle;
+            createdHandle = handle;
+        }
+        REQUIRE(
+            session
+                ->sendAck(received.sequence, hbn::plugin::sandbox::SandboxCommandStatus::Ok, handle)
+                .hasValue());
+    };
+
+    for (int index = 0; index < 4; ++index) {
+        const auto received = session->readCommand(5000);
+        REQUIRE(received.hasValue());
+        REQUIRE(received.value().has_value());
+        service(received.value().value());
+    }
+    CHECK(createdHandle != 0);
+
+    const auto attached = session->readEvent(5000);
+    REQUIRE(attached.hasValue());
+    REQUIRE(attached.value().has_value());
+    REQUIRE(
+        std::holds_alternative<hbn::plugin::sandbox::SandboxLogEvent>(attached.value().value()));
+    const auto& attachedLog =
+        std::get<hbn::plugin::sandbox::SandboxLogEvent>(attached.value().value());
+    CHECK(attachedLog.message == "plugin attached");
+
+    const entt::entity entity = world.lookup(createdId);
+    REQUIRE_FALSE(isNull(entity));
+    HostSpin* hostSpin = world.registry().try_get<HostSpin>(entity);
+    REQUIRE(hostSpin != nullptr);
+    hostSpin->angle = 2.0f;
+
+    const auto states = applier.captureSnapshot();
+    const auto encoded = hbn::plugin::sandbox::encodeSandboxComponentSnapshot(states);
+    REQUIRE(encoded.hasValue());
+    REQUIRE(inputWriter.write(encoded.value()).hasValue());
+
+    float dt = 0.5f;
+    std::array<std::byte, sizeof(float)> framePayload{};
+    std::memcpy(framePayload.data(), &dt, sizeof(dt));
+    REQUIRE(session
+                ->sendFrame(hbn::plugin::sandbox::IpcMessageType::BeginFrame,
+                            std::span<const std::byte>(framePayload))
+                .hasValue());
+    const auto heartbeat = session->readEvent(5000);
+    REQUIRE(heartbeat.hasValue());
+    REQUIRE(heartbeat.value().has_value());
+    CHECK(std::holds_alternative<hbn::plugin::sandbox::SandboxHeartbeatEvent>(
+        heartbeat.value().value()));
+
+    const auto resultBytes = resultReader.read();
+    REQUIRE(resultBytes.hasValue());
+    const auto resultStates =
+        hbn::plugin::sandbox::decodeSandboxComponentSnapshot(resultBytes.value());
+    REQUIRE(resultStates.hasValue());
+    REQUIRE(applier.applySnapshot(resultStates.value()).hasValue());
+    world.endFrame();
+    const HostSpin* spin = world.registry().try_get<HostSpin>(world.lookup(createdId));
+    REQUIRE(spin != nullptr);
+    CHECK(spin->angle == doctest::Approx(2.5f));
+
+    REQUIRE(session->sendFrame(hbn::plugin::sandbox::IpcMessageType::Stop, {}).hasValue());
+    for (int index = 0; index < 2; ++index) {
+        const auto detachCommand = session->readCommand(5000);
+        REQUIRE(detachCommand.hasValue());
+        REQUIRE(detachCommand.value().has_value());
+        service(detachCommand.value().value());
+    }
+
+    const auto stopped = session->readEvent(5000);
+    REQUIRE(stopped.hasValue());
+    REQUIRE(stopped.value().has_value());
+    CHECK(std::holds_alternative<hbn::plugin::sandbox::SandboxStopEvent>(stopped.value().value()));
+
+    const hbn::Result<int> exit = session->waitForExit(10000);
+    REQUIRE(exit.hasValue());
+    CHECK(exit.value() == 0);
+    world.endFrame();
+    CHECK(isNull(world.lookup(createdId)));
+    session.reset();
+    std::filesystem::remove_all(testDirectory, error);
+    DeleteAppContainerProfile(profileName.c_str());
+    FreeSid(packageSid);
+}
+#endif
 #if defined(_WIN32) && defined(HBN_SANDBOX_PROBE_CHILD)
 TEST_CASE("app container child respects file and network isolation") {
     static std::atomic<unsigned> sequence{0};
@@ -960,5 +1715,88 @@ TEST_CASE("app container child respects file and network isolation") {
     std::filesystem::remove_all(testDirectory, error);
     DeleteAppContainerProfile(profileName.c_str());
     FreeSid(packageSid);
+}
+
+TEST_CASE("app container network capability allowlist is applied to the child token") {
+    static std::atomic<unsigned> sequence{0};
+    const std::wstring profileName = L"hbn-ac-net-" + std::to_wstring(GetCurrentProcessId()) +
+                                     L"-" + std::to_wstring(sequence.fetch_add(1));
+    std::string profileNarrow;
+    for (const wchar_t character : profileName) {
+        profileNarrow.push_back(static_cast<char>(character));
+    }
+
+    hbn::platform::ChildProcessDesc bootstrap;
+    bootstrap.executable = systemExecutable("System32\\cmd.exe");
+    bootstrap.arguments = "/c exit 0";
+    bootstrap.security = hbn::platform::ChildProcessSecurity::AppContainer;
+    bootstrap.appContainerName = profileNarrow;
+    bootstrap.networkCapabilities = {hbn::platform::ChildProcessNetworkCapability::InternetClient};
+    auto bootstrapChild = hbn::platform::createChildProcess();
+    REQUIRE(bootstrapChild != nullptr);
+    const hbn::Result<std::uint32_t> bootstrapStarted = bootstrapChild->start(bootstrap);
+    const std::string bootstrapError =
+        bootstrapStarted.hasValue() ? std::string() : bootstrapStarted.error();
+    CAPTURE(bootstrapError);
+    REQUIRE(bootstrapStarted.hasValue());
+    const hbn::Result<int> bootstrapExit = bootstrapChild->waitForExit(10000);
+    REQUIRE(bootstrapExit.hasValue());
+    CHECK(bootstrapExit.value() == 0);
+    bootstrapChild.reset();
+
+    PSID packageSid = nullptr;
+    REQUIRE(SUCCEEDED(DeriveAppContainerSidFromAppContainerName(profileName.c_str(), &packageSid)));
+
+    std::error_code error;
+    const std::filesystem::path testDirectory =
+        std::filesystem::temp_directory_path(error) /
+        ("hbn_net_capability_" + std::to_string(GetCurrentProcessId()) + "_" +
+         std::to_string(sequence.fetch_add(1)));
+    REQUIRE_FALSE(error);
+    std::filesystem::create_directories(testDirectory, error);
+    REQUIRE_FALSE(error);
+    const std::filesystem::path helper = testDirectory / "sandbox_probe_child.exe";
+    std::filesystem::copy_file(std::filesystem::path(HBN_SANDBOX_PROBE_CHILD), helper,
+                               std::filesystem::copy_options::overwrite_existing, error);
+    REQUIRE_FALSE(error);
+    REQUIRE(grantAppContainerFileAccess(testDirectory, packageSid));
+    REQUIRE(grantAppContainerFileAccess(helper, packageSid));
+
+    hbn::platform::ChildProcessDesc desc;
+    desc.executable = helper.string();
+    desc.arguments = "--capability internetClient";
+    desc.workingDirectory = testDirectory.string();
+    desc.security = hbn::platform::ChildProcessSecurity::AppContainer;
+    desc.appContainerName = profileNarrow;
+    desc.networkCapabilities = {hbn::platform::ChildProcessNetworkCapability::InternetClient};
+
+    auto child = hbn::platform::createChildProcess();
+    REQUIRE(child != nullptr);
+    const hbn::Result<std::uint32_t> started = child->start(desc);
+    const std::string startError = started.hasValue() ? std::string() : started.error();
+    CAPTURE(startError);
+    REQUIRE(started.hasValue());
+    const hbn::Result<int> exit = child->waitForExit(10000);
+    REQUIRE(exit.hasValue());
+    CAPTURE(exit.value());
+    CHECK(exit.value() == 0);
+    child.reset();
+
+    std::filesystem::remove_all(testDirectory, error);
+    DeleteAppContainerProfile(profileName.c_str());
+    FreeSid(packageSid);
+}
+
+TEST_CASE("child network capabilities require app container security") {
+    hbn::platform::ChildProcessDesc desc;
+    desc.executable = systemExecutable("System32\\cmd.exe");
+    desc.arguments = "/c exit 0";
+    desc.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+    desc.networkCapabilities = {hbn::platform::ChildProcessNetworkCapability::InternetClient};
+    auto child = hbn::platform::createChildProcess();
+    REQUIRE(child != nullptr);
+    const hbn::Result<std::uint32_t> started = child->start(desc);
+    REQUIRE_FALSE(started.hasValue());
+    CHECK(started.error().find("AppContainer") != std::string::npos);
 }
 #endif

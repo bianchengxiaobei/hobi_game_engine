@@ -4,8 +4,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -13,9 +16,14 @@
 #include <hbn/platform/platform.hpp>
 #include <hbn/plugin/foreign_component_store.hpp>
 #include <hbn/plugin/plugin_host.hpp>
+#include <hbn/plugin/plugin_library_cache.hpp>
+#include <hbn/plugin/sandbox_asset_bridge.hpp>
 #include <hbn/plugin/sandbox_command_queue.hpp>
+#include <hbn/plugin/sandbox_component_snapshot.hpp>
 #include <hbn/plugin/sandbox_event_wire.hpp>
+#include <hbn/plugin/sandbox_host_process.hpp>
 #include <hbn/plugin/sandbox_ipc.hpp>
+#include <hbn/plugin/sandbox_path.hpp>
 #include <hbn/plugin/sandbox_snapshot.hpp>
 #include <hbn/plugin/sandbox_world_applier.hpp>
 #include <hbn/world/world.hpp>
@@ -267,6 +275,104 @@ TEST_CASE("sandbox ipc decodes frames from a stream") {
     CHECK(secondDecoded.value().frame.header.type == hbn::plugin::sandbox::IpcMessageType::Ack);
     CHECK(secondDecoded.value().frame.header.sequence == 2);
     CHECK(secondDecoded.value().frame.payload == secondPayload);
+}
+
+TEST_CASE("sandbox protocol fuzz corpus preserves decoder invariants") {
+    struct Rng {
+        std::uint64_t state = 0x9e3779b97f4a7c15ull;
+
+        std::uint32_t next() {
+            state ^= state << 13u;
+            state ^= state >> 7u;
+            state ^= state << 17u;
+            return static_cast<std::uint32_t>(state);
+        }
+    } rng;
+
+    auto randomBytes = [&rng](const std::size_t maximum) {
+        std::vector<std::byte> bytes(rng.next() % (maximum + 1));
+        for (std::byte& value : bytes) {
+            value = static_cast<std::byte>(rng.next() & 0xffu);
+        }
+        return bytes;
+    };
+
+    for (int iteration = 0; iteration < 512; ++iteration) {
+        std::vector<std::byte> bytes = randomBytes(512);
+        const auto decoded = hbn::plugin::sandbox::decodeFrame(bytes);
+        if (decoded.hasValue()) {
+            CHECK(decoded.value().consumedBytes <= bytes.size());
+            CHECK(decoded.value().frame.header.payloadBytes ==
+                  decoded.value().frame.payload.size());
+            CHECK(decoded.value().consumedBytes ==
+                  hbn::plugin::sandbox::kIpcHeaderBytes + decoded.value().frame.payload.size());
+        }
+
+        const auto command = hbn::plugin::sandbox::decodeSandboxCommand(bytes);
+        if (command.hasValue()) {
+            CHECK(command.value().payload.size() <= bytes.size());
+        }
+        const auto snapshot = hbn::plugin::sandbox::decodeSandboxComponentSnapshot(bytes);
+        if (snapshot.hasValue()) {
+            CHECK(snapshot.value().size() <=
+                  hbn::plugin::sandbox::kSandboxComponentSnapshotMaxEntries);
+        }
+
+        hbn::plugin::sandbox::IpcFrameStreamDecoder stream;
+        std::size_t offset = 0;
+        bool streamFailed = false;
+        while (offset < bytes.size()) {
+            std::size_t chunk = 1 + rng.next() % 17;
+            if (chunk > bytes.size() - offset) {
+                chunk = bytes.size() - offset;
+            }
+            const auto appended =
+                stream.append(std::span<const std::byte>(bytes.data() + offset, chunk));
+            if (!appended.hasValue()) {
+                streamFailed = true;
+                break;
+            }
+            offset += chunk;
+            for (;;) {
+                const auto frame = stream.next();
+                if (!frame.hasValue()) {
+                    streamFailed = true;
+                    break;
+                }
+                if (!frame.value().has_value()) {
+                    break;
+                }
+                CHECK(frame.value()->consumedBytes <= bytes.size());
+                CHECK(frame.value()->frame.header.payloadBytes ==
+                      frame.value()->frame.payload.size());
+            }
+            if (streamFailed) {
+                break;
+            }
+        }
+    }
+
+    for (int iteration = 0; iteration < 512; ++iteration) {
+        const std::vector<std::byte> payload = randomBytes(64);
+        const auto encoded = hbn::plugin::sandbox::encodeFrame(
+            static_cast<hbn::plugin::sandbox::IpcMessageType>(1 + rng.next() % 11), rng.next(), 0,
+            payload);
+        REQUIRE(encoded.hasValue());
+        std::vector<std::byte> mutated = encoded.value();
+        const std::size_t flips = 1 + rng.next() % 4;
+        for (std::size_t index = 0; index < flips; ++index) {
+            const std::size_t position = rng.next() % mutated.size();
+            const unsigned bit = 1u << (rng.next() % 8u);
+            mutated[position] =
+                static_cast<std::byte>(std::to_integer<unsigned>(mutated[position]) ^ bit);
+        }
+        const auto decoded = hbn::plugin::sandbox::decodeFrame(mutated);
+        if (decoded.hasValue()) {
+            CHECK(decoded.value().consumedBytes <= mutated.size());
+            CHECK(decoded.value().frame.header.payloadBytes ==
+                  decoded.value().frame.payload.size());
+        }
+    }
 }
 
 TEST_CASE("sandbox hello round trips and validates the handshake") {
@@ -772,6 +878,220 @@ TEST_CASE("sandbox world applier batches creates and destroys through the comman
     CHECK_FALSE(isNull(world.lookup(created.created[1].id)));
 }
 
+TEST_CASE("sandbox world applier captures and applies component snapshots") {
+    struct Value {
+        int number = 0;
+    };
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxWorldApplier applier(world);
+
+    hbn::plugin::sandbox::SandboxComponentBinding binding;
+    binding.typeId = 0x7001;
+    binding.size = sizeof(Value);
+    binding.write = [](entt::registry& registry, entt::entity entity,
+                       std::span<const std::byte> bytes) {
+        Value value{};
+        std::memcpy(&value, bytes.data(), sizeof(value));
+        registry.emplace_or_replace<Value>(entity, value);
+    };
+    binding.remove = [](entt::registry& registry, entt::entity entity) {
+        registry.remove<Value>(entity);
+    };
+    binding.read = [](const entt::registry& registry, entt::entity entity,
+                      std::span<std::byte> bytes) {
+        const Value* value = registry.try_get<Value>(entity);
+        if (value == nullptr || bytes.size() < sizeof(*value)) {
+            return false;
+        }
+        std::memcpy(bytes.data(), value, sizeof(*value));
+        return true;
+    };
+    REQUIRE(applier.addComponentBinding(std::move(binding)));
+
+    hbn::plugin::sandbox::SandboxCommand create;
+    create.kind = hbn::plugin::sandbox::SandboxCommandKind::CreateEntity;
+    REQUIRE(applier.enqueue(create).hasValue());
+    const auto created = applier.applyPending();
+    REQUIRE(created.created.size() == 1);
+    const std::uint64_t handle = created.created[0].handle;
+    world.endFrame();
+
+    hbn::plugin::sandbox::SandboxCommand add;
+    add.kind = hbn::plugin::sandbox::SandboxCommandKind::AddComponent;
+    add.entity = handle;
+    add.typeId = 0x7001;
+    add.payload.resize(sizeof(Value));
+    const Value initial{5};
+    std::memcpy(add.payload.data(), &initial, sizeof(initial));
+    REQUIRE(applier.enqueue(add).hasValue());
+    applier.applyPending();
+    world.endFrame();
+
+    const auto capture = applier.captureSnapshot();
+    REQUIRE(capture.size() == 1);
+    CHECK(capture[0].entity == handle);
+    CHECK(capture[0].typeId == 0x7001);
+    const auto encoded = hbn::plugin::sandbox::encodeSandboxComponentSnapshot(capture);
+    REQUIRE(encoded.hasValue());
+    const auto decoded = hbn::plugin::sandbox::decodeSandboxComponentSnapshot(encoded.value());
+    REQUIRE(decoded.hasValue());
+    REQUIRE(decoded.value().size() == 1);
+
+    std::vector<hbn::plugin::sandbox::SandboxComponentState> changed = decoded.value();
+    const Value updated{9};
+    std::memcpy(changed[0].data.data(), &updated, sizeof(updated));
+
+    const Value* value = nullptr;
+    auto mixed = changed;
+    auto unauthorized = changed[0];
+    unauthorized.entity = 99;
+    mixed.push_back(unauthorized);
+    CHECK_FALSE(applier.applySnapshot(mixed).hasValue());
+    world.endFrame();
+    value = world.registry().try_get<Value>(world.lookup(created.created[0].id));
+    REQUIRE(value != nullptr);
+    CHECK(value->number == 5);
+
+    REQUIRE(applier.applySnapshot(changed).hasValue());
+    world.endFrame();
+    value = world.registry().try_get<Value>(world.lookup(created.created[0].id));
+    REQUIRE(value != nullptr);
+    CHECK(value->number == 9);
+}
+
+TEST_CASE("sandbox component snapshot rejects malformed entries") {
+    using hbn::plugin::sandbox::SandboxComponentState;
+    std::vector<SandboxComponentState> states{
+        {1, 0x7001, {std::byte{1}, std::byte{2}}},
+        {2, 0x7002, {std::byte{3}}},
+    };
+    const auto encoded = hbn::plugin::sandbox::encodeSandboxComponentSnapshot(states);
+    REQUIRE(encoded.hasValue());
+    const auto decoded = hbn::plugin::sandbox::decodeSandboxComponentSnapshot(encoded.value());
+    REQUIRE(decoded.hasValue());
+    REQUIRE(decoded.value().size() == 2);
+    CHECK(decoded.value()[0].entity == 1);
+    CHECK(decoded.value()[1].typeId == 0x7002);
+
+    auto duplicate = states;
+    duplicate.push_back(duplicate.front());
+    const auto duplicateEncoded = hbn::plugin::sandbox::encodeSandboxComponentSnapshot(duplicate);
+    REQUIRE(duplicateEncoded.hasValue());
+    CHECK_FALSE(
+        hbn::plugin::sandbox::decodeSandboxComponentSnapshot(duplicateEncoded.value()).hasValue());
+
+    auto corrupted = encoded.value();
+    corrupted[0] = std::byte{0};
+    CHECK_FALSE(hbn::plugin::sandbox::decodeSandboxComponentSnapshot(corrupted).hasValue());
+    CHECK_FALSE(hbn::plugin::sandbox::decodeSandboxComponentSnapshot(
+                    std::span<const std::byte>(encoded.value()).first(encoded.value().size() - 1))
+                    .hasValue());
+}
+
+TEST_CASE("sandbox plugin path rejects unsafe paths") {
+#if defined(_WIN32)
+    using hbn::plugin::sandbox::canonicalizeSandboxPluginPath;
+    CHECK_FALSE(canonicalizeSandboxPluginPath("").hasValue());
+    CHECK_FALSE(canonicalizeSandboxPluginPath("hello.dll").hasValue());
+    CHECK_FALSE(canonicalizeSandboxPluginPath("\\\\server\\share\\hello.dll").hasValue());
+    const auto missing = std::filesystem::temp_directory_path() / "hbn_missing_plugin_path.dll";
+    CHECK_FALSE(canonicalizeSandboxPluginPath(missing.string()).hasValue());
+    const auto traversal =
+        std::filesystem::temp_directory_path() / "hbn" / ".." / "hbn_missing_plugin_path.dll";
+    CHECK_FALSE(canonicalizeSandboxPluginPath(traversal.string()).hasValue());
+
+    const auto valid = canonicalizeSandboxPluginPath(HBN_HELLO_PLUGIN);
+    REQUIRE(valid.hasValue());
+    CHECK(std::filesystem::is_regular_file(valid.value()));
+
+    const std::wstring unicodeName =
+        L"hbn_plugin_" + std::to_wstring(GetCurrentProcessId()) + L"_路径.dll";
+    const std::filesystem::path unicodePath = std::filesystem::temp_directory_path() / unicodeName;
+    {
+        std::ofstream file(unicodePath, std::ios::binary);
+        REQUIRE(file.good());
+        file.put('x');
+    }
+    const std::u8string unicodeUtf8 = unicodePath.u8string();
+    const std::string unicodeInput(reinterpret_cast<const char*>(unicodeUtf8.data()),
+                                   unicodeUtf8.size());
+    const auto unicodeValid = canonicalizeSandboxPluginPath(unicodeInput);
+    REQUIRE(unicodeValid.hasValue());
+    const std::u8string encoded = std::filesystem::canonical(unicodePath).u8string();
+    CHECK(unicodeValid.value() ==
+          std::string(reinterpret_cast<const char*>(encoded.data()), encoded.size()));
+    std::filesystem::remove(unicodePath);
+#endif
+}
+
+TEST_CASE("plugin library cache loads a UTF-8 DLL path") {
+#if defined(_WIN32)
+    const std::wstring fileName =
+        L"hbn_cache_" + std::to_wstring(GetCurrentProcessId()) + L"_路径.dll";
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / fileName;
+    std::error_code error;
+    std::filesystem::copy_file(HBN_HELLO_PLUGIN, file,
+                               std::filesystem::copy_options::overwrite_existing, error);
+    REQUIRE_FALSE(error);
+
+    const std::u8string encoded = file.u8string();
+    const std::string path(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+    auto library = hbn::plugin::PluginLibraryCache::instance().acquire(path);
+    REQUIRE(library.hasValue());
+    CHECK(hbn::plugin::PluginLibraryCache::instance().purge(path));
+    library.value().reset();
+    std::filesystem::remove(file, error);
+    CHECK_FALSE(error);
+#endif
+}
+
+TEST_CASE("sandbox host process accepts exactly one plugin path") {
+    using hbn::plugin::sandbox::parseSandboxHostProcessArgs;
+    const std::vector<std::string_view> valid{"--plugin", "C:\\plugins\\hello.dll"};
+    const auto parsed = parseSandboxHostProcessArgs(valid);
+    REQUIRE(parsed.hasValue());
+    CHECK(parsed.value().pluginPath == "C:\\plugins\\hello.dll");
+    CHECK(parsed.value().allowedPluginRoots.empty());
+
+    const std::vector<std::string_view> rooted{"--plugin-root", "C:\\plugins",
+                                               "--plugin",      "C:\\plugins\\hello.dll",
+                                               "--plugin-root", "D:\\shared"};
+    const auto rootedParsed = parseSandboxHostProcessArgs(rooted);
+    REQUIRE(rootedParsed.hasValue());
+    REQUIRE(rootedParsed.value().allowedPluginRoots.size() == 2);
+    CHECK(rootedParsed.value().allowedPluginRoots[0] == "C:\\plugins");
+    CHECK(rootedParsed.value().allowedPluginRoots[1] == "D:\\shared");
+
+    CHECK_FALSE(parseSandboxHostProcessArgs({}).hasValue());
+    const std::vector<std::string_view> missing{"--plugin"};
+    CHECK_FALSE(parseSandboxHostProcessArgs(missing).hasValue());
+    const std::vector<std::string_view> missingRoot{"--plugin", "a.dll", "--plugin-root"};
+    CHECK_FALSE(parseSandboxHostProcessArgs(missingRoot).hasValue());
+    const std::vector<std::string_view> emptyRoot{"--plugin", "a.dll", "--plugin-root", ""};
+    CHECK_FALSE(parseSandboxHostProcessArgs(emptyRoot).hasValue());
+    const std::vector<std::string_view> duplicate{"--plugin", "a.dll", "--plugin", "b.dll"};
+    CHECK_FALSE(parseSandboxHostProcessArgs(duplicate).hasValue());
+    const std::vector<std::string_view> unknown{"--unknown"};
+    CHECK_FALSE(parseSandboxHostProcessArgs(unknown).hasValue());
+}
+
+TEST_CASE("sandbox host process rejects a plugin outside allowed roots") {
+#if defined(_WIN32)
+    std::error_code error;
+    const std::filesystem::path root = std::filesystem::temp_directory_path(error) /
+                                       ("hbn_plugin_root_" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+
+    hbn::plugin::sandbox::SandboxHostProcessOptions options;
+    options.pluginPath = std::filesystem::absolute(HBN_HELLO_PLUGIN).string();
+    options.allowedPluginRoots = {root.string()};
+    CHECK(hbn::plugin::sandbox::runSandboxHostProcess(options) == 17);
+
+    std::filesystem::remove_all(root, error);
+#endif
+}
+
 TEST_CASE("sandbox snapshot round trips through shared memory") {
     static std::atomic<unsigned> sequence{0};
     const std::string name =
@@ -827,4 +1147,140 @@ TEST_CASE("sandbox snapshot rejects undersized shared memory") {
     hbn::plugin::sandbox::SandboxSnapshotReader reader(*owner, 4096);
     CHECK_FALSE(writer.initialize().hasValue());
     CHECK_FALSE(reader.validate().hasValue());
+}
+
+TEST_CASE("sandbox asset bridge enforces roots, quotas, and release ownership") {
+    static std::atomic<unsigned> sequence{0};
+    std::error_code error;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path(error) /
+        ("hbn_asset_bridge_" + std::to_string(sequence.fetch_add(1)));
+    REQUIRE_FALSE(error);
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+    const std::filesystem::path allowed = root / "allowed.bin";
+    {
+        std::ofstream file(allowed, std::ios::binary);
+        file << "asset";
+    }
+    REQUIRE(std::filesystem::is_regular_file(allowed, error));
+    const std::filesystem::path outside = root.parent_path() / "outside_asset_bin";
+    {
+        std::ofstream file(outside, std::ios::binary);
+        file << "outside";
+    }
+
+    std::uint64_t nextHandle = 1;
+    unsigned released = 0;
+    hbn::plugin::sandbox::SandboxAssetBridgeConfig config;
+    config.allowedRoots = {root.string()};
+    config.backend.load = [&](std::string_view) {
+        const std::filesystem::path path = nextHandle == 1 ? allowed : outside;
+        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::success(
+            hbn::plugin::sandbox::SandboxAssetRecord{nextHandle++, path.string()});
+    };
+    config.backend.release = [&](std::uint64_t) { ++released; };
+    config.backend.validateType = [](std::string_view name, std::string_view) {
+        return name == "SandboxAsset";
+    };
+    hbn::plugin::sandbox::SandboxAssetBridge bridge(config);
+    REQUIRE(bridge.initialize().hasValue());
+
+    auto command = [](hbn::plugin::sandbox::SandboxCommandKind kind, std::string_view payload) {
+        hbn::plugin::sandbox::SandboxCommand value;
+        value.kind = kind;
+        value.payload.resize(payload.size());
+        std::memcpy(value.payload.data(), payload.data(), payload.size());
+        return hbn::plugin::sandbox::SandboxReceivedCommand{std::move(value), 1};
+    };
+
+    const auto loaded = bridge.handle(
+        command(hbn::plugin::sandbox::SandboxCommandKind::LoadAsset, allowed.filename().string()));
+    REQUIRE(loaded.hasValue());
+    CHECK(loaded.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Ok);
+    CHECK(loaded.value().entity == 1);
+    CHECK(bridge.assetCount() == 1);
+
+    auto release = command(hbn::plugin::sandbox::SandboxCommandKind::ReleaseAsset, {});
+    release.command.entity = 1;
+    const auto releasedResult = bridge.handle(release);
+    REQUIRE(releasedResult.hasValue());
+    CHECK(releasedResult.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Ok);
+    CHECK(released == 1);
+    CHECK(bridge.assetCount() == 0);
+
+    const auto outsideResult =
+        bridge.handle(command(hbn::plugin::sandbox::SandboxCommandKind::LoadAsset, "outside"));
+    REQUIRE(outsideResult.hasValue());
+    CHECK(outsideResult.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Rejected);
+    CHECK(released == 2);
+
+    const auto unknownRelease = bridge.handle(release);
+    REQUIRE(unknownRelease.hasValue());
+    CHECK(unknownRelease.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Rejected);
+
+    const auto typePayload =
+        hbn::plugin::sandbox::encodeSandboxAssetTypeRequest("SandboxAsset", ".sba");
+    REQUIRE(typePayload.hasValue());
+    const auto registered = bridge.handle(
+        command(hbn::plugin::sandbox::SandboxCommandKind::RegisterAssetType,
+                std::string_view(reinterpret_cast<const char*>(typePayload.value().data()),
+                                 typePayload.value().size())));
+    REQUIRE(registered.hasValue());
+    CHECK(registered.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Ok);
+    CHECK(registered.value().entity == 1);
+    CHECK(bridge.assetTypeCount() == 1);
+
+    const auto duplicateType = bridge.handle(
+        command(hbn::plugin::sandbox::SandboxCommandKind::RegisterAssetType,
+                std::string_view(reinterpret_cast<const char*>(typePayload.value().data()),
+                                 typePayload.value().size())));
+    REQUIRE(duplicateType.hasValue());
+    CHECK(duplicateType.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Rejected);
+
+    bridge.releaseAll();
+    CHECK(bridge.assetCount() == 0);
+    std::filesystem::remove_all(root, error);
+    std::filesystem::remove(outside, error);
+}
+
+TEST_CASE("sandbox asset bridge rejects malformed asset commands") {
+    std::error_code error;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path(error) / "hbn_asset_bridge_malformed";
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+    const std::filesystem::path allowed = root / "allowed.bin";
+    {
+        std::ofstream file(allowed, std::ios::binary);
+        file << "asset";
+    }
+
+    hbn::plugin::sandbox::SandboxAssetBridgeConfig config;
+    config.allowedRoots = {root.string()};
+    config.backend.load = [&](std::string_view) {
+        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::success(
+            hbn::plugin::sandbox::SandboxAssetRecord{1, allowed.string()});
+    };
+    config.backend.release = [](std::uint64_t) {};
+    hbn::plugin::sandbox::SandboxAssetBridge bridge(config);
+    REQUIRE(bridge.initialize().hasValue());
+
+    auto badType = hbn::plugin::sandbox::SandboxCommand{};
+    badType.kind = hbn::plugin::sandbox::SandboxCommandKind::RegisterAssetType;
+    badType.payload = {std::byte{1}};
+    const auto badTypeResult =
+        bridge.handle(hbn::plugin::sandbox::SandboxReceivedCommand{badType, 1});
+    REQUIRE(badTypeResult.hasValue());
+    CHECK(badTypeResult.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Rejected);
+
+    auto nullLocation = hbn::plugin::sandbox::SandboxCommand{};
+    nullLocation.kind = hbn::plugin::sandbox::SandboxCommandKind::LoadAsset;
+    nullLocation.payload = {std::byte{'a'}, std::byte{0}, std::byte{'b'}};
+    const auto nullResult =
+        bridge.handle(hbn::plugin::sandbox::SandboxReceivedCommand{nullLocation, 2});
+    REQUIRE(nullResult.hasValue());
+    CHECK(nullResult.value().status == hbn::plugin::sandbox::SandboxCommandStatus::Rejected);
+
+    std::filesystem::remove_all(root, error);
 }

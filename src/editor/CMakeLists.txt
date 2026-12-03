@@ -10,10 +10,12 @@ hbn_module_add(hbn_editor
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_hierarchy.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_inspector.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_localization.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/editor_localization_project.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_pack_panel.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_pie.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_plugin_panel.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_prefab_panel.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/editor_profiler.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_project.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_scene_document.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/editor_scene_snapshot.cpp"
@@ -37,4 +39,8 @@ endif()
 if(TARGET hbn_vfx)
     target_link_libraries(hbn_editor PRIVATE hbn_vfx)
     target_compile_definitions(hbn_editor PRIVATE HBN_EDITOR_HAS_VFX=1)
+endif()
+if(TARGET hbn_session)
+    target_link_libraries(hbn_editor PRIVATE hbn_session)
+    target_compile_definitions(hbn_editor PUBLIC HBN_EDITOR_HAS_SESSION=1)
 endif()

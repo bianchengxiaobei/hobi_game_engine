@@ -15,6 +15,24 @@ public readonly struct Entity
 
     public bool IsValid => Id != 0;
 
+    public string Name
+    {
+        get => Bootstrap.GetEntityName(Id);
+        set => _ = Bootstrap.SetEntityName(Id, value);
+    }
+
+    public Entity Parent => new Entity(Bootstrap.GetParent(Id));
+
+    public bool SetParent(Entity parent, bool keepWorld = false)
+    {
+        return Bootstrap.SetParent(Id, parent.Id, keepWorld);
+    }
+
+    public int GetChildren(Entity[] results)
+    {
+        return results == null ? 0 : Bootstrap.GetChildren(Id, results);
+    }
+
     public bool Exists()
     {
         return Bootstrap.EntityAlive(Id);
@@ -44,6 +62,16 @@ public readonly struct Entity
     public bool Set<T>(in T value) where T : unmanaged
     {
         return Bootstrap.SetComponent(Id, ComponentRegistry.IdOf<T>(), value);
+    }
+
+    public bool Add<T>(in T value) where T : unmanaged
+    {
+        return Bootstrap.AddComponent(Id, ComponentRegistry.IdOf<T>(), value);
+    }
+
+    public bool Remove<T>() where T : unmanaged
+    {
+        return Bootstrap.RemoveComponent(Id, ComponentRegistry.IdOf<T>());
     }
 
     public bool Has<T>() where T : unmanaged
@@ -90,6 +118,47 @@ public readonly struct Entity
     public bool Destroy()
     {
         return Bootstrap.DestroyEntity(Id);
+    }
+}
+
+public static class Entities
+{
+    public static Entity Create(string? name = null)
+    {
+        return Create(name, default, Vector3.Zero, Quaternion.Identity, null);
+    }
+
+    public static Entity Create(string? name, Entity parent, Vector3 position,
+        Quaternion rotation, Vector3? scale = null)
+    {
+        var id = Bootstrap.CreateEntity(name, parent.Id, position, rotation, scale ?? Vector3.One);
+        return new Entity(id);
+    }
+
+    public static bool Destroy(Entity entity)
+    {
+        return entity.Destroy();
+    }
+
+    public static bool TryFindByName(string name, out Entity entity)
+    {
+        var id = Bootstrap.FindEntityByName(name);
+        entity = new Entity(id);
+        return id != 0;
+    }
+
+    public static int Count<T>() where T : unmanaged
+    {
+        return Bootstrap.ComponentCount(ComponentRegistry.IdOf<T>());
+    }
+
+    public static int FindAll<T>(Entity[] results) where T : unmanaged
+    {
+        if (results == null)
+        {
+            return 0;
+        }
+        return Bootstrap.QueryComponents(ComponentRegistry.IdOf<T>(), results);
     }
 }
 

@@ -1,9 +1,17 @@
-add_executable(hobi_new_game main.cpp asset_scene.cpp)
+set(hbn_game_sources main.cpp asset_scene.cpp)
+if(TARGET hbn_session)
+    list(APPEND hbn_game_sources scene_runtime.cpp)
+endif()
+add_executable(hobi_new_game ${hbn_game_sources})
 target_link_libraries(hobi_new_game PRIVATE hbn_full hbn_profile)
 hbn_set_engine_warnings(hobi_new_game)
 hbn_set_runtime_library(hobi_new_game)
 if(MSVC)
     target_link_options(hobi_new_game PRIVATE /DEBUG:FULL)
+endif()
+hbn_copy_box2d_runtime(hobi_new_game)
+if(TARGET hbn_session)
+    target_compile_definitions(hobi_new_game PRIVATE HBN_GAME_HAS_SCENE_RUNTIME=1)
 endif()
 set_target_properties(hobi_new_game PROPERTIES FOLDER "game")
 
@@ -18,6 +26,21 @@ if(HBN_HAS_ALL_SIBLING_MODULES)
     target_compile_definitions(hobi_new_game PRIVATE HBN_LINK_SIBLING_MODULES=1)
 endif()
 
+if(HBN_ENABLE_VIDEO AND HBN_FFMPEG_DLL_DIR)
+    file(GLOB HBN_VIDEO_RUNTIME_DLLS
+        "${HBN_FFMPEG_DLL_DIR}/avcodec*.dll"
+        "${HBN_FFMPEG_DLL_DIR}/avformat*.dll"
+        "${HBN_FFMPEG_DLL_DIR}/avutil*.dll"
+        "${HBN_FFMPEG_DLL_DIR}/swresample*.dll"
+        "${HBN_FFMPEG_DLL_DIR}/swscale*.dll")
+    foreach(HBN_VIDEO_RUNTIME_DLL IN LISTS HBN_VIDEO_RUNTIME_DLLS)
+        add_custom_command(TARGET hobi_new_game POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${HBN_VIDEO_RUNTIME_DLL}" "$<TARGET_FILE_DIR:hobi_new_game>"
+            VERBATIM)
+    endforeach()
+endif()
+
 if(HBN_ENABLE_STREAMING AND TARGET hbn_streaming)
     target_link_libraries(hobi_new_game PRIVATE hbn_streaming)
     target_compile_definitions(hobi_new_game PRIVATE HBN_GAME_HAS_STREAMING=1)
@@ -28,6 +51,7 @@ if(HBN_BUILD_TESTS)
     set_tests_properties(hbn.integration.game_loop PROPERTIES
         LABELS integration
         TIMEOUT 15)
+
     if(HBN_SCRIPTING_DOTNET_AVAILABLE AND HBN_SCRIPTING_NETHOST_DLL)
         add_test(NAME hbn.script.game_runtime COMMAND hobi_new_game
             --headless --frames=3 --no-audio
@@ -52,4 +76,14 @@ if(HBN_BUILD_TESTS)
             LABELS integration
             TIMEOUT 60)
     endif()
+endif()
+
+if(WIN32 AND TARGET hbn_plugin_host)
+    add_dependencies(hobi_new_game hbn_plugin_host)
+    add_custom_command(TARGET hobi_new_game POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:hbn_plugin_host>"
+            "$<TARGET_FILE_DIR:hobi_new_game>/hbn_plugin_host.exe"
+        COMMENT "Copying hbn_plugin_host next to hobi_new_game"
+        VERBATIM)
 endif()

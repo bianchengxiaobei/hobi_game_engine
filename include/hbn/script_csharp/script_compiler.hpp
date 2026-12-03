@@ -10,6 +10,7 @@ struct ScriptCompileConfig {
     std::string configuration = "Release";
     std::string dotnetExecutable = "dotnet";
     std::string assemblyName;
+    std::string scriptingAssemblyPath;
 };
 
 struct ScriptCompileResult {

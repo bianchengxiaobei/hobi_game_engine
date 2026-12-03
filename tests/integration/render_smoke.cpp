@@ -1,4 +1,4 @@
-#include "app/window.h"
+﻿#include "app/window.h"
 #include "core/log.h"
 #include "screenshot_compare.hpp"
 
@@ -16,6 +16,7 @@
 
 #include <asset/material.h>
 #include <asset/mesh.h>
+#include <render/scene/planar_light_mesh.h>
 #include <render/scene/render_scene.h>
 
 #include <bgfx/bgfx.h>
@@ -77,6 +78,14 @@ struct Options {
     bool spriteAlphaScene = false;
     bool spriteSkinScene = false;
     bool spriteMaskScene = false;
+    bool planarShadowScene = false;
+    bool planarVolumeScene = false;
+    bool planarLightScene = false;
+    bool planarStylesScene = false;
+    bool planarLayersScene = false;
+    bool planarCookieScene = false;
+    bool planarNormalScene = false;
+    bool planarCoexistScene = false;
     std::string humanoidClipPath;
     std::string humanoidSkeletonPath;
     std::string humanoidMeshPath;
@@ -141,12 +150,23 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.spriteAlphaScene = sceneName == "sprite_alpha";
             options.spriteSkinScene = sceneName == "sprite_skin";
             options.spriteMaskScene = sceneName == "sprite_mask";
+            options.planarShadowScene = sceneName == "planar_shadow";
+            options.planarVolumeScene = sceneName == "planar_volume";
+            options.planarLightScene = sceneName == "planar_light";
+            options.planarStylesScene = sceneName == "planar_styles";
+            options.planarLayersScene = sceneName == "planar_layers";
+            options.planarCookieScene = sceneName == "planar_cookie";
+            options.planarNormalScene = sceneName == "planar_normal";
+            options.planarCoexistScene = sceneName == "planar_coexist";
             if (sceneName != "smoke" && !options.referenceScene && !options.skinScene &&
                 !options.animatedScene && !options.animatedMorphScene &&
                 !options.animatedSparseScene && !options.humanoidScene && !options.morphScene &&
                 !options.cullingScene && !options.cookieScene && !options.layerScene &&
                 !options.spriteScene && !options.spriteAlphaScene && !options.spriteSkinScene &&
-                !options.spriteMaskScene) {
+                !options.spriteMaskScene && !options.planarShadowScene && !options.planarVolumeScene &&
+                !options.planarLightScene && !options.planarStylesScene && !options.planarLayersScene &&
+                !options.planarCookieScene && !options.planarNormalScene &&
+                !options.planarCoexistScene) {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
             }
@@ -787,6 +807,450 @@ void buildCookieScene(hbg::render::RenderScene& scene) {
     scene.bounds.max = hbg::Vec3(1.0f, 1.0f, 0.0f);
 }
 
+void buildPlanarShadowScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "planar_shadow";
+
+    hbg::asset::ImageAsset image;
+    image.name = "planar-shadow-white";
+    image.width = 4;
+    image.height = 4;
+    image.format = hbg::gfx::TextureFormat::RGBA8;
+    image.pixels.assign(4U * 4U * 4U, 255U);
+    scene.images.push_back(std::move(image));
+    scene.imageIds.push_back(1);
+    const int imageIndex = static_cast<int>(scene.images.size() - 1);
+    const auto planarTranslation = [](const float x, const float y, const float z) {
+        hbg::Mat4 matrix = hbg::Mat4::identity();
+        matrix.values[12] = x;
+        matrix.values[13] = y;
+        matrix.values[14] = z;
+        return matrix;
+    };
+
+    const auto appendSprite = [&scene, imageIndex, &planarTranslation](const float x, const float y,
+                                                                       const float width,
+                                                   const float height, const int sortingOrder,
+                                                   const hbg::Vec4& color) {
+        hbg::render::Sprite sprite;
+        sprite.imageIndex = imageIndex;
+        sprite.uvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+        sprite.size = hbg::Vec2{width, height};
+        sprite.pivot = hbg::Vec2{0.5F, 0.5F};
+        sprite.color = color;
+        sprite.world = planarTranslation(x, y, 0.0F);
+        sprite.sortingLayer = 0;
+        sprite.sortingOrder = sortingOrder;
+        sprite.lit = true;
+        sprite.lightLayerMask = 0xffffU;
+        const hbg::Vec3 corners[4] = {
+            hbg::Vec3{x - width * 0.5F, y - height * 0.5F, 0.0F},
+            hbg::Vec3{x + width * 0.5F, y - height * 0.5F, 0.0F},
+            hbg::Vec3{x + width * 0.5F, y + height * 0.5F, 0.0F},
+            hbg::Vec3{x - width * 0.5F, y + height * 0.5F, 0.0F},
+        };
+        sprite.worldBounds.min = corners[0];
+        sprite.worldBounds.max = corners[0];
+        for (const hbg::Vec3& corner : corners) {
+            sprite.worldBounds.min.x = std::min(sprite.worldBounds.min.x, corner.x);
+            sprite.worldBounds.min.y = std::min(sprite.worldBounds.min.y, corner.y);
+            sprite.worldBounds.max.x = std::max(sprite.worldBounds.max.x, corner.x);
+            sprite.worldBounds.max.y = std::max(sprite.worldBounds.max.y, corner.y);
+        }
+        scene.sprites.push_back(sprite);
+    };
+
+    appendSprite(0.0F, 0.0F, 5.5F, 2.6F, 0, hbg::Vec4{0.9F, 0.9F, 0.9F, 1.0F});
+    appendSprite(-1.0F, 0.0F, 0.8F, 0.8F, 1, hbg::Vec4{0.45F, 0.7F, 1.0F, 1.0F});
+
+    hbg::render::PlanarLight light;
+    light.shape = hbg::render::PlanarLightShape::Point;
+    light.world = planarTranslation(0.0F, 0.0F, 0.0F);
+    light.color = hbg::Vec4{1.0F, 0.95F, 0.88F, 1.0F};
+    light.intensity = 1.0F;
+    light.falloffIntensity = 0.5F;
+    light.falloffDistance = 0.5F;
+    light.pointOuterRadius = 4.0F;
+    light.blendStyle = 0;
+    light.lightOrder = 0;
+    light.shadowsEnabled = true;
+    light.shadowIntensity = 0.75F;
+    light.shadowSoftness = 0.35F;
+    light.shadowSoftnessFalloff = 0.5F;
+    light.targetSortingLayers[0] = 0;
+    light.targetSortingLayerCount = 1;
+    light.lightLayerMask = 0xffffU;
+    const hbg::render::PlanarLightMesh mesh = hbg::render::buildPlanarPointLightMesh(light);
+    hbg::render::appendPlanarLightMesh(scene, light, mesh);
+    scene.planarLights.push_back(light);
+    scene.planarLightStyles[0].enabled = true;
+    scene.planarLightStyles[0].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+
+    hbg::render::PlanarShadowCaster caster;
+    caster.pointOffset = 0;
+    caster.pointCount = 4;
+    caster.castsShadows = true;
+    caster.selfShadows = false;
+    caster.lightLayerMask = 0xffffU;
+    caster.targetSortingLayers[0] = 0;
+    caster.targetSortingLayerCount = 1;
+    scene.planarShadowPoints = {
+        hbg::Vec2{-1.45F, -0.45F},
+        hbg::Vec2{-0.55F, -0.45F},
+        hbg::Vec2{-0.55F, 0.45F},
+        hbg::Vec2{-1.45F, 0.45F},
+        hbg::Vec2{0.8F, -0.4F},
+        hbg::Vec2{1.6F, -0.4F},
+        hbg::Vec2{1.6F, 0.4F},
+        hbg::Vec2{0.8F, 0.4F},
+    };
+    scene.planarShadowCasters.push_back(caster);
+
+    caster.pointOffset = 4;
+    caster.selfShadows = true;
+    scene.planarShadowCasters.push_back(caster);
+
+    scene.bounds.min = hbg::Vec3{-3.0F, -1.5F, -0.5F};
+    scene.bounds.max = hbg::Vec3{3.0F, 1.5F, 0.5F};
+}
+
+hbg::Mat4 planarOffset(const float x, const float y, const float z = 0.0F) {
+    hbg::Mat4 matrix = hbg::Mat4::identity();
+    matrix.values[12] = x;
+    matrix.values[13] = y;
+    matrix.values[14] = z;
+    return matrix;
+}
+
+int appendPlanarImage(hbg::render::RenderScene& scene, std::string name, const int width,
+                      const int height, std::vector<std::uint8_t> pixels) {
+    hbg::asset::ImageAsset image;
+    image.name = std::move(name);
+    image.width = static_cast<std::uint32_t>(width);
+    image.height = static_cast<std::uint32_t>(height);
+    image.format = hbg::gfx::TextureFormat::RGBA8;
+    image.pixels = std::move(pixels);
+    scene.images.push_back(std::move(image));
+    scene.imageIds.push_back(static_cast<std::uint64_t>(scene.images.size()));
+    return static_cast<int>(scene.images.size() - 1);
+}
+
+int appendPlanarWhiteImage(hbg::render::RenderScene& scene) {
+    return appendPlanarImage(scene, "planar-test-white", 4, 4,
+                             std::vector<std::uint8_t>(4U * 4U * 4U, 255U));
+}
+
+void appendPlanarTestSprite(hbg::render::RenderScene& scene, const int imageIndex, const float x,
+                            const float y, const float width, const float height,
+                            const int sortingLayer, const int sortingOrder, const hbg::Vec4& color,
+                            const std::uint16_t lightLayerMask = 0xffffU) {
+    hbg::render::Sprite sprite;
+    sprite.imageIndex = imageIndex;
+    sprite.uvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+    sprite.size = hbg::Vec2{width, height};
+    sprite.pivot = hbg::Vec2{0.5F, 0.5F};
+    sprite.color = color;
+    sprite.world = planarOffset(x, y);
+    sprite.sortingLayer = sortingLayer;
+    sprite.sortingOrder = sortingOrder;
+    sprite.lit = true;
+    sprite.lightLayerMask = lightLayerMask;
+    const hbg::Vec3 corners[4] = {
+        hbg::Vec3{x - width * 0.5F, y - height * 0.5F, 0.0F},
+        hbg::Vec3{x + width * 0.5F, y - height * 0.5F, 0.0F},
+        hbg::Vec3{x + width * 0.5F, y + height * 0.5F, 0.0F},
+        hbg::Vec3{x - width * 0.5F, y + height * 0.5F, 0.0F},
+    };
+    sprite.worldBounds.min = corners[0];
+    sprite.worldBounds.max = corners[0];
+    for (const hbg::Vec3& corner : corners) {
+        sprite.worldBounds.min.x = std::min(sprite.worldBounds.min.x, corner.x);
+        sprite.worldBounds.min.y = std::min(sprite.worldBounds.min.y, corner.y);
+        sprite.worldBounds.max.x = std::max(sprite.worldBounds.max.x, corner.x);
+        sprite.worldBounds.max.y = std::max(sprite.worldBounds.max.y, corner.y);
+    }
+    scene.sprites.push_back(sprite);
+}
+
+void appendPlanarTestPointLight(hbg::render::RenderScene& scene, const float x, const float y,
+                                const hbg::Vec4& color, const float intensity, const float radius,
+                                const int blendStyle, const int sortingLayer,
+                                const std::uint16_t lightLayerMask, const int lightOrder = 0) {
+    hbg::render::PlanarLight light;
+    light.shape = hbg::render::PlanarLightShape::Point;
+    light.world = planarOffset(x, y);
+    light.color = color;
+    light.intensity = intensity;
+    light.falloffIntensity = 0.5F;
+    light.falloffDistance = 0.5F;
+    light.pointOuterRadius = radius;
+    light.blendStyle = blendStyle;
+    light.lightOrder = lightOrder;
+    light.shadowsEnabled = false;
+    light.targetSortingLayers[0] = sortingLayer;
+    light.targetSortingLayerCount = 1;
+    light.lightLayerMask = lightLayerMask;
+    const hbg::render::PlanarLightMesh mesh = hbg::render::buildPlanarPointLightMesh(light);
+    hbg::render::appendPlanarLightMesh(scene, light, mesh);
+    scene.planarLights.push_back(light);
+}
+
+void appendPlanarTestGlobalLight(hbg::render::RenderScene& scene, const hbg::Vec4& color,
+                                 const float intensity, const int blendStyle,
+                                 const int sortingLayer) {
+    hbg::render::PlanarLight light;
+    light.shape = hbg::render::PlanarLightShape::Global;
+    light.color = color;
+    light.intensity = intensity;
+    light.blendStyle = blendStyle;
+    light.shadowsEnabled = false;
+    light.targetSortingLayers[0] = sortingLayer;
+    light.targetSortingLayerCount = 1;
+    light.lightLayerMask = 0xffffU;
+    scene.planarLights.push_back(light);
+}
+
+void buildPlanarLightScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "planar_light";
+    const int imageIndex = appendPlanarWhiteImage(scene);
+    appendPlanarTestSprite(scene, imageIndex, 0.0F, 0.0F, 6.0F, 2.6F, 0, 0,
+                           hbg::Vec4{0.55F, 0.55F, 0.6F, 1.0F});
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.06F, 0.09F, 0.14F, 1.0F}, 1.0F, 0, 0);
+    appendPlanarTestPointLight(scene, -1.4F, 0.0F, hbg::Vec4{1.0F, 0.55F, 0.20F, 1.0F}, 0.4F,
+                               3.5F, 0, 0, 0xffffU);
+    scene.planarLightStyles[0].enabled = true;
+    scene.planarLightStyles[0].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+    scene.bounds.min = hbg::Vec3{-3.3F, -1.5F, -0.5F};
+    scene.bounds.max = hbg::Vec3{3.3F, 1.5F, 0.5F};
+}
+
+void buildPlanarStylesScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "planar_styles";
+    const int imageIndex = appendPlanarWhiteImage(scene);
+    appendPlanarTestSprite(scene, imageIndex, 0.0F, 0.0F, 6.0F, 2.6F, 0, 0,
+                           hbg::Vec4{0.40F, 0.40F, 0.40F, 1.0F});
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.05F, 0.06F, 0.08F, 1.0F}, 1.0F, 0, 0);
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.60F, 0.50F, 0.45F, 1.0F}, 1.0F, 1, 0);
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.04F, 0.03F, 0.02F, 1.0F}, 1.0F, 2, 0);
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.06F, 0.02F, 0.10F, 1.0F}, 1.0F, 3, 0);
+    appendPlanarTestPointLight(scene, -1.5F, 0.0F, hbg::Vec4{1.0F, 0.60F, 0.25F, 1.0F}, 0.35F,
+                               3.2F, 0, 0, 0xffffU);
+    scene.planarLightStyles[0].enabled = true;
+    scene.planarLightStyles[0].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+    scene.planarLightStyles[1].enabled = true;
+    scene.planarLightStyles[1].blendMode = hbg::render::PlanarLightBlendMode::Multiply;
+    scene.planarLightStyles[2].enabled = true;
+    scene.planarLightStyles[2].blendMode = hbg::render::PlanarLightBlendMode::Subtractive;
+    scene.planarLightStyles[3].enabled = true;
+    scene.planarLightStyles[3].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+    scene.bounds.min = hbg::Vec3{-3.3F, -1.5F, -0.5F};
+    scene.bounds.max = hbg::Vec3{3.3F, 1.5F, 0.5F};
+}
+
+void buildPlanarLayersScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "planar_layers";
+    const int imageIndex = appendPlanarWhiteImage(scene);
+    appendPlanarTestSprite(scene, imageIndex, -1.5F, 0.0F, 2.4F, 2.4F, 0, 0,
+                           hbg::Vec4{0.6F, 0.6F, 0.6F, 1.0F}, 0x0001U);
+    appendPlanarTestSprite(scene, imageIndex, 1.5F, 0.0F, 2.4F, 2.4F, 1, 0,
+                           hbg::Vec4{0.6F, 0.6F, 0.6F, 1.0F}, 0x0002U);
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.10F, 0.10F, 0.10F, 1.0F}, 1.0F, 0, 0);
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.10F, 0.10F, 0.10F, 1.0F}, 1.0F, 0, 1);
+    appendPlanarTestPointLight(scene, -1.5F, 0.0F, hbg::Vec4{1.0F, 0.18F, 0.12F, 1.0F}, 1.0F,
+                               3.0F, 0, 0, 0x0001U);
+    appendPlanarTestPointLight(scene, 1.5F, 0.0F, hbg::Vec4{0.12F, 0.35F, 1.0F, 1.0F}, 1.0F,
+                               3.0F, 0, 1, 0x0002U);
+    scene.planarLightStyles[0].enabled = true;
+    scene.planarLightStyles[0].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+    scene.bounds.min = hbg::Vec3{-3.2F, -1.5F, -0.5F};
+    scene.bounds.max = hbg::Vec3{3.2F, 1.5F, 0.5F};
+}
+
+void buildPlanarCookieScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "planar_cookie";
+    const int receiverImage = appendPlanarWhiteImage(scene);
+    std::vector<std::uint8_t> cookiePixels(8U * 8U * 4U);
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            const bool bright = ((x / 2) + (y / 2)) % 2 == 0;
+            const std::uint8_t value = bright ? 255U : 40U;
+            const std::size_t index = (static_cast<std::size_t>(y) * 8U + static_cast<std::size_t>(x)) * 4U;
+            cookiePixels[index + 0U] = value;
+            cookiePixels[index + 1U] = value;
+            cookiePixels[index + 2U] = value;
+            cookiePixels[index + 3U] = bright ? 255U : 90U;
+        }
+    }
+    const int cookieImage =
+        appendPlanarImage(scene, "planar-test-cookie", 8, 8, std::move(cookiePixels));
+    appendPlanarTestSprite(scene, receiverImage, 0.0F, 0.0F, 6.0F, 2.6F, 0, 0,
+                           hbg::Vec4{0.5F, 0.5F, 0.5F, 1.0F});
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.08F, 0.08F, 0.08F, 1.0F}, 1.0F, 0, 0);
+
+    hbg::render::PlanarLight point;
+    point.shape = hbg::render::PlanarLightShape::Point;
+    point.world = planarOffset(-1.5F, 0.0F);
+    point.color = hbg::Vec4{1.0F, 0.78F, 0.45F, 1.0F};
+    point.intensity = 0.8F;
+    point.falloffIntensity = 0.5F;
+    point.falloffDistance = 0.5F;
+    point.pointOuterRadius = 3.4F;
+    point.cookieImageIndex = cookieImage;
+    point.cookieUvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+    point.blendStyle = 0;
+    point.shadowsEnabled = false;
+    point.targetSortingLayers[0] = 0;
+    point.targetSortingLayerCount = 1;
+    point.lightLayerMask = 0xffffU;
+    const hbg::render::PlanarLightMesh pointMesh = hbg::render::buildPlanarPointLightMesh(point);
+    hbg::render::appendPlanarLightMesh(scene, point, pointMesh);
+    scene.planarLights.push_back(point);
+
+    hbg::render::PlanarLight sprite;
+    sprite.shape = hbg::render::PlanarLightShape::Sprite;
+    sprite.world = planarOffset(1.6F, 0.0F);
+    sprite.color = hbg::Vec4{0.45F, 0.65F, 1.0F, 1.0F};
+    sprite.intensity = 0.9F;
+    sprite.blendStyle = 0;
+    sprite.lightOrder = 1;
+    sprite.cookieImageIndex = cookieImage;
+    sprite.cookieUvRect = hbg::Vec4{0.0F, 0.0F, 1.0F, 1.0F};
+    sprite.shadowsEnabled = false;
+    sprite.targetSortingLayers[0] = 0;
+    sprite.targetSortingLayerCount = 1;
+    sprite.lightLayerMask = 0xffffU;
+    const hbg::render::PlanarLightMesh spriteMesh =
+        hbg::render::buildPlanarSpriteLightMesh(hbg::Vec2{2.4F, 1.8F}, hbg::Vec2{0.5F, 0.5F},
+                                                sprite.cookieUvRect);
+    hbg::render::appendPlanarLightMesh(scene, sprite, spriteMesh);
+    scene.planarLights.push_back(sprite);
+
+    scene.planarLightStyles[0].enabled = true;
+    scene.planarLightStyles[0].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+    scene.bounds.min = hbg::Vec3{-3.2F, -1.5F, -0.5F};
+    scene.bounds.max = hbg::Vec3{3.2F, 1.5F, 0.5F};
+}
+
+void buildPlanarNormalScene(hbg::render::RenderScene& scene) {
+    scene.sourcePath = "planar_normal";
+    const int receiverImage = appendPlanarWhiteImage(scene);
+    std::vector<std::uint8_t> normalPixels(8U * 8U * 4U);
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            const float nx = (static_cast<float>(x) / 7.0F) * 1.6F - 0.8F;
+            const float ny = 0.15F;
+            const float nz = std::sqrt(std::max(1.0F - nx * nx - ny * ny, 0.0F));
+            const std::size_t index = (static_cast<std::size_t>(y) * 8U + static_cast<std::size_t>(x)) * 4U;
+            normalPixels[index + 0U] = static_cast<std::uint8_t>((nx * 0.5F + 0.5F) * 255.0F);
+            normalPixels[index + 1U] = static_cast<std::uint8_t>((ny * 0.5F + 0.5F) * 255.0F);
+            normalPixels[index + 2U] = static_cast<std::uint8_t>((nz * 0.5F + 0.5F) * 255.0F);
+            normalPixels[index + 3U] = 255U;
+        }
+    }
+    const int normalImage =
+        appendPlanarImage(scene, "planar-test-normal", 8, 8, std::move(normalPixels));
+    appendPlanarTestSprite(scene, receiverImage, 0.0F, 0.0F, 6.0F, 2.6F, 0, 0,
+                           hbg::Vec4{0.55F, 0.55F, 0.55F, 1.0F});
+    hbg::render::Sprite& receiver = scene.sprites.back();
+    receiver.normalImageIndex = normalImage;
+    receiver.normalMapStrength = 1.0F;
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.06F, 0.06F, 0.06F, 1.0F}, 1.0F, 0, 0);
+
+    hbg::render::PlanarLight point;
+    point.shape = hbg::render::PlanarLightShape::Point;
+    point.world = planarOffset(-2.0F, 0.0F);
+    point.color = hbg::Vec4{1.0F, 0.65F, 0.30F, 1.0F};
+    point.intensity = 0.9F;
+    point.falloffIntensity = 0.5F;
+    point.falloffDistance = 0.5F;
+    point.pointOuterRadius = 4.0F;
+    point.blendStyle = 0;
+    point.useNormalMap = true;
+    point.normalMapDistance = 2.5F;
+    point.shadowsEnabled = false;
+    point.targetSortingLayers[0] = 0;
+    point.targetSortingLayerCount = 1;
+    point.lightLayerMask = 0xffffU;
+    const hbg::render::PlanarLightMesh mesh = hbg::render::buildPlanarPointLightMesh(point);
+    hbg::render::appendPlanarLightMesh(scene, point, mesh);
+    scene.planarLights.push_back(point);
+
+    scene.planarLightStyles[0].enabled = true;
+    scene.planarLightStyles[0].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+    scene.bounds.min = hbg::Vec3{-3.3F, -1.5F, -0.5F};
+    scene.bounds.max = hbg::Vec3{3.3F, 1.5F, 0.5F};
+}
+
+void buildPlanarCoexistScene(hbg::render::RenderScene& scene) {
+    buildScene(scene);
+    scene.sourcePath = "planar_coexist";
+    scene.materials[0].type = hbg::asset::MaterialType::Lit;
+    scene.materials[0].baseColorFactor = hbg::Vec4{0.55F, 0.62F, 0.72F, 1.0F};
+
+    hbg::render::Light light;
+    light.name = "coexist_3d_point";
+    light.type = hbg::render::LightType::Point;
+    light.world = planarOffset(0.0F, 0.0F, 3.0F);
+    light.color = hbg::Vec3{1.0F, 0.8F, 0.55F};
+    light.intensity = 2.0F;
+    light.range = 12.0F;
+    scene.lights.push_back(light);
+
+    const int imageIndex = appendPlanarWhiteImage(scene);
+    appendPlanarTestSprite(scene, imageIndex, 2.2F, 0.0F, 2.0F, 2.0F, 0, 0,
+                           hbg::Vec4{0.45F, 0.7F, 1.0F, 1.0F});
+    appendPlanarTestGlobalLight(scene, hbg::Vec4{0.06F, 0.08F, 0.12F, 1.0F}, 1.0F, 0, 0);
+    appendPlanarTestPointLight(scene, 2.2F, 0.0F, hbg::Vec4{1.0F, 0.4F, 0.15F, 1.0F}, 0.5F,
+                               2.5F, 0, 0, 0xffffU);
+    scene.planarLightStyles[0].enabled = true;
+    scene.planarLightStyles[0].blendMode = hbg::render::PlanarLightBlendMode::Additive;
+    scene.bounds.min = hbg::Vec3{-1.0F, -1.0F, -1.0F};
+    scene.bounds.max = hbg::Vec3{3.2F, 1.0F, 1.0F};
+}
+
+void buildPlanarVolumeScene(hbg::render::RenderScene& scene) {
+buildPlanarShadowScene(scene);
+    scene.sourcePath = "planar_volume";
+    scene.planarLightStyles[0].enabled = false;
+    scene.sprites[0].color = hbg::Vec4{0.22F, 0.22F, 0.24F, 1.0F};
+
+    hbg::render::PlanarLight& point = scene.planarLights[0];
+    point.volumetricEnabled = true;
+    point.volumeIntensity = 0.35F;
+    point.volumetricShadowsEnabled = true;
+    point.shadowVolumeIntensity = 0.8F;
+
+    hbg::render::PlanarLight freeform;
+    freeform.shape = hbg::render::PlanarLightShape::Freeform;
+    freeform.world = hbg::Mat4::identity();
+    freeform.world.values[12] = 1.55F;
+    freeform.world.values[13] = -0.05F;
+    freeform.color = hbg::Vec4{0.35F, 0.62F, 1.0F, 1.0F};
+    freeform.intensity = 0.9F;
+    freeform.falloffIntensity = 0.45F;
+    freeform.falloffDistance = 0.35F;
+    freeform.blendStyle = 0;
+    freeform.lightOrder = 1;
+    freeform.volumetricEnabled = true;
+    freeform.volumeIntensity = 0.55F;
+    freeform.shadowsEnabled = false;
+    freeform.volumetricShadowsEnabled = false;
+    freeform.targetSortingLayers[0] = 0;
+    freeform.targetSortingLayerCount = 1;
+    freeform.lightLayerMask = 0xffffU;
+
+    const std::vector<hbg::Vec2> shapePath = {
+        hbg::Vec2{-0.9F, -0.7F}, hbg::Vec2{0.9F, -0.7F},
+        hbg::Vec2{0.9F, 0.7F},   hbg::Vec2{-0.9F, 0.7F},
+    };
+    const hbg::render::PlanarLightMesh mesh =
+        hbg::render::buildPlanarFreeformLightMesh(shapePath, freeform.falloffDistance);
+    hbg::render::appendPlanarLightMesh(scene, freeform, mesh);
+    scene.planarLights.push_back(freeform);
+
+    scene.bounds.min = hbg::Vec3{-3.2F, -1.6F, -0.5F};
+    scene.bounds.max = hbg::Vec3{3.2F, 1.6F, 0.5F};
+}
+
 void buildReferenceScene(hbg::render::RenderScene& scene) {
     scene.sourcePath = "reference";
     scene.meshes.push_back(makeCubeMesh());
@@ -889,6 +1353,22 @@ int main(int argc, char** argv) {
         buildMorphScene(scene);
     } else if (options.cookieScene) {
         buildCookieScene(scene);
+    } else if (options.planarShadowScene) {
+        buildPlanarShadowScene(scene);
+    } else if (options.planarVolumeScene) {
+        buildPlanarVolumeScene(scene);
+    } else if (options.planarLightScene) {
+        buildPlanarLightScene(scene);
+    } else if (options.planarStylesScene) {
+        buildPlanarStylesScene(scene);
+    } else if (options.planarLayersScene) {
+        buildPlanarLayersScene(scene);
+    } else if (options.planarCookieScene) {
+        buildPlanarCookieScene(scene);
+    } else if (options.planarNormalScene) {
+        buildPlanarNormalScene(scene);
+    } else if (options.planarCoexistScene) {
+        buildPlanarCoexistScene(scene);
     } else {
         buildScene(scene);
     }
@@ -896,11 +1376,18 @@ int main(int argc, char** argv) {
     hbn::World world;
     std::string error;
 
-    const std::size_t renderableCount = options.referenceScene ? kReferencePositions.size()
+    const bool planarScene = options.planarShadowScene || options.planarVolumeScene ||
+                             options.planarLightScene || options.planarStylesScene ||
+                             options.planarLayersScene || options.planarCookieScene ||
+                             options.planarNormalScene;
+    const std::size_t renderableCount = planarScene ? 0
+                                        : options.referenceScene ? kReferencePositions.size()
                                         : (options.cullingScene || options.layerScene) ? 2
                                                                                        : 1;
     const std::size_t visibleCount =
-        (options.cullingScene || options.layerScene) ? 1 : renderableCount;
+        planarScene ? 0
+        : (options.cullingScene || options.layerScene) ? 1
+                                                       : renderableCount;
     const bool hasAnimation = options.animatedScene || options.animatedMorphScene ||
                               options.animatedSparseScene || options.humanoidScene;
     hbn::asset::AssetGuid animatedClipGuid;
@@ -1607,6 +2094,14 @@ int main(int argc, char** argv) {
                 : options.spriteAlphaScene    ? "sprite_alpha"
                 : options.spriteSkinScene     ? "sprite_skin"
                 : options.spriteMaskScene     ? "sprite_mask"
+                : options.planarShadowScene   ? "planar_shadow"
+                : options.planarVolumeScene   ? "planar_volume"
+                : options.planarLightScene    ? "planar_light"
+                : options.planarStylesScene   ? "planar_styles"
+                : options.planarLayersScene   ? "planar_layers"
+                : options.planarCookieScene   ? "planar_cookie"
+                : options.planarNormalScene   ? "planar_normal"
+                : options.planarCoexistScene  ? "planar_coexist"
                                               : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,

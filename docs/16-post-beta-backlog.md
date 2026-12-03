@@ -149,11 +149,19 @@
 - 多相机/RT/分屏。
 - HDR 输出与色彩管理。
 
-## 13. 完整资产编辑流水线（6-8 周）
+## 13. 完整资产编辑流水线（分阶段，规划）
 
-- 材质节点图编辑器（或绑定现有 shadergraph 工具）。
-- 场景编辑：多视口、Prefab 覆盖/嵌套、层级拖拽完善。
-- 导入规则 UI、依赖图、重导入、变体/LOD 配置。
+需求、schema、任务清单与验收见 `docs/44-asset-pipeline.md`（D050/D051）。
+
+- P1A：导入设置/规则/源码依赖图/重导入/贴图与材质热重载（AIP-000..130）。
+- P1B：`.hbnmaterial` 材质源、parent/instance、编辑器编辑保存、DCC 提取与全局替换
+  （AIP-200..250）。
+- P1C：运行时 per-asset 变体 + group、on-demand 加载/释放、variant catalog
+  （AIP-300..370）。
+- P1D：per-entity 材质参数覆盖（ECS/HDRP 双后端，AIP-400..440）。
+- P1E：静态/蒙皮/morph 自动 LOD（AIP-500..540）。
+- 后置：材质节点图编辑器、场景多视口/Prefab 覆盖完善、变体 bundle 拆分、
+  LOD 全属性 compaction、自定义 shader 参数覆盖。
 
 ## 14. GI 改进（4-6 周）
 
@@ -175,3 +183,17 @@
 - 文档站、教程、示例合集、issue/PR 模板、贡献指南。
 - 安装器、符号服务器、崩溃聚合、遥测（可选）。
 - Mod 沙箱与插件市场（长期）。
+
+## 18. 次级运动/布料/软体/破坏（P2，16-20 周）
+
+- 内容：SpringBone；Jolt SoftBody 旗帜/披风；可破坏掩体；角色 Ragdoll +
+  独立非蒙皮可拆卸部件；运行时 Voronoi 仅预留接口。
+- 依赖：Jolt 5.6 SoftBody、hbn_scene/hbn_physics、hbn_render 动态网格、
+  `.hbncloth`/`.hbnfracture` sidecar、scene metadata v6。
+- 要点：布料 v1 保留刚体碰撞、无自碰撞；破坏不存档；v1 不做 Editor/C#/Console；
+  ecs-graphics 与 hdrp-bgfx 各跑 D3D11 + Vulkan。
+- 模块：`hbn_secondary`、`hbn_destruction`，均不在 `hbn_min`。
+- 进入条件：beta 发布硬化完成；SM0 双后端 softbody/dynamic mesh spike 通过。
+- 风险：Jolt SoftBody 仍属 development、双后端动态顶点、Ragdoll 与 Animator 冲突。
+- 规划与任务见 `docs/45-secondary-motion.md`、`docs/46-destruction.md`；
+  决策 D052-D056。

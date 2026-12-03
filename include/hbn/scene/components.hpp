@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -9,9 +10,9 @@
 
 #include <hbn/asset/asset.hpp>
 #include <hbn/core/audio.hpp>
-#include <hbn/scene/ai_components.hpp>
 #include <hbn/core/ids.hpp>
 #include <hbn/core/math.hpp>
+#include <hbn/scene/ai_components.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/skin.hpp>
 
@@ -140,6 +141,8 @@ struct SpriteRenderer {
     SpriteTileMode tileMode = SpriteTileMode::Continuous;
     SpriteSortPoint sortPoint = SpriteSortPoint::Center;
     SpriteMaskInteraction maskInteraction = SpriteMaskInteraction::None;
+    bool lit = true;
+    float normalMapStrength = 1.0f;
 };
 
 // A mask source is not displayed. Its sprite alpha writes the sprite-pass stencil;
@@ -151,6 +154,86 @@ struct SpriteMask {
     std::int32_t frontRange = 0;
     std::int32_t backRange = 0;
     bool enabled = true;
+};
+
+inline constexpr std::size_t kMaxPlanarLightStyles = 4;
+inline constexpr std::size_t kMaxPlanarTargetSortingLayers = 16;
+inline constexpr std::size_t kMaxPlanarShapePoints = 256;
+
+enum class PlanarLightShape : std::uint8_t { Freeform = 1, Sprite = 2, Point = 3, Global = 4 };
+
+enum class PlanarLightBlendMode : std::uint8_t { Additive, Multiply, Subtractive };
+
+enum class PlanarLightMaskChannel : std::uint8_t {
+    None,
+    R,
+    G,
+    B,
+    A,
+    OneMinusR,
+    OneMinusG,
+    OneMinusB,
+    OneMinusA,
+};
+
+enum class PlanarLightOverlapOperation : std::uint8_t { Additive, AlphaBlend };
+
+struct PlanarLightStyle {
+    bool enabled = true;
+    PlanarLightBlendMode blendMode = PlanarLightBlendMode::Additive;
+    PlanarLightMaskChannel maskChannel = PlanarLightMaskChannel::None;
+};
+
+struct PlanarLight {
+    PlanarLightShape shape = PlanarLightShape::Point;
+    Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    float intensity = 1.0f;
+    float falloffIntensity = 0.5f;
+    float falloffDistance = 0.5f;
+    float pointInnerRadius = 0.0f;
+    float pointOuterRadius = 1.0f;
+    float pointInnerAngle = 0.0f;
+    float pointOuterAngle = 360.0f;
+    std::vector<Vec2> shapePath;
+    asset::AssetGuid cookie{};
+    std::int32_t blendStyle = 0;
+    std::int32_t lightOrder = 0;
+    PlanarLightOverlapOperation overlapOperation = PlanarLightOverlapOperation::Additive;
+    bool useNormalMap = false;
+    float normalMapDistance = 3.0f;
+    bool shadowsEnabled = true;
+    float shadowIntensity = 0.75f;
+    float shadowSoftness = 0.3f;
+    float shadowSoftnessFalloff = 0.5f;
+    bool volumetricEnabled = false;
+    float volumeIntensity = 1.0f;
+    bool volumetricShadows = false;
+    float shadowVolumeIntensity = 0.75f;
+    std::array<std::int32_t, kMaxPlanarTargetSortingLayers> targetSortingLayers{};
+    std::uint8_t targetSortingLayerCount = 0;
+    std::uint16_t lightLayerMask = 0xffffU;
+    bool enabled = true;
+};
+
+struct PlanarShadowCaster {
+    asset::AssetGuid sprite{};
+    std::vector<Vec2> shapePath;
+    float alphaCutoff = 0.1f;
+    bool castsShadows = true;
+    bool selfShadows = false;
+    std::array<std::int32_t, kMaxPlanarTargetSortingLayers> targetSortingLayers{};
+    std::uint8_t targetSortingLayerCount = 0;
+    std::uint16_t lightLayerMask = 0xffffU;
+    bool enabled = true;
+};
+
+struct PlanarLightSettings {
+    std::array<PlanarLightStyle, kMaxPlanarLightStyles> styles{{
+        PlanarLightStyle{true, PlanarLightBlendMode::Additive, PlanarLightMaskChannel::None},
+        PlanarLightStyle{true, PlanarLightBlendMode::Multiply, PlanarLightMaskChannel::None},
+        PlanarLightStyle{true, PlanarLightBlendMode::Subtractive, PlanarLightMaskChannel::None},
+        PlanarLightStyle{true, PlanarLightBlendMode::Additive, PlanarLightMaskChannel::None},
+    }};
 };
 
 struct Decal {
@@ -379,6 +462,7 @@ struct Collider2D {
     float restitution = 0.0f;
     std::uint32_t layer = 0;
     std::uint32_t mask = 0xffffffffU;
+    bool oneWay = false;
 };
 
 enum class Joint2DKind : std::uint8_t { Distance, Revolute, Prismatic, Weld, Wheel };
@@ -399,6 +483,27 @@ struct Joint2D {
     float frequency = 0.0f;
     float damping = 0.0f;
     bool collideConnected = false;
+    bool enabled = true;
+};
+
+struct WheeledVehicle2DWheel {
+    PersistentId wheel{};
+    Vec2 anchorA{};
+    Vec2 anchorB{};
+    Vec2 axis{0.0f, 1.0f};
+    float frequency = 4.0f;
+    float damping = 0.7f;
+    bool enableLimit = false;
+    float minLimit = -1.0f;
+    float maxLimit = 1.0f;
+    bool enableMotor = true;
+    float maxMotorTorque = 1000.0f;
+    bool drive = true;
+};
+
+struct WheeledVehicle2D {
+    std::vector<WheeledVehicle2DWheel> wheels;
+    float motorSpeed = 0.0f;
     bool enabled = true;
 };
 
@@ -544,6 +649,15 @@ enum class AnimationBlendMode : std::uint8_t {
     Cartesian2D,
 };
 
+struct AnimationLOD {
+    bool enabled = true;
+    float fullRateDistance = 20.0f;
+    float halfRateDistance = 40.0f;
+    float lowRateDistance = 80.0f;
+    float cullDistance = 120.0f;
+    std::uint8_t maxUpdateStride = 4;
+};
+
 struct AnimationBlendSample {
     std::int32_t clipIndex = 0;
     float x = 0.0f;
@@ -629,6 +743,30 @@ struct AnimationLookAtIK {
     float clampWeight = 0.5f;
     float maxYawDegrees = 90.0f;
     float maxPitchDegrees = 60.0f;
+};
+
+struct SpringBoneJointSettings {
+    float stiffness = 0.5f;
+    float drag = 0.2f;
+    float gravityPower = 1.0f;
+    Vec3 gravityDir{0.0f, -1.0f, 0.0f};
+    float radius = 0.02f;
+    float maxAngleDegrees = 45.0f;
+};
+
+struct SpringBoneCollider {
+    PersistentId entity{};
+    Vec3 offset{};
+    float radius = 0.05f;
+    float height = 0.0f;
+};
+
+struct SpringBone {
+    bool enabled = true;
+    std::vector<PersistentId> joints;
+    std::vector<SpringBoneJointSettings> settings;
+    std::vector<SpringBoneCollider> colliders;
+    std::uint8_t updateStride = 1;
 };
 
 struct MorphWeights {

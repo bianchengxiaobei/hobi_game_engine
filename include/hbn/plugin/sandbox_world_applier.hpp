@@ -13,6 +13,7 @@
 #include <hbn/core/ids.hpp>
 #include <hbn/core/result.hpp>
 #include <hbn/plugin/sandbox_command_queue.hpp>
+#include <hbn/plugin/sandbox_component_snapshot.hpp>
 #include <hbn/world/world.hpp>
 
 namespace hbn::plugin::sandbox {
@@ -22,6 +23,7 @@ struct SandboxComponentBinding {
     std::uint32_t size = 0;
     std::function<void(entt::registry&, entt::entity, std::span<const std::byte>)> write;
     std::function<void(entt::registry&, entt::entity)> remove;
+    std::function<bool(const entt::registry&, entt::entity, std::span<std::byte>)> read;
 };
 
 struct SandboxCreatedEntity {
@@ -116,6 +118,54 @@ class SandboxWorldApplier {
     std::size_t pending() const noexcept { return queue_.size(); }
 
     void clearPending() noexcept { queue_.clear(); }
+
+    std::vector<SandboxComponentState> captureSnapshot() const {
+        std::vector<SandboxComponentState> states;
+        const entt::registry& registry = world_.registry();
+        for (const auto& [handle, id] : entities_) {
+            const entt::entity entity = world_.lookup(id);
+            if (entity == entt::null) {
+                continue;
+            }
+            for (const auto& [typeId, binding] : bindings_) {
+                if (!binding.read) {
+                    continue;
+                }
+                SandboxComponentState state;
+                state.entity = handle;
+                state.typeId = typeId;
+                state.data.resize(binding.size);
+                if (binding.read(registry, entity,
+                                 std::span<std::byte>(state.data.data(), state.data.size()))) {
+                    states.push_back(std::move(state));
+                }
+            }
+        }
+        return states;
+    }
+
+    Result<void> applySnapshot(std::span<const SandboxComponentState> states) {
+        for (const SandboxComponentState& state : states) {
+            const auto entityIt = entities_.find(state.entity);
+            const auto bindingIt = bindings_.find(state.typeId);
+            if (entityIt == entities_.end() || bindingIt == bindings_.end() ||
+                state.data.size() != bindingIt->second.size ||
+                world_.lookup(entityIt->second) == entt::null) {
+                return Result<void>::failure("sandbox component snapshot entry is not authorized");
+            }
+        }
+
+        entt::registry* registry = &world_.registry();
+        for (const SandboxComponentState& state : states) {
+            const entt::entity entity = world_.lookup(entities_.at(state.entity));
+            SandboxComponentBinding binding = bindings_.at(state.typeId);
+            std::vector<std::byte> payload = state.data;
+            world_.commands().withComponent(
+                entity, [registry, binding = std::move(binding), payload = std::move(payload)](
+                            entt::entity target) { binding.write(*registry, target, payload); });
+        }
+        return Result<void>::success();
+    }
 
   private:
     bool validComponent(std::uint64_t typeId, std::uint32_t payloadBytes) const noexcept {

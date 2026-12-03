@@ -82,6 +82,14 @@ struct AssetConfig {
     bool verifyBundleOnLoad = true;
 };
 
+// Mounted language package. `root` is the Parcel builtin root (the directory
+// containing manifest.bytes); `name` must be unique within this AssetService.
+struct LanguagePackMount {
+    std::string name;
+    std::string root;
+    std::string locale;
+};
+
 struct AssetUpdateStats {
     double lastUpdateMs = 0.0;
     double maxUpdateMs = 0.0;
@@ -141,10 +149,27 @@ class AssetService {
     std::span<const std::byte> bytes(AssetHandle handle) const noexcept;
     void release(AssetHandle handle) noexcept;
 
+    // Returns base-package assets with active language-pack overrides merged by
+    // address; extra language-pack assets are appended.
     std::vector<AssetInfo> assets() const;
     std::vector<AssetDependency> dependencies(std::string_view location) const;
     std::optional<AssetInfo> find(std::string_view location) const;
     std::optional<AssetInfo> findByGuid(AssetGuid guid) const;
+
+    // Mounts a language package. It stays inactive until setActiveLanguagePack.
+    // The active package overrides base-package assets by address/GUID; missing
+    // assets fall back to the base package. Returns false for invalid or
+    // duplicate mounts.
+    bool mountLanguagePack(const LanguagePackMount& mount, std::string* error = nullptr);
+    // Destroys a mounted package. Fails while it still has active AssetHandles or
+    // RawAssetReaders; callers must release those first.
+    bool unmountLanguagePack(std::string_view locale, std::string* error = nullptr);
+    // Selects a mounted language package by locale. An empty tag selects the base
+    // package. Returns false for an unmounted locale and leaves the previous pack.
+    bool setActiveLanguagePack(std::string_view locale);
+    // Empty when the base package is active.
+    std::string_view activeLanguagePack() const noexcept;
+    std::vector<LanguagePackMount> mountedLanguagePacks() const;
 
     std::size_t handleCount() const noexcept;
     bool leaks() const;

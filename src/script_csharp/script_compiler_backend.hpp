@@ -9,6 +9,7 @@ struct ScriptBuildRequest {
     std::string outputDirectory;
     std::string configuration;
     std::string dotnetExecutable;
+    std::string scriptingAssemblyPath;
 };
 
 struct ScriptBuildProcessResult {

@@ -1,16 +1,28 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 
 namespace hbn {
 class World;
+struct SpriteRenderer;
 namespace asset {
 class AssetService;
 class RenderAssetRegistry;
+struct SpriteView;
 } // namespace asset
 namespace scene {
+
+struct SpriteLighting {
+    bool lit = true;
+    std::int32_t normalImageIndex = -1;
+    float normalMapStrength = 1.0f;
+};
+
+[[nodiscard]] SpriteLighting resolveSpriteLighting(const asset::SpriteView& view,
+                                                   const SpriteRenderer& renderer);
 
 struct SpriteResolveStats {
     std::size_t renderers = 0;

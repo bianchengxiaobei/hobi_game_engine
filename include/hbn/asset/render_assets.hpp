@@ -162,6 +162,10 @@ class RenderAssetRegistry {
                                std::string* error = nullptr);
     bool addProceduralMesh(AssetGuid guid, const ProceduralMeshDesc& desc,
                            std::string* error = nullptr);
+    // Copies a registered mesh back to CPU-side procedural vertex/index data.
+    // Returns false when the GUID is unknown or the renderer runtime is absent.
+    bool copyMesh(AssetGuid guid, std::vector<ProceduralVertex>& vertices,
+                  std::vector<std::uint32_t>& indices, std::string* error = nullptr) const;
     // Removes an unreferenced mesh and compacts the render scene. The next
     // renderer asset update releases its GPU buffers.
     bool removeProceduralMesh(AssetGuid guid, std::string* error = nullptr);
@@ -176,6 +180,7 @@ class RenderAssetRegistry {
     bool applyTextureResidency(std::string* error = nullptr);
 
     bool ensurePlaceholders(std::string* error = nullptr);
+    void clearSceneObjects() noexcept;
     void clear();
 
     std::size_t pendingCount() const noexcept;

@@ -48,8 +48,10 @@ src/platform/backends/x11/     X11 Window、so（编译桩）
 Win32 动态库/进程/剪贴板；headless 配置不创建窗口。M1 按 D003 与 `hbg::Window`/insys 收敛。
 V3 sandbox spike 另提供 Win32 `IChildProcess`（Job Object、挂起启动、匿名/命名管道、
 显式 DACL + package SID、受限低完整性 token、AppContainer profile、超时/终止）和
-`ISharedMemory`（命名映射；input 只读、result 可写 DACL）；仅供测试，不是安全边界，
-未接默认插件加载。Windows 链接 `userenv`（AppContainer profile API）。
+`ISharedMemory`（命名映射；input 只读、result 可写 DACL + low mandatory label）；
+AppContainer 网络 capability 只接受平台白名单枚举并通过 `DeriveCapabilitySidsFromName`
+注入 profile/token。sandbox 仍需显式启用，不是默认安全边界。Windows 链接
+`userenv`（AppContainer profile API）和 `OneCoreUAP`（capability SID 派生）。
 
 ## 3. 依赖管理
 
@@ -125,6 +127,7 @@ HBN_ENABLE_AUDIO=ON|OFF
 HBN_ENABLE_UI=ON|OFF
 HBN_ENABLE_SCRIPT_CSHARP=ON|OFF
 HBN_ENABLE_VFX=OFF
+HBN_ENABLE_VEGETATION=ON|OFF
 HBN_ENABLE_VIDEO=OFF
 HBN_USE_LOCAL_DEPS=ON|OFF
 HBN_DEPS=<semicolon-separated lock keys>

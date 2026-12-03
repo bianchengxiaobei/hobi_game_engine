@@ -1,0 +1,22 @@
+if(NOT TARGET hbn_app OR NOT TARGET hbn_l10n)
+    return()
+endif()
+
+find_package(doctest CONFIG REQUIRED)
+include("${doctest_DIR}/doctest.cmake")
+
+add_executable(hbn_app_tests test_localization_runtime.cpp)
+target_link_libraries(hbn_app_tests PRIVATE hbn_app doctest::doctest)
+if(TARGET parcel_serialize AND TARGET parcel_pack AND TARGET parcel_assets)
+    target_link_libraries(hbn_app_tests PRIVATE parcel_serialize parcel_pack parcel_assets)
+    target_compile_definitions(hbn_app_tests PRIVATE HBN_APP_TEST_HAS_PARCEL=1)
+endif()
+if(TARGET hbn_lang_pack_core)
+    target_link_libraries(hbn_app_tests PRIVATE hbn_lang_pack_core)
+    target_compile_definitions(hbn_app_tests PRIVATE HBN_APP_TEST_HAS_LANG_PACK=1)
+endif()
+hbn_set_engine_warnings(hbn_app_tests)
+hbn_set_runtime_library(hbn_app_tests)
+set_target_properties(hbn_app_tests PROPERTIES FOLDER "tests")
+
+doctest_discover_tests(hbn_app_tests TEST_PREFIX "hbn.app.")

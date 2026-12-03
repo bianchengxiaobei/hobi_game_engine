@@ -22,6 +22,7 @@ enum class ComponentType : std::uint32_t {
     RigidBody2D = 8,
     Collider2D = 9,
     Joint2D = 10,
+    WheeledVehicle2D = 11,
 };
 
 int componentHas(hbn::World& world, std::uint64_t entity, ComponentType type);
@@ -29,5 +30,11 @@ int componentGet(hbn::World& world, std::uint64_t entity, ComponentType type, vo
                  std::size_t capacity);
 int componentSet(hbn::World& world, std::uint64_t entity, ComponentType type, const void* data,
                  std::size_t capacity);
+int componentAdd(hbn::World& world, std::uint64_t entity, ComponentType type, const void* data,
+                 std::size_t capacity);
+int componentRemove(hbn::World& world, std::uint64_t entity, ComponentType type);
+std::size_t componentCount(hbn::World& world, ComponentType type);
+std::size_t componentQuery(hbn::World& world, ComponentType type, std::uint64_t* outEntities,
+                          std::size_t capacity);
 
 } // namespace hbn::script::generated

@@ -28,6 +28,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -1327,6 +1328,45 @@ TEST_CASE("editor inspector edits animation blend trees") {
     read.present = false;
     REQUIRE_MESSAGE(inspector.applyAnimationBlendTree(entityId, read, &error), error);
     CHECK(world.registry().try_get<hbn::AnimationBlendTree>(entity) == nullptr);
+}
+
+TEST_CASE("editor inspector edits animation LOD settings") {
+    hbn::World world;
+    const hbn::PersistentId entityId = world.commands().create();
+    world.endFrame();
+    const entt::entity entity = world.lookup(entityId);
+    world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+    hbn::editor::EditorInspector inspector(world);
+    std::string error;
+    REQUIRE_MESSAGE(inspector.addComponent(entityId, "AnimationLOD", &error), error);
+
+    hbn::editor::EditorAnimationLODSettings settings;
+    REQUIRE(inspector.readAnimationLOD(entityId, settings));
+    CHECK(settings.present);
+    settings.lod.enabled = true;
+    settings.lod.fullRateDistance = 15.0F;
+    settings.lod.halfRateDistance = 30.0F;
+    settings.lod.lowRateDistance = 60.0F;
+    settings.lod.cullDistance = 100.0F;
+    settings.lod.maxUpdateStride = 4;
+    REQUIRE_MESSAGE(inspector.applyAnimationLOD(entityId, settings, &error), error);
+
+    const auto* component = world.registry().try_get<hbn::AnimationLOD>(entity);
+    REQUIRE(component != nullptr);
+    CHECK(component->enabled);
+    CHECK(component->fullRateDistance == doctest::Approx(15.0F));
+    CHECK(component->halfRateDistance == doctest::Approx(30.0F));
+    CHECK(component->lowRateDistance == doctest::Approx(60.0F));
+    CHECK(component->cullDistance == doctest::Approx(100.0F));
+    CHECK(component->maxUpdateStride == 4);
+
+    hbn::editor::EditorAnimationLODSettings read;
+    REQUIRE(inspector.readAnimationLOD(entityId, read));
+    CHECK(read.present);
+    CHECK(read.lod.cullDistance == doctest::Approx(100.0F));
+    read.present = false;
+    REQUIRE_MESSAGE(inspector.applyAnimationLOD(entityId, read, &error), error);
+    CHECK(world.registry().try_get<hbn::AnimationLOD>(entity) == nullptr);
 }
 
 TEST_CASE("editor inspector edits animation IK settings") {
@@ -2659,10 +2699,67 @@ TEST_CASE("sprite sheet auto-weights and round-trips a skin lattice") {
     hbn::editor::EditorSpriteEditor editor;
     REQUIRE_MESSAGE(editor.open(document, "hero.spritesheet", &error), error);
     REQUIRE(editor.select("hero"));
+    const hbn::Vec4 heatmap = hbn::editor::spriteSkinHeatmapColor(*document.find("hero"),
+                                                                  skin.vertices.front());
+    CHECK(heatmap.w == 1.0F);
+    CHECK(heatmap.x >= 0.0F);
+    CHECK(heatmap.x <= 1.0F);
+    REQUIRE_MESSAGE(editor.paintSelectedSkinWeight({0.0F, 0.0F}, "tip", 1.0F, 2.0F, &error),
+                    error);
+    const hbn::editor::SpriteSkinVertex& painted =
+        editor.document().find("hero")->skin.vertices.front();
+    REQUIRE(painted.influences.size() == 1U);
+    CHECK(painted.influences.front().boneId == "tip");
+    CHECK(painted.influences.front().weight == doctest::Approx(1.0F));
+    CHECK(editor.undo());
+    CHECK(editor.document().find("hero")->skin == skin);
+    CHECK_FALSE(editor.paintSelectedSkinWeight({0.0F, 0.0F}, "missing", 1.0F, 2.0F, &error));
     CHECK(editor.setSelectedSkin({}, &error));
     CHECK(editor.document().find("hero")->skin.empty());
     CHECK(editor.undo());
     CHECK(editor.document().find("hero")->skin == skin);
+}
+
+TEST_CASE("sprite editor generates a physics shape from alpha") {
+    hbn::editor::SpriteSheetDocument document;
+    document.texture = "hero.png";
+    document.textureWidth = 8;
+    document.textureHeight = 8;
+    hbn::editor::SpriteSheetEntry entry;
+    entry.id = "hero";
+    entry.name = "Hero";
+    entry.rect = {0.0F, 0.0F, 8.0F, 8.0F};
+    REQUIRE_MESSAGE(document.addEntry(entry), "sprite entry was rejected");
+
+    std::vector<std::uint8_t> rgba(8U * 8U * 4U, 0);
+    for (int y = 2; y < 6; ++y) {
+        for (int x = 2; x < 6; ++x) {
+            rgba[(static_cast<std::size_t>(y) * 8U + x) * 4U + 3U] = 255;
+        }
+    }
+
+    hbn::editor::EditorSpriteEditor editor;
+    std::string error;
+    REQUIRE_MESSAGE(editor.open(document, "hero.spritesheet", &error), error);
+    REQUIRE_MESSAGE(editor.setTextureImage(8, 8, std::move(rgba), &error), error);
+    REQUIRE(editor.select("hero"));
+    REQUIRE_MESSAGE(editor.generateSelectedPhysicsShapeFromAlpha(128, 0.5F, 256, &error), error);
+    const hbn::editor::SpriteSheetEntry* generated = editor.selected();
+    REQUIRE(generated != nullptr);
+    CHECK(generated->physicsShape.size() == 4U);
+    for (const hbn::Vec2& point : generated->physicsShape) {
+        CHECK(point.x >= 0.25F);
+        CHECK(point.x <= 0.75F);
+        CHECK(point.y >= 0.25F);
+        CHECK(point.y <= 0.75F);
+    }
+    REQUIRE(editor.undo());
+    CHECK(editor.selected()->physicsShape.empty());
+
+    REQUIRE_MESSAGE(editor.generateSelectedOutlineFromAlpha(128, 0.5F, 256, &error), error);
+    CHECK(editor.selected()->outline.size() == 4U);
+    REQUIRE(editor.undo());
+    CHECK(editor.selected()->outline.empty());
 }
 
 TEST_CASE("sprite atlas packs deterministic pages and round trips settings") {
@@ -3710,6 +3807,40 @@ TEST_CASE("editor pie clones an independent play world") {
     pie.stop();
     CHECK_FALSE(pie.active());
     CHECK(pie.playWorld() == nullptr);
+}
+
+TEST_CASE("editor pie can start and stop ten times") {
+    hbn::World editWorld;
+    editWorld.commands().create({}, [&editWorld](const entt::entity entity) {
+        editWorld.registry().emplace<hbn::Name>(entity, hbn::Name{"Scene"});
+        editWorld.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+    });
+    editWorld.endFrame();
+
+    hbn::editor::EditorPieSession pie;
+    hbn::editor::EditorPieConfig config;
+    config.enablePhysics = false;
+    config.enablePhysics2D = false;
+    config.enableAnimation = false;
+    config.enableAudio = false;
+    config.enableTimeline = false;
+    config.enableUi = false;
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        std::string error;
+        REQUIRE_MESSAGE(pie.start(editWorld, config, &error), error);
+        CHECK(pie.active());
+        CHECK(pie.playWorld() != nullptr);
+#if defined(HBN_EDITOR_HAS_SESSION)
+        CHECK(pie.sessionBacked());
+#endif
+        CHECK(pie.activeScriptCount() == 0);
+        CHECK(pie.initializeScripts(&error));
+        CHECK(pie.step(1.0F / 60.0F, &error));
+        CHECK(error.empty());
+        pie.stop();
+        CHECK_FALSE(pie.active());
+        CHECK(pie.playWorld() == nullptr);
+    }
 }
 #else
 TEST_CASE("editor pie reports unavailable without parcel scene") {

@@ -101,3 +101,28 @@ set_target_properties(hbn_detach_crash_plugin PROPERTIES
     PREFIX ""
     FOLDER "plugins"
     WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+if(HBN_BUILD_TESTS AND WIN32)
+    if(TARGET hobi_new_game)
+        add_dependencies(hobi_new_game hbn_slow_plugin)
+        add_test(NAME hbn.integration.game_sandbox_plugin
+            COMMAND hobi_new_game --headless --frames=3 --no-audio
+                "--sandbox-plugin=$<TARGET_FILE:hbn_slow_plugin>"
+                "--sandbox-plugin-root=$<TARGET_FILE_DIR:hbn_slow_plugin>")
+        set_tests_properties(hbn.integration.game_sandbox_plugin PROPERTIES
+            LABELS integration
+            TIMEOUT 30)
+    endif()
+    if(TARGET hobi_editor)
+        add_dependencies(hobi_editor hbn_slow_plugin)
+        add_test(NAME hbn.editor.sandbox_plugin_smoke COMMAND hobi_editor
+            --frames=2 --width=640 --height=360
+            "--sandbox-plugin=$<TARGET_FILE:hbn_slow_plugin>"
+            "--sandbox-plugin-root=$<TARGET_FILE_DIR:hbn_slow_plugin>")
+        set_tests_properties(hbn.editor.sandbox_plugin_smoke PROPERTIES
+            LABELS "editor;ui"
+            RESOURCE_LOCK hbn_gpu
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30)
+    endif()
+endif()

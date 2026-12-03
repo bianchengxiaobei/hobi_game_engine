@@ -45,8 +45,8 @@ class SceneWriter {
     static bool encodeAsset(const SceneData& scene, std::string_view name,
                             std::vector<std::byte>& out, std::string* error = nullptr);
     // Encodes engine-only metadata that is not part of a Parcel SceneAsset:
-    // prefab sources, VFX emitters, animation blend trees/IK, and video players.
-    // The result is empty when the scene has none of those records.
+    // prefab sources, VFX emitters, animation blend trees/IK/LOD, spring bones,
+    // and video players. The result is empty when the scene has none of those records.
     static bool encodeMetadata(const SceneData& scene, std::vector<std::byte>& out,
                                std::string* error = nullptr);
     static bool save(const World& world, const SceneSettingsReferences& settings,

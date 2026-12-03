@@ -137,6 +137,9 @@ class VideoSystem {
 
     // The service must outlive this system; pass nullptr before either is destroyed.
     void setAudioService(audio::AudioService* service) noexcept;
+    // The service must outlive this system and is used to open raw video/subtitle
+    // addresses; pass nullptr before either is destroyed.
+    void setAssetService(asset::AssetService* service) noexcept;
     // The device must outlive this system. GPU YUV uploads run on the render
     // device; surface rendering remains unavailable until the external video
     // pass is registered.

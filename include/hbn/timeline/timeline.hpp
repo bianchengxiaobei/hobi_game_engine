@@ -138,6 +138,26 @@ struct TimelineServiceStats {
     std::size_t warnings = 0;
 };
 
+struct TimelineLocalizationOptions {
+    bool strict = false;
+};
+
+// Result of comparing the active localized Timeline with the reference Timeline
+// loaded for the same base GUID. Structural mismatches are warnings unless
+// strict options are used; audio duration changes are always warnings.
+struct TimelineLocalizationReport {
+    std::size_t assets = 0;
+    std::size_t tracks = 0;
+    std::size_t clips = 0;
+    std::size_t markers = 0;
+    std::size_t audioClips = 0;
+    std::size_t audioDurationChanges = 0;
+    std::vector<std::string> warnings;
+    std::vector<std::string> errors;
+
+    bool valid() const noexcept { return errors.empty(); }
+};
+
 // Control 轨的粒子适配器；服务持有 shared_ptr，主线程调用。
 class TimelineParticleTarget {
   public:
@@ -180,7 +200,23 @@ class TimelineService {
 
     bool loadAsset(asset::AssetGuid guid, std::span<const std::byte> json,
                    std::string* error = nullptr);
+    // Resolves the active language-pack override for `guid`; the base GUID stays
+    // the runtime asset key. A missing localized Timeline falls back to the base
+    // Timeline bytes.
+    bool loadAsset(asset::AssetService& assets, asset::AssetGuid guid,
+                   std::string* error = nullptr);
     void unloadAsset(asset::AssetGuid guid);
+
+    // Reloads every loaded Timeline asset through the active language pack and
+    // restores each TimelinePlayer's time/state. Candidate assets are validated
+    // before replacing the current set; strict mode rejects structural changes.
+    bool reloadLocalizedAssets(World& world, asset::AssetService& assets,
+                               const TimelineLocalizationOptions& options = {},
+                               std::string* error = nullptr);
+    bool handleLocaleChanged(World& world, asset::AssetService& assets,
+                             const TimelineLocalizationOptions& options = {},
+                             std::string* error = nullptr);
+    const TimelineLocalizationReport& localizationReport() const noexcept;
 
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error = nullptr);

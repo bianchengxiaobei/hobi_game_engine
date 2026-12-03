@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -81,6 +82,184 @@ struct GuidHash {
         return static_cast<std::size_t>(hash);
     }
 };
+
+bool fail(std::string* error, std::string message) {
+    if (error != nullptr) {
+        *error = std::move(message);
+    }
+    return false;
+}
+
+bool parseTimelineAsset(const std::span<const std::byte> bytes, ::timeline::TimelineAsset& asset,
+                        std::string* error) {
+    ::timeline::TimelineJsonLoader loader;
+    ::timeline::LoadError loadError;
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (!loader.loadFromString(text, asset, loadError)) {
+        return fail(error, loadError.toString("timeline"));
+    }
+    return true;
+}
+
+bool readTimelineAsset(asset::AssetService& assets, const asset::AssetGuid guid,
+                       std::vector<std::byte>& bytes, std::string* error) {
+    const std::optional<asset::AssetInfo> info = assets.findByGuid(guid);
+    if (!info) {
+        return fail(error, "timeline asset is not in the active asset package: " + guid.toHex());
+    }
+    auto reader = assets.openRaw(info->address, error);
+    if (!reader || !reader->valid()) {
+        if (error != nullptr && error->empty()) {
+            *error = "could not open timeline asset: " + info->address;
+        }
+        return false;
+    }
+    bytes.resize(static_cast<std::size_t>(reader->size()));
+    if (!bytes.empty() &&
+        !reader->read(0, std::span<std::byte>(bytes.data(), bytes.size()), error)) {
+        return false;
+    }
+    return true;
+}
+
+void addTimelineMismatch(TimelineLocalizationReport& report,
+                         const TimelineLocalizationOptions& options, std::string message) {
+    if (options.strict) {
+        report.errors.push_back(std::move(message));
+    } else {
+        report.warnings.push_back(std::move(message));
+    }
+}
+
+void compareTimelineId(TimelineLocalizationReport& report,
+                       const TimelineLocalizationOptions& options, const std::string_view kind,
+                       const std::size_t index, const std::string_view expected,
+                       const std::string_view actual) {
+    if (expected.empty() && actual.empty()) {
+        return;
+    }
+    if (expected == actual) {
+        return;
+    }
+    addTimelineMismatch(report, options,
+                        std::string(kind) + "[" + std::to_string(index) + "] id mismatch: '" +
+                            std::string(expected) + "' -> '" + std::string(actual) + "'");
+}
+
+void validateTimelineLocalization(const ::timeline::TimelineAsset& base,
+                                  const ::timeline::TimelineAsset& localized,
+                                  const TimelineLocalizationOptions& options,
+                                  TimelineLocalizationReport& report) {
+    report.tracks += localized.tracks.size();
+    report.clips += localized.clips.size();
+    report.markers += localized.markers.size();
+    report.assets += 1;
+
+    if (localized.bindings.size() != base.bindings.size()) {
+        addTimelineMismatch(report, options,
+                            "binding count mismatch: " + std::to_string(base.bindings.size()) +
+                                " -> " + std::to_string(localized.bindings.size()));
+    }
+    if (localized.tracks.size() != base.tracks.size()) {
+        addTimelineMismatch(report, options,
+                            "track count mismatch: " + std::to_string(base.tracks.size()) + " -> " +
+                                std::to_string(localized.tracks.size()));
+    }
+    if (localized.clips.size() != base.clips.size()) {
+        addTimelineMismatch(report, options,
+                            "clip count mismatch: " + std::to_string(base.clips.size()) + " -> " +
+                                std::to_string(localized.clips.size()));
+    }
+    if (localized.markers.size() != base.markers.size()) {
+        addTimelineMismatch(report, options,
+                            "marker count mismatch: " + std::to_string(base.markers.size()) +
+                                " -> " + std::to_string(localized.markers.size()));
+    }
+
+    const std::size_t bindingCount = std::min(base.bindings.size(), localized.bindings.size());
+    for (std::size_t index = 0; index < bindingCount; ++index) {
+        compareTimelineId(report, options, "binding", index, base.bindings[index].id,
+                          localized.bindings[index].id);
+        if (base.bindings[index].kind != localized.bindings[index].kind) {
+            addTimelineMismatch(report, options,
+                                "binding[" + std::to_string(index) + "] kind mismatch");
+        }
+        if (base.bindings[index].index != localized.bindings[index].index) {
+            addTimelineMismatch(report, options,
+                                "binding[" + std::to_string(index) + "] slot mismatch");
+        }
+    }
+
+    const std::size_t trackCount = std::min(base.tracks.size(), localized.tracks.size());
+    for (std::size_t index = 0; index < trackCount; ++index) {
+        const ::timeline::TrackDesc& expected = base.tracks[index];
+        const ::timeline::TrackDesc& actual = localized.tracks[index];
+        compareTimelineId(report, options, "track", index, expected.id, actual.id);
+        if (expected.kind != actual.kind) {
+            addTimelineMismatch(report, options,
+                                "track[" + std::to_string(index) + "] kind mismatch");
+        }
+        if (expected.parent != actual.parent) {
+            addTimelineMismatch(report, options,
+                                "track[" + std::to_string(index) + "] parent mismatch");
+        }
+        if (expected.binding != actual.binding) {
+            addTimelineMismatch(report, options,
+                                "track[" + std::to_string(index) + "] binding mismatch");
+        }
+    }
+
+    const std::size_t clipCount = std::min(base.clips.size(), localized.clips.size());
+    for (std::size_t index = 0; index < clipCount; ++index) {
+        const ::timeline::ClipDesc& expected = base.clips[index];
+        const ::timeline::ClipDesc& actual = localized.clips[index];
+        compareTimelineId(report, options, "clip", index, expected.id, actual.id);
+        if (expected.track != actual.track) {
+            addTimelineMismatch(report, options,
+                                "clip[" + std::to_string(index) + "] track mismatch");
+        }
+        if (expected.asset.type != actual.asset.type) {
+            addTimelineMismatch(report, options,
+                                "clip[" + std::to_string(index) + "] type mismatch");
+        }
+        if (expected.asset.type == ::timeline::ClipAssetType::AudioClip &&
+            actual.asset.type == ::timeline::ClipAssetType::AudioClip) {
+            ++report.audioClips;
+            if (expected.asset.audio.clip != actual.asset.audio.clip) {
+                report.warnings.push_back("audio clip[" + std::to_string(index) +
+                                          "] path changed: '" + expected.asset.audio.clip.path +
+                                          "' -> '" + actual.asset.audio.clip.path + "'");
+            }
+            if (std::abs(expected.time.duration - actual.time.duration) > kTimeEpsilon) {
+                ++report.audioDurationChanges;
+                report.warnings.push_back(
+                    "audio clip[" + std::to_string(index) +
+                    "] duration changed: " + std::to_string(expected.time.duration) + " -> " +
+                    std::to_string(actual.time.duration));
+            }
+        }
+    }
+
+    const std::size_t markerCount = std::min(base.markers.size(), localized.markers.size());
+    for (std::size_t index = 0; index < markerCount; ++index) {
+        const ::timeline::MarkerDesc& expected = base.markers[index];
+        const ::timeline::MarkerDesc& actual = localized.markers[index];
+        compareTimelineId(report, options, "marker", index, expected.id, actual.id);
+        if (expected.track != actual.track) {
+            addTimelineMismatch(report, options,
+                                "marker[" + std::to_string(index) + "] track mismatch");
+        }
+        if (expected.type != actual.type) {
+            addTimelineMismatch(report, options,
+                                "marker[" + std::to_string(index) + "] type mismatch");
+        }
+    }
+
+    if (std::abs(base.duration - localized.duration) > kTimeEpsilon) {
+        report.warnings.push_back("timeline duration changed: " + std::to_string(base.duration) +
+                                  " -> " + std::to_string(localized.duration));
+    }
+}
 
 #endif
 
@@ -1549,6 +1728,13 @@ class TimelineRuntime final
     ~TimelineRuntime();
 
     bool loadAsset(asset::AssetGuid guid, std::span<const std::byte> json, std::string* error);
+    bool loadAsset(asset::AssetService& assets, asset::AssetGuid guid,
+                   const TimelineLocalizationOptions& options, std::string* error);
+    bool reloadLocalizedAssets(World& world, asset::AssetService& assets,
+                               const TimelineLocalizationOptions& options, std::string* error);
+    const TimelineLocalizationReport& localizationReport() const noexcept {
+        return localizationReport_;
+    }
     void unloadAsset(asset::AssetGuid guid);
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error);
@@ -1604,6 +1790,8 @@ class TimelineRuntime final
 #if defined(HBN_HAS_TIMELINE)
     bool rebuildPlayer(const PersistentId id, const TimelinePlayer& source);
     bool updatePlayer(const PersistentId id, TimelinePlayer& source, float dt);
+    void capturePlayerTimes(World& world);
+    void clearPlayers();
 #endif
 
     World* world_ = nullptr;
@@ -1615,8 +1803,10 @@ class TimelineRuntime final
     std::vector<TimelineActivationEvent> activationEvents_;
     std::vector<TimelineControlEvent> controlEvents_;
     std::string lastWarning_;
+    TimelineLocalizationReport localizationReport_;
 #if defined(HBN_HAS_TIMELINE)
     std::unordered_map<asset::AssetGuid, std::unique_ptr<AssetRecord>, GuidHash> assets_;
+    std::unordered_map<asset::AssetGuid, ::timeline::TimelineAsset, GuidHash> baseAssets_;
     std::unordered_map<std::uint64_t, std::unique_ptr<anim::Clip>> clips_;
     std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::AudioClip>> audioClips_;
     std::unordered_set<PersistentId, PersistentIdHash> controlledDirectors_;
@@ -1912,20 +2102,18 @@ bool TimelineRuntime::loadAsset(const asset::AssetGuid guid, const std::span<con
     if (error != nullptr) {
         error->clear();
     }
-    ::timeline::TimelineJsonLoader loader;
     ::timeline::TimelineAsset asset;
-    ::timeline::LoadError loadError;
-    const std::string_view text(reinterpret_cast<const char*>(json.data()), json.size());
-    if (!loader.loadFromString(text, asset, loadError)) {
-        if (error != nullptr) {
-            *error = loadError.toString("timeline");
-        }
+    if (!parseTimelineAsset(json, asset, error)) {
         return false;
+    }
+    if (!baseAssets_.contains(guid)) {
+        baseAssets_.emplace(guid, asset);
     }
     auto record = std::make_unique<AssetRecord>();
     record->asset = std::move(asset);
     assets_.insert_or_assign(guid, std::move(record));
     stats_.assets = assets_.size();
+    localizationReport_ = {};
     return true;
 #else
     (void)guid;
@@ -1937,9 +2125,129 @@ bool TimelineRuntime::loadAsset(const asset::AssetGuid guid, const std::span<con
 #endif
 }
 
+bool TimelineRuntime::loadAsset(asset::AssetService& assets, const asset::AssetGuid guid,
+                                const TimelineLocalizationOptions& options, std::string* error) {
+#if defined(HBN_HAS_TIMELINE)
+    if (error != nullptr) {
+        error->clear();
+    }
+    TimelineLocalizationReport report;
+    std::vector<std::byte> bytes;
+    if (!readTimelineAsset(assets, guid, bytes, error)) {
+        report.errors.push_back(error != nullptr ? *error : "could not read timeline asset");
+        localizationReport_ = std::move(report);
+        return false;
+    }
+    ::timeline::TimelineAsset parsed;
+    if (!parseTimelineAsset(bytes, parsed, error)) {
+        report.errors.push_back(error != nullptr ? *error : "could not parse timeline asset");
+        localizationReport_ = std::move(report);
+        return false;
+    }
+
+    const auto base = baseAssets_.find(guid);
+    if (base != baseAssets_.end()) {
+        validateTimelineLocalization(base->second, parsed, options, report);
+    } else {
+        validateTimelineLocalization(parsed, parsed, options, report);
+        if (assets.activeLanguagePack().empty()) {
+            baseAssets_.emplace(guid, parsed);
+        }
+    }
+    localizationReport_ = std::move(report);
+    if (!localizationReport_.valid()) {
+        return fail(error, localizationReport_.errors.front());
+    }
+
+    auto record = std::make_unique<AssetRecord>();
+    record->asset = std::move(parsed);
+    assets_.insert_or_assign(guid, std::move(record));
+    stats_.assets = assets_.size();
+    stats_.warnings += localizationReport_.warnings.size();
+    return true;
+#else
+    (void)assets;
+    (void)guid;
+    (void)options;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+}
+
+bool TimelineRuntime::reloadLocalizedAssets(World& world, asset::AssetService& assets,
+                                            const TimelineLocalizationOptions& options,
+                                            std::string* error) {
+#if defined(HBN_HAS_TIMELINE)
+    if (error != nullptr) {
+        error->clear();
+    }
+
+    std::unordered_map<asset::AssetGuid, std::unique_ptr<AssetRecord>, GuidHash> nextAssets;
+    nextAssets.reserve(assets_.size());
+    TimelineLocalizationReport report;
+    for (const auto& [guid, current] : assets_) {
+        (void)current;
+        std::vector<std::byte> bytes;
+        if (!readTimelineAsset(assets, guid, bytes, error)) {
+            report.errors.push_back(error != nullptr ? *error : "could not read timeline asset");
+            localizationReport_ = std::move(report);
+            return false;
+        }
+        ::timeline::TimelineAsset parsed;
+        if (!parseTimelineAsset(bytes, parsed, error)) {
+            report.errors.push_back(error != nullptr ? *error : "could not parse timeline asset");
+            localizationReport_ = std::move(report);
+            return false;
+        }
+        const auto base = baseAssets_.find(guid);
+        if (base != baseAssets_.end()) {
+            validateTimelineLocalization(base->second, parsed, options, report);
+        } else {
+            validateTimelineLocalization(parsed, parsed, options, report);
+        }
+        if (!report.valid()) {
+            localizationReport_ = std::move(report);
+            return fail(error, localizationReport_.errors.front());
+        }
+        auto record = std::make_unique<AssetRecord>();
+        record->asset = std::move(parsed);
+        nextAssets.emplace(guid, std::move(record));
+    }
+    if (!report.valid()) {
+        localizationReport_ = std::move(report);
+        return fail(error, localizationReport_.errors.front());
+    }
+
+    if (nextAssets.empty()) {
+        localizationReport_ = std::move(report);
+        return true;
+    }
+
+    capturePlayerTimes(world);
+    clearPlayers();
+    assets_.swap(nextAssets);
+    stats_.assets = assets_.size();
+    localizationReport_ = std::move(report);
+    stats_.warnings += localizationReport_.warnings.size();
+    world_ = &world;
+    return update(world, 0.0f, error);
+#else
+    (void)world;
+    (void)assets;
+    (void)options;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+}
+
 void TimelineRuntime::unloadAsset(const asset::AssetGuid guid) {
 #if defined(HBN_HAS_TIMELINE)
     assets_.erase(guid);
+    baseAssets_.erase(guid);
     stats_.assets = assets_.size();
 #else
     (void)guid;
@@ -1972,6 +2280,34 @@ bool TimelineRuntime::loadAnimationClip(const std::string_view path,
 }
 
 #if defined(HBN_HAS_TIMELINE)
+
+void TimelineRuntime::capturePlayerTimes(World& world) {
+    const auto view = world.registry().view<TimelinePlayer>();
+    for (const entt::entity entity : view) {
+        const PersistentId id = world.persistentId(entity);
+        if (!id.valid()) {
+            continue;
+        }
+        const auto found = players_.find(id);
+        if (found == players_.end() || !found->second.runtime) {
+            continue;
+        }
+        TimelinePlayer& source = world.registry().get<TimelinePlayer>(entity);
+        const ::timeline::TimelinePlayer& runtime = *found->second.runtime;
+        source.time = runtime.time();
+    }
+}
+
+void TimelineRuntime::clearPlayers() {
+    if (world_ != nullptr) {
+        for (auto& [id, entry] : players_) {
+            (void)id;
+            restoreCameraTracks(*world_, entry);
+            stopVideoTracks(*world_, entry);
+        }
+    }
+    players_.clear();
+}
 
 bool TimelineRuntime::rebuildPlayer(const PersistentId id, const TimelinePlayer& source) {
     const auto assetIt = assets_.find(source.asset);
@@ -2253,6 +2589,7 @@ void TimelineRuntime::reset() noexcept {
     players_.clear();
     controlledDirectors_.clear();
     assets_.clear();
+    baseAssets_.clear();
     clips_.clear();
     audioClips_.clear();
     prefabSources_.clear();
@@ -2263,6 +2600,7 @@ void TimelineRuntime::reset() noexcept {
     world_ = nullptr;
     stats_ = {};
     lastWarning_.clear();
+    localizationReport_ = {};
     clearEvents();
 }
 
@@ -2277,7 +2615,28 @@ bool TimelineService::loadAsset(const asset::AssetGuid guid, const std::span<con
     return impl_->loadAsset(guid, json, error);
 }
 
+bool TimelineService::loadAsset(asset::AssetService& assets, const asset::AssetGuid guid,
+                                std::string* error) {
+    return impl_->loadAsset(assets, guid, {}, error);
+}
+
 void TimelineService::unloadAsset(const asset::AssetGuid guid) { impl_->unloadAsset(guid); }
+
+bool TimelineService::reloadLocalizedAssets(World& world, asset::AssetService& assets,
+                                            const TimelineLocalizationOptions& options,
+                                            std::string* error) {
+    return impl_->reloadLocalizedAssets(world, assets, options, error);
+}
+
+bool TimelineService::handleLocaleChanged(World& world, asset::AssetService& assets,
+                                          const TimelineLocalizationOptions& options,
+                                          std::string* error) {
+    return impl_->reloadLocalizedAssets(world, assets, options, error);
+}
+
+const TimelineLocalizationReport& TimelineService::localizationReport() const noexcept {
+    return impl_->localizationReport();
+}
 
 bool TimelineService::loadAnimationClip(const std::string_view path,
                                         const std::span<const std::byte> bytes,

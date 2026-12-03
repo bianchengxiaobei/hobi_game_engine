@@ -3,7 +3,6 @@
 
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <initializer_list>
 #include <span>
 #include <string>
@@ -120,6 +119,40 @@ encodeMorphClip(const std::initializer_list<std::pair<const char*, float>> value
         };
         clip.properties.push_back(property);
     }
+    return anim::encodeClip(clip);
+}
+
+std::vector<std::uint8_t> encodeMovingPositionClip(const float startX, const float endX,
+                                                   const float length = 1.0f,
+                                                   const bool looping = false) {
+    anim::BoneLocalClip clip;
+    clip.length = length;
+    clip.looping = looping;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0f, startX, 0.0f, 0.0f},
+        anim::Keyframe{length, endX, 0.0f, 0.0f},
+    };
+    clip.channels.push_back(channel);
+    return anim::encodeClip(clip);
+}
+
+std::vector<std::uint8_t> encodeMorphRampClip(const char* name, const float startValue,
+                                              const float endValue, const float length = 1.0f,
+                                              const bool looping = true) {
+    anim::BoneLocalClip clip;
+    clip.length = length;
+    clip.looping = looping;
+    anim::PropertyChannel property;
+    property.path = anim::hashString("Mesh");
+    property.attribute = anim::hashString(name);
+    property.curve.keys = {
+        anim::Keyframe{0.0f, startValue, 0.0f, 0.0f},
+        anim::Keyframe{length, endValue, 0.0f, 0.0f},
+    };
+    clip.properties.push_back(property);
     return anim::encodeClip(clip);
 }
 
@@ -2450,7 +2483,7 @@ TEST_CASE("animator applies clamped head look-at") {
             world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
             hbn::AnimationLookAtIK ik;
             ik.target.space = hbn::AnimationIKSpace::World;
-            ik.target.position = hbn::Vec3{10.0f, 0.0f, 0.0f};
+            ik.target.position = hbn::Vec3{110.0f, 0.0f, 0.0f};
             ik.maxYawDegrees = 90.0f;
             ik.maxPitchDegrees = 60.0f;
             ik.clampWeight = 1.0f;
@@ -2574,5 +2607,406 @@ TEST_CASE("animator distributes look-at across body and eyes") {
     CHECK(stillHead.z > 0.99f);
     CHECK(leftForward.x > 0.9f);
     CHECK(rightForward.x > 0.9f);
+#endif
+}
+
+TEST_CASE("animator applies LOD stride, accumulated time, and culling") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid guid = clipGuid(0x75);
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 10.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+
+    const auto createAnimated = [&world, &guid](const float x, const bool lod, const bool culled) {
+        const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+        const hbn::PersistentId owner = world.commands().create(
+            {}, [&world, &guid, joint, x, lod, culled](const entt::entity entity) {
+                hbn::SkinBinding binding;
+                binding.joints = {joint};
+                binding.inverseBindMatrices = {hbn::Mat4::identity()};
+                world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+                hbn::AnimationPlayer player;
+                player.clips = {guid};
+                world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+                hbn::LocalTransform transform;
+                transform.position = hbn::Vec3{x, 0.0f, 0.0f};
+                world.registry().emplace<hbn::LocalTransform>(entity, transform);
+                if (lod) {
+                    hbn::AnimationLOD settings;
+                    settings.fullRateDistance = 20.0f;
+                    settings.halfRateDistance = 40.0f;
+                    settings.lowRateDistance = 80.0f;
+                    settings.cullDistance = culled ? 120.0f : 1000.0f;
+                    settings.maxUpdateStride = 4;
+                    world.registry().emplace<hbn::AnimationLOD>(entity, settings);
+                }
+            });
+        return owner;
+    };
+    const hbn::PersistentId nearId = createAnimated(0.0f, false, false);
+    const hbn::PersistentId farId = createAnimated(100.0f, true, false);
+    const hbn::PersistentId culledId = createAnimated(200.0f, true, true);
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setViewPosition(hbn::Vec3{});
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+
+    bool finalSample = false;
+    for (int frame = 1; frame <= 16; ++frame) {
+        REQUIRE(animator.update(world, 0.25f, &error));
+        CHECK(error.empty());
+        if (frame == 1) {
+            CHECK(animator.stats().sampled == 2);
+            CHECK(animator.stats().lodSkipped == 1);
+        }
+        const hbn::AnimationPlayer& farPlayer =
+            world.registry().get<hbn::AnimationPlayer>(world.lookup(farId));
+        if (frame > 1 && animator.stats().lodReduced > 0 && farPlayer.time >= 2.0f) {
+            finalSample = true;
+            break;
+        }
+    }
+    REQUIRE(finalSample);
+    CHECK(animator.stats().lodReduced == 1);
+    CHECK(animator.stats().lodSkipped == 1);
+    CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(nearId)).time ==
+          doctest::Approx(world.registry().get<hbn::AnimationPlayer>(world.lookup(farId)).time));
+    CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(culledId)).time ==
+          doctest::Approx(0.0f));
+
+    animator.setViewPosition(hbn::Vec3{200.0f, 0.0f, 0.0f});
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(error.empty());
+    CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(culledId)).time ==
+          doctest::Approx(0.25f));
+    animator.setViewPosition(hbn::Vec3{});
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(error.empty());
+    CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(culledId)).time ==
+          doctest::Approx(0.25f));
+    animator.setViewPosition(hbn::Vec3{200.0f, 0.0f, 0.0f});
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(error.empty());
+    CHECK(world.registry().get<hbn::AnimationPlayer>(world.lookup(culledId)).time ==
+          doctest::Approx(0.5f));
+#endif
+}
+
+TEST_CASE("animator staggers LOD sampling by entity") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid guid = clipGuid(0x7a);
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 10.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    constexpr int instances = 8;
+    for (int index = 0; index < instances; ++index) {
+        const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+        world.commands().create({}, [&world, &guid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::LocalTransform transform;
+            transform.position = hbn::Vec3{60.0f, 0.0f, 0.0f};
+            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+            hbn::AnimationLOD lod;
+            lod.fullRateDistance = 20.0f;
+            lod.halfRateDistance = 40.0f;
+            lod.lowRateDistance = 80.0f;
+            lod.cullDistance = 120.0f;
+            lod.maxUpdateStride = 4;
+            world.registry().emplace<hbn::AnimationLOD>(entity, lod);
+        });
+    }
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setViewPosition(hbn::Vec3{});
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().sampled == instances);
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().sampled > 0);
+    CHECK(animator.stats().sampled < instances);
+    CHECK(animator.stats().lodSkipped > 0);
+#endif
+}
+
+TEST_CASE("animator keeps root motion continuous across LOD skips") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid guid = clipGuid(0x7b);
+    const std::vector<std::uint8_t> bytes = encodeMovingPositionClip(0.0f, 4.0f, 4.0f);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    const auto createAnimated = [&world, &guid](const float x, const bool lod) {
+        const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+        return world.commands().create(
+            {}, [&world, &guid, joint, x, lod](const entt::entity entity) {
+                hbn::SkinBinding binding;
+                binding.joints = {joint};
+                binding.inverseBindMatrices = {hbn::Mat4::identity()};
+                world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+                hbn::AnimationPlayer player;
+                player.clips = {guid};
+                player.applyRootMotion = true;
+                world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+                hbn::LocalTransform transform;
+                transform.position = hbn::Vec3{x, 0.0f, 0.0f};
+                world.registry().emplace<hbn::LocalTransform>(entity, transform);
+                if (lod) {
+                    hbn::AnimationLOD settings;
+                    settings.fullRateDistance = 20.0f;
+                    settings.halfRateDistance = 40.0f;
+                    settings.lowRateDistance = 80.0f;
+                    settings.cullDistance = 1000.0f;
+                    settings.maxUpdateStride = 4;
+                    world.registry().emplace<hbn::AnimationLOD>(entity, settings);
+                }
+            });
+    };
+    const hbn::PersistentId nearId = createAnimated(0.0f, false);
+    const hbn::PersistentId farId = createAnimated(100.0f, true);
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setViewPosition(hbn::Vec3{});
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    bool finalSample = false;
+    for (int frame = 1; frame <= 16; ++frame) {
+        REQUIRE(animator.update(world, 0.25f, &error));
+        CHECK(error.empty());
+        const hbn::AnimationPlayer& farPlayer =
+            world.registry().get<hbn::AnimationPlayer>(world.lookup(farId));
+        if (frame > 1 && animator.stats().lodReduced > 0 && farPlayer.time >= 2.0f) {
+            finalSample = true;
+            break;
+        }
+    }
+    REQUIRE(finalSample);
+    CHECK(animator.stats().rootMotionApplied > 0);
+    const hbn::Vec3 nearPosition =
+        world.registry().get<hbn::LocalTransform>(world.lookup(nearId)).position;
+    const hbn::Vec3 farPosition =
+        world.registry().get<hbn::LocalTransform>(world.lookup(farId)).position;
+    CHECK(farPosition.x - 100.0f == doctest::Approx(nearPosition.x).epsilon(0.001));
+    CHECK(farPosition.x > 101.5f);
+#endif
+}
+
+TEST_CASE("animator applies morph weights consistently after LOD skips") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid guid = clipGuid(0x7c);
+    const std::vector<std::uint8_t> bytes = encodeMorphRampClip("Shift", 0.0f, 1.0f, 4.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    const auto createAnimated = [&world, &guid](const float x, const bool lod) {
+        const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+        return world.commands().create(
+            {}, [&world, &guid, joint, x, lod](const entt::entity entity) {
+                hbn::SkinBinding binding;
+                binding.joints = {joint};
+                binding.inverseBindMatrices = {hbn::Mat4::identity()};
+                world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+                hbn::AnimationPlayer player;
+                player.clips = {guid};
+                world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+                hbn::LocalTransform transform;
+                transform.position = hbn::Vec3{x, 0.0f, 0.0f};
+                world.registry().emplace<hbn::LocalTransform>(entity, transform);
+                hbn::MorphWeights morph;
+                morph.weights = {0.0f};
+                morph.targetNames = {"Shift"};
+                world.registry().emplace<hbn::MorphWeights>(entity, std::move(morph));
+                if (lod) {
+                    hbn::AnimationLOD settings;
+                    settings.fullRateDistance = 20.0f;
+                    settings.halfRateDistance = 40.0f;
+                    settings.lowRateDistance = 80.0f;
+                    settings.cullDistance = 1000.0f;
+                    settings.maxUpdateStride = 4;
+                    world.registry().emplace<hbn::AnimationLOD>(entity, settings);
+                }
+            });
+    };
+    const hbn::PersistentId nearId = createAnimated(0.0f, false);
+    const hbn::PersistentId farId = createAnimated(100.0f, true);
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setViewPosition(hbn::Vec3{});
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    bool finalSample = false;
+    for (int frame = 1; frame <= 16; ++frame) {
+        REQUIRE(animator.update(world, 0.25f, &error));
+        CHECK(error.empty());
+        const hbn::MorphWeights& farMorph =
+            world.registry().get<hbn::MorphWeights>(world.lookup(farId));
+        if (frame > 1 && animator.stats().lodReduced > 0 && farMorph.weights[0] > 0.49f) {
+            finalSample = true;
+            break;
+        }
+    }
+    REQUIRE(finalSample);
+    CHECK(animator.stats().morphWeightsUpdated > 0);
+    const hbn::MorphWeights& nearMorph =
+        world.registry().get<hbn::MorphWeights>(world.lookup(nearId));
+    const hbn::MorphWeights& farMorph =
+        world.registry().get<hbn::MorphWeights>(world.lookup(farId));
+    CHECK(farMorph.weights[0] == doctest::Approx(nearMorph.weights[0]).epsilon(0.001));
+    CHECK(farMorph.weights[0] > 0.5f);
+#endif
+}
+
+TEST_CASE("animator suppresses IK on reduced LOD samples") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId head = createJoint(world, {}, "Head", hbn::Vec3{});
+    const hbn::asset::AssetGuid guid = clipGuid(0x7d);
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world, &guid, head](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {head};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::LocalTransform transform;
+            transform.position = hbn::Vec3{100.0f, 0.0f, 0.0f};
+            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+            hbn::AnimationLOD lod;
+            lod.fullRateDistance = 20.0f;
+            lod.halfRateDistance = 40.0f;
+            lod.lowRateDistance = 80.0f;
+            lod.cullDistance = 1000.0f;
+            lod.maxUpdateStride = 4;
+            world.registry().emplace<hbn::AnimationLOD>(entity, std::move(lod));
+            hbn::AnimationRig rig;
+            rig.bones = {{hbn::AnimationBoneRole::Head, "Head"}};
+            world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+            hbn::AnimationLookAtIK ik;
+            ik.target.space = hbn::AnimationIKSpace::World;
+            ik.target.position = hbn::Vec3{110.0f, 0.0f, 0.0f};
+            ik.maxYawDegrees = 90.0f;
+            ik.maxPitchDegrees = 60.0f;
+            ik.clampWeight = 1.0f;
+            world.registry().emplace<hbn::AnimationLookAtIK>(entity, std::move(ik));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    animator.setViewPosition(hbn::Vec3{});
+    std::string error;
+    const std::vector<std::uint8_t> bytes = encodePositionClip(0.0f, 1.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 1);
+
+    bool reducedSample = false;
+    for (int frame = 1; frame <= 8; ++frame) {
+        REQUIRE(animator.update(world, 0.0f, &error));
+        if (animator.stats().lodReduced > 0) {
+            reducedSample = true;
+            CHECK(animator.stats().ikChains == 0);
+            const hbn::Vec3 forward =
+                rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+            CHECK(forward.z == doctest::Approx(1.0f).epsilon(0.001));
+            break;
+        }
+    }
+    REQUIRE(reducedSample);
+
+    animator.setViewPosition(hbn::Vec3{100.0f, 0.0f, 0.0f});
+    REQUIRE(animator.update(world, 0.0f, &error));
+    CHECK(animator.stats().ikChains == 1);
+    const hbn::Vec3 forward =
+        rotate(jointWorld(world, world.lookup(head)).rotation, hbn::Vec3{0.0f, 0.0f, 1.0f});
+    CHECK(forward.x == doctest::Approx(1.0f).epsilon(0.001));
+    (void)entityId;
+#endif
+}
+
+TEST_CASE("animator emits marker events after LOD skipped frames") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::asset::AssetGuid guid = clipGuid(0x76);
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::PersistentId owner =
+        world.commands().create({}, [&world, &guid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::LocalTransform transform;
+            transform.position = hbn::Vec3{60.0f, 0.0f, 0.0f};
+            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+            hbn::AnimationLOD lod;
+            lod.fullRateDistance = 20.0f;
+            lod.halfRateDistance = 40.0f;
+            lod.lowRateDistance = 80.0f;
+            lod.cullDistance = 120.0f;
+            lod.maxUpdateStride = 4;
+            world.registry().emplace<hbn::AnimationLOD>(entity, lod);
+        });
+    world.commands().flush(world.registry());
+
+    const std::uint64_t marker = hbn::fnv1a64("LodMarker");
+    const std::vector<std::uint8_t> bytes =
+        encodeMarkerPositionClip(0.0f, 0.05f, marker, 10.0f, false);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    hbn::scene::AnimatorSystem animator;
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
+    animator.setViewPosition(hbn::Vec3{});
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.25f, &error));
+    CHECK(animator.stats().sampled == 1);
+    CHECK(animator.stats().eventsFired == 0);
+    bool sawSkipped = false;
+    for (int frame = 2; frame <= 8; ++frame) {
+        REQUIRE(animator.update(world, 0.25f, &error));
+        sawSkipped = sawSkipped || animator.stats().lodSkipped > 0;
+        if (animator.stats().eventsFired > 0) {
+            break;
+        }
+    }
+    CHECK(sawSkipped);
+    CHECK(animator.stats().eventsFired == 1);
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events.front().entity == world.lookup(owner));
+    CHECK(recorder.events.front().name == marker);
 #endif
 }

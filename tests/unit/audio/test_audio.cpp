@@ -17,6 +17,19 @@
 #include <hbn/world/components.hpp>
 #include <hbn/world/world.hpp>
 
+#if defined(HBN_AUDIO_TEST_HAS_LANG_PACK)
+#include "lang_pack.hpp"
+#include <hbn/asset/asset.hpp>
+#endif
+
+#if defined(HBN_AUDIO_TEST_HAS_PARCEL)
+#include <parcel/assets/asset_codec.hpp>
+#include <parcel/assets/raw_file_asset.hpp>
+#include <parcel/assets/serializers.hpp>
+#include <parcel/core/hash.hpp>
+#include <parcel/pack/pack.hpp>
+#endif
+
 namespace {
 
 std::vector<std::byte> makeWav(const std::uint32_t sampleRate = 8000) {
@@ -73,6 +86,73 @@ void writeBytes(const std::filesystem::path& path, const std::vector<std::byte>&
                static_cast<std::streamsize>(bytes.size()));
     REQUIRE(file);
 }
+
+void writeTextFile(const std::filesystem::path& path, std::string_view text) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    REQUIRE(file);
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    REQUIRE(file);
+}
+
+#if defined(HBN_AUDIO_TEST_HAS_PARCEL)
+struct PackedAudio {
+    std::filesystem::path root;
+    std::string address;
+    hbn::asset::AssetGuid guid;
+};
+
+PackedAudio packAudio(const std::filesystem::path& root, std::string_view packageName,
+                      const std::uint8_t guidSeed, std::string_view address,
+                      const std::vector<std::byte>& bytes) {
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = root / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(project);
+    std::filesystem::create_directories(cooked);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+    parcel::assets::RawFileAsset raw;
+    raw.name = "voice.wav";
+    raw.data = bytes;
+    const auto encoded = parcel::assets::EncodeAssetBytes(raw, registry);
+    REQUIRE(encoded);
+
+    const hbn::asset::AssetGuid guid = makeGuid(guidSeed);
+    parcel::core::AssetGuid parcelGuid;
+    parcelGuid.bytes = guid.bytes;
+    writeBytes(cooked / (parcelGuid.ToHex() + ".prca"), encoded.Value());
+
+    parcel::pack::PackConfig pack;
+    pack.project_root = project.string();
+    pack.cooked_root = cooked.string();
+    pack.output_root = output.string();
+    pack.package_name = std::string(packageName);
+    pack.package_version = "1.0.0";
+    pack.target = "windows";
+    pack.jobs = 1;
+    pack.use_source_path = false;
+    pack.auto_collect_shaders = false;
+    pack.clean_output = true;
+    parcel::pack::CollectorConfig collector;
+    collector.name = "voice";
+    collector.type = parcel::pack::CollectorType::Main;
+    collector.files = {parcelGuid.ToHex() + ".prca"};
+    collector.address_rule = parcel::pack::AddressRule::Address;
+    collector.address = std::string(address);
+    collector.bundle = "voice";
+    collector.share = false;
+    pack.collectors.push_back(std::move(collector));
+    const auto packed = parcel::pack::RunPack(pack);
+    if (!packed) {
+        MESSAGE("audio pack failed: " << packed.GetError().ToString());
+    }
+    REQUIRE(packed);
+    return PackedAudio{std::filesystem::path(packed.Value().output_directory), std::string(address),
+                       guid};
+}
+#endif
 
 } // namespace
 
@@ -937,3 +1017,92 @@ TEST_CASE("audio service streams pushed PCM and advances its logical clock") {
     CHECK_FALSE(service.pushPcm(voice, samples, &error));
     service.shutdown();
 }
+
+#if defined(HBN_AUDIO_TEST_HAS_LANG_PACK) && defined(HBN_AUDIO_TEST_HAS_PARCEL)
+TEST_CASE("audio system reloads clips after active language pack changes") {
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_audio_language_pack";
+    std::filesystem::remove_all(root, fsError);
+    std::filesystem::create_directories(root);
+
+    constexpr std::string_view kAddress = "audio/voice";
+    const std::vector<std::byte> baseWav = makeWav(8000);
+    const std::vector<std::byte> localizedWav = makeWav(16000);
+    const PackedAudio base = packAudio(root / "base", "hbn_audio_l10n_base", 41, kAddress, baseWav);
+    writeBytes(root / "localized.wav", localizedWav);
+    writeTextFile(root / "resources.json",
+                  std::string(R"({"schema":1,"resources":[{"address":")") + std::string(kAddress) +
+                      R"(","type":"audio","sources":{"en":"localized.wav"}}]})");
+
+    hbn::lang_pack::BuildOptions options;
+    options.basePackage = base.root;
+    options.resourcesFile = root / "resources.json";
+    options.outputRoot = root / "languages";
+    options.locale = "en";
+    options.name = "English";
+    options.jobs = 1;
+    hbn::lang_pack::BuildReport report;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::lang_pack::buildLanguagePack(options, report, &error), error);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = "hbn_audio_l10n_base";
+    config.root = base.root.string();
+    config.workerThreads = 1;
+    hbn::asset::AssetService assets;
+    REQUIRE(assets.initialize(config, &error));
+
+    hbn::audio::AudioService service;
+    REQUIRE(service.initialize(&error));
+    hbn::World world;
+    const hbn::PersistentId parent =
+        world.commands().create({}, [&world](const entt::entity entity) {
+            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    world.commands().create(parent, [&world, &base](const entt::entity entity) {
+        world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        hbn::AudioSource source;
+        source.clip = base.guid;
+        source.playOnAwake = true;
+        source.loop = true;
+        world.registry().emplace<hbn::AudioSource>(entity, source);
+    });
+    world.commands().flush(world.registry());
+
+    hbn::audio::AudioSystem system(service);
+    system.setAssetService(&assets);
+    REQUIRE(system.update(world, &error));
+    CHECK(system.stats().started == 1);
+    CHECK(service.stats().voices == 1);
+    const hbn::audio::AudioClipId baseClip = service.findClip(base.address);
+    REQUIRE(baseClip != 0);
+    CHECK(service.clipInfo(baseClip).duration == doctest::Approx(16.0 / 8000.0));
+
+    const hbn::asset::LanguagePackMount mount{report.packageName, report.assetsRoot.string(), "en"};
+    REQUIRE(assets.mountLanguagePack(mount, &error));
+    REQUIRE(assets.setActiveLanguagePack("en"));
+    system.handleLocaleChanged();
+    CHECK(service.stats().voices == 0);
+    CHECK(service.findClip(base.address) == 0);
+
+    REQUIRE(system.update(world, &error));
+    CHECK(system.stats().started == 0);
+    const hbn::audio::AudioClipId localizedClip = service.findClip(base.address);
+    REQUIRE(localizedClip != 0);
+    CHECK(service.clipInfo(localizedClip).duration == doctest::Approx(16.0 / 16000.0));
+
+    REQUIRE(assets.setActiveLanguagePack(""));
+    system.handleLocaleChanged();
+    REQUIRE(system.update(world, &error));
+    const hbn::audio::AudioClipId restoredClip = service.findClip(base.address);
+    REQUIRE(restoredClip != 0);
+    CHECK(service.clipInfo(restoredClip).duration == doctest::Approx(16.0 / 8000.0));
+
+    system.reset();
+    service.shutdown();
+    assets.shutdown();
+    CHECK(assets.leaks());
+    std::filesystem::remove_all(root, fsError);
+}
+#endif

@@ -219,6 +219,7 @@ void copyOverrideComponents(const entt::registry& source, entt::registry& target
     copy(Script{});
     copy(AnimationPlayer{});
     copy(AnimationBlendTree{});
+    copy(AnimationLOD{});
     copy(AnimationRig{});
     copy(MorphWeights{});
     copy(VideoPlayer{});
@@ -454,6 +455,61 @@ void copyOverrideComponents(const entt::registry& source, entt::registry& target
         ++stats.removedComponents;
     }
 
+    const auto remapVehicle2D = [&](const WheeledVehicle2D& vehicle) {
+        WheeledVehicle2D result = vehicle;
+        for (WheeledVehicle2DWheel& wheel : result.wheels) {
+            if (!wheel.wheel.valid()) {
+                continue;
+            }
+            entt::entity sourceWheelEntity = entt::null;
+            for (const auto [entity, id] : source.view<const PersistentId>().each()) {
+                if (id == wheel.wheel) {
+                    sourceWheelEntity = entity;
+                    break;
+                }
+            }
+            if (sourceWheelEntity == entt::null) {
+                wheel.wheel = PersistentId::invalid();
+                continue;
+            }
+            PersistentId sourceKey = wheel.wheel;
+            if (const PrefabSource* entry = source.try_get<PrefabSource>(sourceWheelEntity);
+                entry != nullptr && entry->sourceId.valid()) {
+                sourceKey = entry->sourceId;
+            }
+            entt::entity targetWheel = entt::null;
+            for (const auto [entity, id] : target.view<const PersistentId>().each()) {
+                if (id == sourceKey) {
+                    targetWheel = entity;
+                    break;
+                }
+                const PrefabSource* entry = target.try_get<PrefabSource>(entity);
+                if (entry != nullptr && entry->sourceId == sourceKey) {
+                    targetWheel = entity;
+                    break;
+                }
+            }
+            wheel.wheel = targetWheel != entt::null
+                              ? target.get<PersistentId>(targetWheel)
+                              : PersistentId::invalid();
+        }
+        return result;
+    };
+    if (const WheeledVehicle2D* sourceVehicle =
+            source.try_get<WheeledVehicle2D>(sourceEntity)) {
+        const WheeledVehicle2D remapped = remapVehicle2D(*sourceVehicle);
+        if (WheeledVehicle2D* targetVehicle = target.try_get<WheeledVehicle2D>(targetEntity)) {
+            *targetVehicle = remapped;
+            ++stats.components;
+        } else {
+            commands.addComponent<WheeledVehicle2D>(targetEntity, remapped);
+            ++stats.addedComponents;
+        }
+    } else if (target.try_get<WheeledVehicle2D>(targetEntity) != nullptr) {
+        commands.removeComponent<WheeledVehicle2D>(targetEntity);
+        ++stats.removedComponents;
+    }
+
     const auto remapEntityReference = [&](const PersistentId sourceId) {
         if (!sourceId.valid()) {
             return PersistentId::invalid();
@@ -659,6 +715,13 @@ bool Prefab::create(const SceneData& scene, PersistentId root, asset::AssetGuid 
         }
     }
     subsetDocument.setAnimationIKs(std::move(subsetIKs));
+    std::vector<SceneAnimationLODRecord> subsetLODs;
+    for (const SceneAnimationLODRecord& record : scene.animationLODs()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetLODs.push_back(record);
+        }
+    }
+    subsetDocument.setAnimationLODs(std::move(subsetLODs));
     std::vector<SceneVideoPlayerRecord> subsetVideoPlayers;
     for (const SceneVideoPlayerRecord& record : scene.videoPlayers()) {
         if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
@@ -926,6 +989,14 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
             return fail(error, "prefab vehicle references a chassis outside the prefab");
         }
     }
+    for (const auto [entity, vehicle] : source.registry().view<const WheeledVehicle2D>().each()) {
+        (void)entity;
+        for (const WheeledVehicle2DWheel& wheel : vehicle.wheels) {
+            if (wheel.wheel.valid() && !sourceIds.contains(wheel.wheel.value)) {
+                return fail(error, "prefab vehicle2d references a wheel outside the prefab");
+            }
+        }
+    }
     for (const auto [entity, ragdoll] : source.registry().view<const Ragdoll>().each()) {
         (void)entity;
         for (const RagdollBone& bone : ragdoll.bones) {
@@ -1026,6 +1097,8 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
                                        destinationEntity, instanceStats);
         copyComponent<AnimationBlendTree>(source.registry(), destination, entry.entity,
                                           destinationEntity, instanceStats);
+        copyComponent<AnimationLOD>(source.registry(), destination, entry.entity, destinationEntity,
+                                    instanceStats);
         copyComponent<AnimationRig>(source.registry(), destination, entry.entity, destinationEntity,
                                     instanceStats);
         copyComponent<MorphWeights>(source.registry(), destination, entry.entity, destinationEntity,
@@ -1089,6 +1162,17 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
             remapped.chassis = destination.get<PersistentId>(mapping.at(vehicle.chassis.value));
         }
         destination.emplace<WheeledVehicle>(destinationEntity, remapped);
+        ++instanceStats.components;
+    }
+    for (const auto [entity, vehicle] : source.registry().view<const WheeledVehicle2D>().each()) {
+        const entt::entity destinationEntity = mapping.at(source.persistentId(entity).value);
+        WheeledVehicle2D remapped = vehicle;
+        for (WheeledVehicle2DWheel& wheel : remapped.wheels) {
+            if (wheel.wheel.valid()) {
+                wheel.wheel = destination.get<PersistentId>(mapping.at(wheel.wheel.value));
+            }
+        }
+        destination.emplace<WheeledVehicle2D>(destinationEntity, remapped);
         ++instanceStats.components;
     }
     for (const auto [entity, ragdoll] : source.registry().view<const Ragdoll>().each()) {
@@ -1250,6 +1334,14 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
             return fail(error, "prefab vehicle references a chassis outside the prefab");
         }
     }
+    for (const auto [entity, vehicle] : source.registry().view<const WheeledVehicle2D>().each()) {
+        (void)entity;
+        for (const WheeledVehicle2DWheel& wheel : vehicle.wheels) {
+            if (wheel.wheel.valid() && !sourceIds.contains(wheel.wheel.value)) {
+                return fail(error, "prefab vehicle2d references a wheel outside the prefab");
+            }
+        }
+    }
     for (const auto [entity, ragdoll] : source.registry().view<const Ragdoll>().each()) {
         (void)entity;
         for (const RagdollBone& bone : ragdoll.bones) {
@@ -1364,6 +1456,9 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
         }
         if (source.registry().try_get<AnimationBlendTree>(entry.entity) != nullptr) {
             countComponent(AnimationBlendTree{});
+        }
+        if (source.registry().try_get<AnimationLOD>(entry.entity) != nullptr) {
+            countComponent(AnimationLOD{});
         }
         if (source.registry().try_get<AnimationRig>(entry.entity) != nullptr) {
             countComponent(AnimationRig{});
@@ -1490,6 +1585,9 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
                 copy(*value);
             }
             if (const auto* value = sourceRegistry->try_get<AnimationBlendTree>(entry.entity)) {
+                copy(*value);
+            }
+            if (const auto* value = sourceRegistry->try_get<AnimationLOD>(entry.entity)) {
                 copy(*value);
             }
             if (const auto* value = sourceRegistry->try_get<AnimationRig>(entry.entity)) {
@@ -1633,6 +1731,23 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
         const PersistentId targetId = targetIds.at(entry.id.value);
         commands.withComponent(targetId, [&target, remapped](entt::entity entity) {
             target.registry().emplace<WheeledVehicle>(entity, remapped);
+        });
+    }
+
+    for (const SourceEntry& entry : entries) {
+        const WheeledVehicle2D* vehicle = sourceRegistry->try_get<WheeledVehicle2D>(entry.entity);
+        if (vehicle == nullptr) {
+            continue;
+        }
+        WheeledVehicle2D remapped = *vehicle;
+        for (WheeledVehicle2DWheel& wheel : remapped.wheels) {
+            if (wheel.wheel.valid()) {
+                wheel.wheel = targetIds.at(wheel.wheel.value);
+            }
+        }
+        const PersistentId targetId = targetIds.at(entry.id.value);
+        commands.withComponent(targetId, [&target, remapped](entt::entity entity) {
+            target.registry().emplace<WheeledVehicle2D>(entity, remapped);
         });
     }
 

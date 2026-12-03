@@ -55,6 +55,7 @@ class CommandBuffer {
 
     void withComponent(entt::entity entity, std::function<void(entt::entity)> fn);
     void withComponent(PersistentId id, std::function<void(entt::entity)> fn);
+    void withComponent(PersistentId id, std::function<void(entt::registry&, entt::entity)> fn);
 
     void flush(entt::registry& registry);
 

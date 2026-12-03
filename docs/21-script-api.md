@@ -93,10 +93,44 @@ _ = Entity.Set(transform);
 可用：
 
 - `Entity.IsValid`、`Entity.Exists()`、`Entity.Destroy()`。
+- `Entities.Create(name?, parent, position, rotation, scale?)`：入队创建
+  `PersistentId + Name(可选) + LocalTransform`；返回句柄在 `EndFrame` flush 前
+  `Exists()` 为 false。`Entities.Destroy(entity)` 与 `Entity.Destroy()` 等价。
+- `Entity.Add<T>(value)` / `Entity.Remove<T>()`：仅支持生成清单中的 POD 组件；
+  同帧调用在 `EndFrame` flush 后可见，`Collider2D`/`WheeledVehicle2D` 等 bridge
+  组件返回 `false`。
+- `Entities.Count<T>()`、`Entities.FindAll<T>(Entity[])`：按组件查询已 flush 的实体；
+  `FindAll` 只填调用方缓冲区并返回总数，容量不足时需按返回值扩容。
+- `Entities.TryFindByName(name, out Entity)`：按 `Name` 精确查找，找不到返回 `false`。
+- `Entity.Name`：读写 `Name`；不存在时返回空串，写入空串会移除。
+- `Entity.Parent`、`SetParent(parent, keepWorld = false)`、`GetChildren(Entity[])`：
+  `SetParent` 经 `CommandBuffer` 维护父子两侧，拒绝自引用/环；`GetChildren` 返回总数，
+  容量不足时只填前 N 个。
 - `TryGetTransform`、`SetTransform`、`Position`、`Rotation`、`Scale`。
 - `Get<T>()`、`TryGet<T>()`、`Set<T>()`、`Has<T>()`。
-- 当前生成组件：`LocalTransform`、`Layer`、`Camera`（`Hobi.Scripting.Components`）。
-- 脚本只能读写已存在组件，不能结构性新增/删除组件；结构性操作走编辑器或原生代码。
+- 当前生成组件：`LocalTransform`、`Layer`、`Camera`、`SpriteRenderer`、`NavAgent`、
+  `NavMeshVolume`、`SpriteMask`、`RigidBody2D`、`Collider2D`、`Joint2D`、
+  `WheeledVehicle2D`（`Hobi.Scripting.Components`）。
+- `Add/Remove` 只接受 POD；查询可覆盖 POD 与 bridge 组件。
+
+```csharp
+var marker = Entities.Create("Marker", default, new Vector3(0.0F, 1.0F, 0.0F),
+    Quaternion.Identity);
+if (marker.IsValid)
+{
+    // Create 已入队；同一帧内 Exists() 仍为 false，EndFrame 后可见。
+    marker.Add(new Layer { Value = 1 });
+    Debug.Log($"spawned {marker.Id}");
+}
+
+var found = new Entity[4];
+var total = Entities.FindAll<Layer>(found);
+Debug.Log($"layer entities: {total}, capacity valid: {found[0].Exists()}");
+if (Entities.TryFindByName("Marker", out var markerByName))
+{
+    Debug.Log($"found marker {markerByName.Id}");
+}
+```
 
 ## 5. 服务
 
@@ -110,12 +144,14 @@ _ = Entity.Set(transform);
 | `Video.Add/Remove/Has/TryGet/Set` | 增删/读取/写入 `VideoPlayer`（路径、字幕、渲染模式、音量/速度、sorting） |
 | `Video.Play/Pause/Stop/Restart/Seek` | 控制视频播放；Seek 以秒为单位 |
 | `Video.TryGetStatus` / `Video.Time` / `Video.Duration` | 读取运行时 time/duration/playing/paused/ended |
-| `Ui.SetText(id, text)` / `Ui.SetVisible(id, visible)` | 委托宿主 UI 文档 |
+| `Ui.SetText(id, text)` / `Ui.SetVisible(id, visible)` | 委托宿主 UI 文档（仅 `hbn_session` 已接） |
 | `Physics.Raycast(...)` | 查询宿主物理 World，返回 `Entity`/point/normal/distance |
 | `Physics.AddForce/AddImpulse/SetLinearVelocity` | 对动态 body 施力/冲量或设置速度 |
 | `Physics2D.Raycast(...)` | 查询 Box2D World，返回 2D `Entity`/point/normal/distance |
 | `Physics2D.AddForce/AddImpulse/SetLinearVelocity` | 对 2D 动态 body 施加 XY 力/冲量；`SetLinearVelocity` 也支持 Kinematic 平台 |
 | `Physics2D.TryGetLinearVelocity(...)` | 读取 2D 线速度 |
+| `Physics2D.SetLayerCollision/GetLayerCollision` | 读写 2D 32×32 层碰撞矩阵 |
+| `Physics2D.CreateVehicle/SetVehicleMotor/HasVehicle/DestroyVehicle` | 用 chassis + wheel 列表装配/驱动/销毁 2D 车辆 |
 | `Physics2D.CreateJoint/DestroyJoint/HasJoint` | 创建/销毁/查询运行时 Distance/Revolute/Prismatic/Weld/Wheel 2D 约束 |
 | `Physics2D.ContactCount` / `Physics2D.TryGetContact(...)` | 读取当前持续 2D 接触 |
 | `Physics.CreateJoint/DestroyJoint/HasJoint` | 创建/销毁/查询 Fixed/Hinge/Distance 约束；joint `Entity` 作为稳定句柄 |
@@ -123,6 +159,14 @@ _ = Entity.Set(transform);
 | `Physics.CreateVehicle/DestroyVehicle/HasVehicle/SetVehicleInput` | 在 Dynamic 底盘实体上创建/控制 Jolt WheeledVehicle；`CreateVehicle` 支持每轮转向/刹车/悬挂/轮胎与引擎曲线、差速器分配、防倾杆 |
 | `Character.Create/Move/TryGetState/Teleport/Destroy` | 创建并驱动 Jolt CharacterVirtual；`Entity` 作为稳定句柄 |
 | `Debug.Log(...)` | 写入引擎日志 |
+
+`Ui.SetText/SetVisible` 目前只在 `hbn_session` 路径绑定真实 `UiService`；普通
+`hobi_new_game --scene`、`--scene-runtime` 和 `hobi_cli run` 已接入。编辑器 PIE 仍使用
+编辑器自己的 UI 服务/回调，默认 game 的 legacy 技术演示路径尚未创建 UI 服务，调用返回
+`false`。
+
+`Video` 的 status 回调已由 game runtime 与 editor PIE 接到各自的 `VideoSystem`；
+实体无 `VideoPlayer` 或 PIE 未运行时 `TryGetStatus` 返回 `false`。
 
 ```csharp
 Video.Add(Entity);
@@ -245,7 +289,11 @@ world.registry().emplace<hbn::Script>(entity, script);
 
 - 仅支持 C#（net8.0）；Lua/Python 仍是空后端。
 - 脚本在主线程同步执行，不应阻塞。
-- 不支持脚本内动态添加/删除实体或组件。
+- `Entity.Add/Remove<T>` 只支持 POD 生成组件；bridge 组件和未知类型返回 `false`。
+  `Entities.Create` 可创建带 Name/LocalTransform 的实体，`Entity.Destroy()`/
+  `Entities.Destroy()` 经 `CommandBuffer` 延迟销毁。查询/父子读取只反映已 flush 状态；
+  `FindAll`/`GetChildren` 容量不足时只填前 N 个，返回值仍为总数；`SetParent` 的
+  `keepWorld` 在非均匀缩放下为近似值。
 - 热重载失败会保留旧程序集；坏程序集会回滚。
 
 
@@ -274,17 +322,29 @@ world.registry().emplace<hbn::Script>(entity, script);
   叠加 `GroundVelocity`，`Character2D.Teleport` 更新位置并清除角色速度缓存。
 - `RaycastHit2D.Point`/`Normal`、`Contact2D.Point`/`Normal` 是 `Vector2`；
   `Contact2D.Sensor` 标识 sensor 接触。
-- `Entity.Get/TryGet/Set/Has` 已支持 `RigidBody2D`、`Collider2D`、`Joint2D`；
-  `Collider2D` 用 `PointCount` + `GetPoint/SetPoint` 访问最多 256 个 polygon 点；
+- `Physics2D.SetLayerCollision(layerA, layerB, enabled)` 和
+  `GetLayerCollision` 读写运行时层碰撞矩阵；layer 范围为 0..31，矩阵对称，
+  最终与 `Collider2D.Mask` 叠加。
+- `Physics2D.CreateVehicle(vehicle, chassis, wheels, motorSpeed)` 把最多 64 个
+  `Vehicle2DWheelSettings` 装配为 Wheel joints；`SetVehicleMotor` 控制驱动轮，
+  `HasVehicle`/`DestroyVehicle` 管理运行时句柄。
+- `Entity.Get/TryGet/Set/Has` 已支持 `RigidBody2D`、`Collider2D`、`Joint2D`、
+  `WheeledVehicle2D`；`Collider2D` 用 `PointCount` + `GetPoint/SetPoint` 访问
+  最多 256 个 polygon 点，`OneWay=1` 开启单向平台；`WheeledVehicle2D` 用
+  `WheelCount` + `GetWheel/SetWheel` 访问最多 32 个 wheel，字段为
+  `WheeledVehicle2DWheel`；
   `Joint2D.Connected` 是 `PersistentId`，可用 `new Entity(connected)` 转成句柄。
-- host ABI 的 2D 字段追加在 `abiVersion` 之后，旧 C# 程序集仍可加载新宿主。
+- host ABI 当前为 v8，native 与 `Hobi.Scripting` 必须同版本；2D/车辆字段位于
+  `abiVersion` 之后，实体/Prefab 回调为后续 ENT API 预留在 v8 结构尾部，也随结构
+  大小一起校验。旧 C# 程序集（v7 及以下）会被拒绝，不能只替换 DLL；版本策略见
+  `docs/09-scripting.md` §3.1。
 
 ## 8. AI 与导航
 
 - `NavAgent`/`NavMeshVolume`：C# 组件，`Entity.Get/TryGet/Set/Has`。
 - `Nav.SetDestination/Stop/TryGetDestination`：通过组件 runtime 目的地驱动
   `NavAgentSystem`。
-- `Nav.SamplePosition/IsPathPending/Warp`：host ABI v7 回调；`Warp` 在无导航
+- `Nav.SamplePosition/IsPathPending/Warp`：host ABI v7 引入、v8 保留的回调；`Warp` 在无导航
   服务时只改 `LocalTransform`。
 - `BehaviorTree`：`Set/Get` Bool/Int/Float/String/Vec3 黑板，
   `Restart/Halt/SetEnabled/IsEnabled/GetStatus`。

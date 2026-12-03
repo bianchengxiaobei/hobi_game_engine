@@ -33,7 +33,7 @@ its upstream license before a public release.
 | lz4 | 1.9.x | BSD-2-Clause | Bundle compression |
 | stb_image / stb_image_resize | vendored | MIT or public domain | Image decode |
 | bc7enc | vendored | MIT | BC7 encode |
-| FFmpeg | 9.0.2#1 (vcpkg, dynamic) | LGPL-2.1-or-later (verify bundled codec licenses) | Video demux/decode; runtime allowlist VP9/Opus/WebM |
+| FFmpeg | 9.0.2#1 (vcpkg) or external `HBN_FFMPEG_ROOT`, dynamic | LGPL-2.1-or-later preferred; GPL/nonfree builds must not ship | Video demux/decode; runtime allowlist VP9/Opus/WebM |
 
 ## Distribution notes
 
@@ -41,11 +41,14 @@ its upstream license before a public release.
   the DLL as required by the LGPL.
 - Box2D is linked dynamically on Windows when `HBN_ENABLE_PHYSICS2D=ON`; ship
   its MIT copyright notice with the `box2d.dll` copy.
-- FFmpeg is linked dynamically through vcpkg; ship the FFmpeg license/notice,
-  provide the corresponding source or written offer, and allow replacement of
-  the DLLs. Release review must confirm the default vcpkg build's H.264/AAC
-  decoders and the LGPL obligations; runtime video loading only allows
-  VP9/Opus/WebM.
+- FFmpeg is linked dynamically; ship its license/notice, provide the
+  corresponding source or written offer, and allow replacement of the DLLs.
+  A local `HBN_FFMPEG_ROOT` may be a GPL/nonfree build;
+  `tools/verify-ffmpeg-license.ps1` rejects `--enable-gpl`/`--enable-nonfree`
+  during release. The current LGPL verification build is
+  `build/ffmpeg-lgpl` (vcpkg FFmpeg 9.0.2 source). Release review must also confirm the vcpkg FFmpeg feature set,
+  the H.264/AAC patent obligations, and the LGPL terms; runtime video loading
+  only allows VP9/Opus/WebM.
 - `tests/fixtures/video/*.webm` are FFmpeg FATE sample vectors used only by
   tests; source URLs and hashes are recorded in `tests/fixtures/video/SOURCE.md`.
 - Vendored sources retain their upstream license files under their directories.

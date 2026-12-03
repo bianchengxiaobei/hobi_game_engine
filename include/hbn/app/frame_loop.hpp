@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/time.hpp>
 #include <hbn/input/input.hpp>
 #include <hbn/platform/platform.hpp>
@@ -14,6 +15,7 @@ namespace hbn::app {
 struct FrameLoopConfig {
     bool headless = true;
     bool realtime = false;
+    bool requireInput = true;
     int maxFrames = 0;
     double fixedDeltaTime = 1.0 / 60.0;
     platform::WindowDesc window;
@@ -45,6 +47,8 @@ class FrameLoop {
     TimeService& time() noexcept;
     const TimeService& time() const noexcept;
     InputSnapshot inputSnapshot() const noexcept;
+    profile::FrameProfiler& profiler() noexcept;
+    const profile::FrameProfiler& profiler() const noexcept;
 
   private:
     World* world_ = nullptr;
@@ -58,6 +62,8 @@ class FrameLoop {
     int frameCount_ = 0;
     bool initialized_ = false;
     bool running_ = false;
+    profile::FrameProfiler profiler_;
+    std::uint64_t profileFrameIndex_ = 0;
 };
 
 } // namespace hbn::app

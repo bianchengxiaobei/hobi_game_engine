@@ -55,6 +55,13 @@ struct hbn::AnimationStateMachine {
 };
 ```
 
+可选 `AnimationLOD` 按视点距离把实体分为 full/half/low/cull 四档；未设置
+`AnimatorSystem::setViewPosition()` 时保持 full。低速率档按
+`(frame + entity 稳定相位) % stride` 错峰跳过采样并把 `dt` 累计到下次更新，
+事件/根运动/morph 使用累计区间推进，跳过
+帧保留上一帧 joint 姿态；reduced/skipped 帧不执行 IK。`AnimationLOD` 通过
+scene metadata v5、Prefab、deferred 与实例化保存；原生 Inspector 与 C# Tools 面板均可编辑。
+
 `hbn::scene::AnimatorSystem` 处理 `AnimationPlayer + SkinBinding` 实体：
 
 1. 根据 `SkinBinding.joints` 查对应实体，读取 `Name`、`Parent`、`LocalTransform`，
@@ -249,16 +256,31 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
     cullingMask 与 clearR/G/B/A；clip 退出后恢复进入前的 transform/rig。
   - `TimelineSystem::update` 负责播放/暂停/seek/速度；seek 与 Unity 一致不触发
     marker。Video 轨道后置。
+  - `TimelineService::loadAsset(AssetService&, baseGuid)` 从 active 语言包读取同
+    address/GUID Timeline；`reloadLocalizedAssets`/`handleLocaleChanged` 保存并恢复
+    每个 `TimelinePlayer` 的 time/state，`localizationReport()` 报告事件 ID 与
+    音频 clip 时长差异，strict 模式拒绝结构不匹配；缺失本地化 Timeline 回退基础
+    Timeline。
 - 时间源：游戏时钟（暂停/缩放），音频 DSP 不反向驱动时间线。
 
 ## 7. 资产
 
 | 资产 | 来源 | Parcel 类型 | 运行时 |
 |---|---|---|---|
-| 动画 Clip | `.anim` / glTF -> `.ab` | RawFileAsset（按 GUID 查地址） | `hbn::animation::AnimationClip` |
+| 动画 Clip | `.anim` / glTF -> `.ab`；Parcel glTF `AnimationClipAsset` 的离线转换后置 | RawFileAsset（按 GUID 查地址） | `hbn::animation::AnimationClip`/`.abh` |
 | 骨架 | glTF skeleton / 场景 joint 层级 | 场景 `SkinBinding` + `LocalTransform` | `hbn::animation::Skeleton` |
+| 蒙皮网格 | Parcel glTF/FBX MeshAsset | MeshAsset（含 `skinVertices`） | `RenderAssetRegistry::addMesh` |
+| 材质/纹理 | MaterialAsset + TextureAsset | 两者均按 GUID 加载，材质异步预取纹理 | `hbg::asset::Material/ImageAsset` |
+| 场景 | `.hbnscene` payload 或 Parcel SceneAsset | SceneAsset | `SceneLoader::decode/load` + `AssetScene` |
 | Timeline | JSON（TimelineCpp 格式） | RawFile/自定义 | `timeline::TimelineAsset` |
 | 控制器 | 1D/2D 混合树、手/脚 IK 核心已落地 | - | beta 用 `AnimationPlayer.clips`；`AnimationBlendTree` 已支持 metadata/Prefab/编辑器，IK 规划与剩余项见 `docs/24-animation-advanced.md` |
+
+`hobi_new_game` 的 `AssetScene` 已按上述路径加载 Mesh/Material/Texture/Scene，
+`--scene` 读取 `.hbnscene`，`--scene-asset` 通过 `AssetService::load(Scene)` 读取
+Parcel SceneAsset；`AnimationPlayer.clips` 中 `RawFileAsset` 由 `AnimatorSystem`
+异步加载并驱动 SkinBinding。没有 SceneAsset 时仍可用 fallback mesh/VFX 路径。
+实际 GLB 导入出的 `AnimationClipAsset` 目前不会被 AnimatorSystem 直接消费；
+需先离线转换为 RawFile `.ab` 并确保骨骼顺序与 SkinComponent 一致。
 
 ## 8. 测试与验收
 
@@ -274,7 +296,9 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   淡化与序列边界 End 抑制、带 `boneMask` 的 override/additive 层与层权重
   `fadeSpeed` 淡化，以及状态机 End/Marker 转移与跨 Clip 淡化；两骨 IK 的可达/
   不可达钳制、手部 World/Entity 目标、脚部 ground query/无 query 回退与头部
-  look-at 的 yaw/pitch 钳制。
+  look-at 的 yaw/pitch 钳制；`AnimationLOD` 覆盖按距离 stride、实体相位错峰、
+  累计 `dt`、远端剔除/恢复、root motion/morph 连续、reduced 帧 IK 关闭和跨跳过帧
+  marker 事件。
 - `hbn.render.animated_d3d11`：运行时编码带属性曲线的 `.ab`，`AnimatorSystem`
   同时驱动 joint 与 morph，校验 5 帧后 `MorphWeights`/`BlendShapeWeights` 到位、
   GPU skin+morph deformation 激活，并匹配 `hbn_render_animated_d3d11.png` golden。
@@ -308,6 +332,10 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   在池为空时创建实例并在图销毁时回收；注册的 particle target 适配器按 clip
   时间收到 simulate/stop/seed；CPU 粒子模拟确定性、`PrefabAssetSource` 从场景
   资产实例化，以及 `HBN.CameraTrack` 写入/恢复相机参数。
+- `hbn.asset.humanoid_pack_create` + `hbn.integration.game_humanoid_assets`：
+  Parcel Texture/Material/MeshAsset + RawFile `.ab` + SceneAsset 的加载、蒙皮
+  动画采样与 D3D11 截图（`game_humanoid_render/pixels`）；实际 GLB 的
+  `AnimationClipAsset` 转换仍是待办。
 - `hbn.audio.*`：内存 WAV/OGG 解码、clip/voice 生命周期与 OpenAL 初始化，以及
   Schedule/Volume/Stop Timeline 事件映射。
 

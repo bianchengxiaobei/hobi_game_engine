@@ -6,6 +6,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -382,9 +383,53 @@ std::vector<wchar_t> buildSandboxEnvironment(const std::wstring& pipeName,
     return environment;
 }
 
+struct DerivedCapabilitySids {
+    PSID* groupSids = nullptr;
+    DWORD groupSidCount = 0;
+    PSID* capabilitySids = nullptr;
+    DWORD capabilitySidCount = 0;
+
+    ~DerivedCapabilitySids() { release(); }
+
+    void release() noexcept {
+        if (groupSids != nullptr) {
+            for (DWORD index = 0; index < groupSidCount; ++index) {
+                LocalFree(groupSids[index]);
+            }
+            LocalFree(groupSids);
+            groupSids = nullptr;
+            groupSidCount = 0;
+        }
+        if (capabilitySids != nullptr) {
+            for (DWORD index = 0; index < capabilitySidCount; ++index) {
+                LocalFree(capabilitySids[index]);
+            }
+            LocalFree(capabilitySids);
+            capabilitySids = nullptr;
+            capabilitySidCount = 0;
+        }
+    }
+
+    Result<void> derive(ChildProcessNetworkCapability capability) {
+        const char* capabilityName = childProcessNetworkCapabilityName(capability);
+        if (capabilityName == nullptr || *capabilityName == '\0') {
+            return Result<void>::failure("unknown AppContainer network capability");
+        }
+        const std::wstring wideName = win32::toWide(capabilityName);
+        if (DeriveCapabilitySidsFromName(wideName.c_str(), &groupSids, &groupSidCount,
+                                         &capabilitySids, &capabilitySidCount) == FALSE) {
+            return Result<void>::failure("DeriveCapabilitySidsFromName failed: " +
+                                         std::to_string(GetLastError()));
+        }
+        return Result<void>::success();
+    }
+};
+
 struct AppContainerProfile {
     std::wstring name;
     PSID sid = nullptr;
+    std::vector<std::unique_ptr<DerivedCapabilitySids>> capabilities;
+    std::vector<SID_AND_ATTRIBUTES> capabilityEntries;
     bool retained = false;
     bool owned = false;
 
@@ -397,18 +442,46 @@ struct AppContainerProfile {
         }
     }
 
-    Result<void> create(std::string_view requestedName) {
+    Result<void> create(std::string_view requestedName,
+                        std::span<const ChildProcessNetworkCapability> networkCapabilities) {
         static std::atomic<std::uint64_t> sequence{0};
         name = requestedName.empty() ? L"hbn-sc-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                            std::to_wstring(sequence.fetch_add(1))
                                      : win32::toWide(requestedName);
-        const HRESULT result =
-            CreateAppContainerProfile(name.c_str(), name.c_str(), name.c_str(), nullptr, 0, &sid);
+
+        if (!networkCapabilities.empty()) {
+            capabilities.reserve(networkCapabilities.size());
+            capabilityEntries.reserve(networkCapabilities.size());
+            for (const ChildProcessNetworkCapability capability : networkCapabilities) {
+                auto derivedSids = std::make_unique<DerivedCapabilitySids>();
+                const Result<void> derived = derivedSids->derive(capability);
+                if (!derived.hasValue()) {
+                    return derived;
+                }
+                if (derivedSids->capabilitySidCount != 1) {
+                    return Result<void>::failure(
+                        "AppContainer capability did not derive exactly one SID");
+                }
+                SID_AND_ATTRIBUTES entry{};
+                entry.Sid = derivedSids->capabilitySids[0];
+                entry.Attributes = SE_GROUP_ENABLED;
+                capabilityEntries.push_back(entry);
+                capabilities.push_back(std::move(derivedSids));
+            }
+        }
+
+        const HRESULT result = CreateAppContainerProfile(
+            name.c_str(), name.c_str(), name.c_str(), capabilityEntries.data(),
+            static_cast<DWORD>(capabilityEntries.size()), &sid);
         if (SUCCEEDED(result)) {
             owned = true;
             return Result<void>::success();
         }
         if (result == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
+            if (!capabilityEntries.empty()) {
+                return Result<void>::failure(
+                    "existing AppContainer profile cannot add network capabilities");
+            }
             const HRESULT derived = DeriveAppContainerSidFromAppContainerName(name.c_str(), &sid);
             if (SUCCEEDED(derived)) {
                 owned = false;
@@ -468,10 +541,16 @@ class Win32ChildProcess final : public IChildProcess {
         if (!desc.childSharedMemoryName.empty() && desc.childSharedMemoryBytes == 0) {
             return Result<std::uint32_t>::failure("child output shared memory size is zero");
         }
+        if (!desc.networkCapabilities.empty() &&
+            desc.security != ChildProcessSecurity::AppContainer) {
+            return Result<std::uint32_t>::failure(
+                "child network capabilities require AppContainer security");
+        }
 
         AppContainerProfile appContainer;
         if (desc.security == ChildProcessSecurity::AppContainer) {
-            const Result<void> profile = appContainer.create(desc.appContainerName);
+            const Result<void> profile =
+                appContainer.create(desc.appContainerName, desc.networkCapabilities);
             if (!profile.hasValue()) {
                 return Result<std::uint32_t>::failure(profile.error());
             }
@@ -623,6 +702,9 @@ class Win32ChildProcess final : public IChildProcess {
         SECURITY_CAPABILITIES securityCapabilities{};
         if (desc.security == ChildProcessSecurity::AppContainer) {
             securityCapabilities.AppContainerSid = appContainer.sid;
+            securityCapabilities.Capabilities = appContainer.capabilityEntries.data();
+            securityCapabilities.CapabilityCount =
+                static_cast<DWORD>(appContainer.capabilityEntries.size());
             if (UpdateProcThreadAttribute(attributes, 0,
                                           PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
                                           &securityCapabilities, sizeof(securityCapabilities),
@@ -853,6 +935,35 @@ class Win32ChildProcess final : public IChildProcess {
     std::uint32_t processId_ = 0;
 };
 
+bool setLowMandatoryLabel(HANDLE object) {
+    BYTE lowSid[SECURITY_MAX_SID_SIZE]{};
+    DWORD lowSidBytes = sizeof(lowSid);
+    if (CreateWellKnownSid(WinLowLabelSid, nullptr, lowSid, &lowSidBytes) == FALSE) {
+        return false;
+    }
+    const DWORD aceBytes =
+        static_cast<DWORD>(offsetof(SYSTEM_MANDATORY_LABEL_ACE, SidStart) + lowSidBytes);
+    const DWORD aclBytes = static_cast<DWORD>(sizeof(ACL) + aceBytes + 16);
+    std::vector<BYTE> storage(aclBytes);
+    auto* acl = reinterpret_cast<PACL>(storage.data());
+    if (InitializeAcl(acl, aclBytes, ACL_REVISION) == FALSE) {
+        return false;
+    }
+    auto* ace = reinterpret_cast<SYSTEM_MANDATORY_LABEL_ACE*>(storage.data() + sizeof(ACL));
+    ace->Header.AceType = SYSTEM_MANDATORY_LABEL_ACE_TYPE;
+    ace->Header.AceFlags = 0;
+    ace->Header.AceSize = static_cast<WORD>(aceBytes);
+    ace->Mask = SYSTEM_MANDATORY_LABEL_NO_WRITE_UP;
+    if (CopySid(lowSidBytes, &ace->SidStart, lowSid) == FALSE) {
+        return false;
+    }
+    if (AddAce(acl, ACL_REVISION, MAXDWORD, ace, aceBytes) == FALSE) {
+        return false;
+    }
+    return SetSecurityInfo(object, SE_KERNEL_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr,
+                           nullptr, acl) == ERROR_SUCCESS;
+}
+
 class Win32SharedMemory final : public ISharedMemory {
   public:
     ~Win32SharedMemory() override { close(); }
@@ -965,6 +1076,12 @@ class Win32SharedMemory final : public ISharedMemory {
             }
             return Result<void>::failure("CreateFileMapping failed: " +
                                          std::to_string(createError));
+        }
+        if (desc.writable && !setLowMandatoryLabel(mapping)) {
+            const std::string error =
+                "SetSecurityInfo(low label) failed: " + std::to_string(GetLastError());
+            CloseHandle(mapping);
+            return Result<void>::failure(error);
         }
 
         void* view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, desc.bytes);

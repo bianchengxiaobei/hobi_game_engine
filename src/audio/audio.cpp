@@ -1162,6 +1162,8 @@ class AudioService::Impl {
             applyLowPass(index);
         }
         applyEnvironmentEffect();
+#else
+        (void)request;
 #endif
     }
 
@@ -1200,7 +1202,6 @@ class AudioService::Impl {
             }
         }
 #endif
-        efxApi_ = {};
         efxAvailable_ = false;
         environmentAvailable_ = false;
         auxiliarySends_ = 0;
@@ -3097,6 +3098,25 @@ class AudioSystem::Impl {
     }
 
     void setMaxVoices(const std::size_t maxVoices) noexcept { maxVoices_ = maxVoices; }
+    void clearClipCache() noexcept {
+        for (const auto& [key, clip] : clipCache_) {
+            (void)key;
+            service_.unloadClip(clip);
+        }
+        clipCache_.clear();
+        for (auto& [id, slot] : slots_) {
+            (void)id;
+            slot.clipId = 0;
+        }
+    }
+    void handleLocaleChanged() noexcept {
+        service_.stopAll();
+        clearClipCache();
+        for (auto& [id, slot] : slots_) {
+            (void)id;
+            slot.voice = 0;
+        }
+    }
     const AudioSystemStats& stats() const noexcept { return stats_; }
 
   private:
@@ -3245,6 +3265,8 @@ void AudioSystem::setAssetService(asset::AssetService* assets) noexcept {
 void AudioSystem::setMaxVoices(const std::size_t maxVoices) noexcept {
     impl_->setMaxVoices(maxVoices);
 }
+void AudioSystem::clearClipCache() noexcept { impl_->clearClipCache(); }
+void AudioSystem::handleLocaleChanged() noexcept { impl_->handleLocaleChanged(); }
 bool AudioSystem::update(World& world, std::string* error) {
     return impl_->update(world, 0.0f, error);
 }

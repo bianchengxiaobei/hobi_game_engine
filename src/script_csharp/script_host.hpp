@@ -17,7 +17,7 @@ namespace hbn::script::detail {
 
 using LogCallback = void (*)(int level, const char* message, void* user);
 
-inline constexpr std::uint32_t kScriptHostAbiVersion = 7;
+inline constexpr std::uint32_t kScriptHostAbiVersion = 8;
 
 struct HbnBlackboardValueV1 {
     std::uint32_t type = 0;
@@ -92,6 +92,30 @@ struct HostApiV1 {
     using Physics2DApplyFn = int (*)(std::uint64_t entity, std::uint32_t operation, float x,
                                      float y);
     using Physics2DVelocityFn = int (*)(std::uint64_t entity, float* values);
+    using Physics2DLayerCollisionFn = int (*)(std::uint32_t layerA, std::uint32_t layerB,
+                                              int enabled);
+    using Physics2DLayerCollisionQueryFn = int (*)(std::uint32_t layerA, std::uint32_t layerB);
+    struct Physics2DVehicleWheelV1 {
+        std::uint64_t wheel = 0;
+        float anchorAX = 0.0F;
+        float anchorAY = 0.0F;
+        float anchorBX = 0.0F;
+        float anchorBY = 0.0F;
+        float axisX = 0.0F;
+        float axisY = 1.0F;
+        float frequency = 4.0F;
+        float damping = 0.7F;
+        float minLimit = -1.0F;
+        float maxLimit = 1.0F;
+        float maxMotorTorque = 1000.0F;
+        std::uint8_t enableLimit = 0;
+        std::uint8_t enableMotor = 1;
+        std::uint8_t drive = 1;
+    };
+    using Physics2DVehicleFn = int (*)(std::uint64_t vehicle, std::uint64_t chassis,
+                                       const Physics2DVehicleWheelV1* wheels, int count,
+                                       std::uint32_t operation, float motorSpeed,
+                                       float maxMotorTorque);
     using Physics2DJointFn = int (*)(std::uint64_t joint, std::uint64_t first, std::uint64_t second,
                                      std::uint32_t operation, std::uint32_t type, float anchorAX,
                                      float anchorAY, float anchorBX, float anchorBY, float axisX,
@@ -163,6 +187,28 @@ struct HostApiV1 {
     using NavSamplePositionFn = int (*)(float x, float y, float z, float maxDistance, float* out);
     using NavPathPendingFn = int (*)(std::uint64_t entity);
     using NavWarpFn = int (*)(std::uint64_t entity, float x, float y, float z);
+    using CreateEntityFn = int (*)(const std::uint8_t* name, int nameLength, std::uint64_t parent,
+                                   const float* position, const float* rotation, const float* scale,
+                                   std::uint64_t* outEntity);
+    using AddComponentFn = int (*)(std::uint64_t entity, std::uint32_t type,
+                                   const std::uint8_t* data, int size);
+    using RemoveComponentFn = int (*)(std::uint64_t entity, std::uint32_t type);
+    using GetEntityNameFn = int (*)(std::uint64_t entity, std::uint8_t* buffer, int capacity);
+    using SetEntityNameFn = int (*)(std::uint64_t entity, const std::uint8_t* name, int length);
+    using FindEntityByNameFn = int (*)(const std::uint8_t* name, int length,
+                                       std::uint64_t* outEntity);
+    using ComponentCountFn = int (*)(std::uint32_t type);
+    using QueryComponentFn = int (*)(std::uint32_t type, std::uint64_t* outEntities, int capacity);
+    using GetParentFn = int (*)(std::uint64_t entity, std::uint64_t* outParent);
+    using SetParentFn = int (*)(std::uint64_t child, std::uint64_t parent, int keepWorld);
+    using GetChildrenFn = int (*)(std::uint64_t entity, std::uint64_t* outChildren, int capacity);
+    using AttachScriptFn = int (*)(std::uint64_t entity, const std::uint8_t* className, int length);
+    using DetachScriptFn = int (*)(std::uint64_t entity);
+    using PrefabExistsFn = int (*)(const std::uint8_t* address, int length);
+    using PrefabInstantiateFn = int (*)(const std::uint8_t* address, int length,
+                                        std::uint64_t parent, const float* position,
+                                        const float* rotation, const float* scale,
+                                        std::uint64_t* outRoot);
 
     std::uint32_t size = sizeof(HostApiV1);
     LogCallback log = nullptr;
@@ -236,6 +282,24 @@ struct HostApiV1 {
     VideoStatusFn videoStatus = nullptr;
     Physics2DContactV2Fn physics2DContactV2 = nullptr;
     Physics2DContactEventV2Fn physics2DContactEventV2 = nullptr;
+    Physics2DLayerCollisionFn physics2DLayerCollision = nullptr;
+    Physics2DLayerCollisionQueryFn physics2DLayerCollisionQuery = nullptr;
+    Physics2DVehicleFn physics2DVehicle = nullptr;
+    CreateEntityFn createEntity = nullptr;
+    AddComponentFn addComponent = nullptr;
+    RemoveComponentFn removeComponent = nullptr;
+    GetEntityNameFn getEntityName = nullptr;
+    SetEntityNameFn setEntityName = nullptr;
+    FindEntityByNameFn findEntityByName = nullptr;
+    ComponentCountFn componentCount = nullptr;
+    QueryComponentFn queryComponent = nullptr;
+    GetParentFn getParent = nullptr;
+    SetParentFn setParent = nullptr;
+    GetChildrenFn getChildren = nullptr;
+    AttachScriptFn attachScript = nullptr;
+    DetachScriptFn detachScript = nullptr;
+    PrefabExistsFn prefabExists = nullptr;
+    PrefabInstantiateFn prefabInstantiate = nullptr;
 };
 
 struct ManagedFunctions {
@@ -296,6 +360,10 @@ struct ManagedFunctions {
     RunBehaviorTreeNodeFn runBehaviorTreeNode = nullptr;
 };
 
+inline bool isManagedScriptHostAbiCompatible(const ManagedFunctions& functions) noexcept {
+    return functions.getAbiVersion != nullptr && functions.getAbiVersion() == kScriptHostAbiVersion;
+}
+
 #if defined(HBN_HAS_DOTNET)
 bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& functions,
                            std::string* error);
@@ -305,6 +373,21 @@ void setManagedInput(const ScriptInputState& input);
 void setManagedSceneLoader(std::function<bool(std::string_view, std::string*)> handler);
 void setManagedAssetExists(std::function<bool(std::string_view)> handler);
 void setManagedAudioPlay(std::function<bool(std::string_view, bool)> handler);
+void setManagedEntityCreate(ScriptEntityCreateCallback handler);
+void setManagedComponentAdd(ScriptComponentAddCallback handler);
+void setManagedComponentRemove(ScriptComponentRemoveCallback handler);
+void setManagedEntityNameGet(ScriptEntityNameGetCallback handler);
+void setManagedEntityNameSet(ScriptEntityNameSetCallback handler);
+void setManagedEntityFindByName(ScriptEntityFindByNameCallback handler);
+void setManagedComponentCount(ScriptComponentCountCallback handler);
+void setManagedComponentQuery(ScriptComponentQueryCallback handler);
+void setManagedEntityParentGet(ScriptEntityParentGetCallback handler);
+void setManagedEntityParentSet(ScriptEntityParentSetCallback handler);
+void setManagedEntityChildrenGet(ScriptEntityChildrenGetCallback handler);
+void setManagedScriptAttach(ScriptAttachCallback handler);
+void setManagedScriptDetach(ScriptDetachCallback handler);
+void setManagedPrefabExists(ScriptPrefabExistsCallback handler);
+void setManagedPrefabInstantiate(ScriptPrefabInstantiateCallback handler);
 void setManagedVideoStatus(ScriptVideoStatusCallback handler);
 void setManagedUiSetText(std::function<bool(std::string_view, std::string_view)> handler);
 void setManagedUiSetVisible(std::function<bool(std::string_view, bool)> handler);
@@ -314,6 +397,9 @@ void setManagedPhysicsVelocity(ScriptPhysicsVelocityCallback handler);
 void setManagedPhysics2DRaycast(ScriptPhysics2DRaycastCallback handler);
 void setManagedPhysics2DApply(ScriptPhysics2DApplyCallback handler);
 void setManagedPhysics2DVelocity(ScriptPhysics2DVelocityCallback handler);
+void setManagedPhysics2DLayerCollision(ScriptPhysics2DLayerCollisionCallback handler);
+void setManagedPhysics2DLayerCollisionQuery(ScriptPhysics2DLayerCollisionQueryCallback handler);
+void setManagedPhysics2DVehicle(ScriptPhysics2DVehicleCallback handler);
 void setManagedPhysics2DJoint(ScriptPhysics2DJointCallback handler);
 void setManagedPhysics2DContactCount(ScriptPhysics2DContactCountCallback handler);
 void setManagedPhysics2DContact(ScriptPhysics2DContactCallback handler);

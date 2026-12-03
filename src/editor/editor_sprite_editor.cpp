@@ -1,5 +1,7 @@
 #include <hbn/editor/editor_sprite_editor.hpp>
 
+#include <hbn/scene/sprite_alpha_contour.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -438,6 +440,124 @@ bool EditorSpriteEditor::setSelectedSkin(SpriteSkin skin, std::string* error) {
     return true;
 }
 
+bool EditorSpriteEditor::paintSelectedSkinWeight(const Vec2 texturePoint,
+                                                 const std::string_view boneId,
+                                                 const float weight, const float radius,
+                                                 std::string* error) {
+    if (!open_) {
+        return fail("sprite editor is not open", error);
+    }
+    const SpriteSheetEntry* entry = selected();
+    if (entry == nullptr) {
+        return fail("select a sprite first", error);
+    }
+    if (entry->skin.empty()) {
+        return fail("generate skin weights before painting", error);
+    }
+    if (entry->findBone(boneId) == nullptr) {
+        return fail("bone id '" + std::string(boneId) + "' was not found", error);
+    }
+    if (!std::isfinite(texturePoint.x) || !std::isfinite(texturePoint.y) ||
+        !std::isfinite(weight) || !std::isfinite(radius) || radius <= 0.0F) {
+        return fail("skin brush position, weight and radius must be finite", error);
+    }
+
+    SpriteSkin skin = entry->skin;
+    const float target = std::clamp(weight, 0.0F, 1.0F);
+    const float radiusSquared = radius * radius;
+    const std::uint32_t columns = skin.columns;
+    const std::uint32_t rows = skin.rows;
+    bool changed = false;
+    for (std::uint32_t row = 0; row <= rows; ++row) {
+        for (std::uint32_t column = 0; column <= columns; ++column) {
+            const Vec2 point{entry->rect.x + entry->rect.z * static_cast<float>(column) /
+                                               static_cast<float>(columns),
+                             entry->rect.y + entry->rect.w * static_cast<float>(row) /
+                                               static_cast<float>(rows)};
+            const float dx = point.x - texturePoint.x;
+            const float dy = point.y - texturePoint.y;
+            const float distanceSquared = dx * dx + dy * dy;
+            if (distanceSquared > radiusSquared) {
+                continue;
+            }
+            const float falloff = 1.0F - std::sqrt(distanceSquared) / radius;
+            const float blend = falloff * falloff * (3.0F - 2.0F * falloff);
+            SpriteSkinVertex& vertex =
+                skin.vertices[static_cast<std::size_t>(row) * (columns + 1U) + column];
+            float current = 0.0F;
+            std::vector<SpriteSkinWeight> others;
+            others.reserve(vertex.influences.size());
+            for (const SpriteSkinWeight& influence : vertex.influences) {
+                if (influence.boneId == boneId) {
+                    current = influence.weight;
+                } else {
+                    others.push_back(influence);
+                }
+            }
+            if (current <= 1.0e-4F && target <= 1.0e-4F) {
+                continue;
+            }
+            float painted = current + (target - current) * blend;
+            if (painted >= 1.0F - 1.0e-4F) {
+                vertex.influences = {SpriteSkinWeight{std::string(boneId), 1.0F}};
+                changed = true;
+                continue;
+            }
+            if (painted <= 1.0e-4F) {
+                if (others.empty()) {
+                    continue;
+                }
+                float total = 0.0F;
+                for (const SpriteSkinWeight& influence : others) {
+                    total += influence.weight;
+                }
+                if (total <= 1.0e-4F) {
+                    continue;
+                }
+                for (SpriteSkinWeight& influence : others) {
+                    influence.weight /= total;
+                }
+                vertex.influences = std::move(others);
+                changed = true;
+                continue;
+            }
+            if (others.empty()) {
+                vertex.influences = {SpriteSkinWeight{std::string(boneId), 1.0F}};
+                changed = true;
+                continue;
+            }
+            std::sort(others.begin(), others.end(),
+                      [](const SpriteSkinWeight& left, const SpriteSkinWeight& right) {
+                          return left.weight > right.weight;
+                      });
+            if (others.size() >= kMaxSpriteSkinInfluences) {
+                others.resize(kMaxSpriteSkinInfluences - 1U);
+            }
+            float otherTotal = 0.0F;
+            for (const SpriteSkinWeight& influence : others) {
+                otherTotal += influence.weight;
+            }
+            if (otherTotal <= 1.0e-4F) {
+                vertex.influences = {SpriteSkinWeight{std::string(boneId), 1.0F}};
+                changed = true;
+                continue;
+            }
+            const float scale = (1.0F - painted) / otherTotal;
+            vertex.influences.clear();
+            vertex.influences.push_back(SpriteSkinWeight{std::string(boneId), painted});
+            for (SpriteSkinWeight influence : others) {
+                influence.weight *= scale;
+                vertex.influences.push_back(std::move(influence));
+            }
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return true;
+    }
+    return setSelectedSkin(std::move(skin), error);
+}
+
 bool EditorSpriteEditor::removeSelectedBone(std::string_view boneId, std::string* error) {
     if (selected() == nullptr) {
         return fail("select a sprite first", error);
@@ -638,6 +758,60 @@ bool EditorSpriteEditor::setSelectedPhysicsShape(std::vector<Vec2> points, std::
     record(before);
     error_.clear();
     return true;
+}
+
+bool EditorSpriteEditor::generateSelectedOutlineFromAlpha(
+    const std::uint8_t alphaThreshold, const float tolerance, const std::size_t maxPoints,
+    std::string* error, const std::size_t componentIndex) {
+    if (!open_) {
+        return fail("sprite editor is not open", error);
+    }
+    const SpriteSheetEntry* entry = selected();
+    if (entry == nullptr) {
+        return fail("select a sprite first", error);
+    }
+    if (texturePixels_.empty() || document_.textureWidth == 0U || document_.textureHeight == 0U) {
+        return fail("load the sprite texture before generating an outline", error);
+    }
+    hbn::scene::SpriteAlphaContourOptions options;
+    options.alphaThreshold = alphaThreshold;
+    options.simplificationTolerance = tolerance;
+    options.maxPoints = maxPoints;
+    options.componentIndex = componentIndex;
+    std::vector<Vec2> points;
+    if (!hbn::scene::extractSpriteAlphaContour(texturePixels_, document_.textureWidth,
+                                               document_.textureHeight, entry->rect, options,
+                                               points, nullptr, error)) {
+        return false;
+    }
+    return setSelectedOutline(std::move(points), error);
+}
+
+bool EditorSpriteEditor::generateSelectedPhysicsShapeFromAlpha(
+    const std::uint8_t alphaThreshold, const float tolerance, const std::size_t maxPoints,
+    std::string* error, const std::size_t componentIndex) {
+    if (!open_) {
+        return fail("sprite editor is not open", error);
+    }
+    const SpriteSheetEntry* entry = selected();
+    if (entry == nullptr) {
+        return fail("select a sprite first", error);
+    }
+    if (texturePixels_.empty() || document_.textureWidth == 0U || document_.textureHeight == 0U) {
+        return fail("load the sprite texture before generating a physics shape", error);
+    }
+    hbn::scene::SpriteAlphaContourOptions options;
+    options.alphaThreshold = alphaThreshold;
+    options.simplificationTolerance = tolerance;
+    options.maxPoints = maxPoints;
+    options.componentIndex = componentIndex;
+    std::vector<Vec2> points;
+    if (!hbn::scene::extractSpriteAlphaContour(texturePixels_, document_.textureWidth,
+                                               document_.textureHeight, entry->rect, options,
+                                               points, nullptr, error)) {
+        return false;
+    }
+    return setSelectedPhysicsShape(std::move(points), error);
 }
 
 bool EditorSpriteEditor::addSelectedOutlinePoint(const Vec2 point, std::string* error) {

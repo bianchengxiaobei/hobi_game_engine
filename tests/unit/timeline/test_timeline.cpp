@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -23,6 +25,18 @@
 #include <hbn/world/components.hpp>
 #include <hbn/world/skin.hpp>
 #include <hbn/world/world.hpp>
+
+#if defined(HBN_TIMELINE_TEST_HAS_LANG_PACK)
+#include "lang_pack.hpp"
+#endif
+
+#if defined(HBN_TIMELINE_TEST_HAS_PARCEL)
+#include <parcel/assets/asset_codec.hpp>
+#include <parcel/assets/raw_file_asset.hpp>
+#include <parcel/assets/serializers.hpp>
+#include <parcel/core/hash.hpp>
+#include <parcel/pack/pack.hpp>
+#endif
 
 namespace {
 
@@ -393,6 +407,139 @@ class MockParticleTarget final : public hbn::timeline::TimelineParticleTarget {
     bool fixedTimeStepSeen = false;
     double timeValue = 0.0;
 };
+constexpr std::string_view kLocalizedTimelineJson = R"json(
+{
+  "version": 1,
+  "id": "timeline.intro",
+  "name": "TimelineLocalizedTest",
+  "duration": 3.0,
+  "markerTrack": 1,
+  "bindings": [
+    { "index": 0, "id": "binding.audio", "name": "AudioTarget", "kind": "audio" }
+  ],
+  "tracks": [
+    { "index": 0, "id": "track.audio", "kind": "audio", "name": "Audio", "binding": 0, "clips": [0] },
+    { "index": 1, "id": "track.markers", "kind": "signal", "name": "Signals", "binding": -1, "clips": [] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "id": "clip.voice",
+      "trackId": "track.audio",
+      "track": 0,
+      "displayName": "Voice",
+      "start": 1.0,
+      "duration": 2.5,
+      "asset": { "type": "audioClip", "clip": "audio/voice.ogg" }
+    }
+  ],
+  "markers": [
+    {
+      "index": 0,
+      "id": "marker.cue",
+      "trackId": "track.markers",
+      "track": 1,
+      "time": 1.5,
+      "type": "signal",
+      "signal": "signals/cue",
+      "flags": ["retroactive"]
+    }
+  ]
+}
+)json";
+
+constexpr std::string_view kTimelineLanguageJson = R"json(
+{
+  "version": 1,
+  "id": "timeline.intro",
+  "name": "TimelineLocalizedTest",
+  "duration": 2.0,
+  "markerTrack": 1,
+  "bindings": [
+    { "index": 0, "id": "binding.audio", "name": "AudioTarget", "kind": "audio" }
+  ],
+  "tracks": [
+    { "index": 0, "id": "track.audio", "kind": "audio", "name": "Audio", "binding": 0, "clips": [0] },
+    { "index": 1, "id": "track.markers", "kind": "signal", "name": "Signals", "binding": -1, "clips": [] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "id": "clip.voice",
+      "trackId": "track.audio",
+      "track": 0,
+      "displayName": "Voice",
+      "start": 0.0,
+      "duration": 2.0,
+      "asset": { "type": "audioClip", "clip": "audio/voice.ogg" }
+    }
+  ],
+  "markers": [
+    {
+      "index": 0,
+      "id": "marker.cue",
+      "trackId": "track.markers",
+      "track": 1,
+      "time": 0.5,
+      "type": "signal",
+      "signal": "signals/cue",
+      "flags": ["retroactive"]
+    },
+    {
+      "index": 1,
+      "id": "marker.tail",
+      "trackId": "track.markers",
+      "track": 1,
+      "time": 1.8,
+      "type": "signal",
+      "signal": "signals/tail",
+      "flags": ["retroactive"]
+    }
+  ]
+}
+)json";
+
+constexpr std::string_view kTimelineLanguageMismatchJson = R"json(
+{
+  "version": 1,
+  "id": "timeline.intro",
+  "name": "TimelineLocalizedMismatch",
+  "duration": 2.0,
+  "markerTrack": 1,
+  "bindings": [
+    { "index": 0, "id": "binding.audio", "name": "AudioTarget", "kind": "audio" }
+  ],
+  "tracks": [
+    { "index": 0, "id": "track.audio", "kind": "audio", "name": "Audio", "binding": 0, "clips": [0] },
+    { "index": 1, "id": "track.markers", "kind": "signal", "name": "Signals", "binding": -1, "clips": [] }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "id": "clip.voice",
+      "trackId": "track.audio",
+      "track": 0,
+      "displayName": "Voice",
+      "start": 0.0,
+      "duration": 2.0,
+      "asset": { "type": "audioClip", "clip": "audio/voice.ogg" }
+    }
+  ],
+  "markers": [
+    {
+      "index": 0,
+      "id": "marker.other",
+      "trackId": "track.markers",
+      "track": 1,
+      "time": 0.5,
+      "type": "signal",
+      "signal": "signals/cue",
+      "flags": ["retroactive"]
+    }
+  ]
+}
+)json";
+
 constexpr std::string_view kAnimationJson = R"json(
 {
   "version": 1,
@@ -424,6 +571,116 @@ hbn::asset::AssetGuid makeGuid(const std::uint8_t first = 0x91) {
     guid.bytes[15] = 0x2c;
     return guid;
 }
+
+void writeTimelineFile(const std::filesystem::path& path, const std::string_view text) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    REQUIRE(file);
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    REQUIRE(file);
+}
+
+#if defined(HBN_TIMELINE_TEST_HAS_PARCEL)
+struct PackedTimeline {
+    std::filesystem::path root;
+    std::string address;
+    hbn::asset::AssetGuid guid;
+};
+
+PackedTimeline packTimeline(const std::filesystem::path& root, const std::string_view packageName,
+                            const std::uint8_t guidSeed, const std::string_view address,
+                            const std::string_view json) {
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = root / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(project);
+    std::filesystem::create_directories(cooked);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+    parcel::assets::RawFileAsset raw;
+    raw.name = "timeline.json";
+    raw.data.resize(json.size());
+    for (std::size_t index = 0; index < json.size(); ++index) {
+        raw.data[index] = static_cast<std::byte>(json[index]);
+    }
+    const auto encoded = parcel::assets::EncodeAssetBytes(raw, registry);
+    REQUIRE(encoded);
+
+    const hbn::asset::AssetGuid guid = makeGuid(guidSeed);
+    parcel::core::AssetGuid parcelGuid;
+    parcelGuid.bytes = guid.bytes;
+    const std::filesystem::path cookedFile = cooked / (parcelGuid.ToHex() + ".prca");
+    {
+        std::ofstream file(cookedFile, std::ios::binary);
+        REQUIRE(file);
+        const std::vector<std::byte>& bytes = encoded.Value();
+        file.write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+        REQUIRE(file);
+    }
+
+    const hbn::asset::AssetGuid noteGuid = makeGuid(static_cast<std::uint8_t>(guidSeed + 1U));
+    parcel::core::AssetGuid noteParcelGuid;
+    noteParcelGuid.bytes = noteGuid.bytes;
+    parcel::assets::RawFileAsset note;
+    note.name = "note.txt";
+    const std::string noteText = "translated note";
+    note.data.resize(noteText.size());
+    for (std::size_t index = 0; index < noteText.size(); ++index) {
+        note.data[index] = static_cast<std::byte>(noteText[index]);
+    }
+    const auto encodedNote = parcel::assets::EncodeAssetBytes(note, registry);
+    REQUIRE(encodedNote);
+    {
+        std::ofstream file(cooked / (noteParcelGuid.ToHex() + ".prca"), std::ios::binary);
+        REQUIRE(file);
+        const std::vector<std::byte>& bytes = encodedNote.Value();
+        file.write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+        REQUIRE(file);
+    }
+
+    parcel::pack::PackConfig pack;
+    pack.project_root = project.string();
+    pack.cooked_root = cooked.string();
+    pack.output_root = output.string();
+    pack.package_name = std::string(packageName);
+    pack.package_version = "1.0.0";
+    pack.target = "windows";
+    pack.jobs = 1;
+    pack.use_source_path = false;
+    pack.auto_collect_shaders = false;
+    pack.clean_output = true;
+    parcel::pack::CollectorConfig collector;
+    collector.name = "timeline";
+    collector.type = parcel::pack::CollectorType::Main;
+    collector.files = {parcelGuid.ToHex() + ".prca"};
+    collector.address_rule = parcel::pack::AddressRule::Address;
+    collector.address = std::string(address);
+    collector.bundle = "timeline";
+    collector.share = false;
+    pack.collectors.push_back(std::move(collector));
+
+    parcel::pack::CollectorConfig noteCollector;
+    noteCollector.name = "note";
+    noteCollector.type = parcel::pack::CollectorType::Main;
+    noteCollector.files = {noteParcelGuid.ToHex() + ".prca"};
+    noteCollector.address_rule = parcel::pack::AddressRule::Address;
+    noteCollector.address = "text/note";
+    noteCollector.bundle = "note";
+    noteCollector.share = false;
+    pack.collectors.push_back(std::move(noteCollector));
+
+    const auto packed = parcel::pack::RunPack(pack);
+    if (!packed) {
+        MESSAGE("timeline pack failed: " << packed.GetError().ToString());
+    }
+    REQUIRE(packed);
+    return PackedTimeline{std::filesystem::path(packed.Value().output_directory),
+                          std::string(address), guid};
+}
+#endif
 
 struct TimelineFixture {
     hbn::World world;
@@ -1140,3 +1397,146 @@ TEST_CASE("timeline animation track applies the decoded clip pose") {
     CHECK(rootTransform.position.x == doctest::Approx(1.0f).epsilon(1e-4));
     CHECK(childTransform.position.x == doctest::Approx(2.0f).epsilon(1e-4));
 }
+
+#if defined(HBN_TIMELINE_TEST_HAS_LANG_PACK) && defined(HBN_TIMELINE_TEST_HAS_PARCEL)
+TEST_CASE("timeline reloads localized assets and restores player time") {
+    if (!hbn::timeline::timelineRuntimeAvailable()) {
+        return;
+    }
+
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_timeline_language_pack";
+    std::filesystem::remove_all(root, fsError);
+    std::filesystem::create_directories(root);
+
+    constexpr std::string_view kAddress = "timeline/intro";
+    const PackedTimeline base =
+        packTimeline(root / "base", "hbn_timeline_l10n_base", 42, kAddress, kTimelineLanguageJson);
+    writeTimelineFile(root / "en_timeline.json", kLocalizedTimelineJson);
+    writeTimelineFile(root / "fr_timeline.json", kTimelineLanguageMismatchJson);
+    writeTimelineFile(root / "ja_note.txt", "translated note");
+    writeTimelineFile(
+        root / "resources.json",
+        std::string(R"({"schema":1,"resources":[{"address":")") + std::string(kAddress) +
+            R"(","type":"timeline","sources":{"en":"en_timeline.json","fr":"fr_timeline.json"}},)" +
+            R"({"address":"text/note","type":"text","sources":{"ja":"ja_note.txt"}}]})");
+
+    const auto buildLanguage = [&root, &base](const std::string_view locale,
+                                              hbn::lang_pack::BuildReport& report,
+                                              std::string& error) {
+        hbn::lang_pack::BuildOptions options;
+        options.basePackage = base.root;
+        options.resourcesFile = root / "resources.json";
+        options.outputRoot = root / "languages";
+        options.locale = std::string(locale);
+        options.name = std::string(locale);
+        options.jobs = 1;
+        return hbn::lang_pack::buildLanguagePack(options, report, &error);
+    };
+    hbn::lang_pack::BuildReport enReport;
+    std::string error;
+    REQUIRE_MESSAGE(buildLanguage("en", enReport, error), error);
+    hbn::lang_pack::BuildReport frReport;
+    REQUIRE_MESSAGE(buildLanguage("fr", frReport, error), error);
+    hbn::lang_pack::BuildReport jaReport;
+    REQUIRE_MESSAGE(buildLanguage("ja", jaReport, error), error);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = "hbn_timeline_l10n_base";
+    config.root = base.root.string();
+    config.workerThreads = 1;
+    hbn::asset::AssetService assets;
+    REQUIRE(assets.initialize(config, &error));
+
+    hbn::World world;
+    hbn::timeline::TimelineService service;
+    REQUIRE(service.loadAsset(assets, base.guid, &error));
+    CHECK(error.empty());
+    CHECK(service.localizationReport().valid());
+
+    const hbn::PersistentId audioTarget = world.commands().create({});
+    const hbn::PersistentId player =
+        world.commands().create({}, [&world, &base, audioTarget](const entt::entity entity) {
+            hbn::timeline::TimelinePlayer component;
+            component.asset = base.guid;
+            component.state = hbn::timeline::TimelinePlaybackState::Playing;
+            component.bindings = {audioTarget};
+            world.registry().emplace<hbn::timeline::TimelinePlayer>(entity, std::move(component));
+        });
+    world.commands().flush(world.registry());
+
+    REQUIRE(service.update(world, 0.75f, &error));
+    CHECK(error.empty());
+    hbn::timeline::TimelinePlayer& timelinePlayer =
+        world.registry().get<hbn::timeline::TimelinePlayer>(world.lookup(player));
+    CHECK(timelinePlayer.time == doctest::Approx(0.75).epsilon(1e-6));
+    REQUIRE(service.pause(world, player));
+
+    const hbn::asset::LanguagePackMount enMount{enReport.packageName, enReport.assetsRoot.string(),
+                                                "en"};
+    REQUIRE(assets.mountLanguagePack(enMount, &error));
+    REQUIRE(assets.setActiveLanguagePack("en"));
+    REQUIRE(service.handleLocaleChanged(world, assets, {}, &error));
+    CHECK(error.empty());
+    CHECK(service.localizationReport().valid());
+    CHECK(service.localizationReport().audioDurationChanges == 1);
+    CHECK(timelinePlayer.time == doctest::Approx(0.75).epsilon(1e-6));
+    CHECK(timelinePlayer.state == hbn::timeline::TimelinePlaybackState::Paused);
+
+    REQUIRE(service.play(world, player));
+    REQUIRE(service.update(world, 0.85f, &error));
+    CHECK(timelinePlayer.time == doctest::Approx(1.6).epsilon(1e-5));
+    CHECK(std::any_of(service.signals().begin(), service.signals().end(),
+                      [](const hbn::timeline::TimelineSignalEvent& signal) {
+                          return signal.time == doctest::Approx(1.6).epsilon(1e-5);
+                      }));
+    CHECK(std::any_of(service.audioEvents().begin(), service.audioEvents().end(),
+                      [](const hbn::timeline::TimelineAudioEvent& event) {
+                          return event.action ==
+                                     hbn::timeline::TimelineAudioEvent::Action::Schedule &&
+                                 event.clip == "audio/voice.ogg" &&
+                                 event.duration == doctest::Approx(2.5).epsilon(1e-5);
+                      }));
+
+    const hbn::asset::LanguagePackMount frMount{frReport.packageName, frReport.assetsRoot.string(),
+                                                "fr"};
+    REQUIRE(assets.mountLanguagePack(frMount, &error));
+    REQUIRE(assets.setActiveLanguagePack("fr"));
+    hbn::timeline::TimelineLocalizationOptions strict;
+    strict.strict = true;
+    error.clear();
+    CHECK_FALSE(service.reloadLocalizedAssets(world, assets, strict, &error));
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(service.localizationReport().valid());
+    CHECK(timelinePlayer.time == doctest::Approx(1.6).epsilon(1e-5));
+
+    REQUIRE(service.reloadLocalizedAssets(world, assets, {}, &error));
+    CHECK(service.localizationReport().valid());
+    CHECK(service.localizationReport().errors.empty());
+    CHECK_FALSE(service.localizationReport().warnings.empty());
+    CHECK(timelinePlayer.time == doctest::Approx(1.6).epsilon(1e-5));
+
+    const hbn::asset::LanguagePackMount jaMount{jaReport.packageName, jaReport.assetsRoot.string(),
+                                                "ja"};
+    REQUIRE(assets.mountLanguagePack(jaMount, &error));
+    REQUIRE(assets.setActiveLanguagePack("ja"));
+    REQUIRE(service.reloadLocalizedAssets(world, assets, {}, &error));
+    CHECK(timelinePlayer.time == doctest::Approx(1.6).epsilon(1e-5));
+    REQUIRE(service.update(world, 0.3f, &error));
+    CHECK(timelinePlayer.time == doctest::Approx(1.9).epsilon(1e-5));
+    CHECK(std::any_of(service.signals().begin(), service.signals().end(),
+                      [](const hbn::timeline::TimelineSignalEvent& signal) {
+                          return signal.time == doctest::Approx(1.9).epsilon(1e-5);
+                      }));
+
+    REQUIRE(assets.setActiveLanguagePack(""));
+    REQUIRE(service.reloadLocalizedAssets(world, assets, {}, &error));
+    CHECK(timelinePlayer.time == doctest::Approx(1.9).epsilon(1e-5));
+
+    service.reset();
+    assets.shutdown();
+    CHECK(assets.leaks());
+    std::filesystem::remove_all(root, fsError);
+}
+#endif

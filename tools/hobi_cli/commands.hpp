@@ -41,5 +41,7 @@ Response runScene(const Options& options);
 Response runEntity(const Options& options);
 Response runComponent(const Options& options);
 Response runBatch(const Options& options);
+Response runScript(const Options& options);
+Response runRuntime(const Options& options);
 
 } // namespace hobi::cli

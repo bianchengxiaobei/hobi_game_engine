@@ -50,6 +50,13 @@ struct Options {
     double budgetMs = 2.0;
     bool ik = false;
     bool blend = false;
+    bool lod = false;
+    bool lodRealistic = false;
+    float lodFull = 20.0f;
+    float lodHalf = 40.0f;
+    float lodLow = 80.0f;
+    float lodCull = 120.0f;
+    std::uint32_t lodStride = 4;
 };
 
 bool parseU32(const char* text, std::uint32_t& value) {
@@ -60,6 +67,16 @@ bool parseU32(const char* text, std::uint32_t& value) {
         return false;
     }
     value = static_cast<std::uint32_t>(parsed);
+    return true;
+}
+
+bool parseFloat(const char* text, float& value) {
+    char* end = nullptr;
+    const float parsed = std::strtof(text, &end);
+    if (end == text || *end != '\0' || !std::isfinite(parsed) || parsed < 0.0f) {
+        return false;
+    }
+    value = parsed;
     return true;
 }
 
@@ -96,6 +113,36 @@ bool parseOptions(const int argc, char** argv, Options& options) {
             options.ik = true;
         } else if (std::strcmp(argv[index], "--blend") == 0) {
             options.blend = true;
+        } else if (std::strcmp(argv[index], "--lod") == 0) {
+            options.lod = true;
+        } else if (std::strcmp(argv[index], "--lod-realistic") == 0) {
+            options.lod = true;
+            options.lodRealistic = true;
+        } else if (std::strncmp(argv[index], "--lod-full=", 11) == 0) {
+            if (!parseFloat(argv[index] + 11, options.lodFull)) {
+                return false;
+            }
+            options.lod = true;
+        } else if (std::strncmp(argv[index], "--lod-half=", 11) == 0) {
+            if (!parseFloat(argv[index] + 11, options.lodHalf)) {
+                return false;
+            }
+            options.lod = true;
+        } else if (std::strncmp(argv[index], "--lod-low=", 10) == 0) {
+            if (!parseFloat(argv[index] + 10, options.lodLow)) {
+                return false;
+            }
+            options.lod = true;
+        } else if (std::strncmp(argv[index], "--lod-cull=", 11) == 0) {
+            if (!parseFloat(argv[index] + 11, options.lodCull)) {
+                return false;
+            }
+            options.lod = true;
+        } else if (std::strncmp(argv[index], "--lod-stride=", 13) == 0) {
+            if (!parseU32(argv[index] + 13, options.lodStride)) {
+                return false;
+            }
+            options.lod = true;
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[index]);
             return false;
@@ -136,9 +183,28 @@ hbn::PersistentId createJoint(hbn::World& world, const hbn::PersistentId parent,
     });
 }
 
+float benchmarkLODDistance(const std::uint32_t instance, const std::uint32_t instances,
+                           const bool realistic) {
+    if (!realistic || instances == 0) {
+        return 60.0f;
+    }
+    const float ratio = (static_cast<float>(instance) + 0.5f) / static_cast<float>(instances);
+    if (ratio < 0.45f) {
+        return 5.0f + ratio / 0.45f * 15.0f;
+    }
+    if (ratio < 0.75f) {
+        return 25.0f + (ratio - 0.45f) / 0.30f * 30.0f;
+    }
+    if (ratio < 0.95f) {
+        return 65.0f + (ratio - 0.75f) / 0.20f * 35.0f;
+    }
+    return 105.0f + (ratio - 0.95f) / 0.05f * 35.0f;
+}
+
 bool buildWorld(hbn::World& world, const std::uint32_t instances, const std::uint32_t bones,
-                const bool ik, const bool blend, const std::array<hbn::asset::AssetGuid, 2>& guids,
-                std::string& error) {
+                const bool ik, const bool blend, const bool lod, const bool lodRealistic,
+                const hbn::AnimationLOD& lodSettings,
+                const std::array<hbn::asset::AssetGuid, 2>& guids, std::string& error) {
     if (ik && bones < 11) {
         error = "IK benchmark requires at least 11 bones";
         return false;
@@ -155,7 +221,7 @@ bool buildWorld(hbn::World& world, const std::uint32_t instances, const std::uin
             world.commands()
                 .create(
                     {},
-                    [&world, guids, ik, blend,
+                    [&world, guids, ik, blend, lod, lodRealistic, lodSettings, instance, instances,
                      joints = std::move(joints)](const entt::entity entity) {
                         hbn::SkinBinding binding;
                         binding.joints = joints;
@@ -168,6 +234,15 @@ bool buildWorld(hbn::World& world, const std::uint32_t instances, const std::uin
                             player.clips = {guids[0]};
                         }
                         world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+                        if (lod) {
+                            hbn::LocalTransform transform;
+                            transform.position =
+                                hbn::Vec3{benchmarkLODDistance(instance, instances, lodRealistic),
+                                          0.0f, 0.0f};
+                            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+                            hbn::AnimationLOD settings = lodSettings;
+                            world.registry().emplace<hbn::AnimationLOD>(entity, settings);
+                        }
                         if (blend) {
                             hbn::AnimationBlendTree tree;
                             tree.enabled = true;
@@ -249,14 +324,23 @@ int main(int argc, char** argv) {
     }
 
     hbn::World world;
-    if (!buildWorld(world, options.instances, options.bones, options.ik, options.blend, guids,
-                    error)) {
+    hbn::AnimationLOD lodSettings;
+    lodSettings.fullRateDistance = options.lodFull;
+    lodSettings.halfRateDistance = options.lodHalf;
+    lodSettings.lowRateDistance = options.lodLow;
+    lodSettings.cullDistance = options.lodCull;
+    lodSettings.maxUpdateStride = static_cast<std::uint8_t>(std::min(options.lodStride, 255u));
+    if (!buildWorld(world, options.instances, options.bones, options.ik, options.blend, options.lod,
+                    options.lodRealistic, lodSettings, guids, error)) {
         std::fprintf(stderr, "animator bench: %s\n", error.c_str());
         return 1;
     }
     BenchGroundQuery ground;
     if (options.ik) {
         animator.setGroundQuery(&ground);
+    }
+    if (options.lod) {
+        animator.setViewPosition(hbn::Vec3{});
     }
 
     for (std::uint32_t frame = 0; frame < options.warmup; ++frame) {
@@ -280,8 +364,11 @@ int main(int argc, char** argv) {
     }
     const hbn::scene::AnimatorStats& stats = animator.stats();
     const std::size_t expectedBones = static_cast<std::size_t>(options.instances) * options.bones;
-    if (stats.animators != options.instances || stats.sampled != options.instances ||
-        stats.bonesWritten != expectedBones || stats.failed != 0) {
+    const bool sampledValid =
+        options.lod ? stats.sampled <= options.instances : stats.sampled == options.instances;
+    const bool bonesValid =
+        options.lod ? stats.bonesWritten <= expectedBones : stats.bonesWritten == expectedBones;
+    if (stats.animators != options.instances || !sampledValid || !bonesValid || stats.failed != 0) {
         std::fprintf(stderr,
                      "animator bench: unexpected stats animators=%zu sampled=%zu bones=%zu "
                      "failed=%zu\n",
@@ -290,7 +377,7 @@ int main(int argc, char** argv) {
     }
     const std::size_t expectedChains =
         options.ik ? static_cast<std::size_t>(options.instances) * 2u : 0u;
-    if (options.ik &&
+    if (options.ik && !options.lod &&
         (stats.ikChains != expectedChains || stats.ikGroundQueries != expectedChains ||
          stats.ikFailures != 0 || stats.lastIKIssue != hbn::scene::AnimationIKIssue::None)) {
         std::fprintf(stderr,
@@ -302,7 +389,7 @@ int main(int argc, char** argv) {
     }
     const std::size_t expectedBlendSamples =
         options.blend ? static_cast<std::size_t>(options.instances) * 2u : 0u;
-    if (options.blend && stats.blendTreeSamples != expectedBlendSamples) {
+    if (options.blend && !options.lod && stats.blendTreeSamples != expectedBlendSamples) {
         std::fprintf(stderr, "animator bench: unexpected blend samples=%zu expected=%zu\n",
                      stats.blendTreeSamples, expectedBlendSamples);
         return 1;
@@ -314,15 +401,17 @@ int main(int argc, char** argv) {
     const std::size_t p95Index = std::min(
         wallSamples.size() - 1,
         static_cast<std::size_t>(std::ceil(static_cast<double>(wallSamples.size()) * 0.95) - 1.0));
-    std::printf("animator bench: instances=%u bones=%u frames=%u ik=%u blend=%u "
-                "wall-min=%.4fms wall-p10=%.4fms wall-median=%.4fms wall-p95=%.4fms "
-                "budget=%.4fms ik-chains=%zu ik-ground=%zu ik-failures=%zu "
-                "ik-skipped=%zu blend-samples=%zu\n",
-                options.instances, options.bones, options.frames, options.ik ? 1u : 0u,
-                options.blend ? 1u : 0u, wallSamples.front(), wallSamples[p10Index],
-                wallSamples[medianIndex], wallSamples[p95Index], options.budgetMs, stats.ikChains,
-                stats.ikGroundQueries, stats.ikFailures, stats.ikChainBudgetSkipped,
-                stats.blendTreeSamples);
+    std::printf(
+        "animator bench: instances=%u bones=%u frames=%u ik=%u blend=%u lod=%u "
+        "wall-min=%.4fms wall-p10=%.4fms wall-median=%.4fms wall-p95=%.4fms "
+        "budget=%.4fms lod-dist=%s sampled=%zu lod-full=%zu lod-reduced=%zu lod-skipped=%zu "
+        "ik-chains=%zu ik-ground=%zu ik-failures=%zu ik-skipped=%zu blend-samples=%zu\n",
+        options.instances, options.bones, options.frames, options.ik ? 1u : 0u,
+        options.blend ? 1u : 0u, options.lod ? 1u : 0u, wallSamples.front(), wallSamples[p10Index],
+        wallSamples[medianIndex], wallSamples[p95Index], options.budgetMs,
+        options.lodRealistic ? "realistic" : "fixed", stats.sampled, stats.lodFull,
+        stats.lodReduced, stats.lodSkipped, stats.ikChains, stats.ikGroundQueries, stats.ikFailures,
+        stats.ikChainBudgetSkipped, stats.blendTreeSamples);
     return wallSamples[p10Index] <= options.budgetMs ? 0 : 1;
 #endif
 }

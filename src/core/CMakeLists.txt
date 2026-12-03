@@ -18,6 +18,7 @@ hbn_module_add(hbn_core
     MODULE_NAME core
     SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/assert.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/frame_profiler.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ids.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/jobs.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/log.cpp"

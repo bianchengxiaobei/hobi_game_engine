@@ -1,6 +1,6 @@
 ﻿# 32 CLI 化与 AI 开发接入（hobi_cli + hbn_session）
 
-> 状态：实施中，P0 完成，P1 SESSION-001/002 已完成（2026-12-02）
+> 状态：实施中，P0/P1 完成，SESSION-001/002/003/004/005/006 + CLI-008/009/010 已完成（2026-12-03）；P2 继续资产与打包
 > 决策：D046
 > 实施顺序：P0 → P1（2 周纵切）→ P2 → P3 → P4
 > 关联：`docs/01`、`docs/02`、`docs/03`、`docs/04`、`docs/06`、`docs/09`、`docs/10`、`docs/13`、`docs/19`、`docs/22`
@@ -154,6 +154,7 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 | 5 | 运行失败（脚本/物理/渲染） |
 | 6 | 打包/发布失败 |
 | 7 | 工具链/环境缺失 |
+| 77 | 截图不可用（headless/无渲染设备） |
 
 ### 4.3 命令表（v1）
 
@@ -198,7 +199,7 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 | `asset info` | `--address/--guid` | 否 | 类型、路径、依赖、bundle |
 | `asset deps` | `--address` | 否 | 递归依赖 |
 | `asset verify` | `--root` | 否 | `VerifyPackOutput` |
-| `run` | `--scene --assets-root --frames --dt --headless/--window --width --height --screenshot --json` | 否 | 运行完整场景；写截图/报告 |
+| `run` | `--scene --assets-root --frames --dt --headless/--window --width --height --screenshot --report-json --json` | 否 | 运行完整场景；写截图/报告（默认 `build/hobi_cli/run.json`） |
 | `package build` | `--output --force` | 是 | 脚本构建 + 资产 + Parcel pack + packager |
 | `package run` | `--dir --frames --screenshot` | 否 | 运行打包产物并校验 |
 | `package verify` | `--dir` | 否 | 启动、场景、截图、退出码 |
@@ -206,6 +207,10 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 | `editor` | `--project` | 否 | 启动 `hobi_editor` |
 
 完整参数以 `hobi_cli schema --json` 为准；本表只固定命令名和语义。
+
+输入组命令（`input actions/bindings/validate/bake/overrides/rebind/reset/doctor`）与
+`run --input-asset/--input-plan/--input-report` 的契约见
+`docs/42-input-system-v2.md` §8；实现后同步本表与 `schema --json`。
 
 ### 4.4 JSONL batch
 
@@ -247,7 +252,8 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 ### 4.6 审计与日志
 
 - `--audit-log=<path>` 写 JSONL：时间、命令、参数、结果、耗时、cwd。
-- 运行日志默认写 `build/hobi_cli/<command>-<timestamp>.log`；`run` 额外写 `run.json`。
+- 运行日志默认写 `build/hobi_cli/<command>-<timestamp>.log`；`run` 额外写项目内
+  `build/hobi_cli/run.json`（`--report-json` 可覆盖）。
 - 不记录资产二进制内容；只记录路径/地址/GUID。
 
 实现状态（2026-12-02）：CLI-005 已完成。`tools/hobi_cli` 提供 `main.cpp`、共享参数/JSON/退出码层和
@@ -255,9 +261,13 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 `entity.*`、`component.*`、`batch`。成功输出 `{"ok":true,"command":...,"result":...}`，失败输出
 `error.code/message`；退出码按参数、目标、校验、运行时、环境缺失分类。写命令成功后原子保存场景；
 `--dry-run` 不落盘。`batch` 默认事务式不保存，支持 `--continue-on-error`/`--save-on-error`。
-`project new` 目前创建项目文件、pack 配置和默认场景；模板资产/脚本仍归 CLI-009。CMake target、
+`project new` 已由 CLI-009 生成游戏模板：项目文件、pack 配置、AGENTS/.gitignore、示例 C# 脚本工程、
+程序化 cube/material 资产包和带 Camera/Light/Cube/Player 的场景。CMake target、
 `hobi_toolchain.json` 生成与 `tools/hobi.ps1` 已在 CLI-006 完成。契约 smoke
 `tests/integration/cli_smoke.cmake` 已接入 `ctest`（`hbn.cli.smoke`）；`-Mode cli` 已在 CLI-007 完成。
+实现状态（2026-12-03）：CLI-008/009 已完成 `script build`、`run` 与游戏模板。`run` 支持 fixed-step、
+headless/window、`--screenshot`、`--report-json`，默认在项目内写 `build/hobi_cli/run.json`，截图不可用
+返回 77；`project new` 生成的模板可直接 `script build` 和 `run`。
 
 ## 5. 项目文件
 
@@ -276,7 +286,12 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
     "root": "build/windows/my_game/0.1.0",
     "package": "my_game",
     "version": "0.1.0",
-    "packConfig": "pack.json"
+    "packConfig": "pack.json",
+    "importRules": "asset_import_rules.json",
+    "variants": ["default", "low", "high"],
+    "variantGroups": {
+      "HeroOutfit": ["Assets/Materials/Hero_Body.hbnmaterial", "Assets/Textures/Hero.png"]
+    }
   },
   "scripts": {
     "project": "scripts/MyGame.Scripts.csproj",
@@ -313,6 +328,10 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 - `schema` 不匹配时拒绝加载并提示迁移。
 - 必填字段为 `schema`/`name`/`scene`；`assets` 对象存在时 `assets.source` 必填。`assets` 其他字段、`scripts`、`run`、`package`、`parcel` 可省略并使用默认值。
 - 项目内路径必须相对；绝对路径在加载时拒绝。运行时由 `ProjectConfig::resolve()` 拼到项目根。
+- `assets.importRules` 可省略；非空时必须是项目相对路径，`doctor` 会检查文件存在。
+- `assets.variants` 可省略；缺省表示仅隐式 `default`。名称匹配 `[A-Za-z0-9_.-]{1,64}` 且不可重复。
+- `assets.variantGroups` 可省略；group 名不可为空，成员必须是项目相对 source 路径，不可为空或重复；
+  `doctor` 会检查成员文件存在。
 
 ### 5.2 `hobi_toolchain.json`
 
@@ -345,6 +364,10 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 实现状态（2026-12-02）：CLI-002 已完成。`ProjectConfig` 读取/校验 `hobi.project.json`（schema、必填字段、相对路径、run/parcel 默认值），提供 `resolve()` 与 `doctor()`；`ToolchainConfig` 读取 `hobi_toolchain.json`，并支持从可执行文件同目录发现。JSON 复用 Parcel `parcel_assets`，以 PRIVATE 方式接入 `hbn_editor`；无 Parcel 时返回明确错误。toolchain 的 CMake 生成见 CLI-006。单测见
 `tests/unit/editor/test_editor_project.cpp`。
 
+实现状态（2026-12-03）：AIP-020 已完成。`ProjectAssetsConfig` 增加
+`importRules`/`variants`/`variantGroups`，加载、保存、相对路径校验与 doctor
+覆盖 rules 文件及 group 成员；单测同样位于 `tests/unit/editor/test_editor_project.cpp`。
+
 ### 5.3 项目目录布局
 
 ```text
@@ -356,8 +379,10 @@ my-game/
   pack.json               # Parcel pack 配置
   scenes/
     main.hbnscene
+  plans/
+    main.jsonl
   scripts/
-    MyGame.Scripts.csproj
+    Game.Scripts.csproj
     SpinScript.cs
   build/                  # hobi_cli 输出（生成）
     scripts/
@@ -372,10 +397,13 @@ my-game/
 创建：
 
 - `hobi.project.json`、`pack.json`、`AGENTS.md`、`.gitignore`。
-- `Assets/` 模板资产（最小 cube glTF + checker TGA + `.parcelmeta`）。
-- `scripts/` 脚本工程 + 示例 `SpinScript.cs`。
-- `scenes/main.hbnscene`：Camera、Directional Light、Cube（MeshRenderer）、Player（Script）。
-- P1 先用程序化 cook 的最小 cube/材质打通闭环；P2 切换为完整 `asset import` + `asset pack`，失败时保留项目并给出修复命令。
+- `Assets/` 源资产目录；CLI-009 先用程序化 cook 的 cube mesh + lit material 写入 `cooked/`
+  和 `build/windows/<name>/<version>/` 资产包，场景引用生成的 GUID。
+- `plans/main.jsonl`：示例 batch 计划，创建一个 `BatchMarker` 实体。`plans/` 目录是后续 AI 批量编辑的入口。
+- `scripts/Game.Scripts.csproj` + `SpinScript.cs`；脚本构建通过 `-p:HobiScriptingPath=<bootstrap>`
+  引用引擎托管程序集，不写机器绝对路径。
+- `scenes/main.hbnscene`：Camera、Directional Light、Cube（MeshRenderer + Script）、Player（Script）。
+- P2 切换为完整 `asset import` + `asset pack`，失败时保留项目并给出修复命令。
 
 ## 6. 场景命令层
 
@@ -512,11 +540,14 @@ struct RuntimeConfig {
     std::string scriptAssembly;
     std::string scriptRuntimeConfig;
     std::string scriptBootstrap;
+    std::string worldManifest;
 
     bool headless = true;
     bool realtime = false;
     bool enablePhysics = true;
+    bool enablePhysics2D = false;
     bool enableScripts = true;
+    bool enableRender = true;
     bool enableAnimation = true;
     bool enableAudio = true;
     bool enableTimeline = true;
@@ -532,13 +563,32 @@ struct RuntimeConfig {
     double fixedDelta = 1.0 / 60.0;
 };
 
+struct RuntimeFeatures {
+    bool audio = false;
+    bool timeline = false;
+    bool ui = false;
+    bool vfx = false;
+    bool nav = false;
+    bool ai = false;
+    bool streaming = false;
+};
+
 struct RuntimeStats {
     std::uint64_t frame = 0;
     std::size_t entities = 0;
     std::size_t scriptsActive = 0;
     std::size_t scriptsFailed = 0;
     std::size_t physicsBodies = 0;
+    std::size_t physics2DBodies = 0;
     std::size_t renderObjects = 0;
+    std::size_t audioVoices = 0;
+    std::size_t audioPlaying = 0;
+    std::size_t timelinePlayers = 0;
+    std::size_t vfxParticles = 0;
+    std::size_t navAgents = 0;
+    std::size_t behaviorTrees = 0;
+    std::size_t streamingCells = 0;
+    RuntimeFeatures features;
     double frameMs = 0.0;
     std::string lastError;
 };
@@ -555,6 +605,11 @@ class RuntimeSystems {
                 hbn::asset::AssetService* assets,
                 hbn::render::RenderDevice* device,
                 std::string* error);
+    bool attachWithScripts(hbn::World& world, const RuntimeConfig& config,
+                           hbn::asset::AssetService* assets,
+                           hbn::render::RenderDevice* device,
+                           hbn::script::ScriptService& scripts,
+                           std::string* error);
     void detach(hbn::World& world);
     bool loadScene(hbn::World& world, std::string_view path, std::string* error);
     RuntimeStats stats(const hbn::World& world) const;
@@ -574,17 +629,29 @@ class RuntimeSession {
 ```
 
 - `RuntimeSystems` 可注入外部 World + AssetService + RenderDevice，供编辑器 PIE 用。
+- `attachWithScripts` 复用编辑器已初始化的 `ScriptService`（不重复加载程序集，也不覆盖
+  编辑器注册的 physics/video/nav/BT 回调）；`scriptSystem()`/`physics()`/`physics2D()`
+  暴露运行时系统供编辑器调试与状态读取。
 - `RuntimeSession` 拥有 `World + FrameLoop + RuntimeSystems`，供 game/CLI 用。
+- `enableRender=false` 时只运行仿真/动画/音频/时间线/UI/脚本，不创建 resolver/camera/
+  light sync 或渲染资产队列；编辑器 PIE 的视口仍由编辑器负责。
+- `enablePhysics2D=true` 时在 FixedUpdate 运行 Box2D，统计写入 `physics2DBodies`。
 - 禁止在 `RuntimeSystems` 中创建第二个 World。
 - shutdown 顺序：detach systems -> stop scripts/audio -> flush/destroy scene -> release assets -> device/loop -> world。
 
-SESSION-001/002 实现状态：`include/hbn/session/runtime.hpp` 已提供 `RuntimeConfig`/`RuntimeStats`/
+SESSION-001/002/003 实现状态：`include/hbn/session/runtime.hpp` 已提供 `RuntimeConfig`/`RuntimeStats`/
 `RuntimeSystems`/`RuntimeSession` API；`HBN_ENABLE_SESSION` 默认 ON，`hbn_session` 链入
 `hbn_full` 但不进入 `hbn_min`。SESSION-002 v0 已接入本地 `.hbnscene` 加载、EntityId 计数、
 `PhysicsWorld`（FixedUpdate）、脚本程序集加载与 `attachScriptSystems`、`AnimatorSystem`、
 `updateLocalToWorld`、`SceneResolveSystem`/LightSync/CameraPipeline，以及可选窗口渲染和
-`screenshot`（请求后渲染并等待文件，最多 3 秒）。当前未接入 VFX/audio/timeline/UI/nav/AI/
-streaming，可选模块组合留到 SESSION-004；打包场景加载留到 SESSION-005。
+`screenshot`（请求后渲染并等待完整 PNG，最多 10 秒）。SESSION-003 已锁定场景内 `hbn::Script`
+首帧自动实例化且不创建合成实体。SESSION-004 已接入可选 audio/timeline/UI/VFX/nav/AI/
+streaming 服务与系统：目标存在且模块可用时初始化，`RuntimeStats.features` 报告实际启用项；
+TimelineCpp 不可用、RmlUI 初始化失败或可选模块关闭时自动降级，不阻断 session；打包场景加载
+留到 SESSION-005。SESSION-006 已让 `EditorPieSession` 复用该组合层：外部 `ScriptService`、
+physics/2D physics/animation/audio/timeline/UI 在 PIE 帧通过 `World::runFrame` 推进，
+编辑器保留 Nav/AI/Streaming/Video/插件和视口渲染。P2c 已把普通 `hobi_new_game --scene`
+默认切到该组合层，`--scene-runtime` 作为兼容别名保留。
 
 ### 7.4 系统顺序
 
@@ -604,56 +671,98 @@ streaming，可选模块组合留到 SESSION-004；打包场景加载留到 SESS
 - 系统名、读写集、优先级按现有模块文档；不要新增阶段。
 - `SceneResolveSystem` 在 PostTransform 之前/之后的确切位置以现有游戏/测试路径为准，P1 用测试锁定。
 
-SESSION-002 v0 实际顺序：BeginFrame 资产轮询；FixedUpdate `hbn.session.physics`；Update
-`hbn.session.animation` 与 `hbn.script.*`；PreTransform `hbn.session.transforms`；PostTransform
-`hbn.session.scene`（SceneResolve -> LightSync -> CameraPipeline）；EndFrame 由 `World::runFrame`
-统一 flush。无渲染器时仅跳过 scene/light/camera 系统；Timeline/audio/UI/VFX 系统尚未注册。
+SESSION-004 实际顺序：BeginFrame 资产轮询；FixedUpdate `hbn.session.ai`（可选）与
+`hbn.session.physics`；Update `hbn.session.streaming`（可选）-> `hbn.session.timeline`
+（TimelineCpp 可用时）-> `hbn.script.*`/`hbn.session.animation` -> `hbn.session.nav`（可选）->
+`hbn.session.audio`；PreTransform `hbn.session.transforms`；PostTransform `hbn.session.scene`
+（SceneResolve -> LightSync -> CameraPipeline -> EcsBridge/RenderSubmit）-> `hbn.session.vfx`；
+LateUpdate `hbn.session.ui`（可选）；EndFrame 由 `World::runFrame` 统一 flush。无渲染器时跳过
+scene/light/camera/VFX 渲染路径；可选服务不可用时只关闭对应 feature，不注册对应系统。
 
 ### 7.5 渲染与截图
 
 - `headless=false` 时由 `FrameLoop` 创建窗口，`RenderDevice` 用 `nativeWindowHandle()` 初始化。
 - `SceneResolveSystem` 把 `MeshRenderer` 解析为渲染组件并写入 `RenderAssetRegistry::scene()`；
-  `RenderDevice::render` 负责提交普通场景。`EcsBridge`/`RenderSubmitSystem` 的 streaming 路径
-  仍留给后续接入。场景没有 `Camera` 时 `RuntimeSession` 补一个默认相机，保证截图路径可用。
-- `screenshot` 清掉旧文件后 `requestScreenshot`，调用一次 render，并等待文件出现（最多 3 秒）；
-  headless 或无设备时返回明确错误，CLI 映射退出码 77。
-- 截图路径、尺寸、后端写入 `run.json`。
-- 资产包目前按包内 MaterialAsset/MeshAsset 全量加载；场景文件可来自源码路径或
-  `projectRoot`/`assetsRoot` 下的相对路径，打包场景由 SESSION-005 接管。
+  HBG 路径由 `EcsBridge` + `RenderSubmitSystem` 提取并提交，HDRP 路径直接调用
+  `RenderDevice::render`。场景没有 `Camera` 时 `RuntimeSession` 补一个默认相机，保证截图路径可用。
+- `screenshot` 清掉旧文件后 `requestScreenshot`，调用一次 render，并等待 PNG 完整写入
+  （最多 10 秒）；headless 或无设备时返回明确错误，CLI 映射退出码 77。
+- CLI 的 Windows 截图路径固定使用 D3D11（D3D12 当前截图不稳定）；其他平台保持 Auto。
+- `hobi_cli run --screenshot` 默认创建窗口（可用 `--headless` 明确禁用）；窗口路径不要求 Input
+  服务可用，输入缺失不会阻断截图。
+- 截图路径、尺寸、后端和 `scripts.active/failed`、物理/渲染统计写入 `run.json`；
+  `features` 与 audio/timeline/vfx/nav/ai/streaming 计数同时输出，便于 CI 判断可选模块是否真正接入。
+- 资产包目前按包内 MaterialAsset/MeshAsset 全量加载；场景文件可来自源码绝对路径或
+  `projectRoot`/`assetsRoot` 下的相对路径。SESSION-005 的 game scene-runtime 同时覆盖源码
+  场景与复制进包内的 `.hbnscene`；Parcel SceneAsset 地址加载留到 ASSET/PKG 阶段。
 
 ### 7.6 场景脚本
 
-- 当前 `game/main.cpp` 只有提供 `--script-class` 才初始化脚本服务，并额外创建一个脚本实体。
-- SESSION-002 v0 已实现：只要提供 `scriptAssembly + runtimeConfig + bootstrap`，`RuntimeSystems`
-  就初始化 `ScriptService`、加载程序集、`attachScriptSystems`；场景中的 `hbn::Script` 由
-  `ScriptUpdateSystem` 自动处理，不再要求额外 `--script-class` 实体。
+- P2c 起 `hobi_new_game --scene` 默认走 `RuntimeSession`；`--scene-runtime` 保留为显式
+  兼容别名。默认路径只实例化场景内的 `hbn::Script`，不再创建额外脚本实体，并拒绝
+  `--script-class` 混用。
+- SESSION-005 已加入 `hobi_new_game --scene-runtime`、`--report-json` 与
+  `--script-expect-instances`；报告包含 runtime/scripts/physics/render/features/errors。
+  `--scene` 可为源码绝对路径或相对 `--assets-root` 的包内路径；session 截图仍需
+  `--window`，但不要求显式 `--render`。
+- 默认 scene 路径需要 `HBN_ENABLE_SESSION=ON`；关闭时仍可构建 legacy game。以下尚未迁移的
+  技术演示参数会自动选择 legacy 路径：`--scene-asset`、`--vfx-effect`、`--world-file`、
+  `--expect-scene`、`--expect-animation-samples`、`--expect-world-cells`、
+  `--vfx-expect-particles`、`--vfx-expect-gpu`、`--script-class`、`--script-compile`、
+  `--script-watch`、插件/sandbox 参数和资产预算参数。显式 `--scene-runtime` 与这些参数混用
+  返回 2。
+- SESSION-002/003 v0 已实现：只要提供 `scriptAssembly + runtimeConfig + bootstrap`，`RuntimeSystems`
+  就初始化 `ScriptService`、加载程序集、`attachScriptSystems`；场景文件中的 `hbn::Script` 由
+  `ScriptUpdateSystem` 在首帧自动实例化，不再要求额外 `--script-class` 实体。
+- SESSION-003 单测从 `.hbnscene` 加载带 `Script` 的实体，校验场景内脚本数量不变且首帧后
+  `scriptsActive == 1`，锁定“不额外建实体”的行为。
 - 脚本路径相对 `projectRoot`（为空时相对 `assetsRoot`）解析；脚本错误写入
   `RuntimeStats.lastError`，连续异常由现有机制禁用。
+- `script build` 从项目配置或 `hobi_toolchain.json` 解析 `Hobi.Scripting.dll`，作为
+  `HobiScriptingPath` MSBuild 属性传给模板工程；模板不包含机器绝对路径。
 - `--script-class` 保留给 game 的兼容路径；CLI `run` 默认不建额外实体。
 
 ### 7.7 可选模块
 
-- `hbn_session` 依赖的模块全部存在；可选模块用 `TARGET_NAME_IF_EXISTS` + 宏：
-  - `HBN_SESSION_HAS_PHYSICS2D`
-  - `HBN_SESSION_HAS_VFX`
-  - `HBN_SESSION_HAS_NAV`
-  - `HBN_SESSION_HAS_AI`
-  - `HBN_SESSION_HAS_STREAMING`
-  - `HBN_SESSION_HAS_VIDEO`
-- 关闭时服务为空实现，系统不注册；`run` 报告 `features` 字段。
-- 新增契约测试：关闭各模块时 `hbn_session` 可编译；`hbn_min` 不链接 session。
-- SESSION-002 v0 尚未接入这些可选系统；SESSION-004 按 `TARGET_NAME_IF_EXISTS` +
-  `HBN_SESSION_HAS_*` 补齐。
+- `hbn_session` 依赖的模块全部存在；可选模块按 target + 选项启用，编译宏：
+  - `HBN_SESSION_HAS_AUDIO`（`HBN_ENABLE_AUDIO`）
+  - `HBN_SESSION_HAS_PHYSICS2D`（`hbn_physics2d` target）
+  - `HBN_SESSION_HAS_TIMELINE`（`hbn_timeline` target；运行时再检查 `timelineRuntimeAvailable()`）
+  - `HBN_SESSION_HAS_UI`（`HBN_ENABLE_UI`）
+  - `HBN_SESSION_HAS_VFX`（`HBN_ENABLE_VFX`）
+  - `HBN_SESSION_HAS_NAV`（`HBN_ENABLE_NAV`）
+  - `HBN_SESSION_HAS_AI`（`HBN_ENABLE_AI`）
+  - `HBN_SESSION_HAS_STREAMING`（`HBN_ENABLE_STREAMING`）
+- SESSION-004 已接入 audio/timeline/UI/VFX/nav/AI/streaming 服务；可选服务初始化失败或
+  runtime 不可用时不注册系统，session 继续运行。
+- AudioSystem 在 headless/离线截图使用逻辑 voice，不打开 OpenAL 设备；只有
+  `headless=false && realtime=true` 才请求设备，避免 CI 截图被音频设备阻塞。
+- `RuntimeConfig.enableXxx` 与 `worldManifest` 控制启用；`RuntimeStats.features` 和 `run.json`
+  的 `features` 字段报告实际状态。
+- 新增单测关闭全部可选系统后初始化成功且 feature 全 false；`hbn_min` 不链接 session。
 
 ### 7.8 迁移计划
 
 1. **P1**：`RuntimeSystems` 只服务 `hobi_cli run` 新路径；不改 game/editor。
-2. **P2a**：`hobi_new_game` 增加 `--scene-runtime`，走 `RuntimeSession`；旧路径保留到测试通过。
-3. **P2b**：编辑器 PIE 的物理/脚本/动画/音频/时间线/UI 迁到 `RuntimeSystems`；视口渲染仍由编辑器负责。
-4. **P2c**：删除重复接线；`hobi_new_game` 默认走 session。
+2. **P2a（完成）**：`hobi_new_game --scene-runtime` 走 `RuntimeSession`；源码和包内
+   `.hbnscene`、场景脚本、`--report-json` 已由 `hbn.integration.game_scene_runtime` 覆盖；
+   旧路径与 `--script-class` 继续保留到 P2c。
+3. **P2b（完成）**：编辑器 PIE 的物理/2D 物理/脚本/动画/音频/时间线/UI 迁到
+   `RuntimeSystems`；视口渲染仍由编辑器负责。`EditorPieSession` 复用编辑器的
+   `ScriptService`，PIE 帧由 `World::runFrame` 推进；Nav/AI/Streaming/Video/插件仍由
+   编辑器独立步进。`hbn.editor.editor pie can start and stop ten times` 覆盖 10 次启停。
+4. **P2c（完成）**：普通 `hobi_new_game --scene` 默认走 `RuntimeSession`，`--scene-runtime`
+   保留为兼容别名；默认路径复用 session 的物理/2D 物理/脚本/动画/音频/时间线/UI/渲染，
+   不再执行旧 main 中的重复接线。旧 main 仅保留给尚未迁移的显式技术演示参数（VFX、流式世界、
+   `--script-class`/编译监看、插件/sandbox、场景资产和采样预算），后续随对应模块迁移删除。
+   默认/别名由 `hbn.integration.game_scene_runtime` 覆盖；窗口截图不再要求显式 `--render`。
 5. 每一步都跑 PIE 10 次、场景加载/卸载泄漏测试。
 
 ## 8. 完整 Parcel 资产管线
+
+> 详细需求、schema、编辑器/运行时设计、变体/材质源/自动 LOD 与任务清单见
+> `docs/44-asset-pipeline.md`（D050/D051）。本节保留 CLI 契约；ASSET-001/002 在
+> docs/44 中映射为 AIP-070/AIP-300..370 的 CLI 与打包任务，实施时两处状态同步。
 
 ### 8.1 `asset import`
 
@@ -857,8 +966,8 @@ hobi_cli scene save --project demo --json
 | SESSION-002 | RuntimeSystems v0：场景、变换、物理、脚本、动画、相机、渲染、截图 | `src/session/runtime.cpp` | 场景加载；脚本/物理 step；截图非空 |
 | SESSION-003 | 场景脚本初始化（不需要 `--script-class` 额外实体） | `src/session/*` | 场景 `hbn::Script` 自动实例化 |
 | CLI-008 | `hobi_cli run` + `script build` + `run.json` | `tools/hobi_cli/commands_run.cpp`、`commands_script.cpp` | 固定步长；JSON 报告；截图 |
-| CLI-009 | 模板项目 + 程序化 cube 资产 + 示例脚本 | `templates/game/*`、`tools/hobi_cli/project_new.cpp` | `project new` 后可 run |
-| CLI-010 | `hbn.cli.demo` 集成测试 + 文档 | `tests/integration/cli_smoke.cmake`、`docs/32` | 项目→batch→build→run→截图通过 |
+| CLI-009 | 模板项目 + 程序化 cube 资产 + 示例脚本 | `templates/game/*`、`tools/hobi_cli/commands_project.cpp` | `project new` 后可 run |
+| CLI-010 | `hbn.cli.demo` 集成测试 + 文档 | `tests/integration/cli_demo_setup.cmake`、`cli_screenshot_check.cpp`、`docs/32` | 项目→batch→build→run→截图通过 |
 
 P1 验收：
 
@@ -879,7 +988,8 @@ hobi_cli run --project demo --scene scenes/main.hbnscene --frames=120 `
 |---|---|---|
 | SESSION-004 | audio/timeline/UI/nav/AI/streaming 接入 RuntimeSystems；可选模块降级 | 关闭各模块仍可编译；功能测试 |
 | SESSION-005 | `hobi_new_game --scene-runtime` 走 RuntimeSession；`--report-json`；场景脚本 | 包内/源码场景可运行 |
-| SESSION-006 | 编辑器 PIE 迁移到 RuntimeSystems；PIE 10 次无泄漏 | PIE 回归测试通过 |
+| SESSION-006 | 编辑器 PIE 迁移到 RuntimeSystems；PIE 10 次无泄漏 | `hbn.editor.editor pie can start and stop ten times` 通过 |
+| P2C | `hobi_new_game --scene` 默认走 RuntimeSession；显式高级参数保留 legacy 技术演示 | 默认/别名源码与包内场景、窗口截图通过 |
 | ASSET-001 | `asset import` 完整 ImportOptions + 全部 importer | 各格式导入测试；增量/force/dry-run |
 | ASSET-002 | `asset pack/sync/verify` + PackReport | collector/compression/verify 测试 |
 | ASSET-003 | 模板改用真实 `Assets/` 源资产 | `project new` 走 import+pack |
@@ -910,7 +1020,7 @@ hobi_cli run --project demo --scene scenes/main.hbnscene --frames=120 `
 
 ```text
 CLI-001/002/003/004 -> CLI-005/006/007
-CLI-005/007 + SESSION-001/002/003 -> CLI-008/009/010
+CLI-005/007/008 + SESSION-001/002/003 -> CLI-009/010
 P1 -> SESSION-004/005/006 -> ASSET-001/002/003 -> PKG-001 -> CLI-011
 CLI-011 + CLI-005 -> CLI-012
 CLI-003 -> EDITOR-002
@@ -929,17 +1039,18 @@ P2/P3 -> CLI-014/015/016/017/018
   - [x] CLI-005 hobi_cli 骨架
   - [x] CLI-006 CMake / toolchain / wrapper
   - [x] CLI-007 单测 / -Mode cli
-- [ ] P1 2 周纵切（Week 2）
+- [x] P1 2 周纵切（Week 2）
   - [x] SESSION-001 hbn_session 骨架
   - [x] SESSION-002 RuntimeSystems v0
-  - [ ] SESSION-003 场景脚本初始化
-  - [ ] CLI-008 run / script build / run.json
-  - [ ] CLI-009 模板项目 / 示例
-  - [ ] CLI-010 集成测试 / 文档
+  - [x] SESSION-003 场景脚本初始化
+  - [x] CLI-008 run / script build / run.json
+  - [x] CLI-009 模板项目 / 示例
+  - [x] CLI-010 集成测试 / 文档
 - [ ] P2 完整运行时 + Parcel（Week 3-4）
-  - [ ] SESSION-004 audio/timeline/UI/nav/AI/streaming
-  - [ ] SESSION-005 hobi_new_game 迁移
-  - [ ] SESSION-006 editor PIE 迁移
+  - [x] SESSION-004 audio/timeline/UI/nav/AI/streaming
+  - [x] SESSION-005 hobi_new_game 迁移
+  - [x] SESSION-006 editor PIE 迁移
+  - [x] P2c game 默认入口切 session
   - [ ] ASSET-001 asset import
   - [ ] ASSET-002 asset pack/sync/verify
   - [ ] ASSET-003 模板真实资产
@@ -973,12 +1084,18 @@ P2/P3 -> CLI-014/015/016/017/018
   - batch dry-run/失败不保存、错误退出码
 - `hbn.session.*`
   - runtime config 默认值与 headless/fixed-step 生命周期
-  - `RuntimeSystems` attach/detach 不拥有 World
+  - `RuntimeSystems` attach/detach 不拥有 World；可复用外部 `ScriptService`
   - `RuntimeSession` 拥有 World 并推进 fixed frames
   - 本地 `.hbnscene` 加载、EntityId/PhysicsBody 统计与动态刚体下落
   - 缺失场景、headless 截图返回清晰错误
-  - 脚本程序集自动加载与 `hbn::Script` 自动实例化（dotnet 可用时）
-  - 10 次 PIE 启停、可选模块关闭由 SESSION-004/006 起补齐
+  - 场景文件内 `hbn::Script` 自动实例化，不创建额外脚本实体（dotnet 可用时）
+  - 关闭全部可选系统后 session 初始化成功且 `features` 全 false；`hbn.editor.editor pie can start and stop ten times` 覆盖 PIE 10 次启停
+- `templates/game/*`
+  - `project new` 生成 C# 工程、示例脚本、`plans/main.jsonl`、程序化 cube/material 包和
+    Camera/Light/Cube/Player 场景；
+  - `batch plans/main.jsonl` 创建 `BatchMarker` 并保存；
+  - `script build` + headless `run` 后 `run.json` 的 `scripts.active == 2`、`render.objects == 1`，
+    `errors` 为空。
 - `hbn.contract.session_matrix`
   - `HBN_ENABLE_SESSION` 与 target 一致
   - `hbn_session` 链入 `hbn_full`，不进入 `hbn_min`
@@ -992,7 +1109,22 @@ P2/P3 -> CLI-014/015/016/017/018
   - `schema`、`project new/info/doctor/validate`、`scene describe/save`；
   - `entity`/`component` 命令与 JSON envelope；
   - `batch` dry-run、成功保存、失败回滚/退出码；
-  - `script build`、`run --frames=3 --screenshot` 等留给 CLI-008/010。
+  - `run --dry-run` 与 headless `run --frames=2`，并检查 `build/hobi_cli/run.json` 与
+    `features` 字段；
+  - `script build --dry-run` 的工程/输出/assembly 解析。
+- `tests/integration/cli_demo_setup.cmake`（`hbn.cli.demo.setup`）：
+  - `project new` → 模板 `plans/main.jsonl` → `batch` → `script build` → headless `run`；
+  - 校验 `BatchMarker` 已保存、`Game.Scripts.dll` 存在、`run.json` 的
+    `scripts.active == 2` / `render.objects == 1` / `errors` 为空。
+- `hbn.cli.demo`：在 setup 项目上执行 `run --frames=3 --screenshot=...`；无 GPU/截图可用时
+  由 `hobi_cli` 返回 77 跳过。
+- `hbn.cli.demo.check`（`cli_screenshot_check.cpp`）：读取 `run.json` 校验 active/objects/errors，
+  解码 PNG 并校验尺寸与至少 1000 个非背景像素；截图缺失返回 77。
+- `hbn.integration.game_scene_runtime`（`game_scene_runtime.cmake`）：用 CLI demo fixture
+  分别以默认 `--scene` 路径的源码绝对路径/包内相对路径启动 `hobi_new_game`，并额外覆盖
+  `--scene-runtime` 兼容别名；校验两个场景脚本 active、`report-json` 的
+  scene/runtime/ok/errors，并覆盖 package root 下的 `.hbnscene`；仅在 `TARGET hbn_session`
+  存在时注册。
 - `tests/integration/cli_package.cmake`：
   - `package build`；
   - `package run --frames=3 --screenshot`；
@@ -1002,25 +1134,32 @@ P2/P3 -> CLI-014/015/016/017/018
 
 ```powershell
 .\tools\run-tests.ps1 -Mode cli
+.\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.demo"
 .\tools\run-tests.ps1 -Mode editor
 .\tools\run-tests.ps1 -Mode data
 .\tools\run-tests.ps1 -Mode full
 ```
 
-- `-Mode cli`：构建 `hobi_cli`、`hbn_editor_tests`；`src/session/CMakeLists.txt` 存在时附加
+- `-Mode cli`：构建 `hobi_cli`、`hbn_editor_tests`、`hbn_editor_project_tests`、
+  `hbn_cli_screenshot_check`；`src/session/CMakeLists.txt` 存在时附加
   `hbn_session_tests`。测试过滤
-  `^hbn\.cli\.|^hbn\.editor\..*command (service|stack)|^hbn\.session\.`。
-- `-Mode auto` 将 `tools/hobi_cli/`、`tools/hobi.ps1`、`cli_smoke.cmake`、`hbn_session` /
-  `hbn/session` / `unit/session` 识别为 `cli`。
+  `^hbn\.cli\.|^hbn\.editor\..*command (service|stack)|^hbn\.editor\.editor project|^hbn\.session\.`。
+- `-Mode auto` 将 `tools/hobi_cli/`、`tools/hobi.ps1`、`templates/`、`cli_smoke.cmake`、
+  `cli_demo_setup.cmake`、`cli_screenshot_check.cpp`、`hbn_session` / `hbn/session` /
+  `unit/session` 识别为 `cli`。
 - 截图测试加 `RESOURCE_LOCK hbn_gpu`。
 - 运行时/渲染接线改动按 `-Mode render` 或 full 验证；不改渲染器本身时不跑全量 render_smoke。
 
-实现状态（2026-12-02）：CLI-007、SESSION-001/002 已完成。`-Mode cli` 使用 `build/win-release`
-或 agent base lane，构建 CLI/编辑命令/session 测试并跑 CLI smoke、command service/stack 与
-`hbn.session.*`；auto 模式可识别纯 CLI/session 改动。`hbn.cli.smoke` 覆盖工具链生成/发现、
-项目/场景命令、实体/组件、batch 回滚和退出码；`hbn.session.*` 覆盖生命周期、场景加载、
-物理 step、脚本实例化与 headless 错误；`hbn.contract.session_matrix` 锁定
-`HBN_ENABLE_SESSION`、`hbn_full` 链接与 `hbn_min` 不链接 session。
+实现状态（2026-12-03）：CLI-007/008/009/010、SESSION-001/002/003/004 已完成。`-Mode cli` 使用
+`build/win-release` 或 agent base lane，构建 CLI/编辑命令/session/screenshot-checker 并跑
+CLI smoke、demo/screenshot checker、command service/stack 与 `hbn.session.*`；auto 模式可识别
+纯 CLI/session 改动。`hbn.cli.smoke` 覆盖工具链生成/发现、项目/场景命令、实体/组件、batch
+回滚和退出码，生成模板后执行模板 batch plan、`script build`、`run --dry-run` 与 headless
+`run --frames=2`，检查 `run.json`、`scripts.active == 2` 与 `render.objects == 1`；
+`hbn.cli.demo.setup` 执行项目→batch→build→headless run，`hbn.cli.demo` 执行窗口截图，
+`hbn.cli.demo.check` 解码 PNG 并校验报告；`hbn.session.*` 覆盖生命周期、场景加载、物理 step、
+场景内脚本首帧实例化、可选系统关闭与 headless 错误；`run.json` 输出 features 与各服务计数。
+`hbn.contract.session_matrix` 锁定 `HBN_ENABLE_SESSION`、`hbn_full` 链接与 `hbn_min` 不链接 session。
 
 ### 13.4 DoD
 

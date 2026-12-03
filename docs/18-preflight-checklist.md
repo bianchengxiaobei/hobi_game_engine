@@ -28,13 +28,16 @@
 | 相机库 | `CameraSystem(IEntityWorld&, IPhysicsWorld*, ISplineProvider*)`，`lateUpdate(dt)` | `include/cinerig/runtime/camera_system.hpp` |
 | 输入库 | `insys::backend::Runtime` 可独立使用；`GlfwBackend::initialize(GLFWwindow*, Runtime&, Manager&)` | `insys/backend/runtime.h`、`glfw_backend.h` |
 | .NET | 已安装 8.0.34 运行时与 9.x SDK，可编译/运行 net8.0 脚本 | `dotnet --list-runtimes` |
-| vcpkg | `E:\Dev\vcpkg`；baseline `3cd21e48`；首批直接依赖已安装到 `build/win-debug/vcpkg_installed`；ffmpeg 9.0.2#1 已加入 manifest，ON 配置需完成 vcpkg 安装或设置 `HBN_FFMPEG_ROOT` | `vcpkg.json`、`vcpkg-configuration.json`、`cmake --preset win-debug` |
+| vcpkg | `E:\Dev\vcpkg`；baseline `3cd21e48`；首批直接依赖已安装到 `build/win-debug/vcpkg_installed`；ffmpeg 9.0.2#1 已加入 manifest，ON 配置需完成 vcpkg 安装或设置 `HBN_FFMPEG_ROOT`；本地 `build/ffmpeg-lgpl` 为 LGPL 构建并已过 `tools/verify-ffmpeg-license.ps1`；旧 `E:/GameVideoPlay` GPL 树仅限开发 | `vcpkg.json`、`vcpkg-configuration.json`、`cmake --preset win-debug` |
 | ImGui 停靠 | vendored `v1.92.8-docking`（commit `b61e563`）；`hbg_imgui` + `hbg_app` Debug 编译通过 | `third_party/imgui`、`renderer/CMakeLists.txt:120` |
 | GLFW 单份 | 渲染器仅在没有 `glfw` target 时获取；insys 仅在无 target 时 find_package；vcpkg override 固定 3.4#1 | `renderer/cmake/Dependencies.cmake:47`、`insys/CMakeLists.txt:167`、`vcpkg.json` |
 | insys 后端库 | GLFW 后端与 RmlUi UI 库由 `INSYS_BUILD_BACKENDS` 控制，不再被 `INSYS_BUILD_DEMO` 连带关闭 | `insys/CMakeLists.txt:10,166` |
 | 模块可执行目标 | 6 个模块已审计；可用选项 + `EXCLUDE_FROM_ALL` 排除 | 见第 6 节 |
 | 引擎仓库 | 已初始化；初始提交 `13b3b15`；LFS 已启用；vendored imgui 与文档入库 | `.gitattributes`、`git lfs ls-files` |
 | Scene streaming | `SceneStreamer` 支持同步/异步 chunk、manifest、refcount、失败回滚；释放/析构销毁实体 | `src/ecs_asset/scene_streaming.h` |
+| 资产管线（2026-12-03） | Parcel 有 `.parcelmeta`/ImportDB/`RunPack`/`EditorSimulate`/`ReloadManifest`；显式源 `RunImport` 会覆盖其他 ImportDB 记录；`EditorSimulate` reload 不重扫目录；Hobi AIP-030 已提供 source 扫描/状态/原始 meta 读写 | `docs/44-asset-pipeline.md` §1；`Parcel/cpp/src/import/pipeline.cpp`、`resource_package.hpp` |
+| asset 热重载基础 | `hbn_asset` 无 EditorSimulate/reload API；`updateProceduralImage` 提供了可复用的 revision 替换模式 | `include/hbn/asset/asset.hpp`、`src/asset/render_assets.cpp:1893` |
+| 变体/材质/LOD 缺口 | Parcel 无 per-asset variants/材质源；HDRP `RenderObject` 无 per-object override；meshoptimizer 未编译 simplifier | `docs/44-asset-pipeline.md` §1；`hdrp-bgfx/src/render/scene/render_object.h`、`Parcel/third_party/CMakeLists.txt:99` |
 
 ## 2. 关键决策项（P0）
 
@@ -111,7 +114,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 | Metal | 渲染器 `RendererType` 分支清单、shader profile、能力降级 | M9/M15 |
 | Parcel 导入器 | FBX/glTF 导入设置、材质映射与 hbg 材质差异 | M2 |
 | Prefab 资产 | Parcel 是否有 Prefab 资产类型；无则用场景子集方案 | M3 |
-| 本地化 | `hbn_l10n` 的 catalog/平铺表/fallback/占位符与跨语言校验已实现；`UiService` 已接 attach/自动 `data-l10n`/refresh/setLocalizedText；编辑器已有 `tr()`/`editor/l10n/zh-Hans.json`、系统语言/`editor-settings.ini`/CJK 字体回退与可见文案接入，game 与运行时语言切换尚未接线；见 `docs/33-localization.md` | M7（部分） |
+| 本地化 | `hbn_l10n` 的 catalog/平铺表/fallback/占位符与跨语言校验已实现；`UiService` 已接 attach/自动 `data-l10n`/refresh/setLocalizedText，`attachAssetService` + `UiFileInterface` 已支持 `AssetService::openRaw` 内存流并回退文件根；编辑器已有 `tr()`/`editor/l10n/zh-Hans.json`、系统语言/`editor-settings.ini`/CJK 字体回退、可见文案接入、Localization Strings 面板与 `tools/check_l10n_coverage.py` 文案覆盖检查；`AssetService` 已支持基础包 + 语言包挂载与覆盖回退，并可通过 `scanLanguagePacks` 扫描/校验 package 与 userdata 下的已安装语言包；UI 已支持 `reloadDocuments`（保留 handle、释放 texture/geometry 缓存、重应用本地化、触发 `onLocaleChanged`）与 `UiConfig::fonts`/`loadFonts` 字体列表；`hbn_lang_pack` 已能按基础包 address/GUID 构建语言包 assets（Raw/Text/Texture parity），并生成 `locale.json`/`l10n.json`/`files.json`/`languages.json`（catalog/language table 输入、SHA-256、baseUrl/size）；`hbn.ui.ui raw image follows the active language pack` 覆盖语言包构建 + UI raw 图片双 Package 切换；`AudioSystem::handleLocaleChanged` 覆盖 active WAV 切换与 clip 缓存清理；`TimelineService::reloadLocalizedAssets` 覆盖 active Timeline、player 时间恢复、事件/时长校验与 strict 拒绝；`LocalizationRuntime` 覆盖 input/audio/Timeline pause → pack/locale 切换 → UI/Timeline reload → resume 与失败回滚，AUDIO-001/TIMELINE-001/RUNTIME-001 资产级测试共同覆盖 P2 验收；语言包安装/下载仍待 INSTALL-001/002；见 `docs/33-localization.md` | M7（部分） |
 
 ## 4. 许可证缺口（开源前必须补）
 
@@ -217,3 +220,28 @@ set(TIMELINE_BUILD_TESTS OFF)
 4. C# 宿主、Metal、每实例 Skin 性能（第 3 节）；RmlUi 截图容差 runner（layer、
    opacity/color-matrix/blur/drop-shadow、clip mask、mask-image、box-shadow 与
    1080p UI 预算）已完成。
+
+## 8. P2 次级运动/布料/软体/破坏 preflight（2026-12-03）
+
+以下事实用于 `docs/45-secondary-motion.md` 与 `docs/46-destruction.md` 的实现，
+不改变 beta 已发布范围：
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| Jolt 版本 | 5.6.0；vcpkg 已安装；`SoftBody` 头文件与源在构建内 | `build/vcpkg_installed/vcpkg/status`、`Jolt/Jolt.cmake` |
+| Jolt SoftBody 状态 | 官方注释仍标为 development；有 `CreateAndAddSoftBody`、`SoftBodySharedSettings`、`SkinVertices` | `Jolt/Physics/SoftBody/*` |
+| 引擎软体缺口 | `PhysicsWorld` 当前没有 soft body API；现有同步模式可复用 Joint/Vehicle/Ragdoll | `src/physics/physics.cpp` |
+| 场景 metadata | 当前最高 v6（v5 + SpringBone）；SoftBody/Destructible 继续追加 v6 记录 | `src/scene/scene_format.cpp` |
+| ECS 变形冲突 | `EcsBridge::updateDeformation` 的 `frame.cpuSkinning` 是整帧全局开关 | `src/render/ecs_bridge.cpp` |
+| HDRP 动态顶点 | `MaterialSystem` 已有 skin/morph 动态顶点缓冲与 `updateDeferredMeshes` | `hdrp-bgfx/src/render/material/material_system.*` |
+| Ragdoll | ECS `Ragdoll` 已有自动同步与 `active` 开关；角色死亡可激活 | `src/physics/physics.cpp:2396` |
+| 动画覆盖 | `AnimationPlayer.playing=false` 仍会采样写 joint；角色死亡需移除组件 | `src/scene/animator.cpp` |
+| 破坏接触 | `PhysicsContact` 无冲量字段；v1 用显式伤害/相对速度阈值 | `include/hbn/physics/physics.hpp` |
+| 模块模式 | 新模块应走 `hbn_module_add`、可选选项、`EXCLUDE_FROM_ALL`、contract 测试 | `cmake/Modules.cmake`、`src/CMakeLists.txt` |
+
+实施前仍需在 SM0 实测：
+
+- 1k 顶点旗帜 × 8、512 顶点披风 × 4 的 Jolt step/提取/上传耗时。
+- 同帧蒙皮角色 + 布料在 ecs-graphics/hdrp-bgfx 的 D3D11 + Vulkan 出图。
+- `SkinVertices` 使用上一帧 joint world 的视觉延迟是否可接受。
+- 软体顶点/面数上限与全局 active soft body 上限。

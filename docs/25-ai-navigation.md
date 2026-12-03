@@ -9,7 +9,7 @@
 > 结论：截至 2026-12-02，`hbn_nav` 已落地 AI2 核心（单 tile 构建/查询、
 > `NavMeshService`、`NavAgentSystem`）与 `hbn_nav_bake`；`hbn_ai` 已落地
 > BehaviorTree.CPP 运行时、XML/JSON 加载、内置节点与黑板/输出队列。AI2 单测
-> 5/46、AI4 单测 8/49 通过；编辑器 `hobi_editor` 在 NAV/AI 开启时编译通过。
+> 24/4226、AI4 单测 8/49 通过；编辑器源码在 NAV/AI 开启时编译通过（当前工作区链接受无关的 hbn_vegetation 改动阻塞）。
 > `spikes/ai0` 仍是由 `HBN_BUILD_AI0_SPIKE` 控制的验证探针。
 > 2026-12-01 用户已确认框架选择（D035）：
 > - 导航用 `recastnavigation`（Recast/Detour/DetourCrowd，vcpkg、zlib、PRIVATE）。
@@ -150,30 +150,21 @@
 
 ### 2.3 关键差距
 
-1. **`hbn_nav`/`hbn_ai` 已建**：`src/nav`/`include/hbn/nav` 与
-   `HBN_ENABLE_NAV`、`src/ai`/`include/hbn/ai` 与 `HBN_ENABLE_AI` 已落地；
-   两个模块的契约测试已在 `build/ai-debug` 通过。
-2. **依赖已进正式模块**：`recastnavigation` 由 `hbn_nav` PRIVATE 链接，
-   `behaviortree-cpp` 由 `hbn_ai` PRIVATE 链接；两者仍需进 CI 矩阵与发布 notices
-   的最终验证。
-3. **Parcel 组件已定义但工具部分接入**：type 25-27 与 `SceneLoader`/`SceneWriter`/
-   Prefab 映射已落地；编辑器 Inspector/Undo 已接入，损坏 payload 专项测试仍待补。
-4. **数据格式部分完成**：`.hbnnav` v1 单 tile 二进制容器与 `.hbnbt`
-   XML/JSON 加载已落地；多 tile/JSON world manifest 未做；`hbn_nav_bake`
-   已构建并通过 `--demo` 烘焙。
-5. **运行时部分完成**：`NavMeshService`、`NavAgentSystem` 与
-   `BehaviorTreeService`（树/黑板/输出队列）已落地；DetourCrowd、每帧路径预算、
-   游戏/编辑器桥与 C# AI 入口未做。
-6. **没有流式接线**：cell 加载/卸载事件已存在，但没有 navmesh tile 的加载/驱逐。
-7. **编辑器工具部分完成**：已有 `--navmesh` navmesh/path overlay、Add/Remove、
-   字段编辑与 BT 黑板/节点调试面板；烘焙面板、tile 状态、感知调试未做。
-8. **C# API 已完成核心**：`NavAgent`/`NavMeshVolume` 与 `Nav` helper 已生成；
-   `BehaviorTree` helper 通过 host ABI v4 读写黑板/状态，PIE 桥接服务。
-9. **测试部分完成**：`hbn_nav_tests` 5 用例/46 断言、`hbn_ai_tests` 8 用例/49
-   断言通过；`hbn.contract.nav_matrix`/`ai_matrix` 通过；无 `-Mode ai` 与性能门槛。
-
-10. **没有资产打包路径**：`.hbnnav`/`.hbnbt` 的 raw 打包、Parcel 引用收集与
-    校验未定义。
+1. **`hbn_nav`/`hbn_ai` 已建**：两个模块及 `HBN_ENABLE_NAV`/`HBN_ENABLE_AI`
+   已落地，契约测试通过。
+2. **依赖已进正式模块**：`recastnavigation`/`behaviortree-cpp` 均为 PRIVATE；三平台
+   AI CI matrix 已加入，待远端实跑。
+3. **Parcel 与编辑器已接入**：type 25-27、Scene/Prefab/cell 往返、Inspector、
+   资产 GUID/黑板编辑与 AI 页签 Bake/Clear 已落地；损坏 payload 专项用例仍待补。
+4. **数据/运行时已落地**：`.hbnnav` v2 多 tile、`.hbnbt` XML/JSON、DetourCrowd、
+   路径预算、off-mesh、tile pin/budget、流式 cell 接线与 CharacterController 回退已接。
+5. **编辑器可视化已落地**：navmesh/path、tile bounds/状态、AI 参数与 Bake 结果；
+   感知由应用层 raycast + 黑板示例提供，不新增引擎模块。
+6. **C# API 已完成核心**：`NavAgent`/`NavMeshVolume`/`Nav` helper、黑板/状态 host
+   bridge 与 ABI v7 已接。
+7. **测试/性能**：`hbn_nav_tests` 24 用例/4226 断言、`hbn_ai_tests` 8 用例/49
+   断言通过；`-Mode ai` 已加入；30 分钟持续 soak/内存增长仍待跑。
+8. **打包路径已接**：`.hbnnav`/`.hbnbt` 校验与 raw 打包已完成。
 
 核查方式（2026-12-02）：`src/nav`、`include/hbn/nav`、`src/ai`、
 `include/hbn/ai` 已存在；`vcpkg.json` 已加入 `recastnavigation`/
@@ -332,14 +323,14 @@ BehaviorTreeService（BehaviorTreeFactory、自定义节点、每实体 BT::Tree
 
 ## 4. 数据格式
 
-### 4.1 `.hbnnav`（自包含导航网格容器 v1）
+### 4.1 `.hbnnav`（自包含导航网格容器 v2）
 
 AI2 先实现**单文件二进制容器**，作为 Parcel `RawFileAsset` 打包；JSON 世界清单
 与独立 `.navtile` 留给流式/编辑器阶段（AI3/编辑器）：
 
 ```text
 magic          8 bytes  "HBNNAV1\0"
-version        u32      = 1
+version        u32      = 2
 agentRadius    f32
 agentHeight    f32
 maxClimb       f32
@@ -347,7 +338,11 @@ maxSlopeDegrees f32
 cellSize       f32
 cellHeight     f32
 sourceHash     u64      FNV-1a of vertices + indices
-tileCount      u32      = 1（AI2 只支持单 tile）
+gridOriginX    f32      tile grid origin X（v2）
+gridOriginZ    f32      tile grid origin Z（v2）
+gridTileWidth  f32      tile grid width（v2）
+gridTileHeight f32      tile grid height（v2）
+tileCount      u32      = 1（每个文件一个 tile）
 tileX          i32      = 0
 tileY          i32      = 0
 tileLayer      u32      = 0
@@ -362,7 +357,10 @@ offMeshCount   u32      = 0
 - 全部字段 little-endian；Detour tile 非跨端格式，加载端只接受同端烘焙产物。
 - `sourceHash` 由参与烘焙的顶点/索引计算；几何变化后调用方应重新烘焙，旧资产
   由上层做 hash 校验（AI3）。
-- `NavMeshService::load` 只接受 `tileCount == 1`；多 tile/cell 流式在 AI3 扩展。
+- v1 文件仍可加载；v2 增加 grid origin/tile width/height，供多 tile 邻接使用。
+- split 输出的 tile 尺寸会按 `cellSize` 量化到整数倍；v2 字段写实际值。
+- `.hbnnav` 文件仍只含一个 tile；`NavMeshService::load` 初始化容器，`addTile`
+  追加多 tile；editor PIE 已有 local + packaged cell provider fallback。
 - 顶点使用 Recast `rcPolyMesh` 的体素坐标 + `dtNavMeshCreateParams.cs/ch`；
   不要把 poly mesh 顶点提前转成世界坐标。
 - `offMeshLinks`、JSON 世界清单、`agentTypes[]` 与独立 `.navtile` 后置。
@@ -532,9 +530,28 @@ struct NavMeshBuildResult {
     std::uint64_t sourceHash = 0;
 };
 
+enum class NavTraversalKind : std::uint8_t { Jump, Door };
+inline constexpr std::uint8_t kNavPathOffMeshFlag = 0x04;
+inline constexpr std::uint8_t kNavPathDoorFlag = 0x08;
+
+struct NavOffMeshLink {
+    Vec3 start{};
+    Vec3 end{};
+    float radius = 0.5f;
+    unsigned short flags = 0x01;
+    unsigned char area = 0;
+    bool bidirectional = true;
+    unsigned int userId = 0;
+    NavTraversalKind traversal = NavTraversalKind::Jump;
+};
+
+using NavBakeProgressCallback = std::function<bool(float progress)>;
+
 bool buildNavMesh(std::span<const float> vertices, std::span<const std::int32_t> indices,
                   const NavMeshBuildSettings& settings, NavMeshBuildResult& out,
-                  std::string* error = nullptr);
+                  std::string* error = nullptr,
+                  std::span<const NavOffMeshLink> offMeshLinks = {},
+                  NavBakeProgressCallback progress = {});
 
 struct NavQueryFilter {
     std::uint32_t areaMask = 0xffffffffu;
@@ -544,10 +561,19 @@ struct NavQueryFilter {
 
 struct NavPath {
     std::vector<Vec3> points;
+    std::vector<std::uint8_t> flags; // 0x04 off-mesh, 0x08 door
     bool complete = false;
 };
 
+struct NavTraversalEvent {
+    PersistentId entity{};
+    NavTraversalKind kind = NavTraversalKind::Jump;
+    Vec3 from{};
+    Vec3 to{};
+};
+
 enum class NavAgentStatus : std::uint8_t { Idle, Moving, PathPending, PathFailed, Inactive };
+enum class NavTileState : std::uint8_t { Loaded, Missing, OutOfBounds };
 
 struct NavMeshStats {
     std::uint32_t tiles = 0;
@@ -555,12 +581,17 @@ struct NavMeshStats {
     std::uint32_t polygons = 0;
     double lastQueryMs = 0.0;
     double maxQueryMs = 0.0;
+    std::uint64_t budgetBytes = 0;
 };
 
 class NavMeshService {
   public:
     bool load(std::span<const std::byte> bytes, std::string* error = nullptr);
     void unload();
+    void setTileBudget(std::uint64_t bytes) noexcept;
+    std::uint32_t trimTiles(Vec3 focus, std::uint32_t maxRemovals = 64);
+    void setTilePinned(int tileX, int tileY, unsigned tileLayer, bool pinned);
+    bool tilePinned(int tileX, int tileY, unsigned tileLayer) const noexcept;
     bool ready() const noexcept;
 
     bool samplePosition(Vec3 position, float maxDistance, Vec3& out) const;
@@ -568,6 +599,9 @@ class NavMeshService {
     bool raycast(Vec3 from, Vec3 to, Vec3& hit) const;
     bool findPath(Vec3 from, Vec3 to, const NavQueryFilter& filter, NavPath& out,
                   std::string* error = nullptr) const;
+    bool nearestPoly(Vec3 position, float maxDistance, std::uint64_t& reference) const;
+    bool nearestPoly(Vec3 position, float maxDistance, const NavQueryFilter& filter,
+                     std::uint64_t& reference) const;
 
     const NavMeshStats& stats() const noexcept;
 };
@@ -578,6 +612,16 @@ struct NavAgentRuntimeState {
     NavAgentStatus status = NavAgentStatus::Idle;
     std::size_t pathIndex = 0;
     NavPath path;
+    bool destinationSet = false;
+    bool fromComponent = false;
+};
+
+struct NavAgentSystemStats {
+    std::uint32_t pathBudget = 4;
+    std::uint32_t pathQueries = 0;
+    std::uint32_t pendingPathRequests = 0;
+    std::uint32_t crowdAgents = 0;
+    double lastUpdateMs = 0.0;
 };
 
 class NavAgentSystem {
@@ -585,7 +629,15 @@ class NavAgentSystem {
     explicit NavAgentSystem(NavMeshService& navMesh);
     void setDestination(PersistentId agent, Vec3 destination);
     void clearDestination(PersistentId agent);
+    void cancelPath(PersistentId agent);
+    void setPathBudget(std::uint32_t maxPathsPerFrame) noexcept;
+    void setAreaCost(std::uint32_t area, float cost) noexcept;
+    void setAgentPriority(PersistentId agent, int priority);
+    void setAgentSeparationWeight(PersistentId agent, float weight);
+    void setDirectMovement(bool enabled) noexcept;
+    void setTraversalCallback(NavTraversalCallback callback);
     bool state(PersistentId agent, NavAgentRuntimeState& out) const;
+    const NavAgentSystemStats& stats() const noexcept;
     void update(World& world, float deltaSeconds);
     void reset();
 };
@@ -599,7 +651,7 @@ class NavAgentSystem {
   `NavAgent` 配置与 `LocalTransform`，写 `CharacterController.velocity`（存在时）；
   路径失败/目标不可达时状态为 `PathFailed`，不直接移动物理 body。
 - 目标由 `setDestination` 设置；C#/脚本入口在 AI5 接入。
-- 避障：AI2 只做路径跟随；DetourCrowd 在 AI3 接入。
+- 避障：`Crowd` 使用 DetourCrowd，`Steering` 使用简单分离转向；`None` 仅路径跟随。
 
 - AI2 的 `NavMeshService` 由 game/editor 显式传给 `NavAgentSystem`；服务写入
   `registry.ctx()` 与 `NullNavMeshService` 在 AI3/游戏接线时补。
@@ -722,23 +774,31 @@ void registerBehaviorTreeSystems(World& world, BehaviorTreeService& service);
 - 根运动：使用 `AnimationPlayer.applyRootMotion` 时，agent 期望速度与根运动
   二选一；建议 AI 驱动时关闭根运动，或把根运动限制为视觉层（D-AI5）。
 - 离网连接：BT 节点发起穿越，动画事件/物理完成后回到 navmesh；v1 只支持直线
-  jump/door，不做攀爬。
+  jump/door，不做攀爬。Door link 通过 `NavTraversalEvent` 暴露，session runtime
+  以当前 `AnimationPlayer` clip 和 `Door` marker 入队 `AnimationEvent`；Jump
+  保持原回调路径。
 
 ### 5.5 编辑器
 
 | 面板/功能 | 内容 |
 |---|---|
-| NavMesh | 创建/编辑 `NavMeshVolume`、agent 参数、cell 选择、Bake/Clear、进度与错误 |
-| NavMesh 可视化 | 多边形/边界/tile 状态、路径折线、agent 目标与速度 |
+| NavMesh | AI 页签：创建 `NavMeshVolume`、bake 参数、后台 Bake/Cancel/Clear、进度/结果/source hash |
+| NavMesh 可视化 | 多边形边线、tile bounds/数量/字节/热力图、缺失 tile、PIE tile overlay、选中位置 tile 状态、路径折线 |
 | Behavior Tree | 选中实体树、节点路径/类型/状态、黑板值、tick 间隔、重载 |
 | Inspector | `NavAgent`/`NavMeshVolume`/`BehaviorTreeAgent` 字段、增删、Undo |
 | PIE | 加载/烘焙 navmesh、启动 AI、停止时卸载 tile 与清空运行时表 |
-| Bake | 单场景/整个 world 烘焙、确定性校验、source hash、结果统计 |
+| Bake | 当前编辑 World 的 MeshRenderer 几何；单文件或 grid 多 tile、source hash、结果统计 |
 
 - 可视化使用 ImGui foreground draw list 做世界→屏幕投影，不改 `hbn_render`；
   大量线段时分帧/限条数，避免编辑器帧时间失控。
-- Bake 可以调用 `hbn_world_bake` 子进程，或复用同一库在主线程/worker 执行；
-  编辑器只写资产，不直接改运行时 navmesh。
+- 编辑器 Bake 在主线程收集已注册的 MeshRenderer 几何与静态 Collider/
+  CompoundCollider/heightfield，再把纯数据交给后台 worker；worker 通过
+  `NavBakeProgressCallback` 回写进度，Cancel 在 Recast 阶段间检查。输出单
+  `.hbnnav` 或 `tile_<x>_<y>.hbnnav`，编辑器只写资产，不直接改运行时 navmesh。
+  mesh 未注册、参数非法或写入失败会显示在状态栏。
+- 编辑器手册：打开 AI 页签 → 可选 `Create NavMeshVolume` → 填写 agent/cell 参数
+  → 选择输出文件或 grid 目录 → Bake；Clear 清空 overlay。感知调试用
+  `PerceptionExample.cs` 的 `Physics.Raycast` + 黑板驱动 `CanSeeTarget`。
 - 可选 Groot2 只作为开发辅助，不作为编辑器依赖。
 - PIE 10 次进入/退出无 agent/navmesh/BT 实例残留；tile 卸载后可重新加载。
 
@@ -752,8 +812,13 @@ void registerBehaviorTreeSystems(World& world, BehaviorTreeService& service);
   `Restart`/`Halt`/`SetEnabled`/`IsEnabled`/`GetStatus`；host ABI 升到 v6，
   `behaviorTreeSet/Get/Control/Enabled/Status` 与
   `navSamplePosition/navPathPending/navWarp` 追加到 `HostApiV1`。
+- `hbn_session` 已通过 `ScriptRuntimeBindings` 接入 `NavMeshService`/`NavAgentSystem`/
+  `BehaviorTreeService`：`Nav.SamplePosition`/`IsPathPending`/`Warp`、
+  `BehaviorTree` 黑板/`Restart`/`Halt`/`GetStatus` 走服务；`SetEnabled`/`IsEnabled`
+  仍由 host bridge 回退到 `BehaviorTreeAgent` 组件。无服务时回调为空。
 - 未生成 `BehaviorTreeAgent` C# 组件（黑板是变长 `std::vector`，不能 memcpy）；
-  helper 直接读写组件黑板；PIE 启动时再桥接到 `BehaviorTreeService`。
+  helper 在没有树实例时读写组件黑板；`hbn_session` 启动时桥接到
+  `BehaviorTreeService`。
 - 自定义 BT 节点：`<ScriptAction script="NodeName"/>` 调用脚本
   `OnBehaviorTreeNode`；应用层感知/玩法逻辑可在 C# 中通过黑板
   与 `Physics.Raycast` 实现，再用内置节点驱动。
@@ -770,17 +835,21 @@ void registerBehaviorTreeSystems(World& world, BehaviorTreeService& service);
 ```text
 hbn_nav_bake --scene=<file.hbns> --mesh-dir=<dir> --output=<file.hbnnav>
 hbn_nav_bake --demo --output=<file.hbnnav>
+hbn_nav_bake --demo --grid-origin-x=0 --grid-origin-z=0 \
+  --grid-tile-width=20 --grid-tile-height=20 --grid-output-dir=<dir>
 ```
 
-- 输入收集（AI2）：实例化场景后收集静态 `MeshRenderer`，从 `--mesh-dir` 的
+- 输入收集（AI2/编辑器）：实例化场景后收集静态 `MeshRenderer`，从 `--mesh-dir` 的
   `<guid>.prca`/`meshes/<guid>.prca` 解码 MeshAsset，按层级世界变换合并
-  顶点/索引；忽略无 mesh、空 mesh 与无 `LocalTransform` 的实体。
+  顶点/索引；编辑器另收集静态 `Collider`/`CompoundCollider`/`MeshCollision`/
+  heightfield；忽略无 mesh、空 mesh 与无 `LocalTransform` 的实体。
 - 参数：`--agent-radius/--agent-height/--max-climb/--max-slope/--cell-size/
   --cell-height`；`--demo` 生成平地用于无资产冒烟。
-- 输出：单文件 `.hbnnav` v1（见 §4.1）；打印 polygon 数、字节数与 sourceHash。
+- 输出：单文件 `.hbnnav` v2（见 §4.1，兼容 v1）；`--grid-output-dir` 使用
+  `buildNavMeshTiles` 输出 `tile_<x>_<y>.hbnnav` 多 tile，打印 tile 数、字节数与 sourceHash。
 - 确定性：输入顺序稳定、固定 Recast 参数、不写时间戳；重复执行字节一致。
-- 待补：`Collider`/`CompoundCollider`/地形 heightfield 作为几何来源、
-  `NavMeshVolume` include/exclude、`--source`、`--report`、按 cell 多 tile 输出。
+- 已补：`Collider`/`CompoundCollider`/`MeshCollision`/heightfield 几何来源与
+  `NavMeshVolume.source` 过滤。待补：volume 范围裁剪、`--source`/`--report` CLI。
 - 构建/运行验证在 AI2 收尾时复跑（本次实现期间宿主有并发 vcpkg/ffmpeg 构建，
   vcpkg 安装锁导致无法完成新 target 的配置）。
 
@@ -871,8 +940,8 @@ Spike 代码在 `spikes/ai0/`，由 `HBN_BUILD_AI0_SPIKE` 控制，默认 OFF；
 - [x] `hbn_scene`：`NavAgent`/`NavMeshVolume`/`BehaviorTreeAgent` 值类型与
       `SceneLoader`/`SceneWriter` 映射。
 - [x] Prefab copy/count、场景/Prefab 往返；cell 写回复用同一 `addChunk` 路径。
-- [ ] 损坏 AI 组件 payload 的专门回滚用例（通用组件回滚已覆盖）。
-- [ ] 编辑器 Inspector/Undo、C# 组件生成归入 AI5（不影响场景桥验收）。
+- [x] 损坏 AI 组件 payload 的专门回滚用例（type 25-27 逐项覆盖）。
+- [x] 编辑器 Inspector/Undo、C# 组件生成归入 AI5（不影响场景桥验收）。
 - 退出：场景/Prefab/cell 往返通过；AI 组件关闭模块时仍可加载但无系统运行。
 
 AI1 当前证据（2026-12-01）：
@@ -887,9 +956,10 @@ AI1 当前证据（2026-12-01）：
 
 - [x] 新增 `hbn_nav` 模块骨架与 `HBN_ENABLE_NAV`（默认 OFF）；
       `hbn.contract.nav_matrix` 契约测试已通过。
-- [x] `.hbnnav` v1 自包含二进制容器（single tile）编码/解码/错误路径；
+- [x] `.hbnnav` v1/v2 自包含二进制容器（每文件 single tile；v2 grid 参数）
+      编码/解码/错误路径；
       `.navtile` 拆分与版本迁移后置。
-- [x] `NavMeshService`：load/unload、sample/project/raycast/path（单 tile）。
+- [x] `NavMeshService`：load/addTile/removeTile/unload、sample/project/raycast/path。
 - [x] `NavAgentSystem`：路径跟随、状态/错误、`CharacterController.velocity` 输出；
       同步查询，每帧预算/请求队列留到 AI3。
 - [x] `hbn_nav_bake`：场景 MeshRenderer + `.prca` 合并、参数、`--demo`、
@@ -897,12 +967,14 @@ AI1 当前证据（2026-12-01）：
 - [x] 单测：构建/加载/查询/确定性/非法输入/agent 跟随与失败路径。
 - 退出：单场景 agent 可沿路径移动，路径失败有明确状态，模块关闭不影响现有测试。
 
-AI2 当前证据（2026-12-02，`build/ai-debug`）：
+AI3 当前证据（2026-12-03，`build/ai-debug`）：
 
 ```text
-hbn_nav_tests: 5 test cases / 46 assertions passed
+hbn_nav_tests: 24 test cases / 4226 assertions passed
 hbn.contract.nav_matrix: Passed
 hbn_nav_bake --demo: wrote hbn_nav_demo.hbnnav polygons=3 bytes=664 sourceHash=589145c3e9b4eac1
+hbn_nav_bake --grid-output-dir: wrote 4 tiles (tile_-1_-1 .. tile_0_0)
+hbn.nav.bake_grid: Passed
 ```
 
 测试覆盖：平地 navmesh 构建、load/sample/path、重复构建字节/sourceHash 一致、
@@ -919,13 +991,26 @@ cmake --build build/ai-debug --target hbn_nav_tests
 
 ### AI3 导航运行时（3 周）
 
-- [ ] DetourCrowd 避障；agent 间距/优先级；简单转向回退。
-- [ ] 区域代价、area mask、离网连接（jump/door）与动画事件。
-- [ ] 流式 tile：cell 加载/卸载、alwaysLoaded、跨 cell 路径、未加载 tile 等待/失败。
-- [ ] 运行时 tile 预算、navmesh 内存统计、Tracy zone。
-- [ ] game/editor 接 `CharacterController`；无物理时的直接移动回退。
-- [ ] 集成：4×4 cell、跨 cell 路径、1000 次加载/卸载零泄漏。
-- 退出：200 agent 在预算内绕障/跨 cell 稳定，无穿墙/掉地。
+- [x] DetourCrowd 避障；agent 间距/优先级；简单转向回退（`Crowd`/`Steering` 单测）。
+- [x] area mask/区域代价、off-mesh link 构建与 path off-mesh flags；遍历回调（Jump/Door）。
+- [x] Door 类型区分与动画事件资产接线：`NavOffMeshLink.traversal` 编码 door
+      poly flag，路径输出 `kNavPathDoorFlag`；`NavTraversalEvent` 与 session
+      runtime 将 Door 事件写入 `AnimationEvent`（当前动画 clip + `Door` marker）。
+- [x] `NavMeshService::addTile/removeTile` 多 tile 容器核心；`hbn_nav_bake`
+      支持 `--tile-x/--tile-y/--tile-layer` 与 `--grid-output-dir` 多 tile 输出。
+- [x] editor PIE local cell provider：按 `CellDesc.scene` 的 sibling `.hbnnav`
+      add/remove tile（`StreamingService::registerProvider`）。
+- [x] `buildNavMeshTiles` 全局 bake 后按 grid 裁剪 polygon 并生成 normal/portal
+      邻接；4 tile sample 的跨 tile path 已通过。
+- [x] editor PIE packaged cell `.hbnnav` fallback（`AssetService::openRaw`）；
+- [x] game 运行时未加载邻接 tile 的 `PathPending`；`NavMeshService::tileState`
+      区分 Loaded/Missing/OutOfBounds。
+- [x] alwaysLoaded cell 的 navmesh tile pin，预算裁剪保留 pinned tile。
+- [x] 运行时 tile 预算（`setTileBudget`/`trimTiles`）、`stats.bytes` 统计与预算字段。
+- [x] Tracy zone：`nav/update`、`nav/path`、`nav/tile_add`、`nav/tile_trim`。
+- [x] `CharacterController.velocity` 输出；无 CharacterController 时直接移动回退。
+- [x] 集成：4×4 cell 跨 cell 路径、1000 次加载/卸载统计归零。
+- 退出：200 agent 预算内 soak/p95 与长时间内存增长仍待补（已有 200 agent 10 帧预算用例）。
 
 ### AI4 行为树（4 周，核心完成）
 
@@ -958,18 +1043,22 @@ hbn.contract.ai_matrix: Passed
 - [x] AI 黑板/BehaviorTree C# host ABI（变长黑板，helper + host 回调）。
 - [x] C# `Nav.SamplePosition`/`IsPathPending`/`Warp`（ABI v7；PIE 回调，
       `Warp` 无服务时回退 `LocalTransform`）。
-- [ ] NavMesh 面板：volume 创建/参数/Bake/Clear/进度/结果/source hash。
+- [x] NavMesh 面板：volume 创建/参数/Bake/Clear/进度/结果/source hash；Bake 在后台
+      worker 执行，支持 Cancel 与逐帧进度回写。
 - [x] 基础 overlay：NavMeshVolume AABB、选中 NavAgent 目标线、BT tick/enabled 标签。
 - [x] `--navmesh=<file>` 加载：绘制 navmesh 边线；选中 NavAgent 时绘制路径折线。
 - [x] BT 调试面板：选中 `BehaviorTreeAgent` 显示黑板默认值，支持
       `Load BT tree` 加载并列出节点 type/name/status。
-- [ ] 完整可视化：tile 状态、感知调试。
+- [x] 可视化：navmesh tile bounds/数量/字节/选中 tile 状态、缺失 tile 热力图；
+      PIE 中绘制 navmesh tile overlay；应用层感知示例写入黑板。
+- [x] 烘焙几何来源：MeshRenderer、Collider、CompoundCollider、MeshCollision 与
+      HeightFieldCollider；`NavMeshVolume.source` 控制 render/collision 来源。
 - [x] 编辑器 Add/Remove：`NavAgent`/`NavMeshVolume`/`BehaviorTreeAgent`
       已加入组件探针与 `EditorInspector::addComponent/removeComponent`。
 - [x] Inspector 字段编辑 + Undo：NavAgent（type/radius/height/speed/stopping/
       areaMask/avoidance/enabled）、NavMeshVolume（area/source/center/extents/
       enabled）、BehaviorTree（tickInterval/enabled）。
-- [ ] Inspector 资产 GUID/黑板编辑、Prefab/cell 往返（后置）。
+- [x] Inspector 资产 GUID/黑板编辑；Prefab/cell 往返已由 `tests/unit/scene` 覆盖。
 - [x] PIE 接线：启动时在 play World 初始化 `NavMeshService`/`BehaviorTreeService`，
       加载 `.hbnbt`，每帧先 tick BT → 转 `NavRequest` → `NavAgentSystem`；
       停止时释放 nav/ai 服务。
@@ -983,36 +1072,27 @@ hbn.contract.ai_matrix: Passed
       日志 `PIE AI ready: 1 trees, 0 failed`。
 - [x] 模块矩阵：NAV/AI none/nav/ai/both 配置；`hbn.contract.nav/ai_matrix`
       与 `hbn.integration.min_smoke` 通过；both-ON 下 nav/ai 单测通过。
-- [ ] 三平台编译/CI。
+- [x] 三平台 CI matrix（AI/nav 测试与 bake target）已加入 `.github/workflows/ci.yml`，待实跑确认。
 - [x] `-Mode ai` 加入 `tools/run-tests.ps1` 与 `docs/17`/`AGENTS.md`。
 - [x] `hbn_ai_nav_bench`：200 agent BT+路径、1000 agent、1000 次路径查询；
       Debug 预算 100/100/5 ms，Release 预算 8/6/1 ms。
 - [x] 1 km² 烘焙（cell 0.3 90.6 s）与 600 帧 soak 基准。
 - [x] 峰值内存：1 km² cell 0.3 峰值 working set 399.6 MB、输出 40 KB；
       cell 1.0 峰值 42 MB。`tools/soak.ps1` 可跑 30 分钟 realtime（短跑通过）。
-- [ ] 30 分钟持续 soak/内存增长、快速开始/脚本 API/编辑器手册。
-- [ ] 应用层感知示例（用引擎查询 + 黑板，不新增引擎模块）。
+- [ ] 30 分钟持续 soak/内存增长。
+- [x] 快速开始/脚本 API/编辑器手册（`docs/35`、`examples/ai-scripts`、AI 页签）。
+- [x] 应用层感知示例：`examples/ai-scripts/PerceptionExample.cs`。
 - 退出：§1.3 验收全部通过。
 
-AI5 当前证据（2026-12-02）：`gen_csharp.py --check` 通过；`hobi_editor`
-在 `build/ai-debug`（`HBN_ENABLE_NAV=ON`、`HBN_ENABLE_AI=ON`、VFX 关闭）编译
-通过，覆盖 Add/Remove、字段 UI、`--navmesh` navmesh/path overlay 与 BT
-黑板/节点调试面板；`hobi_editor --frames=2 --navmesh=<demo.hbnnav>`、
-`--frames=4 --pie --navmesh=<demo.hbnnav>` 与
-`--pie-cycles=10 --navmesh=<demo.hbnnav>` 运行退出 0，10 次循环全部通过。
-`hbn.packager.ai_assets` 通过，valid/invalid `.hbnnav` 与 `.hbnbt` 校验符合预期；
-`hbn_nav_tests` 覆盖 unload/reload，`hbn_ai_tests` 覆盖 halt/restart。
-Debug perf：200 agent BT+nav p95 21.9 ms、1000 agent p95 20.2 ms、
-1000 路径查询 p95 0.024 ms；1 km² 烘焙（cell 0.3）90.6 s / 40 KB 输出，
-cell 1.0 为 9.0 s。`hbn.ai.soak_bt_nav_200` 与 `hbn.nav.bench_build_1km` 通过。
-模块矩阵 none/nav/ai 的 contract 与 `hbn_min` smoke 通过；both-ON 单测通过。
-1 km² 峰值 working set 399.6 MB（cell 0.3）/42 MB（cell 1.0）。
-C# host ABI v7 编译通过；`hbn_script_tests` 的 `script behavior tree*`
-2 用例/44 断言通过（组件回退 + service 回调）；`script nav advanced api`
-1 用例/24 断言通过；`script custom behavior tree node` 1 用例/7 断言通过。
-打包产物中的 `hobi_editor.exe`
-以 `--pie-cycles=2 --navmesh=...` 启动退出 0；sample pack 场景的 `.hbnbt`
-RawFileAsset 由 PIE 加载成功（`PIE AI ready: 1 trees, 0 failed`）。
+AI5 当前证据（2026-12-03）：`gen_csharp.py --check` 通过；`hobi_editor`
+源码在 `build/ai-debug`（`HBN_ENABLE_NAV=ON`、`HBN_ENABLE_AI=ON`、VFX 关闭）
+编译通过，覆盖 AI 页签后台 Bake/Cancel/tile overlay、Inspector 资产 GUID/黑板
+编辑、Add/Remove 与 BT 调试；当前工作区 editor 链接仍被并行改动缺失的
+`hbn_vegetation.lib` 阻塞。`hbn_nav_tests` 24 用例/4226 断言通过，覆盖
+unload/reload、tile info、Door off-mesh、collision/heightfield 几何、
+progress/cancel、4x4/1000-cycle/200-agent；AI 组件损坏 payload 回滚与
+AI roundtrip 通过。`hbn.packager.ai_assets` 通过；`dotnet build examples/ai-scripts`
+与 `check_l10n_coverage.py` 通过。三平台 AI CI matrix 已加入，待远端实跑。
 
 ## 8. 测试与性能
 
@@ -1147,3 +1227,14 @@ Tracy/基准数据（`docs/17`）。
 
 `hbn_ai_nav_bench --mode=build --half-size=500 --cell-size=0.3` 同时输出
 `peak_ws_mb`；当前 Debug 实测约 399.6 MB（Recast 峰值，最终 `.hbnnav` 40 KB）。
+
+per-cell 烘焙示例（cell scene 与 `.hbnnav` 放在同一目录，PIE local provider 会按
+`CellDesc.scene` 换扩展名加载）：
+
+```powershell
+.\build\ai-debug\tools\nav_bake\Debug\hbn_nav_bake.exe `
+  --scene=cells/c_1_2.hbns --mesh-dir=assets/meshes `
+  --tile-x=1 --tile-y=2 --output=cells/c_1_2.hbnnav
+```
+
+当前 provider 先读本地 sibling `.hbnnav`，失败时通过 `AssetService::openRaw` 读取打包的 `.hbnnav`；packaged cell 的编辑/PIE fallback 已接通。

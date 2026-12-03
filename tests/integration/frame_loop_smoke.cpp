@@ -1,6 +1,7 @@
 #include <hbn/app/frame_loop.hpp>
 
 #include <cstdio>
+#include <string_view>
 #include <vector>
 
 int main() {
@@ -67,6 +68,31 @@ int main() {
     if (loop.inputSnapshot().available) {
         std::fprintf(stderr, "headless frame loop unexpectedly has input\n");
         return 6;
+    }
+
+    const hbn::profile::FrameProfiler::FrameRange frames = loop.profiler().frames();
+    if (frames.size() != 3) {
+        std::fprintf(stderr, "frame loop did not record three profiler frames\n");
+        return 9;
+    }
+    for (std::size_t index = 0; index < frames.size(); ++index) {
+        if (frames[index].frameIndex != index) {
+            std::fprintf(stderr, "frame profiler frame index is wrong\n");
+            return 10;
+        }
+        bool hasStep = false;
+        bool hasWorld = false;
+        bool hasPresent = false;
+        for (std::size_t scopeIndex = 0; scopeIndex < frames[index].scopeCount; ++scopeIndex) {
+            const std::string_view name(frames[index].scopes[scopeIndex].name);
+            hasStep = hasStep || name == "FrameLoop::step";
+            hasWorld = hasWorld || name == "FrameLoop::world";
+            hasPresent = hasPresent || name == "FrameLoop::present";
+        }
+        if (!hasStep || !hasWorld || !hasPresent) {
+            std::fprintf(stderr, "frame loop profiler scopes are missing\n");
+            return 11;
+        }
     }
 
     std::puts("frame loop smoke: ok");

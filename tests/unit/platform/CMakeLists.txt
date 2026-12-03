@@ -19,6 +19,7 @@ add_test(NAME hbn.platform.headless COMMAND hbn_platform_smoke --headless)
 set_tests_properties(hbn.platform.headless PROPERTIES LABELS platform)
 
 if(WIN32)
+    target_link_libraries(hbn_platform_tests PRIVATE hbn_plugin)
     find_package(spdlog CONFIG REQUIRED)
     add_executable(hbn_sandbox_echo_child sandbox_echo_child.cpp)
     target_include_directories(hbn_sandbox_echo_child PRIVATE "${PROJECT_SOURCE_DIR}/include")
@@ -42,7 +43,7 @@ if(WIN32)
     add_dependencies(hbn_platform_tests hbn_sandbox_shm_child)
 
     add_executable(hbn_sandbox_probe_child sandbox_probe_child.cpp)
-    target_link_libraries(hbn_sandbox_probe_child PRIVATE ws2_32)
+    target_link_libraries(hbn_sandbox_probe_child PRIVATE ws2_32 advapi32 OneCoreUAP)
     hbn_set_engine_warnings(hbn_sandbox_probe_child)
     set_target_properties(hbn_sandbox_probe_child PROPERTIES
         FOLDER "tests"
@@ -62,6 +63,21 @@ if(WIN32)
     target_compile_definitions(hbn_platform_tests PRIVATE
         HBN_SANDBOX_IPC_CHILD="$<TARGET_FILE:hbn_sandbox_ipc_child>")
     add_dependencies(hbn_platform_tests hbn_sandbox_ipc_child)
+
+    if(TARGET hbn_plugin_host AND TARGET hbn_hello_plugin)
+        target_compile_definitions(hbn_platform_tests PRIVATE
+            HBN_PLUGIN_HOST="$<TARGET_FILE:hbn_plugin_host>"
+            HBN_HELLO_PLUGIN="$<TARGET_FILE:hbn_hello_plugin>")
+        target_include_directories(hbn_platform_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/plugins/hello")
+        target_link_libraries(hbn_platform_tests PRIVATE hbn_world)
+        add_dependencies(hbn_platform_tests hbn_plugin_host hbn_hello_plugin)
+        if(TARGET hbn_seh_plugin)
+            target_compile_definitions(hbn_platform_tests PRIVATE
+                HBN_SEH_PLUGIN="$<TARGET_FILE:hbn_seh_plugin>")
+            add_dependencies(hbn_platform_tests hbn_seh_plugin)
+        endif()
+    endif()
 
     add_test(NAME hbn.platform.window COMMAND hbn_platform_smoke --frames=2)
     set_tests_properties(hbn.platform.window PROPERTIES LABELS "platform;window")

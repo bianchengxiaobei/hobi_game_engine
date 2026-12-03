@@ -637,6 +637,7 @@ parcel::scene::Collider2DComponent toParcel(const Collider2D& source) {
     result.restitution = source.restitution;
     result.layer = source.layer;
     result.mask = source.mask;
+    result.one_way = source.oneWay;
     return result;
 }
 
@@ -658,6 +659,30 @@ parcel::scene::Joint2DComponent toParcel(const Joint2D& source) {
     result.damping = source.damping;
     result.collide_connected = source.collideConnected;
     result.enabled = source.enabled;
+    return result;
+}
+
+parcel::scene::WheeledVehicle2DComponent toParcel(const WheeledVehicle2D& source) {
+    parcel::scene::WheeledVehicle2DComponent result;
+    result.motor_speed = source.motorSpeed;
+    result.enabled = source.enabled;
+    result.wheels.reserve(source.wheels.size());
+    for (const WheeledVehicle2DWheel& sourceWheel : source.wheels) {
+        parcel::scene::WheeledVehicle2DWheelComponent wheel;
+        wheel.wheel = parcel::scene::SceneEntityId{sourceWheel.wheel.value};
+        wheel.anchor_a = toParcel(sourceWheel.anchorA);
+        wheel.anchor_b = toParcel(sourceWheel.anchorB);
+        wheel.axis = toParcel(sourceWheel.axis);
+        wheel.frequency = sourceWheel.frequency;
+        wheel.damping = sourceWheel.damping;
+        wheel.enable_limit = sourceWheel.enableLimit;
+        wheel.min_limit = sourceWheel.minLimit;
+        wheel.max_limit = sourceWheel.maxLimit;
+        wheel.enable_motor = sourceWheel.enableMotor;
+        wheel.max_motor_torque = sourceWheel.maxMotorTorque;
+        wheel.drive = sourceWheel.drive;
+        result.wheels.push_back(wheel);
+    }
     return result;
 }
 
@@ -1174,6 +1199,11 @@ bool SceneWriter::write(const World& world, const SceneSettingsReferences& setti
                 return false;
             }
         }
+        if (const WheeledVehicle2D* component = registry.try_get<WheeledVehicle2D>(entity)) {
+            if (!addChunk(native, entry.id, toParcel(*component), saveStats, error)) {
+                return false;
+            }
+        }
         if (const Ragdoll* component = registry.try_get<Ragdoll>(entity)) {
             if (!addChunk(native, entry.id, toParcel(*component), saveStats, error)) {
                 return false;
@@ -1308,6 +1338,34 @@ bool SceneWriter::write(const World& world, const SceneSettingsReferences& setti
               });
     out.setAnimationIKs(std::move(ikRecords));
 
+    std::vector<SceneAnimationLODRecord> animationLODs;
+    for (const auto [entity, lod] : registry.view<const AnimationLOD>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (entityId.valid()) {
+            animationLODs.push_back(SceneAnimationLODRecord{entityId, lod});
+        }
+    }
+    std::sort(animationLODs.begin(), animationLODs.end(),
+              [](const SceneAnimationLODRecord& left, const SceneAnimationLODRecord& right) {
+                  return left.entity < right.entity;
+              });
+    saveStats.components += animationLODs.size();
+    out.setAnimationLODs(std::move(animationLODs));
+
+    std::vector<SceneSpringBoneRecord> springBones;
+    for (const auto [entity, springBone] : registry.view<const SpringBone>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (entityId.valid()) {
+            springBones.push_back(SceneSpringBoneRecord{entityId, springBone});
+        }
+    }
+    std::sort(springBones.begin(), springBones.end(),
+              [](const SceneSpringBoneRecord& left, const SceneSpringBoneRecord& right) {
+                  return left.entity < right.entity;
+              });
+    saveStats.components += springBones.size();
+    out.setSpringBones(std::move(springBones));
+
     std::vector<SceneVideoPlayerRecord> videoPlayers;
     for (const auto [entity, player] : registry.view<const VideoPlayer>().each()) {
         const PersistentId entityId = world.persistentId(entity);
@@ -1435,6 +1493,7 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
         copy(BehaviorTreeAgent{});
         copy(AnimationPlayer{});
         copy(AnimationBlendTree{});
+        copy(SpringBone{});
         copy(MorphWeights{});
         copy(SkinBinding{});
         copy(Joint{});
@@ -1442,6 +1501,7 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
         copy(Collider2D{});
         copy(Joint2D{});
         copy(WheeledVehicle{});
+        copy(WheeledVehicle2D{});
         copy(Ragdoll{});
         copy(PrefabSource{});
         copy(vfx::VfxEmitter{});
@@ -1532,6 +1592,18 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
                 }
             }
         }
+        if (SpringBone* springBone = targetRegistry.try_get<SpringBone>(targetEntity)) {
+            for (PersistentId& joint : springBone->joints) {
+                if (!remap(joint, error, "spring bone")) {
+                    return false;
+                }
+            }
+            for (SpringBoneCollider& collider : springBone->colliders) {
+                if (!remap(collider.entity, error, "spring bone collider")) {
+                    return false;
+                }
+            }
+        }
     }
 
     return write(staging, settings, out, error, stats);
@@ -1554,7 +1626,7 @@ bool SceneWriter::encode(const SceneData& scene, std::vector<std::byte>& out, st
     }
     const std::vector<std::byte> metadata = detail::encodeSceneMetadata(
         scene.prefabSources(), scene.vfxEmitters(), scene.animationBlendTrees(),
-        scene.animationIKs(), scene.videoPlayers());
+        scene.animationIKs(), scene.animationLODs(), scene.springBones(), scene.videoPlayers());
     out = detail::wrapScenePayload(encoded.Value(), metadata);
     if (out.empty()) {
         return fail(error, "scene payload is too large");
@@ -1597,6 +1669,7 @@ bool SceneWriter::encodeMetadata(const SceneData& scene, std::vector<std::byte>&
     (void)error;
     out = detail::encodeSceneMetadata(scene.prefabSources(), scene.vfxEmitters(),
                                       scene.animationBlendTrees(), scene.animationIKs(),
+                                      scene.animationLODs(), scene.springBones(),
                                       scene.videoPlayers());
     return true;
 }

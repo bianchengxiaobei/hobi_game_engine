@@ -7,6 +7,8 @@ include("${doctest_DIR}/doctest.cmake")
 
 add_executable(hbn_script_tests test_script.cpp)
 target_link_libraries(hbn_script_tests PRIVATE hbn_script_csharp doctest::doctest)
+target_include_directories(hbn_script_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/script_csharp")
 target_compile_definitions(hbn_script_tests PRIVATE
     HBN_SCRIPTING_TEST_DIR="${HBN_SCRIPTING_MANAGED_OUTPUT}")
 hbn_set_engine_warnings(hbn_script_tests)

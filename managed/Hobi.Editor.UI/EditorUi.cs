@@ -233,6 +233,13 @@ public sealed class EditorContext
     public string AnimationIKLookAtClampWeight { get; set; } = string.Empty;
     public string AnimationIKLookAtMaxYaw { get; set; } = string.Empty;
     public string AnimationIKLookAtMaxPitch { get; set; } = string.Empty;
+    public bool HasAnimationLOD { get; set; }
+    public bool AnimationLODEnabled { get; set; }
+    public string AnimationLODFullDistance { get; set; } = string.Empty;
+    public string AnimationLODHalfDistance { get; set; } = string.Empty;
+    public string AnimationLODLowDistance { get; set; } = string.Empty;
+    public string AnimationLODCullDistance { get; set; } = string.Empty;
+    public string AnimationLODStride { get; set; } = string.Empty;
     public bool HasRigidBody { get; set; }
     public string RigidBodyMotionType { get; set; } = string.Empty;
     public string RigidBodyMass { get; set; } = string.Empty;
@@ -2159,6 +2166,64 @@ public static class EditorUi
                         Kind = "button",
                         Id = "apply-csharp-animation-ik",
                         Label = "Apply Animation IK",
+                    },
+                ],
+            });
+        }
+        if (context.HasAnimationLOD)
+        {
+            panel.Sections.Add(new UiSection
+            {
+                Title = "Animation LOD",
+                Rows =
+                [
+                    new UiRow
+                    {
+                        Kind = "checkbox",
+                        Id = "csharp-lod-enabled",
+                        Label = "Enabled",
+                        Checked = context.AnimationLODEnabled,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-lod-full",
+                        Label = "Full rate distance",
+                        Value = context.AnimationLODFullDistance,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-lod-half",
+                        Label = "Half rate distance",
+                        Value = context.AnimationLODHalfDistance,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-lod-low",
+                        Label = "Low rate distance",
+                        Value = context.AnimationLODLowDistance,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-lod-cull",
+                        Label = "Cull distance",
+                        Value = context.AnimationLODCullDistance,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-lod-stride",
+                        Label = "Max update stride",
+                        Value = context.AnimationLODStride,
+                    },
+                    new UiRow
+                    {
+                        Kind = "button",
+                        Id = "apply-csharp-animation-lod",
+                        Label = "Apply AnimationLOD",
                     },
                 ],
             });

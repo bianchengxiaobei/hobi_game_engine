@@ -1,6 +1,7 @@
 #include "sprite_editor_window.hpp"
 
 #include <hbn/editor/editor_localization.hpp>
+#include <hbn/scene/sprite_collision.hpp>
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -429,7 +430,7 @@ void EditorSpriteEditorWindow::drawToolbar() {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(155.0F);
     const char* tools[] = {tr("Select"), tr("Create rect"), tr("Outline polygon"),
-                           tr("Physics polygon"), tr("Bone")};
+                           tr("Physics polygon"), tr("Bone"), tr("Skin weight")};
     ImGui::Combo("##tool", &tool_, tools, static_cast<int>(std::size(tools)));
     ImGui::SameLine();
     if (ImGui::Button(tr("Fit"))) {
@@ -726,6 +727,28 @@ void EditorSpriteEditorWindow::drawCanvas() {
         }
     }
 
+    if (hasMouse && tool_ == 5 && selected != nullptr && !selected->skin.empty()) {
+        if (selectedBoneId_.empty() && !selected->bones.empty()) {
+            selectedBoneId_ = selected->bones.front().id;
+        }
+        const auto paintWeight = [&]() {
+            std::string error;
+            if (!editor_.paintSelectedSkinWeight(
+                    {mouseTextureX, mouseTextureY}, selectedBoneId_, skinBrushWeight_,
+                    skinBrushRadius_, &error)) {
+                setError(error);
+            }
+        };
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !selectedBoneId_.empty()) {
+            dragMode_ = DragMode::SkinWeight;
+            editor_.beginGesture();
+            paintWeight();
+        } else if (dragMode_ == DragMode::SkinWeight &&
+                   ImGui::IsMouseDown(ImGuiMouseButton_Left) && !selectedBoneId_.empty()) {
+            paintWeight();
+        }
+    }
+
     if (dragMode_ == DragMode::BoneHead && hasMouse && selected != nullptr && dragHandle_ >= 0 &&
         static_cast<std::size_t>(dragHandle_) < selected->bones.size()) {
         std::vector<SpriteBonePose> bonePoses;
@@ -912,6 +935,53 @@ void EditorSpriteEditorWindow::drawCanvas() {
         drawShape(selected->outline, kOutlineColor);
         drawShape(selected->physicsShape, kPhysicsColor);
 
+        if ((showSkinHeatmap_ || tool_ == 5) && !selected->skin.empty()) {
+            const std::uint32_t columns = selected->skin.columns;
+            const std::uint32_t rows = selected->skin.rows;
+            const auto averageColor = [&](const std::size_t first, const std::size_t second,
+                                          const std::size_t third, const std::size_t fourth) {
+                const hbn::Vec4 a = spriteSkinHeatmapColor(*selected,
+                                                           selected->skin.vertices[first]);
+                const hbn::Vec4 b = spriteSkinHeatmapColor(*selected,
+                                                           selected->skin.vertices[second]);
+                const hbn::Vec4 c = spriteSkinHeatmapColor(*selected,
+                                                           selected->skin.vertices[third]);
+                const hbn::Vec4 d = spriteSkinHeatmapColor(*selected,
+                                                           selected->skin.vertices[fourth]);
+                return ImVec4((a.x + b.x + c.x + d.x) * 0.25F,
+                              (a.y + b.y + c.y + d.y) * 0.25F,
+                              (a.z + b.z + c.z + d.z) * 0.25F, 1.0F);
+            };
+            for (std::uint32_t row = 0; row < rows; ++row) {
+                for (std::uint32_t column = 0; column < columns; ++column) {
+                    const std::size_t topLeft =
+                        static_cast<std::size_t>(row) * (columns + 1U) + column;
+                    const ImVec4 color =
+                        averageColor(topLeft, topLeft + 1U,
+                                     topLeft + columns + 2U, topLeft + columns + 1U);
+                    const float x0 = selected->rect.x +
+                                     selected->rect.z * static_cast<float>(column) /
+                                         static_cast<float>(columns);
+                    const float y0 = selected->rect.y +
+                                     selected->rect.w * static_cast<float>(row) /
+                                         static_cast<float>(rows);
+                    const float x1 = selected->rect.x +
+                                     selected->rect.z * static_cast<float>(column + 1U) /
+                                         static_cast<float>(columns);
+                    const float y1 = selected->rect.y +
+                                     selected->rect.w * static_cast<float>(row + 1U) /
+                                         static_cast<float>(rows);
+                    const ImVec2 min(canvasMin.x + panX_ + x0 * zoom_,
+                                     canvasMin.y + panY_ + y0 * zoom_);
+                    const ImVec2 max(canvasMin.x + panX_ + x1 * zoom_,
+                                     canvasMin.y + panY_ + y1 * zoom_);
+                    draw->AddRectFilled(min, max, ImGui::ColorConvertFloat4ToU32(
+                                                     ImVec4(color.x, color.y, color.z, 0.35F)));
+                    draw->AddRect(min, max, IM_COL32(0, 0, 0, 55));
+                }
+            }
+        }
+
         std::vector<SpriteBonePose> bonePoses;
         if (computeSpriteBonePoses(*selected, bonePoses)) {
             for (std::size_t index = 0; index < bonePoses.size(); ++index) {
@@ -935,6 +1005,10 @@ void EditorSpriteEditorWindow::drawCanvas() {
         const ImVec2 max(canvasMin.x + panX_ + std::max(createStartX_, createCurrentX_) * zoom_,
                          canvasMin.y + panY_ + std::max(createStartY_, createCurrentY_) * zoom_);
         draw->AddRect(min, max, kSelectedOutline, 0.0F, 0, 2.0F);
+    }
+    if (tool_ == 5 && hovered && selected != nullptr && !selected->skin.empty()) {
+        draw->AddCircle(ImVec2(io.MousePos.x, io.MousePos.y), skinBrushRadius_ * zoom_,
+                        kSelectedBoneColor, 32, 2.0F);
     }
     draw->PopClipRect();
 }
@@ -999,11 +1073,30 @@ void EditorSpriteEditorWindow::drawProperties() {
         }
 
         ImGui::Separator();
+        ImGui::SetNextItemWidth(120.0F);
+        ImGui::SliderInt(tr("Alpha cutoff"), &alphaThreshold_, 0, 255);
+        ImGui::SetNextItemWidth(120.0F);
+        ImGui::DragFloat(tr("Contour tolerance (px)"), &contourTolerance_, 0.05F, 0.0F, 16.0F,
+                         "%.2f");
+        ImGui::SetNextItemWidth(120.0F);
+        ImGui::DragInt(tr("Alpha component"), &alphaComponent_, 1, 0, 255);
         ImGui::Text(tr("Outline polygon: %zu points"), selected->outline.size());
         if (ImGui::Button(tr("Clear outline"))) {
             std::string error;
             if (!editor_.clearSelectedOutline(&error)) {
                 setError(error);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Generate outline from alpha"))) {
+            std::string error;
+            if (!editor_.generateSelectedOutlineFromAlpha(
+                    static_cast<std::uint8_t>(alphaThreshold_), contourTolerance_,
+                    hbn::scene::kRecommendedSpritePhysicsShapePoints, &error,
+                    static_cast<std::size_t>(alphaComponent_))) {
+                setError(error);
+            } else {
+                setStatus(tr("Generated outline from alpha"));
             }
         }
         ImGui::SameLine();
@@ -1016,7 +1109,26 @@ void EditorSpriteEditorWindow::drawProperties() {
         }
         ImGui::EndDisabled();
 
+        hbn::scene::SpritePhysicsShapeInfo physicsInfo;
+        std::string physicsError;
+        const bool physicsValid = hbn::scene::inspectSpritePhysicsShape(
+            selected->physicsShape, physicsInfo, &physicsError);
         ImGui::Text(tr("Physics polygon: %zu points"), selected->physicsShape.size());
+        if (physicsValid) {
+            ImGui::TextDisabled(tr("Convex parts: %zu / limit %zu points (recommended %zu)"),
+                                physicsInfo.convexPartCount,
+                                hbn::scene::kMaxSpritePhysicsShapePoints,
+                                hbn::scene::kRecommendedSpritePhysicsShapePoints);
+            if (!physicsInfo.warning.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0F, 0.72F, 0.25F, 1.0F));
+                ImGui::TextWrapped("%s", physicsInfo.warning.c_str());
+                ImGui::PopStyleColor();
+            }
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0F, 0.35F, 0.30F, 1.0F));
+            ImGui::TextWrapped("%s", physicsError.c_str());
+            ImGui::PopStyleColor();
+        }
         if (ImGui::Button(tr("Clear physics"))) {
             std::string error;
             if (!editor_.clearSelectedPhysicsShape(&error)) {
@@ -1040,6 +1152,17 @@ void EditorSpriteEditorWindow::drawProperties() {
             }
         }
         ImGui::EndDisabled();
+        if (ImGui::Button(tr("Generate physics from alpha"))) {
+            std::string error;
+            if (!editor_.generateSelectedPhysicsShapeFromAlpha(
+                    static_cast<std::uint8_t>(alphaThreshold_), contourTolerance_,
+                    hbn::scene::kRecommendedSpritePhysicsShapePoints, &error,
+                    static_cast<std::size_t>(alphaComponent_))) {
+                setError(error);
+            } else {
+                setStatus(tr("Generated physics shape from alpha"));
+            }
+        }
         ImGui::TextDisabled(tr("Polygon edits use normalized sprite-local points; "
                                "right-click a vertex to delete."));
     }
@@ -1301,6 +1424,18 @@ void EditorSpriteEditorWindow::drawSkin() {
     if (entry->skin.empty()) {
         ImGui::TextDisabled(tr("No skin; this sprite keeps the static quad path."));
         return;
+    }
+    ImGui::Checkbox(tr("Weight heatmap"), &showSkinHeatmap_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(100.0F);
+    ImGui::DragFloat(tr("Brush radius"), &skinBrushRadius_, 0.25F, 1.0F, 64.0F, "%.1f");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(100.0F);
+    ImGui::DragFloat(tr("Brush weight"), &skinBrushWeight_, 0.02F, 0.0F, 1.0F, "%.2f");
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Paint weights"))) {
+        tool_ = 5;
+        showSkinHeatmap_ = true;
     }
     ImGui::Text(tr("Control points: %zu (%ux%u cells)"), entry->skin.vertices.size(),
                 entry->skin.columns, entry->skin.rows);

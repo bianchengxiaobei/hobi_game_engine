@@ -72,6 +72,16 @@ struct SceneAnimationIKRecord {
     bool hasLookAt = false;
 };
 
+struct SceneAnimationLODRecord {
+    PersistentId entity{};
+    AnimationLOD lod{};
+};
+
+struct SceneSpringBoneRecord {
+    PersistentId entity{};
+    SpringBone springBone{};
+};
+
 struct SceneVideoPlayerRecord {
     PersistentId entity{};
     VideoPlayer player{};
@@ -94,6 +104,8 @@ class SceneData {
     std::span<const SceneVfxEmitterRecord> vfxEmitters() const noexcept;
     std::span<const SceneAnimationBlendTreeRecord> animationBlendTrees() const noexcept;
     std::span<const SceneAnimationIKRecord> animationIKs() const noexcept;
+    std::span<const SceneAnimationLODRecord> animationLODs() const noexcept;
+    std::span<const SceneSpringBoneRecord> springBones() const noexcept;
     std::span<const SceneVideoPlayerRecord> videoPlayers() const noexcept;
 
   private:
@@ -110,6 +122,8 @@ class SceneData {
     void setVfxEmitters(std::vector<SceneVfxEmitterRecord> emitters);
     void setAnimationBlendTrees(std::vector<SceneAnimationBlendTreeRecord> blendTrees);
     void setAnimationIKs(std::vector<SceneAnimationIKRecord> iks);
+    void setAnimationLODs(std::vector<SceneAnimationLODRecord> lods);
+    void setSpringBones(std::vector<SceneSpringBoneRecord> springBones);
     void setVideoPlayers(std::vector<SceneVideoPlayerRecord> players);
 };
 
@@ -150,8 +164,8 @@ class SceneLoader {
     static bool load(const asset::AssetService& assets, asset::AssetHandle handle, SceneData& out,
                      std::string* error = nullptr);
     // Applies engine-only metadata (prefab sources, VFX emitters, animation
-    // blend trees/IK, and video players) encoded by SceneWriter::encodeMetadata
-    // to an already decoded scene.
+    // blend trees/IK/LOD, spring bones, and video players) encoded by
+    // SceneWriter::encodeMetadata to an already decoded scene.
     static bool applyMetadata(std::span<const std::byte> metadata, SceneData& out,
                               std::string* error = nullptr);
 

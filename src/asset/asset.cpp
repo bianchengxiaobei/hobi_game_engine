@@ -1,4 +1,5 @@
 #include <hbn/asset/asset.hpp>
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/profile.hpp>
 
 #include <hbn/core/log.hpp>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 #if defined(HBN_HAS_PARCEL)
@@ -24,6 +26,7 @@ namespace hbn::asset {
 struct RawAssetReader::Impl {
 #if defined(HBN_HAS_PARCEL)
     std::shared_ptr<parcel::runtime::RawFileReader> reader;
+    std::shared_ptr<void> lease;
 #endif
 };
 
@@ -54,6 +57,12 @@ namespace {
 AssetGuid toEngineGuid(const parcel::core::AssetGuid& guid) {
     AssetGuid result;
     std::copy(guid.bytes.begin(), guid.bytes.end(), result.bytes.begin());
+    return result;
+}
+
+parcel::core::AssetGuid toParcelGuid(AssetGuid guid) {
+    parcel::core::AssetGuid result;
+    result.bytes = guid.bytes;
     return result;
 }
 
@@ -89,11 +98,24 @@ struct AssetService::Impl {
         AssetKind kind = AssetKind::Raw;
         std::uint32_t generation = 1;
         bool active = false;
+        std::string packageName;
+    };
+
+    struct PackageRecord {
+        LanguagePackMount mount;
+        parcel::runtime::ResourcePackage* package = nullptr;
+        std::vector<std::weak_ptr<void>> readers;
+    };
+
+    struct RawOpenResult {
+        std::shared_ptr<parcel::runtime::RawFileReader> reader;
+        std::shared_ptr<void> lease;
     };
 
     bool initialize(const AssetConfig& config, std::string* error) {
         shutdown();
         updateStats = {};
+        config_ = {};
         if (config.packageName.empty() || config.root.empty()) {
             if (error != nullptr) {
                 *error = "asset package name and root are required";
@@ -116,26 +138,44 @@ struct AssetService::Impl {
             return false;
         }
 
+        config_ = config;
+        system_ = std::move(system);
+        package_ = createPackage(config_.packageName, config_.root, error);
+        if (package_ == nullptr) {
+            system_->Shutdown();
+            system_.reset();
+            config_ = {};
+            return false;
+        }
+
+        entries_.clear();
+        languagePackages_.clear();
+        activeLocale_.clear();
+        initialized_ = true;
+        return true;
+    }
+
+    parcel::runtime::ResourcePackage* createPackage(std::string_view name, std::string_view root,
+                                                    std::string* error) {
+        if (system_ == nullptr) {
+            if (error != nullptr) {
+                *error = "asset system is not initialized";
+            }
+            return nullptr;
+        }
         parcel::runtime::ResourcePackageOptions packageOptions;
-        packageOptions.package_name = config.packageName;
-        packageOptions.builtin_root = config.root;
-        packageOptions.verify_bundle_on_load = config.verifyBundleOnLoad;
+        packageOptions.package_name = std::string(name);
+        packageOptions.builtin_root = std::string(root);
+        packageOptions.verify_bundle_on_load = config_.verifyBundleOnLoad;
         packageOptions.auto_unload_bundle_when_unused = false;
-        auto packageResult = system->CreatePackage(packageOptions);
+        auto packageResult = system_->CreatePackage(packageOptions);
         if (!packageResult) {
             if (error != nullptr) {
                 *error = packageResult.GetError().ToString();
             }
-            system->Shutdown();
-            return false;
+            return nullptr;
         }
-
-        config_ = config;
-        system_ = std::move(system);
-        package_ = packageResult.Value();
-        entries_.clear();
-        initialized_ = true;
-        return true;
+        return packageResult.Value();
     }
 
     void shutdown() noexcept {
@@ -148,19 +188,26 @@ struct AssetService::Impl {
         }
         updateStats = {};
         entries_.clear();
-        package_ = nullptr;
-        if (system_) {
+        if (system_ != nullptr) {
+            for (PackageRecord& record : languagePackages_) {
+                (void)system_->DestroyPackage(record.mount.name);
+            }
             if (!config_.packageName.empty()) {
                 (void)system_->DestroyPackage(config_.packageName);
             }
             system_->Shutdown();
             system_.reset();
         }
+        languagePackages_.clear();
+        activeLocale_.clear();
+        package_ = nullptr;
+        config_ = {};
         initialized_ = false;
     }
 
     void update(double budgetMs) {
         ZoneNamedN(hbnAssetUpdateZone, "AssetService::update", hbn::profile::tracyEnabled());
+        HBN_PROFILE_SCOPE("AssetService::update", hbn::profile::ProfileCategory::Asset);
         if (!initialized_ || system_ == nullptr) {
             return;
         }
@@ -182,12 +229,69 @@ struct AssetService::Impl {
         ++updateStats.updateCount;
     }
 
+    parcel::runtime::ResourcePackage* activePackage() const noexcept {
+        if (activeLocale_.empty()) {
+            return nullptr;
+        }
+        for (const PackageRecord& record : languagePackages_) {
+            if (record.mount.locale == activeLocale_) {
+                return record.package;
+            }
+        }
+        return nullptr;
+    }
+
+    PackageRecord* languageRecord(std::string_view locale) noexcept {
+        for (PackageRecord& record : languagePackages_) {
+            if (record.mount.locale == locale) {
+                return &record;
+            }
+        }
+        return nullptr;
+    }
+
+    PackageRecord* packageRecord(parcel::runtime::ResourcePackage* package) noexcept {
+        for (PackageRecord& record : languagePackages_) {
+            if (record.package == package) {
+                return &record;
+            }
+        }
+        return nullptr;
+    }
+
+    parcel::runtime::ResourcePackage* selectPackage(std::string_view location) const noexcept {
+        if (parcel::runtime::ResourcePackage* active = activePackage();
+            active != nullptr && active->GetAssetInfo(location)) {
+            return active;
+        }
+        return package_;
+    }
+
+    bool languagePackInUse(const PackageRecord& record) const noexcept {
+        for (const Entry& entry : entries_) {
+            if (entry.active && entry.packageName == record.mount.name) {
+                return true;
+            }
+        }
+        for (const std::weak_ptr<void>& reader : record.readers) {
+            if (!reader.expired()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     AssetHandle load(std::string_view location, AssetKind kind, int priority) {
         ZoneNamedN(hbnAssetLoadZone, "AssetService::load", hbn::profile::tracyEnabled());
+        HBN_PROFILE_SCOPE("AssetService::load", hbn::profile::ProfileCategory::Asset);
         if (!initialized_ || package_ == nullptr || location.empty()) {
             return {};
         }
-        const auto info = package_->GetAssetInfo(location);
+        parcel::runtime::ResourcePackage* package = selectPackage(location);
+        if (package == nullptr) {
+            return {};
+        }
+        const auto info = package->GetAssetInfo(location);
         if (!info) {
             HBN_LOG_WARN("asset") << "missing asset: " << location;
             return {};
@@ -231,7 +335,7 @@ struct AssetService::Impl {
         case AssetKind::Raw:
             break;
         }
-        auto native = package_->LoadAssetAsync(location, type, priority);
+        auto native = package->LoadAssetAsync(location, type, priority);
         if (!native.IsValid()) {
             return {};
         }
@@ -258,6 +362,7 @@ struct AssetService::Impl {
             ++entry.generation;
         }
         entry.active = true;
+        entry.packageName = std::string(package->Name());
 
         AssetHandle result;
         result.guid = toEngineGuid(info->asset_guid);
@@ -266,22 +371,34 @@ struct AssetService::Impl {
         return result;
     }
 
-    std::shared_ptr<parcel::runtime::RawFileReader> openRaw(std::string_view location,
-                                                            std::string* error) {
+    RawOpenResult openRaw(std::string_view location, std::string* error) {
         if (!initialized_ || package_ == nullptr) {
             if (error != nullptr) {
                 *error = "asset service is not initialized";
             }
             return {};
         }
-        auto result = package_->OpenRawFile(location);
+        parcel::runtime::ResourcePackage* package = selectPackage(location);
+        if (package == nullptr) {
+            if (error != nullptr) {
+                *error = "asset package is not initialized";
+            }
+            return {};
+        }
+        auto result = package->OpenRawFile(location);
         if (!result) {
             if (error != nullptr) {
                 *error = result.GetError().ToString();
             }
             return {};
         }
-        return std::move(result).Value();
+        RawOpenResult openResult;
+        openResult.reader = std::move(result).Value();
+        if (PackageRecord* record = packageRecord(package); record != nullptr) {
+            openResult.lease = std::make_shared<int>(0);
+            record->readers.push_back(openResult.lease);
+        }
+        return openResult;
     }
 
     AssetState state(AssetHandle handle) const noexcept {
@@ -320,10 +437,28 @@ struct AssetService::Impl {
         if (package_ == nullptr) {
             return result;
         }
-        const auto infos = package_->GetAllAssetInfos();
-        result.reserve(infos.size());
-        for (const auto& info : infos) {
+        const auto baseInfos = package_->GetAllAssetInfos();
+        result.reserve(baseInfos.size());
+        std::unordered_map<std::string, std::size_t> byAddress;
+        for (const auto& info : baseInfos) {
+            byAddress.emplace(info.address, result.size());
             result.push_back(toEngineInfo(info));
+        }
+        if (parcel::runtime::ResourcePackage* active = activePackage(); active != nullptr) {
+            const auto activeInfos = active->GetAllAssetInfos();
+            result.reserve(result.size() + activeInfos.size());
+            for (const auto& info : activeInfos) {
+                const AssetInfo engineInfo = toEngineInfo(info);
+                const std::string key =
+                    engineInfo.address.empty() ? engineInfo.guid.toHex() : engineInfo.address;
+                const auto found = byAddress.find(key);
+                if (found == byAddress.end()) {
+                    byAddress.emplace(key, result.size());
+                    result.push_back(engineInfo);
+                } else {
+                    result[found->second] = engineInfo;
+                }
+            }
         }
         return result;
     }
@@ -332,7 +467,11 @@ struct AssetService::Impl {
         if (package_ == nullptr) {
             return {};
         }
-        const auto manifest = package_->Manifest();
+        parcel::runtime::ResourcePackage* package = selectPackage(location);
+        if (package == nullptr) {
+            return {};
+        }
+        const auto manifest = package->Manifest();
         if (manifest == nullptr) {
             return {};
         }
@@ -369,7 +508,11 @@ struct AssetService::Impl {
         if (package_ == nullptr) {
             return std::nullopt;
         }
-        const auto info = package_->GetAssetInfo(location);
+        parcel::runtime::ResourcePackage* package = selectPackage(location);
+        if (package == nullptr) {
+            return std::nullopt;
+        }
+        const auto info = package->GetAssetInfo(location);
         if (!info) {
             return std::nullopt;
         }
@@ -380,13 +523,134 @@ struct AssetService::Impl {
         if (package_ == nullptr || !guid.valid()) {
             return std::nullopt;
         }
-        const auto infos = package_->GetAllAssetInfos();
-        for (const auto& info : infos) {
-            if (toEngineGuid(info.asset_guid) == guid) {
-                return toEngineInfo(info);
+        const parcel::core::AssetGuid parcelGuid = toParcelGuid(guid);
+        parcel::runtime::ResourcePackage* active = activePackage();
+        if (active != nullptr) {
+            if (const auto info = active->GetAssetInfoByGuid(parcelGuid)) {
+                return toEngineInfo(*info);
             }
         }
+        if (const auto info = package_->GetAssetInfoByGuid(parcelGuid)) {
+            if (active != nullptr) {
+                if (const auto localized = active->GetAssetInfo(info->address)) {
+                    return toEngineInfo(*localized);
+                }
+            }
+            return toEngineInfo(*info);
+        }
         return std::nullopt;
+    }
+
+    bool mountLanguagePack(const LanguagePackMount& mount, std::string* error) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        if (!initialized_ || system_ == nullptr) {
+            if (error != nullptr) {
+                *error = "asset service is not initialized";
+            }
+            return false;
+        }
+        if (mount.name.empty() || mount.root.empty() || mount.locale.empty()) {
+            if (error != nullptr) {
+                *error = "language pack name, root and locale are required";
+            }
+            return false;
+        }
+        if (mount.name == config_.packageName || languageRecord(mount.locale) != nullptr) {
+            if (error != nullptr) {
+                *error = "language pack name or locale is already mounted";
+            }
+            return false;
+        }
+        for (const PackageRecord& record : languagePackages_) {
+            if (record.mount.name == mount.name) {
+                if (error != nullptr) {
+                    *error = "language pack name or locale is already mounted";
+                }
+                return false;
+            }
+        }
+        parcel::runtime::ResourcePackage* package = createPackage(mount.name, mount.root, error);
+        if (package == nullptr) {
+            return false;
+        }
+        languagePackages_.push_back(PackageRecord{mount, package, {}});
+        return true;
+    }
+
+    bool unmountLanguagePack(std::string_view locale, std::string* error) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        PackageRecord* record = languageRecord(locale);
+        if (record == nullptr) {
+            if (error != nullptr) {
+                *error = "language pack is not mounted";
+            }
+            return false;
+        }
+        if (languagePackInUse(*record)) {
+            if (error != nullptr) {
+                *error = "language pack is still in use";
+            }
+            return false;
+        }
+        const std::string name = record->mount.name;
+        parcel::core::Result<void> destroyed;
+        if (system_ != nullptr) {
+            destroyed = system_->DestroyPackage(name);
+        }
+        if (!destroyed) {
+            if (error != nullptr) {
+                *error = destroyed.GetError().ToString();
+            }
+            return false;
+        }
+        if (activeLocale_ == locale) {
+            activeLocale_.clear();
+        }
+        for (std::size_t index = 0; index < languagePackages_.size(); ++index) {
+            if (languagePackages_[index].mount.name == name) {
+                languagePackages_.erase(languagePackages_.begin() +
+                                        static_cast<std::ptrdiff_t>(index));
+                break;
+            }
+        }
+        return true;
+    }
+
+    bool setActiveLanguagePack(std::string_view locale) {
+        if (locale.empty()) {
+            if (PackageRecord* previous = languageRecord(activeLocale_);
+                previous != nullptr && previous->package != nullptr) {
+                previous->package->SetPriority(0);
+            }
+            activeLocale_.clear();
+            return true;
+        }
+        PackageRecord* record = languageRecord(locale);
+        if (record == nullptr || record->package == nullptr) {
+            return false;
+        }
+        if (PackageRecord* previous = languageRecord(activeLocale_);
+            previous != nullptr && previous->package != nullptr) {
+            previous->package->SetPriority(0);
+        }
+        activeLocale_ = std::string(locale);
+        record->package->SetPriority(1);
+        return true;
+    }
+
+    std::string_view activeLanguagePack() const noexcept { return activeLocale_; }
+
+    std::vector<LanguagePackMount> mountedLanguagePacks() const {
+        std::vector<LanguagePackMount> result;
+        result.reserve(languagePackages_.size());
+        for (const PackageRecord& record : languagePackages_) {
+            result.push_back(record.mount);
+        }
+        return result;
     }
 
     const void* readyAsset(AssetHandle handle) const noexcept {
@@ -449,6 +713,8 @@ struct AssetService::Impl {
     std::unique_ptr<parcel::runtime::AssetSystem> system_;
     parcel::runtime::ResourcePackage* package_ = nullptr;
     std::vector<Entry> entries_;
+    std::vector<PackageRecord> languagePackages_;
+    std::string activeLocale_;
     bool initialized_ = false;
 };
 
@@ -472,6 +738,21 @@ struct AssetService::Impl {
     std::vector<AssetDependency> dependencies(std::string_view) const { return {}; }
     std::optional<AssetInfo> find(std::string_view) const { return std::nullopt; }
     std::optional<AssetInfo> findByGuid(AssetGuid) const { return std::nullopt; }
+    bool mountLanguagePack(const LanguagePackMount&, std::string* error) {
+        if (error != nullptr) {
+            *error = "Parcel asset runtime is unavailable";
+        }
+        return false;
+    }
+    bool unmountLanguagePack(std::string_view, std::string* error) {
+        if (error != nullptr) {
+            *error = "Parcel asset runtime is unavailable";
+        }
+        return false;
+    }
+    bool setActiveLanguagePack(std::string_view) { return false; }
+    std::string_view activeLanguagePack() const noexcept { return {}; }
+    std::vector<LanguagePackMount> mountedLanguagePacks() const { return {}; }
     const void* readyAsset(AssetHandle) const noexcept { return nullptr; }
     AssetKind assetKind(AssetHandle) const noexcept { return AssetKind::Raw; }
     std::size_t handleCount() const noexcept { return 0; }
@@ -573,11 +854,12 @@ std::unique_ptr<RawAssetReader> AssetService::openRaw(std::string_view location,
                                                       std::string* error) {
 #if defined(HBN_HAS_PARCEL)
     auto native = impl_->openRaw(location, error);
-    if (!native) {
+    if (!native.reader) {
         return nullptr;
     }
     auto state = std::make_unique<RawAssetReader::Impl>();
-    state->reader = std::move(native);
+    state->reader = std::move(native.reader);
+    state->lease = std::move(native.lease);
     return std::unique_ptr<RawAssetReader>(new RawAssetReader(std::move(state)));
 #else
     (void)location;
@@ -620,6 +902,26 @@ std::optional<AssetInfo> AssetService::find(std::string_view location) const {
 
 std::optional<AssetInfo> AssetService::findByGuid(AssetGuid guid) const {
     return impl_->findByGuid(guid);
+}
+
+bool AssetService::mountLanguagePack(const LanguagePackMount& mount, std::string* error) {
+    return impl_->mountLanguagePack(mount, error);
+}
+
+bool AssetService::unmountLanguagePack(std::string_view locale, std::string* error) {
+    return impl_->unmountLanguagePack(locale, error);
+}
+
+bool AssetService::setActiveLanguagePack(std::string_view locale) {
+    return impl_->setActiveLanguagePack(locale);
+}
+
+std::string_view AssetService::activeLanguagePack() const noexcept {
+    return impl_->activeLanguagePack();
+}
+
+std::vector<LanguagePackMount> AssetService::mountedLanguagePacks() const {
+    return impl_->mountedLanguagePacks();
 }
 
 std::size_t AssetService::handleCount() const noexcept { return impl_->handleCount(); }

@@ -1,4 +1,5 @@
 #include <hbn/app/frame_loop.hpp>
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/profile.hpp>
 
 #include <tracy/Tracy.hpp>
@@ -39,8 +40,13 @@ bool FrameLoop::initialize(const FrameLoopConfig& config, std::string* error) {
             return false;
         }
         if (!input_.initialize(window->inputHandle(), error)) {
-            platform_.shutdown();
-            return false;
+            if (config_.requireInput) {
+                platform_.shutdown();
+                return false;
+            }
+            if (error != nullptr) {
+                error->clear();
+            }
         }
     }
 
@@ -50,6 +56,8 @@ bool FrameLoop::initialize(const FrameLoopConfig& config, std::string* error) {
     }
 #endif
     frameCount_ = 0;
+    profileFrameIndex_ = 0;
+    profiler_.clear();
     initialized_ = true;
     running_ = true;
     return true;
@@ -58,6 +66,9 @@ bool FrameLoop::initialize(const FrameLoopConfig& config, std::string* error) {
 void FrameLoop::shutdown() {
     input_.shutdown();
     platform_.shutdown();
+    if (profile::activeFrameProfiler() == &profiler_) {
+        profile::setActiveFrameProfiler(nullptr);
+    }
     initialized_ = false;
     running_ = false;
     frameCount_ = 0;
@@ -81,8 +92,23 @@ bool FrameLoop::step(double realDeltaSeconds) {
         return false;
     }
 
+    hbn::profile::FrameProfiler* previousProfiler = hbn::profile::activeFrameProfiler();
+    hbn::profile::setActiveFrameProfiler(&profiler_);
+    profiler_.beginFrame(profileFrameIndex_++);
+    struct FrameProfileGuard {
+        hbn::profile::FrameProfiler& profiler;
+        hbn::profile::FrameProfiler* previous;
+
+        ~FrameProfileGuard() {
+            profiler.endFrame();
+            hbn::profile::setActiveFrameProfiler(previous);
+        }
+    } profileGuard{profiler_, previousProfiler};
+    HBN_PROFILE_SCOPE("FrameLoop::step", hbn::profile::ProfileCategory::Frame);
+
     if (!config_.headless) {
         ZoneNamedN(hbnPollZone, "FrameLoop::poll", hbn::profile::tracyEnabled());
+        HBN_PROFILE_SCOPE("FrameLoop::poll", hbn::profile::ProfileCategory::Frame);
         platform::IWindow* window = platform_.services().window;
         if (window == nullptr || !window->pollEvents() || window->shouldClose()) {
             running_ = false;
@@ -95,12 +121,14 @@ bool FrameLoop::step(double realDeltaSeconds) {
 
     if (!config_.headless) {
         ZoneNamedN(hbnInputZone, "FrameLoop::input", hbn::profile::tracyEnabled());
+        HBN_PROFILE_SCOPE("FrameLoop::input", hbn::profile::ProfileCategory::Frame);
         input_.update(realDeltaSeconds);
     }
 
     time_.advance(realDeltaSeconds);
     {
         ZoneNamedN(hbnWorldZone, "FrameLoop::world", hbn::profile::tracyEnabled());
+        HBN_PROFILE_SCOPE("FrameLoop::world", hbn::profile::ProfileCategory::Frame);
         if (preFrame_) {
             preFrame_();
         }
@@ -111,9 +139,12 @@ bool FrameLoop::step(double realDeltaSeconds) {
     }
     ++frameCount_;
 
-    if (present_) {
+    {
         ZoneNamedN(hbnPresentZone, "FrameLoop::present", hbn::profile::tracyEnabled());
-        present_();
+        HBN_PROFILE_SCOPE("FrameLoop::present", hbn::profile::ProfileCategory::Frame);
+        if (present_) {
+            present_();
+        }
     }
 
     if (hbn::profile::tracyEnabled()) {
@@ -164,5 +195,9 @@ TimeService& FrameLoop::time() noexcept { return time_; }
 const TimeService& FrameLoop::time() const noexcept { return time_; }
 
 InputSnapshot FrameLoop::inputSnapshot() const noexcept { return input_.snapshot(); }
+
+profile::FrameProfiler& FrameLoop::profiler() noexcept { return profiler_; }
+
+const profile::FrameProfiler& FrameLoop::profiler() const noexcept { return profiler_; }
 
 } // namespace hbn::app

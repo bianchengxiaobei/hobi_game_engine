@@ -18,6 +18,19 @@ namespace render {
 class RenderDevice;
 }
 
+namespace physics {
+class PhysicsWorld;
+}
+
+namespace physics2d {
+class Physics2DWorld;
+}
+
+namespace script {
+class ScriptService;
+class ScriptUpdateSystem;
+} // namespace script
+
 } // namespace hbn
 
 namespace hbn::session {
@@ -30,11 +43,14 @@ struct RuntimeConfig {
     std::string scriptAssembly;
     std::string scriptRuntimeConfig;
     std::string scriptBootstrap;
+    std::string worldManifest;
 
     bool headless = true;
     bool realtime = false;
     bool enablePhysics = true;
+    bool enablePhysics2D = false;
     bool enableScripts = true;
+    bool enableRender = true;
     bool enableAnimation = true;
     bool enableAudio = true;
     bool enableTimeline = true;
@@ -43,11 +59,22 @@ struct RuntimeConfig {
     bool enableNav = false;
     bool enableAi = false;
     bool enableStreaming = false;
+    bool enableVegetation = true;
     bool enablePlugins = true;
 
     std::uint32_t width = 640;
     std::uint32_t height = 360;
     double fixedDelta = 1.0 / 60.0;
+};
+
+struct RuntimeFeatures {
+    bool audio = false;
+    bool timeline = false;
+    bool ui = false;
+    bool vfx = false;
+    bool nav = false;
+    bool ai = false;
+    bool streaming = false;
 };
 
 struct RuntimeStats {
@@ -56,7 +83,19 @@ struct RuntimeStats {
     std::size_t scriptsActive = 0;
     std::size_t scriptsFailed = 0;
     std::size_t physicsBodies = 0;
+    std::size_t physics2DBodies = 0;
     std::size_t renderObjects = 0;
+    std::size_t spritesResolved = 0;
+    std::size_t planarLights = 0;
+    std::size_t planarShadowCasters = 0;
+    std::size_t audioVoices = 0;
+    std::size_t audioPlaying = 0;
+    std::size_t timelinePlayers = 0;
+    std::size_t vfxParticles = 0;
+    std::size_t navAgents = 0;
+    std::size_t behaviorTrees = 0;
+    std::size_t streamingCells = 0;
+    RuntimeFeatures features;
     double frameMs = 0.0;
     std::string lastError;
 };
@@ -73,13 +112,29 @@ class RuntimeSystems {
 
     bool attach(hbn::World& world, const RuntimeConfig& config, hbn::asset::AssetService* assets,
                 hbn::render::RenderDevice* device, std::string* error = nullptr);
+    bool attachWithScripts(hbn::World& world, const RuntimeConfig& config,
+                           hbn::asset::AssetService* assets, hbn::render::RenderDevice* device,
+                           hbn::script::ScriptService& scripts, std::string* error = nullptr);
     void detach(hbn::World& world);
     bool loadScene(hbn::World& world, std::string_view path, std::string* error = nullptr);
     RuntimeStats stats(const hbn::World& world) const;
 
+    hbn::physics::PhysicsWorld* physics() noexcept;
+    const hbn::physics::PhysicsWorld* physics() const noexcept;
+    hbn::physics2d::Physics2DWorld* physics2D() noexcept;
+    const hbn::physics2d::Physics2DWorld* physics2D() const noexcept;
+    hbn::script::ScriptService* scriptService() noexcept;
+    const hbn::script::ScriptService* scriptService() const noexcept;
+    hbn::script::ScriptUpdateSystem* scriptSystem() noexcept;
+    const hbn::script::ScriptUpdateSystem* scriptSystem() const noexcept;
+    std::string lastError() const;
+
   private:
     friend class RuntimeSession;
 
+    bool attachImpl(hbn::World& world, const RuntimeConfig& config,
+                    hbn::asset::AssetService* assets, hbn::render::RenderDevice* device,
+                    hbn::script::ScriptService* externalScripts, std::string* error);
     bool createRenderDevice(void* nativeWindow, std::string* error);
     bool present(float time, std::string* error);
     bool screenshot(std::string_view path, float time, std::string* error);

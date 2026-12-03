@@ -7,7 +7,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 实现中（PL-R01/R02/R03/R04/R05 代码完成；D3D11 golden 待 ecs-graphics 修复；2026-12-02） |
+| 状态 | 实现中（PL-R01–R11、PL-H01–H03、PL-E01–E06 已完成；ECS D3D11/Vulkan 与 HDRP D3D11 planar golden 通过；数据/编辑器链路待办；2026-12-03） |
 | 目标 | 为 Sprite 管线提供完整的 2D 光照：点光、Freeform、Sprite cookie、全局光、4 个 blend style、法线贴图、点光 cookie、2D 阴影、体积光、精确 sorting layer/light layer |
 | 后端 | `ecs-graphics` 与 `hdrp-bgfx` 双后端一等公民 |
 | 数据链路 | ECS 组件 → Parcel 场景/Prefab → Scene 读写 → 编辑器 Inspector → C# |
@@ -314,7 +314,8 @@ render graph 回收。普通 sprite 无 2D 光时不创建 normal/light/shadow t
   `sprite_planar_lit`，run 外或 style 全禁用时继续用 `sprite`，保持原有绘制顺序。
 - blend factors：Additive `(0,1)`、Multiply `(1,0)`、Subtractive `(0,-1)`；
   style mask channel 从 sprite 的 secondary slot 0（`_AlphaTex`/mask）读取，无 mask 时按 1。
-- 当前 PL-R05 已完成 lit/unlit 保序与无光 fallback；normal/shadow/volume 仍由后续任务接入。
+- PL-R05 已完成 lit/unlit 保序与无光 fallback；PL-R06 已接入 normal RT 与 normal-lit
+  light shader；shadow/volume 仍由后续任务接入。
 
 ### 5.5 2D 法线贴图
 
@@ -346,6 +347,19 @@ Light pass：
 - Global light 不做方向性法线，直接贡献；
 - 首版只实现 Accurate 语义（逐像素）；不暴露 Fast 质量档。
 
+实现约定：
+
+- `PlanarLightFrame` 为每个 run 保存一张 screen-size `RGBA8` normal texture；
+  仅在 run 需要法线、normal shader 可用且存在有效 style pass 时创建。
+- `SpritePlanarNormal` 清色为 `(0.5, 0.5, 1, 1)`，按 run 绘制 sprite，复用 secondary
+  slot 0 alpha、alphaClip 和 mask stencil；无 normal map 的 sprite 写 `+Z`。
+- CPU 端为每个 sprite 计算世界空间 tangent/bitangent；custom geometry 从四边形边推导，
+  world 变换含负行列式时用法线符号保持正面朝 `+Z`。strength 通过顶点数据传入。
+- normal/sprite/light 共用 sampler slot 14；`_NormalMap` 以线性、normal-map 模式加载。
+- `PlanarLight` shader 新增 `u_planarPosition`、`u_planarNormal`；`u_planarNormal.x` 为
+  `normalMapDistance`，`.y` 为该光是否启用法线。Global 光显式关闭方向性法线。
+- `sprite_planar_normal` 的 dxbc/spirv 已编译通过（4/4），manifest check 为 876 outputs/0 missing。
+
 ### 5.6 Cookie
 
 - Sprite cookie：Sprite 类型光使用 cookie sprite 的 UV/矩形；shader 采样 cookie 后乘到
@@ -360,6 +374,16 @@ Light pass：
 - 缺失 cookie：回退普通点光/形状光，累计 `missingAssets`，只告警一次。
 - Cookie 只影响 light color，不影响 normal/shadow 的几何。
 
+实现约定：
+
+- `PlanarLightFrame.missingCookieAssets` 每帧统计缺失 cookie；缺失时光 shader 的
+  `u_planarCookieParams.x=0`，绑定 white fallback，不走 cookie 采样。
+- `s_planarCookie` 使用 sampler slot 15；`u_planarCookie` 为 `cookieUvRect`，
+  `u_planarCookieParams.y` 标记 Point cookie。
+- `u_planarParams.w` 改为 light overlap operation（0=Additive，1=AlphaBlend）；
+  style blend mode 只参与 CPU 端 style factor 计算，不再复用该通道。
+- `planar_light` cookie 版本 dxbc/spirv 已编译通过（8/8）；manifest 仍为 876 outputs/0 missing。
+
 ### 5.7 2D 阴影
 
 - `PlanarShadowCaster` 由 engine 生成世界空间 polygon；sprite 优先使用资产
@@ -373,9 +397,28 @@ Light pass：
   - alpha cutoff 用于 sprite caster 的自遮挡/覆盖；
   - `shadowSoftness` / `shadowSoftnessFalloff` 做软边采样；
   - shadow texture 为 screen-size，light shader 用屏幕 UV 采样。
+- 实现约定：
+  - `buildPlanarShadowMesh` 对 caster polygon 做 ear-clipping fill，并对朝向远离光的
+    轮廓边按 `shadowRadius` 做 CPU 挤出；`shadowRadius` 取 Point 外半径或光 mesh 的
+    最大世界距离，Global 光不生成阴影。
+  - 每个 run 的每盏 shadow light 使用独立 `RGBA8` shadow texture + `D24S8` 深度模板；
+    每 run 最多 `kMaxPlanarShadowLightsPerRun=8` 盏，超过时记录一次警告。
+  - 四阶段 stencil 使用 bit 0：Self/UnshadowMark → ProjectedSelf → ProjectedUnshadow →
+    UnshadowUnmark；R 写投影阴影，G 写 unshadow，B 作为 gate；自阴影 caster 走 Self
+    fill，非自阴影 caster 先 mark、再 unshadow、最后 clear。
+  - `planar_shadow.fs` 输出覆盖 1；`planar_shadow.vs/fs` 同时服务
+    `PlanarShadow`/`PlanarShadowVolume`。
+  - `planar_light.fs` 以 `s_planarShadow` slot 6 采样，`u_planarShadow =
+    (enabled, shadowIntensity, softness, softnessFalloff)`；覆盖为
+    `max(shadow.r, shadow.g * (1 - shadow.b))`，最终 `color.rgb *= 1 - coverage *
+    shadowIntensity`。
+  - 软边在 light shader 用 9-tap screen-space 采样；`shadowSoftnessFalloff` 映射到
+    参考 falloff 曲线的解析指数，避免额外 LUT 资源。
 - 体积阴影在 sprite pass 之后重写 shadow texture（`shadowVolumeIntensity`），
   供体积光 pass 使用。
 - Shadow caster 不参与 CPU skin；skinned sprite 使用 rest pose/outline。
+- 当前 `hbn.render.planar_shadow_d3d11` / `hbn.render.planar_shadow_vulkan` 覆盖
+  self、non-self 与 soft shadow；对应 golden 已加入 `tests/golden/`。
 
 ### 5.8 体积光
 
@@ -390,7 +433,17 @@ Light pass：
     color.a   = falloff * volumeIntensity;
     ```
   - 体积光不使用 style light texture，不做 normal lighting。
-- 混合使用 alpha blending；不写深度；与 sprite 的绘制顺序按 run 内顺序保持。
+- 实现约定：
+  - 每盏体积光只在它命中的最上层 run 绘制一次，避免同一光在多个 sorting layer/run
+    重复叠加；绘制顺序为 run 由深到浅。
+  - `planar_light_volume.vs` 使用 `u_planarModel` 变换光网格；Freeform 的 falloff 来自
+    网格顶点 alpha，Point 用 `u_planarWorldToLight` 做径向/扇形衰减，Sprite 可采样 cookie。
+  - 体积光按 `color.rgb *= color.a` 预乘后以 additive 方式写入当前颜色目标
+    （`kAdditiveNoDepth`）；等价于参考实现 Point 的 `One/One` 与 Shape 的
+    `SrcAlpha/One`，不写深度。
+  - `PlanarShadowVolume` 在 sprite 之后重写 shadow texture，coverage 写为
+    `shadowVolumeIntensity`；体积光 shader 用 `1 - max(r, g*(1-b))` 压暗体积色。
+  - 体积光与 style light texture 分离，因此无 style 的 run 仍可单独绘制体积光。
 
 ### 5.9 与 3D 光照共存
 
@@ -409,6 +462,7 @@ Light pass：
 - `src/render/scene/planar_light_mesh.h/.cpp`
 - `src/render/scene/planar_light_style.h/.cpp`
 - `src/render/scene/planar_light_run.h/.cpp`
+- `src/render/scene/planar_shadow.h/.cpp`
 - `src/render/scene/sprite_sort.h/.cpp`
 - `src/render/scene/render_scene.h/.cpp`
 - `src/render/passes/forward_renderer.h/.cpp`
@@ -420,6 +474,7 @@ Light pass：
 - `shaders/passes/sprite_planar_normal.vs/fs.sc`
 - `shaders/passes/sprite_planar_lit.vs/fs.sc`
 - `shaders/manifest.json`
+- `renderer/tests/render/test_planar_shadow.cpp`
 - `PlanarShadowVolume` 复用 `planar_shadow.vs/fs`，`PlanarShadow` 与它共享二进制
 - 重新生成 dxbc/spirv 并提交 bin
 
@@ -453,35 +508,45 @@ PlanarShadowVolume,
 `include/hbn/scene/components.hpp` 新增：
 
 ```cpp
-enum class PlanarLightShape : std::uint8_t { Freeform, Sprite, Point, Global };
+enum class PlanarLightShape : std::uint8_t { Freeform = 1, Sprite = 2, Point = 3, Global = 4 };
+enum class PlanarLightBlendMode : std::uint8_t { Additive, Multiply, Subtractive };
+enum class PlanarLightMaskChannel : std::uint8_t {
+    None, R, G, B, A, OneMinusR, OneMinusG, OneMinusB, OneMinusA
+};
+enum class PlanarLightOverlapOperation : std::uint8_t { Additive, AlphaBlend };
+
+struct PlanarLightStyle {
+    bool enabled = true;
+    PlanarLightBlendMode blendMode = PlanarLightBlendMode::Additive;
+    PlanarLightMaskChannel maskChannel = PlanarLightMaskChannel::None;
+};
 
 struct PlanarLight {
     PlanarLightShape shape = PlanarLightShape::Point;
     Vec4 color{1,1,1,1};
     float intensity = 1.0f;
     float falloffIntensity = 0.5f;
-    float falloffDistance = 1.0f;
+    float falloffDistance = 0.5f;
     float pointInnerRadius = 0.0f;
-    float pointOuterRadius = 5.0f;
+    float pointOuterRadius = 1.0f;
     float pointInnerAngle = 0.0f;
     float pointOuterAngle = 360.0f;
     std::vector<Vec2> shapePath;
     asset::AssetGuid cookie{};
-    int blendStyle = 0;
-    int lightOrder = 0;
-    bool additiveOverlap = true;
+    std::int32_t blendStyle = 0;
+    std::int32_t lightOrder = 0;
+    PlanarLightOverlapOperation overlapOperation = PlanarLightOverlapOperation::Additive;
 
     bool useNormalMap = false;
     float normalMapDistance = 3.0f;
 
-    bool castShadows = false;
+    bool shadowsEnabled = true;
     float shadowIntensity = 0.75f;
     float shadowSoftness = 0.3f;
     float shadowSoftnessFalloff = 0.5f;
 
     bool volumetricEnabled = false;
     float volumeIntensity = 1.0f;
-    float volumeOpacity = 0.75f;
     bool volumetricShadows = false;
     float shadowVolumeIntensity = 0.75f;
 
@@ -494,7 +559,7 @@ struct PlanarLight {
 struct PlanarShadowCaster {
     asset::AssetGuid sprite{};
     std::vector<Vec2> shapePath;
-    float alphaCutoff = 0.5f;
+    float alphaCutoff = 0.1f;
     bool castsShadows = true;
     bool selfShadows = false;
     std::array<std::int32_t, 16> targetSortingLayers{};
@@ -504,7 +569,12 @@ struct PlanarShadowCaster {
 };
 
 struct PlanarLightSettings {
-    std::array<PlanarLightStyle, 4> styles;
+    std::array<PlanarLightStyle, 4> styles{{
+        {true, PlanarLightBlendMode::Additive, PlanarLightMaskChannel::None},
+        {true, PlanarLightBlendMode::Multiply, PlanarLightMaskChannel::None},
+        {true, PlanarLightBlendMode::Subtractive, PlanarLightMaskChannel::None},
+        {true, PlanarLightBlendMode::Additive, PlanarLightMaskChannel::None},
+    }};
 };
 ```
 
@@ -578,8 +648,10 @@ struct PlanarLightRuntime {
 
 - `SpriteResolveSystem`：
   - `sprite.lit = renderer.lit`；
-  - 从 secondary texture 找 `_NormalMap`，写 `normalImageIndex`；
+  - `sprite.lightLayerMask = renderer.lightLayerMask`；
+  - 从 secondary texture 找有效 `_NormalMap`，写 `normalImageIndex`；
   - `normalMapStrength` 从 `SpriteRenderer` 写入；
+  - sprite mask source 写 `lit = false`，不进入 planar lighting run；
   - 其余 sprite 字段不变。
 - 编辑器预览的 sprite 构建路径同步设置 `lit`/`normalImageIndex`。
 - 无 2D 光时，renderer 不创建 planar texture，旧 sprite pass 继续工作。
@@ -587,7 +659,17 @@ struct PlanarLightRuntime {
 ### 6.6 系统接线
 
 - `PlanarLightResolveSystem` 在 `SpriteResolveSystem` 之后、`RenderSubmitSystem` 之前运行。
-- game / editor PIE / 预览 World 各自调用同一个系统；PIE 启停时 reset 缓存。
+- `RuntimeSystems` 的 `hbn.session.scene`（PostTransform）顺序为
+  `SceneResolveSystem` → `SpriteResolveSystem` → `PlanarLightResolveSystem` →
+  `LightSyncSystem`/`CameraPipeline`；`RuntimeStats` 暴露 sprite、planar light 和
+  planar shadow caster 数量。
+- game `AssetScene` 在 `SceneResolveSystem` 后执行同一对 resolver；先更新
+  `spriteBase`，再让 VFX 追加 sprite，避免场景 sprite 被 truncate。
+- editor 预览先调用 `updateLocalToWorld`，sprite 手动路径写入 lit/normal 字段；
+  预览 planar resolver 的结果经 image offset 合入编辑器 `RenderScene`。
+- 便携 VFX sprite 固定 `lit = false`，避免被 2D 光二次照亮。
+- PIE 启停、场景切换、编辑器退出和 `RuntimeSystems` 关闭时调用 resolver
+  `reset()`；`PlanarLightResolveSystem::reset()` 清理 `PlanarLightRuntime` 缓存。
 - `PlanarLightSettings` 在场景加载后再解析；未找到时使用默认 4 style。
 - 2D/3D 共存 smoke 必须同时创建 `Light` 与 `PlanarLight`，并验证互不影响。
 
@@ -681,35 +763,35 @@ struct PlanarLightRuntime {
 | ID | 任务 | 验收 | 状态 |
 |---|---|---|---|
 | PL-R01 | 新增 `planar_light.h`、`PlanarLightStyle`、`RenderScene` 字段 | 编译通过；结构体稳定 | 完成 |
-| PL-R02 | PassId/manifest/shader library 接入新 pass | 缺失 pass 有明确日志 | 完成（当前为占位 shader，视觉实现见 PL-R05/R06/R08/R09） |
+| PL-R02 | PassId/manifest/shader library 接入新 pass | 缺失 pass 有明确日志 | 完成（视觉实现见 PL-R05/R06/R08/R09） |
 | PL-R03 | 实现 sprite 排序 helper 与 `PlanarLightRun` 分组 | run 单测/日志可诊断 | 完成（排序 helper + 有效光照签名分组 + 单测） |
-| PL-R04 | 实现 Point/Global/Freeform/Sprite 光 mesh 与 style light pass | D3D11 截图 | 代码完成（mesh/style pass + 单测；可见截图随 PL-R05 构建验证） |
-| PL-R05 | 实现 `SpritePlanarLit` 与按 run 的 sprite pass | 无光旧 golden 0-diff | 代码完成（lit/unlit 同 pass 保序；构建/golden 待 ecs 修复） |
-| PL-R06 | 实现 normal pass + normal-lit light shader | normal golden | 待开始 |
-| PL-R07 | 实现 Sprite/Point cookie | cookie golden | 待开始 |
-| PL-R08 | 实现四阶段 2D shadow + soft shadow | shadow golden | 待开始 |
-| PL-R09 | 实现体积光/体积阴影 | volume golden | 待开始 |
-| PL-R10 | 重建 dxbc/spirv 并提交 shader pack | hobi prebuilt 路径可加载 | 待开始 |
-| PL-R11 | ecs D3D11/Vulkan smoke 与 golden | 通过 | 待开始 |
+| PL-R04 | 实现 Point/Global/Freeform/Sprite 光 mesh 与 style light pass | D3D11 截图 | 完成（mesh/style pass + 单测；basic/styles/layers D3D11/Vulkan golden 通过） |
+| PL-R05 | 实现 `SpritePlanarLit` 与按 run 的 sprite pass | 无光旧 golden 0-diff | 完成（lit/unlit 同 pass 保序与无光 fallback；既有 sprite golden 通过） |
+| PL-R06 | 实现 normal pass + normal-lit light shader | normal golden | 完成（normal RT + `SpritePlanarNormal` + normal-lit light shader；D3D11/Vulkan golden 通过） |
+| PL-R07 | 实现 Sprite/Point cookie | cookie golden | 完成（slot 15 cookie + missing fallback；D3D11/Vulkan golden 通过） |
+| PL-R08 | 实现四阶段 2D shadow + soft shadow | shadow golden | 完成（CPU shadow mesh + 四阶段 stencil + screen-space soft shadow；D3D11/Vulkan golden 通过） |
+| PL-R09 | 实现体积光/体积阴影 | volume golden | 完成（Point/Freeform 体积光 + volume shadow；D3D11/Vulkan golden 通过） |
+| PL-R10 | 重建 dxbc/spirv 并提交 shader pack | hobi prebuilt 路径可加载 | 完成（planar 20 个 dxbc/spirv 输出已更新；`build.zip` 882 entries/0 empty/0 duplicates） |
+| PL-R11 | ecs D3D11/Vulkan smoke 与 golden | 通过 | 完成（planar light/styles/layers/cookie/normal/shadow/volume/coexist 共 16 个 D3D11/Vulkan 测试通过） |
 
 ### 9.2 hdrp-bgfx
 
 | ID | 任务 | 验收 | 状态 |
 |---|---|---|---|
-| PL-H01 | 镜像 `planar_light.h`/pass/shader | 与 ecs API 一致 | 待开始 |
-| PL-H02 | HDRP shader pack 重建 | 新 pass 可加载 | 待开始 |
-| PL-H03 | HDRP D3D11 smoke/golden | 通过 | 待开始 |
+| PL-H01 | 镜像 `planar_light.h`/pass/shader | 与 ecs API 一致 | 完成（数据/mesh/style/run/shadow/sprite sort + ForwardRenderer planar pass；18 个 planar 单测通过） |
+| PL-H02 | HDRP shader pack 重建 | 新 pass 可加载 | 完成（10 个 planar shader × dxbc/spirv；variants 990 tasks、manifest 129 passes，0 missing/0 zero） |
+| PL-H03 | HDRP D3D11 smoke/golden | 通过 | 完成（light/cookie/normal/shadow/volume 5 个 D3D11 golden 通过；既有 4 个 HDRP sprite golden 保持不变） |
 
 ### 9.3 hobi 引擎
 
 | ID | 任务 | 验收 | 状态 |
 |---|---|---|---|
-| PL-E01 | 组件 `PlanarLight`/`PlanarShadowCaster`/`PlanarLightSettings` | 编译；默认值单测 | 待开始 |
-| PL-E02 | `SpriteRenderer.lit/normalMapStrength` | 旧场景默认行为不变 | 待开始 |
-| PL-E03 | `planar_light_geometry` 几何与单测 | Point/Freeform 面积/边界 | 待开始 |
-| PL-E04 | `PlanarLightResolveSystem` + entt 缓存 + 统计 | 缓存命中/失效单测 | 待开始 |
-| PL-E05 | `SpriteResolveSystem` 填 lit/normal | 单测 | 待开始 |
-| PL-E06 | game/editor/PIE/预览接线 | 2D+3D coexist smoke | 待开始 |
+| PL-E01 | 组件 `PlanarLight`/`PlanarShadowCaster`/`PlanarLightSettings` | 编译；默认值单测 | 完成（组件/枚举/limits/style 默认值；`hbn.scene.planar*` 3 个单测通过） |
+| PL-E02 | `SpriteRenderer.lit/normalMapStrength` | 旧场景默认行为不变 | 完成（`lit=true`、`normalMapStrength=1.0f`；ABI 68→76；scripting manifest/C# 已重新生成；默认值、scene/prefab sprite 往返、C# sprite 桥接测试通过） |
+| PL-E03 | `planar_light_geometry` 几何与单测 | Point/Freeform 面积/边界 | 完成（Point/Sprite/Freeform；退化/凹多边形/falloff 环/256 点上限；5 个单测通过） |
+| PL-E04 | `PlanarLightResolveSystem` + entt 缓存 + 统计 | 缓存命中/失效单测 | 完成（Point/Freeform/Sprite/Global、cookie、caster polygon、PlanarLightSettings；PersistentId+组件+世界矩阵 hash 缓存；on_destroy 清理；4 个 focused 单测通过） |
+| PL-E05 | `SpriteResolveSystem` 填 lit/normal | 单测 | 完成（`lit`/`lightLayerMask`/`normalMapStrength` 透传；按 `_NormalMap` secondary 填 `normalImageIndex`；sprite mask source 不参与 2D 光照；helper + packaged sprite 测试通过） |
+| PL-E06 | game/editor/PIE/预览接线 | 2D+3D coexist smoke | 完成（`RuntimeSystems` 与 game `AssetScene` 按 Sprite→Planar 顺序解析；编辑器预览写入 lit/normal 并合入 planar scene；PIE/场景切换/退出 reset 缓存；runtime planarlight 单测、planar cache reset 断言与 `hbn.render.planar_coexist_d3d11` 通过） |
 
 ### 9.4 数据与作者链路
 
@@ -726,7 +808,7 @@ struct PlanarLightRuntime {
 | ID | 任务 | 验收 | 状态 |
 |---|---|---|---|
 | PL-T01 | 单元测试：几何/缓存/layer/序列化 | ctest 通过 | 待开始 |
-| PL-T02 | ECS/HDRP GPU golden 矩阵 | 截图通过 | 待开始 |
+| PL-T02 | ECS/HDRP GPU golden 矩阵 | 截图通过 | 完成（ECS 16 个 D3D11/Vulkan + HDRP 5 个 D3D11 planar golden 通过） |
 | PL-T03 | 性能基线：1000 lit sprite + 8 光 | 记录并达标 | 待开始 |
 | PL-DOC01 | 更新 docs/05/13/16/17/26/29/README | 链接有效 | 待开始 |
 | PL-DOC02 | `patches/0010-planar-light.md` | 记录两 fork 改动 | 待开始 |
@@ -744,13 +826,30 @@ struct PlanarLightRuntime {
 - `renderer/tests/render/test_planar_light_style.cpp`（ecs-graphics）
   - per-style global clear、local light 顺序、禁用/未激活 style、重复 global。
 - `tests/unit/scene/test_planar_light.cpp`（hobi_new）
-  - Point/Freeform 几何与 falloff；
+  - 组件默认值；
   - geometry cache hash；
   - light/dark layer mask；
   - shadow caster polygon。
+- `tests/unit/scene/test_planar_light_geometry.cpp`（hobi_new）
+  - Point/Sprite/Freeform 顶点、索引、bounds 与面积；
+  - Freeform 顺/逆时针、凹多边形、falloff 环和 UV 范围；
+  - 退化路径、非有限点与 256 点上限。
+- `tests/unit/scene/test_planar_light_resolve.cpp`（hobi_new）
+  - PlanarLightSettings 覆盖与默认 style；
+  - Point light 世界矩阵、角度转换、target sorting/layer mask；
+  - PersistentId 缓存命中、组件字段和世界矩阵失效；
+  - entity destroy 清理 cache；
+  - ShadowCaster 本地路径到世界空间多边形、bounds 与缓存失效；
+  - `resolveSpriteLighting` 的 `lit`/`_NormalMap`/strength 选择；
+  - `_normalMap` 大小写不匹配和失效 secondary 不写入 normal index。
 - `tests/unit/asset/`：
   - `_NormalMap` secondary 到 `normalImageIndex`；
+  - packaged sprite 的 lit/normal/lightLayerMask 透传；
   - cookie/shadow caster 资产解析。
+- `tests/unit/session/test_session.cpp`（hobi_new）
+  - `RuntimeSystems` 在 render scene 中解析 Global PlanarLight；
+  - `RuntimeStats` 暴露 planar light/shadow caster/sprite 统计；
+  - detach 后 planar cache 通过 `reset()` 清理。
 - Parcel：
   - 组件 codec/默认值/引用收集/旧版本兼容。
 - Scene/Prefab：
@@ -760,14 +859,17 @@ struct PlanarLightRuntime {
 
 ### 10.2 GPU 截图
 
-> 当前 `E:/Learn/ecs-graphics` 正由其他 agent 修改，render lane 构建/golden 暂缓；
-> 恢复后先跑 `test_planar_light*` 与 `hbn.render.planar_light_*`。
+> ecs render 构建已恢复；`hbn.render.smoke_d3d11`、8 个 sprite D3D11/Vulkan 测试、
+> 39 个 scene 测试通过；`hbn.render.planar_light/styles/layers/cookie/normal/shadow/volume/coexist`
+> 共 16 个 D3D11/Vulkan 测试全部通过，覆盖 Point + Global、4 style、
+> sorting/light layer 隔离、Sprite/Point cookie、normal map、软阴影、体积光/体积阴影
+> 以及 3D + 2D 共存。
 
 ECS D3D11/Vulkan：
 
-- `hbn.render.planar_light_basic_{d3d11,vulkan}`：Point + Global；
-- `hbn.render.planar_light_styles_{d3d11,vulkan}`：4 style 叠加；
-- `hbn.render.planar_light_layers_{d3d11,vulkan}`：sorting layer + light layer 隔离；
+- `hbn.render.planar_light_{d3d11,vulkan}`：Point + Global；
+- `hbn.render.planar_styles_{d3d11,vulkan}`：4 style 叠加；
+- `hbn.render.planar_layers_{d3d11,vulkan}`：sorting layer + light layer 隔离；
 - `hbn.render.planar_cookie_{d3d11,vulkan}`：Sprite + Point cookie；
 - `hbn.render.planar_normal_{d3d11,vulkan}`：`_NormalMap` 光照变化；
 - `hbn.render.planar_shadow_{d3d11,vulkan}`：self/non-self/soft shadow；
@@ -776,7 +878,12 @@ ECS D3D11/Vulkan：
 
 HDRP D3D11：
 
-- 同名场景 `hbn.render.hdrp_planar_*_d3d11`，使用独立 golden。
+- `hbn.render.hdrp_planar_d3d11`：Point light + lit sprite；
+- `hbn.render.hdrp_planar_cookie_d3d11`：Point cookie；
+- `hbn.render.hdrp_planar_normal_d3d11`：normal map；
+- `hbn.render.hdrp_planar_shadow_d3d11`：2D shadow；
+- `hbn.render.hdrp_planar_volume_d3d11`：体积光。
+- 以上 5 个独立 golden 通过；既有 4 个 HDRP sprite golden 不变。
 
 容差：
 

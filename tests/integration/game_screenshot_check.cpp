@@ -33,9 +33,12 @@ bool readFile(const std::string& path, std::vector<std::uint8_t>& bytes) {
 
 int main(int argc, char** argv) {
     std::string screenshot;
+    bool humanoid = false;
     for (int index = 1; index < argc; ++index) {
         if (std::strncmp(argv[index], "--screenshot=", 13) == 0) {
             screenshot = argv[index] + 13;
+        } else if (std::strcmp(argv[index], "--humanoid") == 0) {
+            humanoid = true;
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[index]);
             return 2;
@@ -73,11 +76,17 @@ int main(int argc, char** argv) {
     std::size_t meshPixels = 0;
     std::size_t vfxPixels = 0;
     std::size_t backgroundPixels = 0;
+    std::size_t skinPixels = 0;
     const std::size_t count = static_cast<std::size_t>(image->m_width) * image->m_height;
     for (std::size_t index = 0; index < count; ++index) {
         const std::uint8_t red = pixels[index * 4 + 0];
         const std::uint8_t green = pixels[index * 4 + 1];
         const std::uint8_t blue = pixels[index * 4 + 2];
+        const bool warmSkin = red > 180 && green > 60 && green < 190 && blue < 120;
+        const bool coolSkin = blue > 190 && green > 120 && red < 120;
+        if (warmSkin || coolSkin) {
+            ++skinPixels;
+        }
         if (red > 180 && red > blue + 25 && green > blue) {
             ++vfxPixels;
         } else if (red > 150 && green > 150 && blue > 150 && blue >= red && green >= red) {
@@ -88,10 +97,18 @@ int main(int argc, char** argv) {
     }
     bimg::imageFree(image);
 
-    std::printf("game screenshot check: mesh=%llu vfx=%llu background=%llu\n",
+    std::printf("game screenshot check: mesh=%llu vfx=%llu skin=%llu background=%llu\n",
                 static_cast<unsigned long long>(meshPixels),
                 static_cast<unsigned long long>(vfxPixels),
+                static_cast<unsigned long long>(skinPixels),
                 static_cast<unsigned long long>(backgroundPixels));
+    if (humanoid) {
+        if (skinPixels < 300 || backgroundPixels < 10000) {
+            std::fprintf(stderr, "game screenshot check: humanoid skin pixels missing\n");
+            return 1;
+        }
+        return 0;
+    }
     if (meshPixels < 200 || vfxPixels < 200 || backgroundPixels < 10000) {
         std::fprintf(stderr, "game screenshot check: scene mesh or VFX pixels missing\n");
         return 1;

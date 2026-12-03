@@ -91,7 +91,10 @@
 3. **LOD/HLOD 已接线，双端 golden 未完成**：`LODSystem` 刷新 LOD；
    `HlodProxySystem` + SceneResolve + EcsBridge/RenderSubmit 可绘制代理；打包路径
    按 GUID 加载，本地路径解码 cooked mesh；双端 golden 仍待补。
-4. **没有地形/植被/水数据格式与工具**；Parcel 只有 Mesh/Scene/Raw 等基础资产。
+4. **地形/植被/水数据格式与工具不完整**；Parcel 只有 Mesh/Scene/Raw 等基础资产；
+   `.hbnveg`、密度图解码、确定性散布、prototype 合并网格与距离 LOD 已落地，
+   但 species mesh 资产解码、streaming cell provider、双端 golden 和编辑器未接；
+   水体格式与工具尚未实现。
 5. **两套渲染器都缺大世界材质/pass**：`RenderAssetRegistry` 的程序化材质已支持
    lit/unlit、透明、baseColor/normal 贴图、metallic/roughness/normalScale；
    Tier 1 用标准材质绕过，Tier 2 splat/custom pass 仍需 ecs-graphics 与
@@ -110,7 +113,7 @@
 |---|---|---|---|
 | `hbn_streaming` | 世界分区资产、cell 状态机、流式加载/卸载、预算、源、HLOD 代理运行时 | core, world, asset, scene | `HBN_ENABLE_STREAMING` |
 | `hbn_terrain` | `.hbnterrain`/heightfield/splat 解码、分块网格/LOD/skirt、CPU 高度采样、程序化 mesh 注册、chunk cache、MeshRenderer 与 heightfield 碰撞接线；后续 GPU 卸载 | core, asset, world, scene（当前）；后续 streaming；physics 可选消费 | 当前常驻（解码+网格+采样+渲染/碰撞接线） |
-| `hbn_vegetation` | 密度图、确定性散布、分块合批、植被 LOD | core, world, asset, scene, streaming, terrain | `HBN_ENABLE_VEGETATION` |
+| `hbn_vegetation` | `.hbnveg`/密度图、确定性散布、异步 species mesh、prototype 合并、距离 LOD/剔除、100k 预算、gameplay 碰撞、运行时组合 | core, asset, streaming（runtime）；world private；terrain 可选高度采样 | `HBN_ENABLE_VEGETATION`（默认 ON） |
 | `hbn_water` | 水体 volume、水面网格、材质参数、岸边/深度数据 | core, world, asset, scene, streaming, terrain | `HBN_ENABLE_WATER` |
 | `hbn_scene`（扩展） | `instantiateDeferred`、ID namespace、可选组件桥 | 现有依赖 | 现有 |
 | `hbn_asset`（扩展） | 纹理 mip 驻留/显存预算、cell 资产与 partition 输出 | 现有依赖 | 现有 |
@@ -398,9 +401,14 @@ localId    : 48 bit，来自 Parcel SceneEntityId
    `HeightFieldCollider` 并做双端 golden；`hbn_asset_tests` 覆盖 mip 距离选择、
    每帧/每 cell 预算、full-mip fallback 与 registry 选中 mip 应用；
    `hbn_physics_tests` 覆盖 Jolt `HeightFieldShape` 射线、刚体落地、角色移动/
-   layer mask 与实体移除。
+   layer mask 与实体移除；`hbn_vegetation_tests` 覆盖 `.hbnveg` 回环、密度图
+   解码、确定性散布、坡度/高度过滤、实例预算、chunk 归属、prototype 合并/LOD
+   stride、species mesh GUID 解码、内存/文件/异步包密度加载、streaming provider
+   生命周期、cell renderer 放置/chunk 注册、material 分组、渲染系统 LOD 切换、
+   距离剔除与每帧 mesh 构建预算；`hbn_vegetation_render_smoke` 覆盖双端 D3D11
+   近/远 LOD 与 cell 边界 golden。
 
-仍未完成：植被/水、示例世界与双端 golden；完成前
+仍未完成：水体、示例世界；完成前
 `HBN_ENABLE_STREAMING` 保持 OFF。
 
 ## 5. 数据格式
@@ -560,7 +568,8 @@ Parcel `RawFileAsset`/`TextAsset`，JSON v1，引擎侧解析（无新依赖）�
           "scale": [0.8, 1.3],
           "maxSlopeDegrees": 35.0,
           "heightRange": [0.0, 250.0],
-          "lodDistances": [40.0, 120.0]
+          "lodDistances": [40.0, 120.0],
+          "gameplay": { "enabled": true, "colliderRadius": 0.45, "colliderHeight": 3.0 }
         }
       ]
     }
@@ -570,7 +579,7 @@ Parcel `RawFileAsset`/`TextAsset`，JSON v1，引擎侧解析（无新依赖）�
 
 - 摆放确定性：`hash(cellSlot, layer, seed, index)` + 密度图采样；相同输入永远相同结果。
 - 分块（建议 32 m）合批为合并网格（MVP）；后续可切 GPU instancing。
-- 树/岩石等 gameplay 相关实例可选择保留独立实体 + 碰撞；草只做合批。
+- `gameplay.enabled` 的树/岩石会生成独立静态 `RigidBody`/`Collider` 实体；视觉仍在合批 chunk 中，草不生成碰撞。
 
 ### 5.5 水体
 
@@ -778,6 +787,36 @@ class StreamingService {
   在 render object/view 引用消失后压缩 scene 并触发 GPU 释放。
 
 ### 6.4 `hbn_vegetation`
+
+已落地 `.hbnveg` schema 1 解析/序列化、R8/RGBA8（alpha）密度图双线性采样、
+按 `cellSlot/layer/species/seed` 的 jittered-grid 确定性散布、坡度/高度范围过滤、
+32 m chunk 分桶与实例预算；`hbn_vegetation_tests` 覆盖 JSON 回环、密度解码、
+同种子确定性、密度/高度/坡度过滤、预算和 chunk 归属。
+`VegetationChunkRenderSystem` 已支持按 chunk/LOD 合并 prototype mesh、按距离选
+LOD（带滞回）、超距离 `Disabled` 剔除、每帧 mesh 构建预算，并通过
+`RenderAssetRegistry` 注册程序化 mesh、经命令缓冲创建/更新 `MeshRenderer` 实体。
+`buildVegetationPrototypes` 已能把 `.hbnveg` 中 species mesh GUID 解析为
+`RenderAssetRegistry` 里已注册 mesh 的 CPU 顶点/索引。`loadVegetation` 支持
+内存 descriptor、文件和 AssetService 包内地址，按层读取并解码密度 payload；
+`VegetationAsyncLoader` 已支持 descriptor/密度异步 request/poll/release，
+不驱动 AssetService 更新循环。`VegetationCellContentProvider` 实现
+`streaming::ICellContentProvider`，按 `cell.vegetation` 异步加载，并在
+ready/deactivating 回调中交付 `VegetationData`。`VegetationCellRenderer` 用
+partition cell bounds 与高度采样生成 placement，按 asset 分配全局 layer base，
+注册 prototypes 与 chunk；卸载时移除 chunk。`VegetationChunkRenderSystem` 按
+prototype material 分组，每组独立 mesh/entity；无 material 回退默认材质。
+`VegetationPrototypeLoader` 在 species mesh/material 缺失时通过 AssetService 异步加载，
+ready 后注册到 `RenderAssetRegistry`，`VegetationCellRenderer` 将 cell 保持 pending
+直到 prototype 就绪。`VegetationRuntime` 组合 loader/provider/renderer/render system，
+并已接入 session、game 与 editor PIE。渲染系统按最近 chunk 优先执行全局
+`maxVisibleInstances` 预算，cell 重载使用稳定 key，layer base 在最后一个引用卸载后回收。
+species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合批 mesh 仍只负责视觉。
+`VegetationDensityEditor` 提供密度笔刷、橡皮、统计、Undo/Redo 与 raw 密度图保存；
+编辑器 World 页已有基础密度面板（按 UV 坐标绘制，viewport 笔刷光标后置）。
+`hbn_vegetation_render_smoke`
+覆盖近 chunk LOD0、远 chunk LOD1、32 m cell 边界和两种材质；ecs-graphics D3D11
+与 hdrp-bgfx D3D11 分别使用 `tests/golden/hbn_vegetation_render_d3d11.png` 和
+`hbn_vegetation_render_hdrp_d3d11.png`。风/instancing 与 viewport 笔刷光标未接。
 
 - 密度图解码、确定性采样、坡向/高度过滤、分块合批。
 - `VegetationChunk` 组件：cell、layer、bounds、LOD、instance 统计。
@@ -1013,11 +1052,25 @@ class StreamingService {
 
 ### LW4 植被（3-4 周）
 
-- [ ] `.hbnveg` 资产、密度图解码、确定性采样、坡度/高度过滤。
-- [ ] `VegetationSystem` 分块合批、LOD、距离剔除、cell 生命周期。
-- [ ] 编辑器密度笔刷/橡皮/统计/Undo；保存回密度图。
-- [ ] 测试：确定性（同种子同结果）、cell 重载一致、100k 实例预算。
-- [ ] golden：ecs-graphics/hdrp-bgfx 双端近/远 LOD、cell 边界。
+- [x] `.hbnveg` 资产、R8/RGBA8 密度图解码、确定性采样、坡度/高度过滤；
+      `hbn_vegetation_tests` 覆盖 JSON 回环、同种子确定性、过滤与 32 m chunk 分桶。
+- [x] `VegetationChunkRenderSystem` 合并 prototype mesh、按距离 LOD/滞回、
+      超距离 `Disabled` 剔除、每帧 mesh 构建预算与 add/remove chunk 生命周期；
+      实体经命令缓冲创建/更新，mesh 经 `RenderAssetRegistry` 注册；
+      `buildVegetationPrototypes` 从已注册 species mesh GUID 解码 CPU 顶点/索引。
+      `loadVegetation` 已支持内存/文件/AssetService 包内同步加载；
+      `VegetationAsyncLoader` 已支持 descriptor/密度异步 request/poll/release；
+      `VegetationCellContentProvider` 已接 `StreamingService` 生命周期，
+      ready/deactivating 回调交付数据。
+- [x] `VegetationCellRenderer` 按 partition bounds/高度采样生成 placement，
+      分配全局 layer base，注册 prototypes/chunk，卸载时移除。
+- [x] 按 prototype material 分组，每组独立 mesh/entity；无 material 回退默认材质。
+- [x] `VegetationRuntime` 接入 session/game/editor PIE；`VegetationPrototypeLoader` 异步加载 species mesh/material。
+- [x] 编辑器基础密度面板（坐标笔刷/橡皮/统计/Undo/保存）；viewport 笔刷光标后置。
+- [x] 测试：确定性（同种子同结果）、cell 重载、100k 实例预算。
+- [x] gameplay 树/岩石独立静态碰撞实体，视觉仍走合并 chunk。
+- [x] golden：ecs-graphics D3D11 与 hdrp-bgfx D3D11 近/远 LOD、cell 边界。
+- [ ] Tier 2 风/GPU instancing/LOD 淡入（需要渲染器 shader/instancing 接口）。
 - 退出：100k 植被在预算内；双端可渲染；无重复/漂浮实例；编辑器可绘制。
 
 ### LW5 水（3-4 周）

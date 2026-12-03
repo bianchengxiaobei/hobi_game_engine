@@ -429,3 +429,42 @@ TEST_CASE("placeholder validation ignores unmatched braces and escapes") {
     CHECK(hbn::l10n::validatePlaceholders(reference, target, mismatches));
     CHECK(mismatches.empty());
 }
+
+TEST_CASE("translation table serialization is sorted and escaped") {
+    hbn::l10n::TranslationTable table;
+    table.locale = "en";
+    table.entries["z.key"] = "last";
+    table.entries["a.key"] = "quote \" slash \\ newline\n";
+    const std::string json = hbn::l10n::serializeTranslationTable(table);
+    CHECK(json.find("\"a.key\"") < json.find("\"z.key\""));
+
+    hbn::l10n::TranslationTable parsed;
+    std::string error;
+    REQUIRE(hbn::l10n::parseTranslationTable("en", json, parsed, &error));
+    CHECK(parsed.entries.at("a.key") == table.entries.at("a.key"));
+    CHECK(parsed.entries.at("z.key") == "last");
+}
+
+TEST_CASE("catalog serialization round-trips locale metadata") {
+    hbn::l10n::Catalog catalog;
+    catalog.defaultLocale = "zh-Hans";
+    hbn::l10n::LocaleInfo zh;
+    zh.tag = "zh-Hans";
+    zh.name = "Simplified Chinese";
+    zh.fonts = {"fonts/NotoSansSC-Regular.otf"};
+    catalog.locales.push_back(zh);
+    hbn::l10n::LocaleInfo en;
+    en.tag = "en";
+    en.name = "English";
+    en.fallbacks = {"zh-Hans"};
+    catalog.locales.push_back(en);
+
+    const std::string json = hbn::l10n::serializeCatalog(catalog);
+    hbn::l10n::Catalog parsed;
+    std::string error;
+    REQUIRE(hbn::l10n::parseCatalog(json, parsed, &error));
+    CHECK(parsed.defaultLocale == "zh-Hans");
+    REQUIRE(parsed.locales.size() == 2U);
+    CHECK(parsed.locales[1].tag == "en");
+    CHECK(parsed.locales[1].fallbacks == std::vector<std::string>{"zh-Hans"});
+}

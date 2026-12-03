@@ -30,6 +30,22 @@ if(TARGET hbn_scene)
         TIMEOUT 120)
 endif()
 
+if(TARGET hbn_scene)
+    add_executable(hbn_sprite_skin_bench sprite_skin_bench.cpp)
+    target_link_libraries(hbn_sprite_skin_bench PRIVATE hbn_scene)
+    hbn_set_engine_warnings(hbn_sprite_skin_bench)
+    hbn_set_runtime_library(hbn_sprite_skin_bench)
+    set_target_properties(hbn_sprite_skin_bench PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.sprite_skin.bench_1000
+        COMMAND hbn_sprite_skin_bench --instances=1000 --bones=8 --warmup=5 --repeats=7
+            --budget-ms=$<IF:$<CONFIG:Debug>,1000.0,50.0>)
+    set_tests_properties(hbn.sprite_skin.bench_1000 PROPERTIES
+        LABELS "sprite;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+endif()
+
 if(TARGET hbn_scene AND TARGET hbn_animation)
     add_executable(hbn_animator_bench animator_bench.cpp)
     target_link_libraries(hbn_animator_bench PRIVATE hbn_scene hbn_animation)
@@ -65,6 +81,15 @@ if(TARGET hbn_scene AND TARGET hbn_animation)
             --frames=$<IF:$<CONFIG:Debug>,20,60> --blend
             --budget-ms=$<IF:$<CONFIG:Debug>,20.0,8.0>)
     set_tests_properties(hbn.animator.bench_blend_1000 PROPERTIES
+        LABELS "anim;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+
+    add_test(NAME hbn.animator.bench_lod_realistic
+        COMMAND hbn_animator_bench --instances=1000 --bones=8 --warmup=10
+            --frames=$<IF:$<CONFIG:Debug>,20,60> --lod-realistic
+            --budget-ms=$<IF:$<CONFIG:Debug>,20.0,8.0>)
+    set_tests_properties(hbn.animator.bench_lod_realistic PROPERTIES
         LABELS "anim;perf"
         SKIP_RETURN_CODE 77
         TIMEOUT 120)

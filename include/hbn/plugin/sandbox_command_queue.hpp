@@ -17,6 +17,9 @@ enum class SandboxCommandKind : std::uint16_t {
     AddComponent = 3,
     RemoveComponent = 4,
     SetComponent = 5,
+    LoadAsset = 6,
+    ReleaseAsset = 7,
+    RegisterAssetType = 8,
 };
 
 struct SandboxCommand {
@@ -100,6 +103,21 @@ class SandboxCommandQueue {
                 return Result<void>::failure("sandbox command component is not authorized");
             }
             break;
+        case SandboxCommandKind::LoadAsset:
+            if (command.entity != 0 || command.typeId != 0 || command.payload.empty()) {
+                return Result<void>::failure("sandbox load asset command is malformed");
+            }
+            break;
+        case SandboxCommandKind::ReleaseAsset:
+            if (command.entity == 0 || command.typeId != 0 || !command.payload.empty()) {
+                return Result<void>::failure("sandbox release asset command is malformed");
+            }
+            break;
+        case SandboxCommandKind::RegisterAssetType:
+            if (command.entity != 0 || command.typeId != 0 || command.payload.empty()) {
+                return Result<void>::failure("sandbox register asset type command is malformed");
+            }
+            break;
         }
 
         bytes_ += command.payload.size();
@@ -131,6 +149,9 @@ class SandboxCommandQueue {
         case SandboxCommandKind::AddComponent:
         case SandboxCommandKind::RemoveComponent:
         case SandboxCommandKind::SetComponent:
+        case SandboxCommandKind::LoadAsset:
+        case SandboxCommandKind::ReleaseAsset:
+        case SandboxCommandKind::RegisterAssetType:
             return true;
         }
         return false;

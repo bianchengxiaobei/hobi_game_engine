@@ -1,4 +1,7 @@
 #include "asset_scene.hpp"
+#if defined(HBN_GAME_HAS_SCENE_RUNTIME)
+#include "scene_runtime.hpp"
+#endif
 
 #include <hbn/app/frame_loop.hpp>
 #include <hbn/audio/audio.hpp>
@@ -10,6 +13,7 @@
 #endif
 #include <hbn/plugin/plugin_library_cache.hpp>
 #include <hbn/plugin/plugin_manager.hpp>
+#include <hbn/plugin/sandbox_plugin_runtime.hpp>
 #include <hbn/render/ecs_bridge.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/render_submit.hpp>
@@ -21,10 +25,16 @@
 #include <hbn/script_csharp/script_hot_reload.hpp>
 #include <hbn/script_csharp/script_service.hpp>
 #include <hbn/script_csharp/script_system.hpp>
+#if defined(HBN_HAS_VIDEO)
+#include <hbn/video/video.hpp>
+#endif
 
 #if defined(HBN_GAME_HAS_STREAMING)
 #include <hbn/streaming/hlod_proxy_system.hpp>
 #include <hbn/streaming/world_runtime.hpp>
+#endif
+#if defined(HBN_GAME_HAS_VEGETATION)
+#include <hbn/vegetation/vegetation_runtime.hpp>
 #endif
 
 #if defined(HBN_LINK_SIBLING_MODULES)
@@ -50,9 +60,15 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
+
+namespace hbn::vegetation {
+class VegetationRuntime;
+} // namespace hbn::vegetation
 
 namespace {
 
@@ -94,6 +110,12 @@ bool parseVec3(const char* text, hbn::Vec3& value) {
     return true;
 }
 
+std::filesystem::path executableDirectory(const char* argv0) {
+    std::error_code error;
+    const std::filesystem::path executable = std::filesystem::absolute(argv0, error);
+    return error ? std::filesystem::current_path(error) : executable.parent_path();
+}
+
 std::vector<std::byte> readBytes(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -131,20 +153,25 @@ float resolveAudioOcclusion(hbn::scene::SceneOcclusionQuery& query,
 int main(int argc, char** argv) {
     bool headless = true;
     bool realtime = false;
+    bool sceneRuntime = false;
     bool expectScene = false;
     bool enableAudio = true;
     int frames = 3;
     double assetBudgetMs = 2.0;
+    bool assetBudgetSpecified = false;
     double maxSceneUpdateMs = 0.0;
     std::string assetRoot;
     std::string package = "hbn_sample";
     std::string vfxEffect;
     std::string scenePath;
+    std::string sceneAssetAddress;
     int vfxExpectParticles = 0;
     int vfxExpectGpu = 0;
     bool render = false;
     int expectSceneObjects = -1;
+    int expectAnimationSamples = -1;
     std::string screenshotPath;
+    std::string reportJsonPath;
     std::string scriptAssemblyPath;
     std::string scriptRuntimeConfigPath;
     std::string scriptBootstrapPath;
@@ -160,6 +187,12 @@ int main(int argc, char** argv) {
     std::vector<std::string> pluginPaths;
     std::string pluginManifest;
     bool pluginsEnabled = true;
+    std::vector<std::string> sandboxPluginPaths;
+    std::vector<std::string> sandboxPluginRoots;
+    std::vector<std::string> sandboxAssetRoots;
+    std::vector<hbn::platform::ChildProcessNetworkCapability> sandboxNetworkCapabilities;
+    std::string sandboxHostPath;
+    bool sandboxAppContainer = false;
     for (int index = 1; index < argc; ++index) {
         if (std::strcmp(argv[index], "--headless") == 0) {
             headless = true;
@@ -167,6 +200,8 @@ int main(int argc, char** argv) {
             headless = false;
         } else if (std::strcmp(argv[index], "--realtime") == 0) {
             realtime = true;
+        } else if (std::strcmp(argv[index], "--scene-runtime") == 0) {
+            sceneRuntime = true;
         } else if (std::strcmp(argv[index], "--expect-scene") == 0) {
             expectScene = true;
         } else if (std::strcmp(argv[index], "--no-audio") == 0) {
@@ -181,6 +216,8 @@ int main(int argc, char** argv) {
             vfxEffect = argv[index] + 13;
         } else if (std::strncmp(argv[index], "--scene=", 8) == 0) {
             scenePath = argv[index] + 8;
+        } else if (std::strncmp(argv[index], "--scene-asset=", 14) == 0) {
+            sceneAssetAddress = argv[index] + 14;
         } else if (std::strncmp(argv[index], "--vfx-expect-particles=", 23) == 0) {
             vfxExpectParticles = std::atoi(argv[index] + 23);
         } else if (std::strncmp(argv[index], "--vfx-expect-gpu=", 17) == 0) {
@@ -189,13 +226,18 @@ int main(int argc, char** argv) {
             render = true;
         } else if (std::strncmp(argv[index], "--expect-scene-objects=", 23) == 0) {
             expectSceneObjects = std::atoi(argv[index] + 23);
+        } else if (std::strncmp(argv[index], "--expect-animation-samples=", 27) == 0) {
+            expectAnimationSamples = std::atoi(argv[index] + 27);
         } else if (std::strncmp(argv[index], "--screenshot=", 13) == 0) {
             screenshotPath = argv[index] + 13;
+        } else if (std::strncmp(argv[index], "--report-json=", 14) == 0) {
+            reportJsonPath = argv[index] + 14;
         } else if (std::strncmp(argv[index], "--asset-budget-ms=", 18) == 0) {
             if (!parsePositiveDouble(argv[index] + 18, assetBudgetMs)) {
                 std::fprintf(stderr, "--asset-budget-ms must be positive\n");
                 return 2;
             }
+            assetBudgetSpecified = true;
         } else if (std::strncmp(argv[index], "--max-scene-update-ms=", 22) == 0) {
             if (!parsePositiveDouble(argv[index] + 22, maxSceneUpdateMs)) {
                 std::fprintf(stderr, "--max-scene-update-ms must be positive\n");
@@ -236,11 +278,80 @@ int main(int argc, char** argv) {
             pluginManifest = argv[index] + 18;
         } else if (std::strcmp(argv[index], "--no-plugins") == 0) {
             pluginsEnabled = false;
+        } else if (std::strncmp(argv[index], "--sandbox-plugin=", 17) == 0) {
+            sandboxPluginPaths.emplace_back(argv[index] + 17);
+        } else if (std::strncmp(argv[index], "--sandbox-plugin-root=", 22) == 0) {
+            sandboxPluginRoots.emplace_back(argv[index] + 22);
+        } else if (std::strncmp(argv[index], "--sandbox-asset-root=", 21) == 0) {
+            sandboxAssetRoots.emplace_back(argv[index] + 21);
+        } else if (std::strncmp(argv[index], "--sandbox-host=", 15) == 0) {
+            sandboxHostPath = argv[index] + 15;
+        } else if (std::strncmp(argv[index], "--sandbox-network=", 18) == 0) {
+            const std::optional<hbn::platform::ChildProcessNetworkCapability> capability =
+                hbn::platform::parseChildProcessNetworkCapability(argv[index] + 18);
+            if (!capability.has_value()) {
+                std::fprintf(stderr, "unknown sandbox network capability: %s\n", argv[index] + 18);
+                return 2;
+            }
+            sandboxNetworkCapabilities.push_back(*capability);
+        } else if (std::strcmp(argv[index], "--sandbox-appcontainer") == 0) {
+            sandboxAppContainer = true;
         } else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[index]);
             return 2;
         }
     }
+#if defined(HBN_GAME_HAS_SCENE_RUNTIME)
+    constexpr bool sceneRuntimeAvailable = true;
+#else
+    constexpr bool sceneRuntimeAvailable = false;
+#endif
+    const char* legacySceneOption = nullptr;
+    if (!sceneAssetAddress.empty()) {
+        legacySceneOption = "--scene-asset";
+    } else if (!vfxEffect.empty()) {
+        legacySceneOption = "--vfx-effect";
+    } else if (!worldFile.empty()) {
+        legacySceneOption = "--world-file";
+    } else if (scriptCompile || scriptWatch) {
+        legacySceneOption = "--script-compile/--script-watch";
+    } else if (!scriptClass.empty()) {
+        legacySceneOption = "--script-class";
+    } else if (expectScene) {
+        legacySceneOption = "--expect-scene";
+    } else if (expectAnimationSamples >= 0) {
+        legacySceneOption = "--expect-animation-samples";
+    } else if (expectWorldCells >= 0) {
+        legacySceneOption = "--expect-world-cells";
+    } else if (vfxExpectParticles > 0) {
+        legacySceneOption = "--vfx-expect-particles";
+    } else if (vfxExpectGpu > 0) {
+        legacySceneOption = "--vfx-expect-gpu";
+    } else if (!pluginPaths.empty() || !pluginManifest.empty()) {
+        legacySceneOption = "--plugin/--plugin-manifest";
+    } else if (!sandboxPluginPaths.empty() || !sandboxPluginRoots.empty() ||
+               !sandboxAssetRoots.empty() || !sandboxHostPath.empty() ||
+               !sandboxNetworkCapabilities.empty() || sandboxAppContainer) {
+        legacySceneOption = "sandbox plugin options";
+    } else if (assetBudgetSpecified || maxSceneUpdateMs > 0.0) {
+        legacySceneOption = "--asset-budget-ms/--max-scene-update-ms";
+    }
+
+    if (sceneRuntime && !sceneRuntimeAvailable) {
+        std::fprintf(stderr, "scene runtime requires HBN_ENABLE_SESSION\n");
+        return 2;
+    }
+    if (sceneRuntime && legacySceneOption != nullptr) {
+        std::fprintf(stderr,
+                     "--scene-runtime cannot be combined with %s; the option is supported only by "
+                     "the legacy game path\n",
+                     legacySceneOption);
+        return 2;
+    }
+    const bool useSceneRuntime =
+        sceneRuntimeAvailable &&
+        (sceneRuntime || (!scenePath.empty() && legacySceneOption == nullptr));
+
     if (expectScene && assetRoot.empty()) {
         std::fprintf(stderr, "--expect-scene requires --assets-root\n");
         return 2;
@@ -249,12 +360,24 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--vfx-effect requires --assets-root\n");
         return 2;
     }
-    if (!scenePath.empty() && assetRoot.empty()) {
+    if (!scenePath.empty() && assetRoot.empty() && !useSceneRuntime) {
         std::fprintf(stderr, "--scene requires --assets-root\n");
+        return 2;
+    }
+    if (!sceneAssetAddress.empty() && assetRoot.empty()) {
+        std::fprintf(stderr, "--scene-asset requires --assets-root\n");
+        return 2;
+    }
+    if (!scenePath.empty() && !sceneAssetAddress.empty()) {
+        std::fprintf(stderr, "--scene and --scene-asset are mutually exclusive\n");
         return 2;
     }
     if (!scenePath.empty() && !vfxEffect.empty()) {
         std::fprintf(stderr, "--scene and --vfx-effect are mutually exclusive\n");
+        return 2;
+    }
+    if (!sceneAssetAddress.empty() && !vfxEffect.empty()) {
+        std::fprintf(stderr, "--scene-asset and --vfx-effect are mutually exclusive\n");
         return 2;
     }
     if (vfxExpectParticles < 0) {
@@ -265,11 +388,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--vfx-expect-gpu must be non-negative\n");
         return 2;
     }
-    if (vfxExpectGpu > 0 && vfxEffect.empty() && scenePath.empty()) {
+    if (vfxExpectGpu > 0 && vfxEffect.empty() && scenePath.empty() && sceneAssetAddress.empty()) {
         std::fprintf(stderr, "--vfx-expect-gpu requires --vfx-effect or --scene\n");
         return 2;
     }
-    if (vfxExpectParticles > 0 && vfxEffect.empty() && scenePath.empty()) {
+    if (vfxExpectParticles > 0 && vfxEffect.empty() && scenePath.empty() &&
+        sceneAssetAddress.empty()) {
         std::fprintf(stderr, "--vfx-expect-particles requires --vfx-effect or --scene\n");
         return 2;
     }
@@ -277,19 +401,27 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--expect-scene-objects must be non-negative\n");
         return 2;
     }
-    if (expectSceneObjects >= 0 && !expectScene) {
+    if (expectSceneObjects >= 0 && !expectScene && !useSceneRuntime) {
         std::fprintf(stderr, "--expect-scene-objects requires --expect-scene\n");
+        return 2;
+    }
+    if (expectAnimationSamples < -1) {
+        std::fprintf(stderr, "--expect-animation-samples must be non-negative\n");
+        return 2;
+    }
+    if (expectAnimationSamples >= 0 && scenePath.empty() && sceneAssetAddress.empty()) {
+        std::fprintf(stderr, "--expect-animation-samples requires --scene or --scene-asset\n");
         return 2;
     }
     if (render && headless) {
         std::fprintf(stderr, "--render requires --window\n");
         return 2;
     }
-    if (render && vfxEffect.empty() && scenePath.empty()) {
+    if (render && vfxEffect.empty() && scenePath.empty() && sceneAssetAddress.empty()) {
         std::fprintf(stderr, "--render requires --vfx-effect or --scene\n");
         return 2;
     }
-    if (!screenshotPath.empty() && !render) {
+    if (!screenshotPath.empty() && !render && !useSceneRuntime) {
         std::fprintf(stderr, "--screenshot requires --render\n");
         return 2;
     }
@@ -313,12 +445,24 @@ int main(int argc, char** argv) {
                              "--script-runtime-config, and --script-bootstrap\n");
         return 2;
     }
-    if (scriptExpectInstances >= 0 && scriptClass.empty()) {
+    if (scriptExpectInstances >= 0 && scriptClass.empty() && !useSceneRuntime) {
         std::fprintf(stderr, "--script-expect-instances requires --script-class\n");
         return 2;
     }
     if (expectWorldCells >= 0 && worldFile.empty()) {
         std::fprintf(stderr, "--expect-world-cells requires --world or --world-file\n");
+        return 2;
+    }
+    if (!sandboxPluginPaths.empty() && !pluginsEnabled) {
+        std::fprintf(stderr, "--sandbox-plugin cannot be combined with --no-plugins\n");
+        return 2;
+    }
+    if (!sandboxPluginRoots.empty() && sandboxPluginPaths.empty()) {
+        std::fprintf(stderr, "--sandbox-plugin-root requires --sandbox-plugin\n");
+        return 2;
+    }
+    if (!sandboxNetworkCapabilities.empty() && !sandboxAppContainer) {
+        std::fprintf(stderr, "--sandbox-network requires --sandbox-appcontainer\n");
         return 2;
     }
 #if !defined(HBN_GAME_HAS_STREAMING)
@@ -327,6 +471,32 @@ int main(int argc, char** argv) {
         return 2;
     }
 #endif
+
+    if (useSceneRuntime) {
+#if defined(HBN_GAME_HAS_SCENE_RUNTIME)
+        hbn::game::SceneRuntimeOptions options;
+        options.scene = scenePath;
+        options.assetsRoot = assetRoot;
+        options.package = package;
+        options.scriptAssembly = scriptAssemblyPath;
+        options.scriptRuntimeConfig = scriptRuntimeConfigPath;
+        options.scriptBootstrap = scriptBootstrapPath;
+        options.screenshot = screenshotPath;
+        options.reportJson = reportJsonPath;
+        options.headless = headless;
+        options.realtime = realtime;
+        options.audio = enableAudio;
+        options.width = 640;
+        options.height = 360;
+        options.frames = static_cast<std::uint64_t>(frames);
+        options.expectScriptInstances = scriptExpectInstances;
+        options.expectSceneObjects = expectSceneObjects;
+        return hbn::game::runSceneRuntime(options);
+#else
+        std::fprintf(stderr, "scene runtime requires HBN_ENABLE_SESSION\n");
+        return 2;
+#endif
+    }
 
     std::string jobsError;
     if (!hbn::jobs::initializeFromEnvironment(&jobsError)) {
@@ -365,6 +535,7 @@ int main(int argc, char** argv) {
 
     hbn::World world;
     hbn::plugin::PluginManager pluginManager(world);
+    std::vector<std::unique_ptr<hbn::plugin::sandbox::SandboxPluginRuntime>> sandboxPlugins;
     hbn::app::FrameLoop loop(world);
     hbn::app::FrameLoopConfig config;
     config.headless = headless;
@@ -532,8 +703,7 @@ int main(int argc, char** argv) {
             });
         scriptService->setPhysicsVelocityCallback(
             [&physicsWorld](const hbn::PersistentId target,
-                            const hbn::script::ScriptPhysicsRead operation,
-                            hbn::Vec3& velocity) {
+                            const hbn::script::ScriptPhysicsRead operation, hbn::Vec3& velocity) {
                 switch (operation) {
                 case hbn::script::ScriptPhysicsRead::LinearVelocity:
                     return physicsWorld.tryLinearVelocity(target, velocity);
@@ -577,6 +747,52 @@ int main(int argc, char** argv) {
         scriptService->setPhysics2DVelocityCallback(
             [&physics2DWorld](const hbn::PersistentId target, hbn::Vec2& velocity) {
                 return physics2DWorld.linearVelocity(target, velocity);
+            });
+        scriptService->setPhysics2DLayerCollisionCallback(
+            [&physics2DWorld](const std::uint32_t layerA, const std::uint32_t layerB,
+                              const bool enabled) {
+                return physics2DWorld.setLayerCollision(layerA, layerB, enabled);
+            });
+        scriptService->setPhysics2DLayerCollisionQueryCallback(
+            [&physics2DWorld](const std::uint32_t layerA, const std::uint32_t layerB) {
+                return physics2DWorld.layerCollision(layerA, layerB);
+            });
+        scriptService->setPhysics2DVehicleCallback(
+            [&physics2DWorld](const hbn::PersistentId vehicle, const hbn::PersistentId chassis,
+                              const std::vector<hbn::script::ScriptPhysics2DVehicleWheel>& wheels,
+                              const float motorSpeed, const float maxMotorTorque,
+                              const hbn::script::ScriptPhysics2DVehicleOperation operation) {
+                switch (operation) {
+                case hbn::script::ScriptPhysics2DVehicleOperation::Create: {
+                    hbn::physics2d::Physics2DVehicleConfig config;
+                    config.motorSpeed = motorSpeed;
+                    config.wheels.reserve(wheels.size());
+                    for (const hbn::script::ScriptPhysics2DVehicleWheel& source : wheels) {
+                        hbn::physics2d::Physics2DVehicleWheel wheel;
+                        wheel.wheel = source.wheel;
+                        wheel.anchorA = source.anchorA;
+                        wheel.anchorB = source.anchorB;
+                        wheel.axis = source.axis;
+                        wheel.frequency = source.frequency;
+                        wheel.damping = source.damping;
+                        wheel.enableLimit = source.enableLimit;
+                        wheel.minLimit = source.minLimit;
+                        wheel.maxLimit = source.maxLimit;
+                        wheel.enableMotor = source.enableMotor;
+                        wheel.maxMotorTorque = source.maxMotorTorque;
+                        wheel.drive = source.drive;
+                        config.wheels.push_back(wheel);
+                    }
+                    return physics2DWorld.createVehicle(vehicle, chassis, config);
+                }
+                case hbn::script::ScriptPhysics2DVehicleOperation::SetMotor:
+                    return physics2DWorld.setVehicleMotor(vehicle, motorSpeed, maxMotorTorque);
+                case hbn::script::ScriptPhysics2DVehicleOperation::Has:
+                    return physics2DWorld.hasVehicle(vehicle);
+                case hbn::script::ScriptPhysics2DVehicleOperation::Destroy:
+                    return physics2DWorld.destroyVehicle(vehicle);
+                }
+                return false;
             });
         scriptService->setPhysics2DJointCallback(
             [&physics2DWorld](const hbn::PersistentId joint, const hbn::PersistentId first,
@@ -625,9 +841,8 @@ int main(int argc, char** argv) {
                 }
                 return false;
             });
-        scriptService->setPhysics2DContactCountCallback([&physics2DWorld]() {
-            return physics2DWorld.contacts().size();
-        });
+        scriptService->setPhysics2DContactCountCallback(
+            [&physics2DWorld]() { return physics2DWorld.contacts().size(); });
         scriptService->setPhysics2DContactCallback(
             [&physics2DWorld](const std::size_t index,
                               hbn::script::ScriptPhysics2DContact& contact) {
@@ -645,9 +860,8 @@ int main(int argc, char** argv) {
                 contact.sensor = source.sensor;
                 return true;
             });
-        scriptService->setPhysics2DContactEventCountCallback([&physics2DWorld]() {
-            return physics2DWorld.contactEvents().size();
-        });
+        scriptService->setPhysics2DContactEventCountCallback(
+            [&physics2DWorld]() { return physics2DWorld.contactEvents().size(); });
         scriptService->setPhysics2DContactEventCallback(
             [&physics2DWorld](const std::size_t index,
                               hbn::script::ScriptPhysics2DContactEvent& event) {
@@ -667,11 +881,12 @@ int main(int argc, char** argv) {
                 return true;
             });
         scriptService->setPhysics2DCharacterCallback(
-            [&physics2DWorld, &world](const hbn::PersistentId target,
-                                      const hbn::script::ScriptPhysics2DCharacterOperation operation,
-                                      const hbn::Vec2 value, const float deltaSeconds,
-                                      const hbn::script::ScriptPhysics2DCharacterSettings& settings,
-                                      hbn::script::ScriptPhysics2DCharacterState& state) {
+            [&physics2DWorld,
+             &world](const hbn::PersistentId target,
+                     const hbn::script::ScriptPhysics2DCharacterOperation operation,
+                     const hbn::Vec2 value, const float deltaSeconds,
+                     const hbn::script::ScriptPhysics2DCharacterSettings& settings,
+                     hbn::script::ScriptPhysics2DCharacterState& state) {
                 switch (operation) {
                 case hbn::script::ScriptPhysics2DCharacterOperation::Move: {
                     hbn::physics2d::Physics2DCharacterSettings nativeSettings;
@@ -760,9 +975,8 @@ int main(int argc, char** argv) {
         scriptService->setVehicleCallback(
             [&physicsWorld](const hbn::PersistentId vehicle, const hbn::PersistentId chassis,
                             const hbn::script::ScriptVehicleOperation operation,
-                            const hbn::script::ScriptVehicleConfig& source,
-                            const float forward, const float right, const float brake,
-                            const bool handbrake) {
+                            const hbn::script::ScriptVehicleConfig& source, const float forward,
+                            const float right, const float brake, const bool handbrake) {
                 switch (operation) {
                 case hbn::script::ScriptVehicleOperation::Create: {
                     hbn::physics::VehicleConfig config;
@@ -911,6 +1125,10 @@ int main(int argc, char** argv) {
     std::unique_ptr<hbn::audio::AudioSystem> audioSystem;
     std::unique_ptr<hbn::scene::SceneOcclusionQuery> audioOcclusion;
     std::uint64_t audioSystemId = 0;
+#if defined(HBN_HAS_VIDEO)
+    std::unique_ptr<hbn::video::VideoSystem> videoSystem;
+    std::uint64_t videoSystemId = 0;
+#endif
     if (!assetRoot.empty()) {
         assetScene = std::make_unique<hbn::game::AssetScene>();
         const bool requireAssetSceneReady = worldFile.empty() || expectScene;
@@ -951,10 +1169,12 @@ int main(int argc, char** argv) {
                                             [&assetScene, assetBudgetMs](hbn::World&, float) {
                                                 assetScene->update(assetBudgetMs);
                                             });
-        const bool hasVfx = !vfxEffect.empty() || !scenePath.empty();
+        const bool hasScene = !scenePath.empty() || !sceneAssetAddress.empty();
+        const bool hasVfx = !vfxEffect.empty() || hasScene;
         if (hasVfx) {
-            const bool sceneOk = scenePath.empty()
-                                     ? assetScene->initializeVfx(vfxEffect, &error)
+            const bool sceneOk = !hasScene ? assetScene->initializeVfx(vfxEffect, &error)
+                                 : scenePath.empty()
+                                     ? assetScene->initializeSceneAsset(sceneAssetAddress, &error)
                                      : assetScene->initializeScene(scenePath, &error);
             if (!sceneOk) {
                 std::fprintf(stderr, "vfx/scene initialization failed: %s\n", error.c_str());
@@ -971,9 +1191,10 @@ int main(int argc, char** argv) {
                         HBN_LOG_WARN("game") << "vfx update failed: " << vfxError;
                     }
                 });
-            if (!scenePath.empty()) {
-                HBN_LOG_INFO("game") << "scene vfx ready: " << scenePath
-                                     << " emitters=" << assetScene->sceneVfxEmitterCount();
+            if (hasScene) {
+                HBN_LOG_INFO("game")
+                    << "scene vfx ready: " << (scenePath.empty() ? sceneAssetAddress : scenePath)
+                    << " emitters=" << assetScene->sceneVfxEmitterCount();
             } else {
                 HBN_LOG_INFO("game") << "vfx runtime ready: " << vfxEffect;
             }
@@ -1035,17 +1256,17 @@ int main(int argc, char** argv) {
                 std::string renderError;
                 if (!screenshotPath.empty() && renderedFrames + 1 == frames) {
                     if (!renderDevice->requestScreenshot(screenshotPath, &renderError)) {
-                        std::fprintf(stderr, "screenshot request failed: %s\n", renderError.c_str());
+                        std::fprintf(stderr, "screenshot request failed: %s\n",
+                                     renderError.c_str());
                     }
                 }
+                const float renderTime = static_cast<float>(loop.time().time());
                 const bool submitted =
                     renderSubmit != nullptr
-                        ? renderSubmit->submit(
-                              world, *assetScene->renderScene(), renderWidth, renderHeight,
-                              static_cast<float>(loop.time().time()), &renderError)
-                        : renderDevice->render(
-                              *assetScene->renderScene(), renderWidth, renderHeight,
-                              static_cast<float>(loop.time().time()), &renderError);
+                        ? renderSubmit->submit(world, *assetScene->renderScene(), renderWidth,
+                                               renderHeight, renderTime, &renderError)
+                        : assetScene->renderFrame(renderWidth, renderHeight, renderTime,
+                                                  &renderError);
                 if (!submitted && !renderError.empty()) {
                     std::fprintf(stderr, "render failed: %s\n", renderError.c_str());
                 }
@@ -1125,9 +1346,55 @@ int main(int argc, char** argv) {
                              << " occlusion=scene-query";
     }
 
+#if defined(HBN_HAS_VIDEO)
+    videoSystem = std::make_unique<hbn::video::VideoSystem>();
+    videoSystem->setAudioService(audioService.get());
+    videoSystem->setAssetService(assetScene ? &assetScene->assets() : nullptr);
+    videoSystem->setRenderDevice(renderDevice.get());
+    if (scriptService) {
+        scriptService->setVideoStatusCallback(
+            [&videoSystem, &world](const hbn::PersistentId id,
+                                   hbn::script::ScriptVideoStatus& status) {
+                if (!videoSystem) {
+                    return false;
+                }
+                const entt::entity entity = world.lookup(id);
+                if (entity == entt::null ||
+                    world.registry().try_get<hbn::VideoPlayer>(entity) == nullptr) {
+                    return false;
+                }
+                const hbn::video::VideoPlayerStatus player = videoSystem->playerStatus(id);
+                status.time = player.time;
+                status.duration = player.duration;
+                status.playing = player.playing;
+                status.paused = player.paused;
+                status.ended = player.finished;
+                return true;
+            });
+    }
+    bool videoErrorReported = false;
+    videoSystemId = world.scheduler().add(
+        hbn::FramePhase::Update, "game.video", {}, 20,
+        [&videoSystem, &videoErrorReported](hbn::World& target, const float deltaSeconds) {
+            std::string videoError;
+            if (!videoSystem->update(target, deltaSeconds, &videoError) && !videoError.empty() &&
+                !videoErrorReported) {
+                HBN_LOG_WARN("game") << "video update failed: " << videoError;
+                videoErrorReported = true;
+            }
+        });
+    const hbn::video::VideoCaps videoCaps = hbn::video::VideoSystem::caps();
+    HBN_LOG_INFO("game") << "video ready: decode=" << videoCaps.decode
+                         << " gpu=" << videoCaps.gpuYuv << " subtitles=" << videoCaps.subtitles;
+#endif
+
 #if defined(HBN_GAME_HAS_STREAMING)
     std::unique_ptr<hbn::streaming::WorldRuntime> worldRuntime;
     std::unique_ptr<hbn::streaming::HlodProxySystem> hlodProxies;
+    hbn::vegetation::VegetationRuntime* vegetationRuntime = nullptr;
+#if defined(HBN_GAME_HAS_VEGETATION)
+    std::unique_ptr<hbn::vegetation::VegetationRuntime> vegetationOwner;
+#endif
     std::unique_ptr<hbn::scene::SceneResolveSystem> worldResolve;
     std::uint64_t worldSystem = 0;
     std::uint64_t worldResolveSystem = 0;
@@ -1152,12 +1419,12 @@ int main(int argc, char** argv) {
                 worldResolveSystem = world.scheduler().add(
                     hbn::FramePhase::PostTransform, "game.world_resolve", {}, 0,
                     [&worldResolve, &assetScene, &worldRuntimeErrorReported](hbn::World& target,
-                                                                            float) {
+                                                                             float) {
                         std::string resolveError;
                         if (!hbn::render::updateLocalToWorld(target.registry(), &resolveError)) {
                             if (!resolveError.empty() && !worldRuntimeErrorReported) {
-                                HBN_LOG_WARN("game") << "world transform update failed: "
-                                                     << resolveError;
+                                HBN_LOG_WARN("game")
+                                    << "world transform update failed: " << resolveError;
                                 worldRuntimeErrorReported = true;
                             }
                             return;
@@ -1171,9 +1438,29 @@ int main(int argc, char** argv) {
                     });
             }
         }
+#if defined(HBN_GAME_HAS_VEGETATION)
+        if (assetScene != nullptr) {
+            vegetationOwner = std::make_unique<hbn::vegetation::VegetationRuntime>();
+            vegetationRuntime = vegetationOwner.get();
+            hbn::vegetation::VegetationRuntimeConfig vegetationConfig;
+            vegetationConfig.densityWidth = 1024;
+            vegetationConfig.densityHeight = 1024;
+            vegetationConfig.render.maxVisibleInstances = 100'000;
+            std::string vegetationError;
+            if (!vegetationRuntime->initialize(
+                    world, assetScene->assets(), assetScene->renderAssets(),
+                    worldRuntime->service(), [](float, float) { return 0.0f; }, vegetationConfig,
+                    &vegetationError)) {
+                HBN_LOG_WARN("game")
+                    << "vegetation runtime initialization failed: " << vegetationError;
+                vegetationOwner.reset();
+                vegetationRuntime = nullptr;
+            }
+        }
+#endif
         worldSystem = world.scheduler().add(
             hbn::FramePhase::Update, "game.world_runtime", {}, 0,
-            [&worldRuntime, &hlodProxies, &worldRuntimeErrorReported,
+            [&worldRuntime, &hlodProxies, &vegetationRuntime, &worldRuntimeErrorReported,
              worldPosition](hbn::World& target, float) {
                 std::string worldError;
                 if (!worldRuntime->update(target, worldPosition, &worldError) &&
@@ -1181,20 +1468,28 @@ int main(int argc, char** argv) {
                     HBN_LOG_WARN("game") << "world streaming failed: " << worldError;
                     worldRuntimeErrorReported = true;
                 }
+#if defined(HBN_GAME_HAS_VEGETATION)
+                if (vegetationRuntime != nullptr) {
+                    std::string vegetationError;
+                    if (!vegetationRuntime->update(target, worldPosition, &vegetationError) &&
+                        !vegetationError.empty() && !worldRuntimeErrorReported) {
+                        HBN_LOG_WARN("game") << "vegetation update failed: " << vegetationError;
+                        worldRuntimeErrorReported = true;
+                    }
+                }
+#endif
                 if (hlodProxies != nullptr) {
                     const auto& settings = worldRuntime->manifest().streaming;
-                    const float hlodRadius =
-                        static_cast<float>(std::max(0, settings.hlodRadius)) *
-                        worldRuntime->manifest().cellSize;
-                    hbn::streaming::HlodCellActiveFn active =
-                        [runtime = worldRuntime.get()](const std::uint16_t slot) {
-                            return runtime->service().state(slot) ==
-                                   hbn::streaming::CellState::Active;
-                        };
+                    const float hlodRadius = static_cast<float>(std::max(0, settings.hlodRadius)) *
+                                             worldRuntime->manifest().cellSize;
+                    hbn::streaming::HlodCellActiveFn active = [runtime = worldRuntime.get()](
+                                                                  const std::uint16_t slot) {
+                        return runtime->service().state(slot) == hbn::streaming::CellState::Active;
+                    };
                     std::string hlodError;
                     if (!hlodProxies->update(target, worldRuntime->service().partition(),
-                                             worldRuntime->hlodAssets(), worldPosition,
-                                             hlodRadius, active, &hlodError) &&
+                                             worldRuntime->hlodAssets(), worldPosition, hlodRadius,
+                                             active, &hlodError) &&
                         !hlodError.empty() && !worldRuntimeErrorReported) {
                         HBN_LOG_WARN("game") << "HLOD proxy update failed: " << hlodError;
                         worldRuntimeErrorReported = true;
@@ -1207,23 +1502,124 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    if (!sandboxPluginPaths.empty()) {
+        std::vector<std::string> allowedAssetRoots = sandboxAssetRoots;
+        if (allowedAssetRoots.empty() && !assetRoot.empty()) {
+            allowedAssetRoots.push_back(assetRoot);
+        }
+        for (const std::string& sandboxPluginPath : sandboxPluginPaths) {
+            auto sandboxAssetHandles =
+                std::make_shared<std::unordered_map<std::uint64_t, hbn::asset::AssetHandle>>();
+            auto sandboxNextAssetId = std::make_shared<std::uint64_t>(1);
+            hbn::asset::AssetService* sandboxAssets = assetScene ? &assetScene->assets() : nullptr;
+
+            hbn::plugin::sandbox::SandboxPluginRuntimeConfig runtimeConfig;
+            runtimeConfig.hostExecutable =
+                sandboxHostPath.empty()
+                    ? (executableDirectory(argv[0]) / "hbn_plugin_host.exe").string()
+                    : sandboxHostPath;
+            runtimeConfig.pluginPath = sandboxPluginPath;
+            runtimeConfig.allowedPluginRoots = sandboxPluginRoots;
+            runtimeConfig.security = sandboxAppContainer
+                                         ? hbn::platform::ChildProcessSecurity::AppContainer
+                                         : hbn::platform::ChildProcessSecurity::RestrictedToken;
+            runtimeConfig.networkCapabilities = sandboxNetworkCapabilities;
+            runtimeConfig.assetBridge.allowedRoots = allowedAssetRoots;
+            if (sandboxAssets != nullptr) {
+                runtimeConfig.assetBridge.backend.load =
+                    [sandboxAssets, assetRoot, sandboxAssetHandles,
+                     sandboxNextAssetId](std::string_view location)
+                    -> hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord> {
+                    const std::optional<hbn::asset::AssetInfo> info = sandboxAssets->find(location);
+                    if (!info.has_value() || info->path.empty()) {
+                        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::failure(
+                            "sandbox asset is not in the mounted asset service");
+                    }
+                    std::filesystem::path resolved = std::filesystem::path(info->path);
+                    if (resolved.is_relative() && !assetRoot.empty()) {
+                        resolved = std::filesystem::path(assetRoot) / resolved;
+                    }
+                    const auto canonical =
+                        hbn::plugin::sandbox::canonicalizeSandboxFilePath(resolved.string());
+                    if (!canonical.hasValue()) {
+                        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::failure(
+                            canonical.error());
+                    }
+                    const hbn::asset::AssetHandle handle = sandboxAssets->load(location);
+                    if (!handle.valid()) {
+                        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::failure(
+                            "sandbox asset could not be loaded");
+                    }
+                    const std::uint64_t assetId = (*sandboxNextAssetId)++;
+                    (*sandboxAssetHandles)[assetId] = handle;
+                    return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::success(
+                        hbn::plugin::sandbox::SandboxAssetRecord{assetId, canonical.value()});
+                };
+                runtimeConfig.assetBridge.backend.release =
+                    [sandboxAssets, sandboxAssetHandles](std::uint64_t id) {
+                        const auto it = sandboxAssetHandles->find(id);
+                        if (it != sandboxAssetHandles->end()) {
+                            sandboxAssets->release(it->second);
+                            sandboxAssetHandles->erase(it);
+                        }
+                    };
+            }
+
+            auto runtime = std::make_unique<hbn::plugin::sandbox::SandboxPluginRuntime>();
+            const auto started = runtime->start(world, std::move(runtimeConfig));
+            if (!started) {
+                std::fprintf(stderr, "sandbox plugin load failed: %s: %s\n",
+                             sandboxPluginPath.c_str(), started.error().c_str());
+                loop.shutdown();
+                return 14;
+            }
+            HBN_LOG_INFO("game") << "sandbox plugin loaded: " << sandboxPluginPath
+                                 << " pid=" << runtime->processId();
+            sandboxPlugins.push_back(std::move(runtime));
+        }
+
+        loop.setPreFrameCallback([&]() {
+            pluginManager.beginFrame();
+            const float dt = static_cast<float>(loop.time().deltaTime());
+            for (const auto& runtime : sandboxPlugins) {
+                if (!runtime->ready()) {
+                    continue;
+                }
+                const auto ticked = runtime->beginFrame(dt);
+                if (!ticked) {
+                    HBN_LOG_ERROR("game") << "sandbox plugin tick failed: " << runtime->pluginName()
+                                          << ": " << ticked.error();
+                    runtime->terminate();
+                }
+            }
+        });
+        loop.setPostFrameCallback([&]() { pluginManager.endFrame(); });
+    }
+
     const bool gpuVfx = assetScene && assetScene->usesGpuVfx();
-    const std::size_t expectedImages =
-        (vfxEffect.empty() && scenePath.empty()) || gpuVfx ? 1U : 3U;
+    const bool hasScene = !scenePath.empty() || !sceneAssetAddress.empty();
+    const std::size_t expectedImages = (vfxEffect.empty() && !hasScene) || gpuVfx ? 1U : 3U;
     const bool sceneObjectsGood =
-        expectSceneObjects < 0 ||
-        (assetScene && assetScene->renderObjectCount() ==
-                           static_cast<std::size_t>(expectSceneObjects));
+        expectSceneObjects < 0 || (assetScene && assetScene->renderObjectCount() ==
+                                                     static_cast<std::size_t>(expectSceneObjects));
     const bool sceneGood =
-        !expectScene || (assetScene && assetScene->ready() && assetScene->meshCount() == 1 &&
-                         assetScene->materialCount() == 1 &&
-                         assetScene->imageCount() == expectedImages &&
-                         assetScene->pendingCount() == 0 && sceneObjectsGood);
+        !expectScene ||
+        (assetScene && assetScene->ready() && assetScene->meshCount() == 1 &&
+         assetScene->materialCount() == 1 && assetScene->imageCount() == expectedImages &&
+         assetScene->pendingCount() == 0 && sceneObjectsGood);
     const int loopResult = loop.run();
-    const std::uint32_t vfxParticles =
-        assetScene ? assetScene->activeVfxParticles() : 0U;
-    const std::uint32_t vfxGpuInstances =
-        assetScene ? assetScene->activeVfxGpuInstances() : 0U;
+    for (const auto& runtime : sandboxPlugins) {
+        if (runtime->ready()) {
+            const auto stopped = runtime->stop();
+            if (!stopped) {
+                HBN_LOG_ERROR("game") << "sandbox plugin stop failed: " << runtime->pluginName()
+                                      << ": " << stopped.error();
+            }
+        }
+    }
+    sandboxPlugins.clear();
+    const std::uint32_t vfxParticles = assetScene ? assetScene->activeVfxParticles() : 0U;
+    const std::uint32_t vfxGpuInstances = assetScene ? assetScene->activeVfxGpuInstances() : 0U;
     bool vfxGood = true;
     if (vfxExpectParticles > 0 && vfxParticles < static_cast<std::uint32_t>(vfxExpectParticles)) {
         std::fprintf(stderr, "vfx particle count too low: expected>=%d actual=%u\n",
@@ -1235,9 +1631,25 @@ int main(int argc, char** argv) {
                      vfxExpectGpu, vfxGpuInstances);
         vfxGood = false;
     }
-    if (assetScene && (!vfxEffect.empty() || !scenePath.empty())) {
+    if (assetScene && (!vfxEffect.empty() || !scenePath.empty() || !sceneAssetAddress.empty())) {
         HBN_LOG_INFO("game") << "vfx particles: " << vfxParticles
                              << " gpu_instances: " << vfxGpuInstances;
+    }
+    bool animationGood = true;
+    if (assetScene && expectAnimationSamples >= 0) {
+        const std::size_t samples = assetScene->animationSamples();
+        HBN_LOG_INFO("game") << "animation samples: " << samples
+                             << " animators: " << assetScene->animationAnimators()
+                             << " missing=" << assetScene->animationMissingClips()
+                             << " pending=" << assetScene->animationPendingClips()
+                             << " failed=" << assetScene->animationFailures()
+                             << " asset_updates=" << assetScene->assets().updateStats().updateCount
+                             << " resolved=" << assetScene->sceneResolvedObjects();
+        if (samples < static_cast<std::size_t>(expectAnimationSamples)) {
+            std::fprintf(stderr, "animation sample count too low: expected>=%d actual=%zu\n",
+                         expectAnimationSamples, samples);
+            animationGood = false;
+        }
     }
     if (scriptWatchSystem != 0) {
         world.scheduler().remove(scriptWatchSystem);
@@ -1261,6 +1673,18 @@ int main(int argc, char** argv) {
         scriptService->shutdown();
         scriptService.reset();
     }
+#if defined(HBN_HAS_VIDEO)
+    if (videoSystemId != 0) {
+        world.scheduler().remove(videoSystemId);
+    }
+    if (videoSystem) {
+        videoSystem->setRenderDevice(nullptr);
+        videoSystem->setAudioService(nullptr);
+        videoSystem->setAssetService(nullptr);
+        videoSystem->reset();
+        videoSystem.reset();
+    }
+#endif
     if (audioSystemId != 0) {
         world.scheduler().remove(audioSystemId);
     }
@@ -1312,6 +1736,13 @@ int main(int argc, char** argv) {
         hlodProxies->shutdown(world);
         hlodProxies.reset();
     }
+#if defined(HBN_GAME_HAS_VEGETATION)
+    if (vegetationOwner && worldRuntime) {
+        vegetationOwner->shutdown(world);
+        vegetationOwner.reset();
+        vegetationRuntime = nullptr;
+    }
+#endif
     worldResolve.reset();
     if (worldRuntime) {
         const std::size_t activeWorldCells = worldRuntime->service().activeCellCount();
@@ -1369,6 +1800,9 @@ int main(int argc, char** argv) {
     }
     if (!vfxGood) {
         return 11;
+    }
+    if (!animationGood) {
+        return 14;
     }
     if (!sceneGood) {
         std::fprintf(stderr, "asset scene counts do not match the sample package\n");

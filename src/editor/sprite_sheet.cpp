@@ -616,6 +616,37 @@ bool autoWeightSpriteSkin(const SpriteSheetEntry& entry, const std::uint32_t col
     return skinError(entry, error);
 }
 
+Vec4 spriteSkinHeatmapColor(const SpriteSheetEntry& entry, const SpriteSkinVertex& vertex) {
+    constexpr Vec4 kPalette[8] = {{0.95F, 0.35F, 0.35F, 1.0F}, {0.35F, 0.75F, 0.95F, 1.0F},
+                                  {0.55F, 0.90F, 0.45F, 1.0F}, {0.95F, 0.80F, 0.35F, 1.0F},
+                                  {0.75F, 0.50F, 0.95F, 1.0F}, {0.35F, 0.90F, 0.80F, 1.0F},
+                                  {0.95F, 0.55F, 0.75F, 1.0F}, {0.60F, 0.60F, 0.95F, 1.0F}};
+    Vec4 result{};
+    float total = 0.0F;
+    for (const SpriteSkinWeight& influence : vertex.influences) {
+        if (!std::isfinite(influence.weight) || influence.weight <= 0.0F) {
+            continue;
+        }
+        const auto found = std::find_if(
+            entry.bones.begin(), entry.bones.end(),
+            [&](const SpriteBone& bone) { return bone.id == influence.boneId; });
+        if (found == entry.bones.end()) {
+            continue;
+        }
+        const std::size_t index =
+            static_cast<std::size_t>(std::distance(entry.bones.begin(), found));
+        const Vec4& color = kPalette[index % std::size(kPalette)];
+        result.x += color.x * influence.weight;
+        result.y += color.y * influence.weight;
+        result.z += color.z * influence.weight;
+        total += influence.weight;
+    }
+    if (total <= 1.0e-4F) {
+        return Vec4{0.5F, 0.5F, 0.5F, 1.0F};
+    }
+    return Vec4{result.x / total, result.y / total, result.z / total, 1.0F};
+}
+
 bool isValidSpriteId(std::string_view id) noexcept {
     if (id.empty() || id.size() > 128U) {
         return false;

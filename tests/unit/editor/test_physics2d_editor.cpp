@@ -18,6 +18,7 @@ TEST_CASE("editor inspector round-trips 2d physics components") {
     REQUIRE(inspector.addComponent(id, "RigidBody2D"));
     REQUIRE(inspector.addComponent(id, "Collider2D"));
     REQUIRE(inspector.addComponent(id, "Joint2D"));
+    REQUIRE(inspector.addComponent(id, "WheeledVehicle2D"));
 
     hbn::editor::EditorRigidBody2DSettings body;
     REQUIRE(inspector.readRigidBody2D(id, body));
@@ -69,6 +70,27 @@ TEST_CASE("editor inspector round-trips 2d physics components") {
     joint.enabled = false;
     REQUIRE_MESSAGE(inspector.applyJoint2D(id, joint, &error), error);
 
+    hbn::editor::EditorWheeledVehicle2DSettings vehicle;
+    REQUIRE(inspector.readWheeledVehicle2D(id, vehicle));
+    CHECK(vehicle.present);
+    vehicle.motorSpeed = 2.5F;
+    vehicle.enabled = false;
+    hbn::editor::EditorWheeledVehicle2DWheelSettings wheel;
+    wheel.wheel = 42;
+    wheel.anchorA = {1.0F, -0.5F};
+    wheel.anchorB = {0.0F, 0.0F};
+    wheel.axis = {0.0F, 1.0F};
+    wheel.frequency = 3.0F;
+    wheel.damping = 0.5F;
+    wheel.enableLimit = true;
+    wheel.minLimit = -0.5F;
+    wheel.maxLimit = 0.5F;
+    wheel.enableMotor = true;
+    wheel.maxMotorTorque = 250.0F;
+    wheel.drive = true;
+    vehicle.wheels.push_back(wheel);
+    REQUIRE_MESSAGE(inspector.applyWheeledVehicle2D(id, vehicle, &error), error);
+
     hbn::editor::EditorRigidBody2DSettings readBody;
     REQUIRE(inspector.readRigidBody2D(id, readBody));
     CHECK(readBody.motionType == hbn::MotionType::Kinematic);
@@ -96,6 +118,17 @@ TEST_CASE("editor inspector round-trips 2d physics components") {
     CHECK(readJoint.minLimit == doctest::Approx(-0.5F));
     CHECK_FALSE(readJoint.enabled);
 
+    hbn::editor::EditorWheeledVehicle2DSettings readVehicle;
+    REQUIRE(inspector.readWheeledVehicle2D(id, readVehicle));
+    CHECK(readVehicle.present);
+    CHECK(readVehicle.motorSpeed == doctest::Approx(2.5F));
+    CHECK_FALSE(readVehicle.enabled);
+    REQUIRE(readVehicle.wheels.size() == 1U);
+    CHECK(readVehicle.wheels[0].wheel == 42U);
+    CHECK(readVehicle.wheels[0].anchorA == (hbn::Vec2{1.0F, -0.5F}));
+    CHECK(readVehicle.wheels[0].enableLimit);
+    CHECK(readVehicle.wheels[0].maxMotorTorque == doctest::Approx(250.0F));
+
     hbn::editor::EditorCollider2DSettings invalid = readCollider;
     invalid.points = {{0.0F, 0.0F}, {1.0F, 0.0F}};
     CHECK_FALSE(inspector.applyCollider2D(id, invalid, &error));
@@ -103,8 +136,10 @@ TEST_CASE("editor inspector round-trips 2d physics components") {
     CHECK(inspector.removeComponent(id, "RigidBody2D"));
     CHECK(inspector.removeComponent(id, "Collider2D"));
     CHECK(inspector.removeComponent(id, "Joint2D"));
+    CHECK(inspector.removeComponent(id, "WheeledVehicle2D"));
     const entt::entity entity = world.lookup(id);
     CHECK(world.registry().try_get<hbn::RigidBody2D>(entity) == nullptr);
     CHECK(world.registry().try_get<hbn::Collider2D>(entity) == nullptr);
     CHECK(world.registry().try_get<hbn::Joint2D>(entity) == nullptr);
+    CHECK(world.registry().try_get<hbn::WheeledVehicle2D>(entity) == nullptr);
 }

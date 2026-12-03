@@ -166,6 +166,93 @@ float lengthVec3(const Vec3& value) {
     return std::sqrt(value.x * value.x + value.y * value.y + value.z * value.z);
 }
 
+struct AnimationLODPlan {
+    bool enabled = false;
+    bool cull = false;
+    std::uint32_t stride = 1;
+    std::int32_t level = 0;
+};
+
+constexpr float kAnimationLODHysteresis = 0.1f;
+
+std::uint32_t animationLODPhase(const entt::entity entity, const std::uint32_t stride) {
+    std::uint64_t value =
+        static_cast<std::uint64_t>(entt::to_integral(entity)) + 0x9e3779b97f4a7c15ull;
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
+    value ^= value >> 31;
+    return static_cast<std::uint32_t>(value % stride);
+}
+
+float animationLODBoundary(const AnimationLOD& lod, const std::int32_t level) {
+    if (level <= 0) {
+        return std::max(lod.fullRateDistance, 0.0f);
+    }
+    if (level == 1) {
+        return std::max(lod.halfRateDistance, std::max(lod.fullRateDistance, 0.0f));
+    }
+    if (level == 2) {
+        return std::max(lod.lowRateDistance,
+                        std::max(lod.halfRateDistance, std::max(lod.fullRateDistance, 0.0f)));
+    }
+    if (level == 3) {
+        return lod.cullDistance;
+    }
+    return std::numeric_limits<float>::infinity();
+}
+
+AnimationLODPlan planAnimationLOD(const AnimationLOD& lod, const float distance,
+                                  const bool hasCachedLevel, const std::int32_t cachedLevel) {
+    AnimationLODPlan plan;
+    plan.enabled = lod.enabled;
+    if (!lod.enabled) {
+        return plan;
+    }
+    const float full = std::max(lod.fullRateDistance, 0.0f);
+    const float half = std::max(lod.halfRateDistance, full);
+    const float low = std::max(lod.lowRateDistance, half);
+    const bool cullEnabled = lod.cullDistance > 0.0f;
+    const float cull = cullEnabled ? std::max(lod.cullDistance, low) : low;
+
+    std::int32_t level = 0;
+    if (cullEnabled && distance >= cull) {
+        level = 4;
+    } else if (distance > low) {
+        level = 3;
+    } else if (distance > half) {
+        level = 2;
+    } else if (distance > full) {
+        level = 1;
+    }
+
+    if (hasCachedLevel && cachedLevel >= 0 && cachedLevel <= 4) {
+        if (level > cachedLevel) {
+            const float boundary = animationLODBoundary(lod, cachedLevel);
+            if (distance < boundary * (1.0f + kAnimationLODHysteresis)) {
+                level = cachedLevel;
+            }
+        } else if (level < cachedLevel) {
+            const float boundary = animationLODBoundary(lod, level);
+            if (distance > boundary * (1.0f - kAnimationLODHysteresis)) {
+                level = cachedLevel;
+            }
+        }
+    }
+
+    plan.level = level;
+    plan.cull = level == 4;
+    const std::uint32_t maxStride =
+        std::clamp<std::uint32_t>(lod.maxUpdateStride == 0 ? 1u : lod.maxUpdateStride, 1u, 255u);
+    if (level == 0) {
+        plan.stride = 1;
+    } else if (level == 1) {
+        plan.stride = std::min(2u, maxStride);
+    } else if (level >= 2) {
+        plan.stride = maxStride;
+    }
+    return plan;
+}
+
 Vec3 rotateVec3(const Quat& rotation, const Vec3& value) {
     const Quat q = normalizeQuat(rotation);
     const Vec3 u{q.x, q.y, q.z};
@@ -1139,6 +1226,8 @@ struct AnimatorSystem::Impl {
         bool hasPreviousPose = false;
         bool hasPreviousSample = false;
         bool applyRootMotion = false;
+        float lodPendingDt = 0.0f;
+        std::int32_t lodLevel = 0;
     };
 
     animation::AnimationClip::Sampler* samplerFor(SkeletonCache& cache,
@@ -1804,6 +1893,8 @@ struct AnimatorSystem::Impl {
 
     asset::AssetService* assets = nullptr;
     AnimationGroundQuery* groundQuery = nullptr;
+    Vec3 viewPosition{};
+    bool hasViewPosition = false;
     std::size_t ikChainBudget = 0;
     std::size_t clipCacheBudgetBytes = 0;
     std::size_t clipCacheBudgetClips = 0;
@@ -1937,6 +2028,16 @@ void AnimatorSystem::setDecodeBudget(const std::size_t maxClipsPerUpdate) noexce
 
 std::size_t AnimatorSystem::decodeBudget() const noexcept { return impl_->decodeBudgetClips; }
 
+void AnimatorSystem::setViewPosition(const Vec3 position) noexcept {
+    impl_->viewPosition = position;
+    impl_->hasViewPosition = true;
+}
+
+void AnimatorSystem::clearViewPosition() noexcept {
+    impl_->viewPosition = {};
+    impl_->hasViewPosition = false;
+}
+
 void AnimatorSystem::clearClips() noexcept {
     if (!impl_) {
         return;
@@ -1951,7 +2052,7 @@ void AnimatorSystem::clearClips() noexcept {
     ++impl_->clipGeneration;
 }
 
-bool AnimatorSystem::update(World& world, float dt, std::string* error) {
+bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
     if (error != nullptr) {
         error->clear();
     }
@@ -1967,6 +2068,7 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
         impl_->skeletonReserve = view.size();
     }
     for (const entt::entity entity : view) {
+        float dt = frameDt;
         ++impl_->stats.animators;
         AnimationPlayer& player = view.get<AnimationPlayer>(entity);
         for (const asset::AssetGuid& guid : player.clips) {
@@ -2016,6 +2118,67 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                                                      : cached->second.joints.empty());
         if (jointsMatch) {
             cache = &cached->second;
+        }
+
+        std::uint32_t lodStride = 1;
+        if (const AnimationLOD* lod = registry.try_get<AnimationLOD>(entity);
+            lod != nullptr && lod->enabled && impl_->hasViewPosition) {
+            Vec3 origin{};
+            bool hasOrigin = false;
+            if (const LocalTransform* owner = registry.try_get<LocalTransform>(entity);
+                owner != nullptr) {
+                origin = owner->position;
+                hasOrigin = true;
+            } else if (binding != nullptr && !binding->joints.empty()) {
+                const entt::entity joint = world.lookup(binding->joints.front());
+                if (const LocalTransform* transform = registry.try_get<LocalTransform>(joint);
+                    transform != nullptr) {
+                    origin = transform->position;
+                    hasOrigin = true;
+                }
+            }
+            if (hasOrigin) {
+                const float distance = lengthVec3(subVec3(origin, impl_->viewPosition));
+                AnimationLODPlan plan = planAnimationLOD(*lod, distance, cache != nullptr,
+                                                         cache != nullptr ? cache->lodLevel : 0);
+                if (cache == nullptr) {
+                    plan.stride = 1;
+                }
+                if (plan.cull) {
+                    if (cache != nullptr) {
+                        cache->frame = frame;
+                        cache->lodPendingDt = 0.0f;
+                        cache->lodLevel = plan.level;
+                    }
+                    ++impl_->stats.lodSkipped;
+                    continue;
+                }
+                if (plan.stride > 1 &&
+                    (frame + animationLODPhase(entity, plan.stride)) % plan.stride != 0) {
+                    if (cache != nullptr) {
+                        cache->frame = frame;
+                        cache->lodPendingDt += std::isfinite(dt) ? dt : 0.0f;
+                        cache->lodLevel = plan.level;
+                    }
+                    ++impl_->stats.lodSkipped;
+                    continue;
+                }
+                lodStride = plan.stride;
+                if (plan.stride > 1) {
+                    ++impl_->stats.lodReduced;
+                } else {
+                    ++impl_->stats.lodFull;
+                }
+                if (cache != nullptr) {
+                    if (std::isfinite(cache->lodPendingDt) && cache->lodPendingDt != 0.0f) {
+                        dt += cache->lodPendingDt;
+                    }
+                    cache->lodPendingDt = 0.0f;
+                    cache->lodLevel = plan.level;
+                }
+            } else {
+                ++impl_->stats.lodFull;
+            }
         }
 
         if (blendTreeActive) {
@@ -2287,7 +2450,8 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
             }
 
             const animation::Pose* writePose = &pose;
-            if (registry.any_of<AnimationRig, AnimationFootIK, AnimationHandIK, AnimationLookAtIK>(
+            if (lodStride == 1 &&
+                registry.any_of<AnimationRig, AnimationFootIK, AnimationHandIK, AnimationLookAtIK>(
                     entity)) {
                 cache->layeredPose = pose;
                 impl_->applyIK(world, entity, skeleton, cache->layeredPose, *cache, &firstError);
@@ -2742,7 +2906,8 @@ bool AnimatorSystem::update(World& world, float dt, std::string* error) {
                 }
                 writePose = &layeredPose;
             }
-            if (registry.any_of<AnimationRig, AnimationFootIK, AnimationHandIK, AnimationLookAtIK>(
+            if (lodStride == 1 &&
+                registry.any_of<AnimationRig, AnimationFootIK, AnimationHandIK, AnimationLookAtIK>(
                     entity)) {
                 if (writePose == &pose) {
                     layeredPose = pose;

@@ -1672,6 +1672,15 @@ std::size_t RenderAssetRegistry::sceneObjectCount() const noexcept {
     return impl_->scene.objects.size();
 }
 
+void RenderAssetRegistry::clearSceneObjects() noexcept {
+    impl_->scene.objects.clear();
+#if defined(HBN_HAS_HBG)
+    impl_->scene.assetRevision = ++impl_->revision;
+#else
+    ++impl_->revision;
+#endif
+}
+
 #else
 
 bool RenderAssetRegistry::addMesh(AssetService&, AssetHandle, std::span<const AssetGuid>,
@@ -1722,6 +1731,8 @@ std::size_t RenderAssetRegistry::meshCount() const noexcept { return 0; }
 std::size_t RenderAssetRegistry::materialCount() const noexcept { return 0; }
 std::size_t RenderAssetRegistry::imageCount() const noexcept { return 0; }
 std::size_t RenderAssetRegistry::sceneObjectCount() const noexcept { return 0; }
+
+void RenderAssetRegistry::clearSceneObjects() noexcept {}
 std::uint64_t RenderAssetRegistry::meshId(AssetGuid) const noexcept { return 0; }
 std::uint64_t RenderAssetRegistry::materialId(AssetGuid) const noexcept { return 0; }
 std::uint64_t RenderAssetRegistry::imageId(AssetGuid) const noexcept { return 0; }
@@ -1983,6 +1994,29 @@ bool RenderAssetRegistry::addProceduralMesh(const AssetGuid guid, const Procedur
     return true;
 }
 
+bool RenderAssetRegistry::copyMesh(const AssetGuid guid, std::vector<ProceduralVertex>& vertices,
+                                   std::vector<std::uint32_t>& indices, std::string* error) const {
+    const auto found = impl_->meshIndices.find(guid);
+    if (found == impl_->meshIndices.end() || found->second >= impl_->scene.meshes.size()) {
+        return fail(error, "mesh GUID is not registered");
+    }
+    const hbg::asset::Mesh& mesh = impl_->scene.meshes[found->second];
+    vertices.clear();
+    vertices.reserve(mesh.vertices.size());
+    for (const hbg::asset::MeshVertex& source : mesh.vertices) {
+        ProceduralVertex vertex;
+        vertex.position = Vec3{source.position.x, source.position.y, source.position.z};
+        vertex.normal = Vec3{source.normal.x, source.normal.y, source.normal.z};
+        vertex.uv = Vec2{source.texcoord0.x, source.texcoord0.y};
+        vertices.push_back(vertex);
+    }
+    indices = mesh.indices;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
 bool RenderAssetRegistry::removeProceduralMesh(const AssetGuid guid, std::string* error) {
     const auto found = impl_->meshIndices.find(guid);
     if (found == impl_->meshIndices.end()) {
@@ -2112,6 +2146,11 @@ bool RenderAssetRegistry::addProceduralMaterial(AssetGuid, const ProceduralMater
 
 bool RenderAssetRegistry::addProceduralMesh(AssetGuid, const ProceduralMeshDesc&,
                                             std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
+bool RenderAssetRegistry::copyMesh(AssetGuid, std::vector<ProceduralVertex>&,
+                                   std::vector<std::uint32_t>&, std::string* error) const {
     return fail(error, "hbg renderer is unavailable");
 }
 

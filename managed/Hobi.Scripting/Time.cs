@@ -11,6 +11,15 @@ public static class Time
     public static double Elapsed { get; private set; }
     public static ulong Frame { get; private set; }
 
+    internal static void Reset()
+    {
+        _hasFrame = false;
+        DeltaTime = 0.0F;
+        UnscaledDeltaTime = 0.0F;
+        Elapsed = 0.0;
+        Frame = 0;
+    }
+
     internal static void SetFrame(float deltaSeconds, ulong frame)
     {
         if (_hasFrame && frame == Frame)

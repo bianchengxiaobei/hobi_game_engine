@@ -18,6 +18,27 @@ function(hbn_set_engine_warnings target)
     endif()
 endfunction()
 
+function(hbn_copy_box2d_runtime target)
+    if(NOT WIN32 OR NOT TARGET ${target})
+        return()
+    endif()
+    if(NOT HBN_BOX2D_RUNTIME_DLL_RELEASE AND NOT HBN_BOX2D_RUNTIME_DLL_DEBUG)
+        return()
+    endif()
+    set(dll "${HBN_BOX2D_RUNTIME_DLL_DEBUG}")
+    if(NOT dll)
+        set(dll "${HBN_BOX2D_RUNTIME_DLL_RELEASE}")
+    endif()
+    set(release "${HBN_BOX2D_RUNTIME_DLL_RELEASE}")
+    if(NOT release)
+        set(release "${dll}")
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<IF:$<CONFIG:Debug>,${dll},${release}>" "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+endfunction()
+
 function(hbn_module_add target)
     set(options OPTIONAL)
     set(one_value_args MODULE_NAME)

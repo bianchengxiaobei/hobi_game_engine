@@ -65,14 +65,15 @@ using TransferTypes = std::tuple<
     std::type_identity<CharacterController>, std::type_identity<Script>,
     std::type_identity<NavAgent>, std::type_identity<NavMeshVolume>,
     std::type_identity<BehaviorTreeAgent>, std::type_identity<AnimationPlayer>,
-    std::type_identity<AnimationBlendTree>, std::type_identity<AnimationRig>,
+    std::type_identity<AnimationBlendTree>, std::type_identity<AnimationLOD>,
+    std::type_identity<AnimationRig>,
     std::type_identity<MorphWeights>,
 #if defined(HBN_HAS_HBG)
     std::type_identity<hbn::components::BlendShapeWeights>,
 #endif
     std::type_identity<SkinBinding>, std::type_identity<Joint>, std::type_identity<RigidBody2D>,
     std::type_identity<Collider2D>, std::type_identity<Joint2D>, std::type_identity<WheeledVehicle>,
-    std::type_identity<Ragdoll>, std::type_identity<PrefabSource>, std::type_identity<VideoPlayer>,
+    std::type_identity<WheeledVehicle2D>, std::type_identity<Ragdoll>, std::type_identity<PrefabSource>, std::type_identity<VideoPlayer>,
     std::type_identity<vfx::VfxEmitter>>;
 
 static_assert(std::tuple_size_v<TransferTypes> <= 64);
@@ -144,6 +145,8 @@ TransferInfo transferInfoFor(parcel::scene::ComponentTypeId type) {
         return {transferBit<Joint2D>(), true};
     case parcel::scene::kWheeledVehicleComponentType:
         return {transferBit<WheeledVehicle>(), true};
+    case parcel::scene::kWheeledVehicle2DComponentType:
+        return {transferBit<WheeledVehicle2D>(), true};
     case parcel::scene::kRagdollComponentType:
         return {transferBit<Ragdoll>(), true};
     case parcel::scene::kScriptComponentType:
@@ -792,6 +795,7 @@ Collider2D makeCollider2D(const parcel::scene::Collider2DComponent& source) {
     result.restitution = source.restitution;
     result.layer = source.layer;
     result.mask = source.mask;
+    result.oneWay = source.one_way;
     return result;
 }
 
@@ -813,6 +817,31 @@ Joint2D makeJoint2D(const parcel::scene::Joint2DComponent& source) {
     result.damping = source.damping;
     result.collideConnected = source.collide_connected;
     result.enabled = source.enabled;
+    return result;
+}
+
+WheeledVehicle2D makeWheeledVehicle2D(
+    const parcel::scene::WheeledVehicle2DComponent& source) {
+    WheeledVehicle2D result;
+    result.motorSpeed = source.motor_speed;
+    result.enabled = source.enabled;
+    result.wheels.reserve(source.wheels.size());
+    for (const parcel::scene::WheeledVehicle2DWheelComponent& sourceWheel : source.wheels) {
+        WheeledVehicle2DWheel wheel;
+        wheel.wheel = PersistentId(sourceWheel.wheel.value);
+        wheel.anchorA = toEngine(sourceWheel.anchor_a);
+        wheel.anchorB = toEngine(sourceWheel.anchor_b);
+        wheel.axis = toEngine(sourceWheel.axis);
+        wheel.frequency = sourceWheel.frequency;
+        wheel.damping = sourceWheel.damping;
+        wheel.enableLimit = sourceWheel.enable_limit;
+        wheel.minLimit = sourceWheel.min_limit;
+        wheel.maxLimit = sourceWheel.max_limit;
+        wheel.enableMotor = sourceWheel.enable_motor;
+        wheel.maxMotorTorque = sourceWheel.max_motor_torque;
+        wheel.drive = sourceWheel.drive;
+        result.wheels.push_back(wheel);
+    }
     return result;
 }
 
@@ -1091,6 +1120,8 @@ bool decode(const parcel::scene::ComponentChunk& chunk, std::size_t index, entt:
         registry.emplace_or_replace<Joint2D>(ownerEntity, makeJoint2D(value));
     } else if constexpr (std::is_same_v<T, parcel::scene::WheeledVehicleComponent>) {
         registry.emplace_or_replace<WheeledVehicle>(ownerEntity, makeWheeledVehicle(value));
+    } else if constexpr (std::is_same_v<T, parcel::scene::WheeledVehicle2DComponent>) {
+        registry.emplace_or_replace<WheeledVehicle2D>(ownerEntity, makeWheeledVehicle2D(value));
     } else if constexpr (std::is_same_v<T, parcel::scene::RagdollComponent>) {
         registry.emplace_or_replace<Ragdoll>(ownerEntity, makeRagdoll(value));
     } else if constexpr (std::is_same_v<T, parcel::scene::ScriptComponent>) {
@@ -1198,6 +1229,9 @@ bool applyComponent(const parcel::scene::ComponentChunk& chunk, std::size_t inde
     case parcel::scene::kWheeledVehicleComponentType:
         return decode<parcel::scene::WheeledVehicleComponent>(chunk, index, ownerEntity, registry,
                                                               stats, error);
+    case parcel::scene::kWheeledVehicle2DComponentType:
+        return decode<parcel::scene::WheeledVehicle2DComponent>(chunk, index, ownerEntity,
+                                                                registry, stats, error);
     case parcel::scene::kRagdollComponentType:
         return decode<parcel::scene::RagdollComponent>(chunk, index, ownerEntity, registry, stats,
                                                        error);
@@ -1335,6 +1369,8 @@ struct DeferredStaging {
     std::unordered_map<std::uint64_t, const SceneVfxEmitterRecord*> vfxEmitters;
     std::unordered_map<std::uint64_t, const SceneAnimationBlendTreeRecord*> blendTrees;
     std::unordered_map<std::uint64_t, const SceneAnimationIKRecord*> animationIKs;
+    std::unordered_map<std::uint64_t, const SceneAnimationLODRecord*> animationLODs;
+    std::unordered_map<std::uint64_t, const SceneSpringBoneRecord*> springBones;
     std::unordered_map<std::uint64_t, const SceneVideoPlayerRecord*> videoPlayers;
     AudioSourceMixMap audioSourceMixes;
     std::unordered_set<entt::entity> nativeAudioSources;
@@ -1420,6 +1456,20 @@ bool prepareDeferredStaging(DeferredStaging& state, const SceneData& scene,
                                    std::to_string(record.entity.value));
         }
         state.animationIKs.emplace(record.entity.value, &record);
+    }
+    for (const SceneAnimationLODRecord& record : scene.animationLODs()) {
+        if (state.records.find(record.entity.value) == state.records.end()) {
+            return fail(error, "animation LOD references missing entity " +
+                                   std::to_string(record.entity.value));
+        }
+        state.animationLODs.emplace(record.entity.value, &record);
+    }
+    for (const SceneSpringBoneRecord& record : scene.springBones()) {
+        if (state.records.find(record.entity.value) == state.records.end()) {
+            return fail(error, "spring bone references missing entity " +
+                                   std::to_string(record.entity.value));
+        }
+        state.springBones.emplace(record.entity.value, &record);
     }
     for (const SceneVideoPlayerRecord& record : scene.videoPlayers()) {
         if (state.records.find(record.entity.value) == state.records.end()) {
@@ -1571,6 +1621,17 @@ bool decodeDeferredEntity(DeferredStaging& state, std::size_t sourceIndex, std::
             ++state.stats.components;
         }
     }
+    if (const auto it = state.animationLODs.find(record.id.value);
+        it != state.animationLODs.end()) {
+        registry.emplace_or_replace<AnimationLOD>(owner, it->second->lod);
+        state.transferMasks[sourceIndex] |= transferBit<AnimationLOD>();
+        ++state.stats.components;
+    }
+    if (const auto it = state.springBones.find(record.id.value);
+        it != state.springBones.end()) {
+        registry.emplace_or_replace<SpringBone>(owner, it->second->springBone);
+        ++state.stats.components;
+    }
     if (const auto it = state.videoPlayers.find(record.id.value); it != state.videoPlayers.end()) {
         VideoPlayer player = it->second->player;
         player.restartRequested = false;
@@ -1636,6 +1697,31 @@ void queueDeferredIK(World& target, CommandBuffer& commands, PersistentId id, Wo
     }
 }
 
+void queueDeferredSpringBone(World& target, CommandBuffer& commands, PersistentId id,
+                             World& staging, entt::entity source,
+                             const SceneLoadOptions& options) {
+    const SpringBone* value = staging.registry().try_get<SpringBone>(source);
+    if (value == nullptr) {
+        return;
+    }
+    SpringBone springBone = *value;
+    for (PersistentId& joint : springBone.joints) {
+        if (joint.valid()) {
+            joint = targetIdFor(options, joint.value);
+        }
+    }
+    for (SpringBoneCollider& collider : springBone.colliders) {
+        if (collider.entity.valid()) {
+            collider.entity = targetIdFor(options, collider.entity.value);
+        }
+    }
+    commands.withComponent(
+        id, [targetPtr = &target,
+             springBone = std::move(springBone)](entt::entity entity) mutable {
+            targetPtr->registry().emplace_or_replace<SpringBone>(entity, std::move(springBone));
+        });
+}
+
 void queueDeferredEntity(World& target, CommandBuffer& commands, PersistentId id,
                          const std::shared_ptr<World>& staging, entt::entity source,
                          const parcel::scene::SceneEntityRecord& record,
@@ -1661,6 +1747,7 @@ void queueDeferredEntity(World& target, CommandBuffer& commands, PersistentId id
             }
         });
     queueDeferredIK(target, commands, id, *staging, source, options);
+    queueDeferredSpringBone(target, commands, id, *staging, source, options);
 }
 
 void queueDeferredHierarchy(World& target, CommandBuffer& commands, const DeferredStaging& state) {
@@ -1987,6 +2074,8 @@ struct SceneData::Impl {
     std::vector<SceneVfxEmitterRecord> vfxEmitters;
     std::vector<SceneAnimationBlendTreeRecord> animationBlendTrees;
     std::vector<SceneAnimationIKRecord> animationIKs;
+    std::vector<SceneAnimationLODRecord> animationLODs;
+    std::vector<SceneSpringBoneRecord> springBones;
     std::vector<SceneVideoPlayerRecord> videoPlayers;
 };
 
@@ -2054,6 +2143,22 @@ void SceneData::setAnimationIKs(std::vector<SceneAnimationIKRecord> iks) {
     impl_->animationIKs = std::move(iks);
 }
 
+std::span<const SceneAnimationLODRecord> SceneData::animationLODs() const noexcept {
+    return impl_->animationLODs;
+}
+
+void SceneData::setAnimationLODs(std::vector<SceneAnimationLODRecord> lods) {
+    impl_->animationLODs = std::move(lods);
+}
+
+std::span<const SceneSpringBoneRecord> SceneData::springBones() const noexcept {
+    return impl_->springBones;
+}
+
+void SceneData::setSpringBones(std::vector<SceneSpringBoneRecord> springBones) {
+    impl_->springBones = std::move(springBones);
+}
+
 std::span<const SceneVideoPlayerRecord> SceneData::videoPlayers() const noexcept {
     return impl_->videoPlayers;
 }
@@ -2085,9 +2190,12 @@ bool SceneLoader::decode(std::span<const std::byte> bytes, SceneData& out, std::
     std::vector<SceneVfxEmitterRecord> vfxEmitters;
     std::vector<SceneAnimationBlendTreeRecord> animationBlendTrees;
     std::vector<SceneAnimationIKRecord> animationIKs;
+    std::vector<SceneAnimationLODRecord> animationLODs;
+    std::vector<SceneSpringBoneRecord> springBones;
     std::vector<SceneVideoPlayerRecord> videoPlayers;
     if (!detail::decodeSceneMetadata(metadata, prefabSources, vfxEmitters, animationBlendTrees,
-                                     animationIKs, videoPlayers, error)) {
+                                     animationIKs, animationLODs, springBones, videoPlayers,
+                                     error)) {
         return false;
     }
     out.impl_->scene = std::move(decoded.Value());
@@ -2095,6 +2203,8 @@ bool SceneLoader::decode(std::span<const std::byte> bytes, SceneData& out, std::
     out.impl_->vfxEmitters = std::move(vfxEmitters);
     out.impl_->animationBlendTrees = std::move(animationBlendTrees);
     out.impl_->animationIKs = std::move(animationIKs);
+    out.impl_->animationLODs = std::move(animationLODs);
+    out.impl_->springBones = std::move(springBones);
     out.impl_->videoPlayers = std::move(videoPlayers);
     return true;
 }
@@ -2118,15 +2228,20 @@ bool SceneLoader::applyMetadata(std::span<const std::byte> metadata, SceneData& 
     std::vector<SceneVfxEmitterRecord> vfxEmitters;
     std::vector<SceneAnimationBlendTreeRecord> animationBlendTrees;
     std::vector<SceneAnimationIKRecord> animationIKs;
+    std::vector<SceneAnimationLODRecord> animationLODs;
+    std::vector<SceneSpringBoneRecord> springBones;
     std::vector<SceneVideoPlayerRecord> videoPlayers;
     if (!detail::decodeSceneMetadata(metadata, prefabSources, vfxEmitters, animationBlendTrees,
-                                     animationIKs, videoPlayers, error)) {
+                                     animationIKs, animationLODs, springBones, videoPlayers,
+                                     error)) {
         return false;
     }
     out.impl_->prefabSources = std::move(prefabSources);
     out.impl_->vfxEmitters = std::move(vfxEmitters);
     out.impl_->animationBlendTrees = std::move(animationBlendTrees);
     out.impl_->animationIKs = std::move(animationIKs);
+    out.impl_->animationLODs = std::move(animationLODs);
+    out.impl_->springBones = std::move(springBones);
     out.impl_->videoPlayers = std::move(videoPlayers);
     return true;
 }
@@ -2211,6 +2326,37 @@ bool SceneLoader::instantiate(const SceneData& scene, World& world, const SceneL
             ++localStats.components;
         }
     }
+    for (const SceneAnimationLODRecord& record : scene.animationLODs()) {
+        const PersistentId entityId = targetIdFor(options, record.entity.value);
+        const entt::entity entity = entityId.valid() ? world.lookup(entityId) : entt::null;
+        if (entity == entt::null) {
+            return fail(error, "animation LOD references missing entity " +
+                                   std::to_string(record.entity.value));
+        }
+        world.registry().emplace_or_replace<AnimationLOD>(entity, record.lod);
+        ++localStats.components;
+    }
+    for (const SceneSpringBoneRecord& record : scene.springBones()) {
+        const PersistentId entityId = targetIdFor(options, record.entity.value);
+        const entt::entity entity = entityId.valid() ? world.lookup(entityId) : entt::null;
+        if (entity == entt::null) {
+            return fail(error, "spring bone references missing entity " +
+                                   std::to_string(record.entity.value));
+        }
+        SpringBone springBone = record.springBone;
+        for (PersistentId& joint : springBone.joints) {
+            if (joint.valid()) {
+                joint = targetIdFor(options, joint.value);
+            }
+        }
+        for (SpringBoneCollider& collider : springBone.colliders) {
+            if (collider.entity.valid()) {
+                collider.entity = targetIdFor(options, collider.entity.value);
+            }
+        }
+        world.registry().emplace_or_replace<SpringBone>(entity, std::move(springBone));
+        ++localStats.components;
+    }
     for (const SceneVideoPlayerRecord& record : scene.videoPlayers()) {
         const PersistentId entityId = targetIdFor(options, record.entity.value);
         const entt::entity entity = entityId.valid() ? world.lookup(entityId) : entt::null;
@@ -2274,6 +2420,8 @@ struct SceneData::Impl {
     std::vector<SceneVfxEmitterRecord> vfxEmitters;
     std::vector<SceneAnimationBlendTreeRecord> animationBlendTrees;
     std::vector<SceneAnimationIKRecord> animationIKs;
+    std::vector<SceneAnimationLODRecord> animationLODs;
+    std::vector<SceneSpringBoneRecord> springBones;
     std::vector<SceneVideoPlayerRecord> videoPlayers;
 };
 
@@ -2317,6 +2465,22 @@ std::span<const SceneAnimationIKRecord> SceneData::animationIKs() const noexcept
 
 void SceneData::setAnimationIKs(std::vector<SceneAnimationIKRecord> iks) {
     impl_->animationIKs = std::move(iks);
+}
+
+std::span<const SceneAnimationLODRecord> SceneData::animationLODs() const noexcept {
+    return impl_->animationLODs;
+}
+
+void SceneData::setAnimationLODs(std::vector<SceneAnimationLODRecord> lods) {
+    impl_->animationLODs = std::move(lods);
+}
+
+std::span<const SceneSpringBoneRecord> SceneData::springBones() const noexcept {
+    return impl_->springBones;
+}
+
+void SceneData::setSpringBones(std::vector<SceneSpringBoneRecord> springBones) {
+    impl_->springBones = std::move(springBones);
 }
 
 std::span<const SceneVideoPlayerRecord> SceneData::videoPlayers() const noexcept {

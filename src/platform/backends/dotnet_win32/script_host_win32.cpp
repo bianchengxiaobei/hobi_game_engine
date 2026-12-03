@@ -38,6 +38,21 @@ hbn::script::ScriptInputState g_input;
 std::function<bool(std::string_view, std::string*)> g_sceneLoader;
 std::function<bool(std::string_view)> g_assetExists;
 std::function<bool(std::string_view, bool)> g_audioPlay;
+ScriptEntityCreateCallback g_entityCreate;
+ScriptComponentAddCallback g_componentAdd;
+ScriptComponentRemoveCallback g_componentRemove;
+ScriptEntityNameGetCallback g_entityNameGet;
+ScriptEntityNameSetCallback g_entityNameSet;
+ScriptEntityFindByNameCallback g_entityFindByName;
+ScriptComponentCountCallback g_componentCount;
+ScriptComponentQueryCallback g_componentQuery;
+ScriptEntityParentGetCallback g_entityParentGet;
+ScriptEntityParentSetCallback g_entityParentSet;
+ScriptEntityChildrenGetCallback g_entityChildrenGet;
+ScriptAttachCallback g_scriptAttach;
+ScriptDetachCallback g_scriptDetach;
+ScriptPrefabExistsCallback g_prefabExists;
+ScriptPrefabInstantiateCallback g_prefabInstantiate;
 hbn::script::ScriptVideoStatusCallback g_videoStatus;
 std::function<bool(std::string_view, std::string_view)> g_uiSetText;
 std::function<bool(std::string_view, bool)> g_uiSetVisible;
@@ -47,6 +62,9 @@ hbn::script::ScriptPhysicsVelocityCallback g_physicsVelocity;
 hbn::script::ScriptPhysics2DRaycastCallback g_physics2DRaycast;
 hbn::script::ScriptPhysics2DApplyCallback g_physics2DApply;
 hbn::script::ScriptPhysics2DVelocityCallback g_physics2DVelocity;
+hbn::script::ScriptPhysics2DLayerCollisionCallback g_physics2DLayerCollision;
+hbn::script::ScriptPhysics2DLayerCollisionQueryCallback g_physics2DLayerCollisionQuery;
+hbn::script::ScriptPhysics2DVehicleCallback g_physics2DVehicle;
 hbn::script::ScriptPhysics2DJointCallback g_physics2DJoint;
 hbn::script::ScriptPhysics2DContactCountCallback g_physics2DContactCount;
 hbn::script::ScriptPhysics2DContactCallback g_physics2DContact;
@@ -121,6 +139,34 @@ int destroyEntityBridge(const std::uint64_t entity) {
     return 1;
 }
 
+int createEntityBridge(const std::uint8_t* name, const int nameLength, const std::uint64_t parent,
+                       const float* position, const float* rotation, const float* scale,
+                       std::uint64_t* outEntity) {
+    if (g_world == nullptr || outEntity == nullptr || position == nullptr || rotation == nullptr ||
+        scale == nullptr || nameLength < 0 || (nameLength > 0 && name == nullptr)) {
+        return 0;
+    }
+    std::string entityName;
+    if (nameLength > 0) {
+        entityName.assign(reinterpret_cast<const char*>(name),
+                          static_cast<std::size_t>(nameLength));
+    }
+    hbn::LocalTransform transform;
+    transform.position = hbn::Vec3{position[0], position[1], position[2]};
+    transform.rotation = hbn::Quat{rotation[0], rotation[1], rotation[2], rotation[3]};
+    transform.scale = hbn::Vec3{scale[0], scale[1], scale[2]};
+    const hbn::PersistentId id = g_world->commands().create(
+        hbn::PersistentId(parent),
+        [world = g_world, entityName = std::move(entityName), transform](entt::entity entity) {
+            if (!entityName.empty()) {
+                world->registry().emplace<hbn::Name>(entity, hbn::Name{entityName});
+            }
+            world->registry().emplace<hbn::LocalTransform>(entity, transform);
+        });
+    *outEntity = id.value;
+    return 1;
+}
+
 int componentHasBridge(const std::uint64_t entity, const std::uint32_t type) {
     if (g_world == nullptr) {
         return 0;
@@ -147,6 +193,371 @@ int componentSetBridge(const std::uint64_t entity, const std::uint32_t type,
     return hbn::script::generated::componentSet(
         *g_world, entity, static_cast<hbn::script::generated::ComponentType>(type), data,
         static_cast<std::size_t>(capacity));
+}
+
+int componentAddBridge(const std::uint64_t entity, const std::uint32_t type,
+                       const std::uint8_t* data, const int capacity) {
+    if (g_world == nullptr || capacity < 0) {
+        return 0;
+    }
+    return hbn::script::generated::componentAdd(
+        *g_world, entity, static_cast<hbn::script::generated::ComponentType>(type), data,
+        static_cast<std::size_t>(capacity));
+}
+
+int componentRemoveBridge(const std::uint64_t entity, const std::uint32_t type) {
+    if (g_world == nullptr) {
+        return 0;
+    }
+    return hbn::script::generated::componentRemove(
+        *g_world, entity, static_cast<hbn::script::generated::ComponentType>(type));
+}
+
+int findEntityByNameBridge(const std::uint8_t* name, const int nameLength,
+                           std::uint64_t* outEntity) {
+    if (g_world == nullptr || outEntity == nullptr || nameLength < 0 ||
+        (nameLength > 0 && name == nullptr)) {
+        return 0;
+    }
+    const std::string_view target(reinterpret_cast<const char*>(name),
+                                  static_cast<std::size_t>(nameLength));
+    const auto view = g_world->registry().view<const hbn::Name>();
+    for (const entt::entity handle : view) {
+        const auto& entityName = view.get<hbn::Name>(handle);
+        if (entityName.value != target) {
+            continue;
+        }
+        const auto* id = g_world->registry().try_get<hbn::PersistentId>(handle);
+        if (id != nullptr) {
+            *outEntity = id->value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int getEntityNameBridge(const std::uint64_t entity, std::uint8_t* buffer, const int capacity) {
+    if (g_world == nullptr || capacity < 0) {
+        return 0;
+    }
+    const entt::entity handle = g_world->lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    const auto* name = g_world->registry().try_get<hbn::Name>(handle);
+    if (name == nullptr || name->value.empty()) {
+        return 0;
+    }
+    const int length = static_cast<int>(name->value.size());
+    if (buffer == nullptr || capacity == 0) {
+        return length;
+    }
+    const std::size_t count =
+        std::min<std::size_t>(name->value.size(), static_cast<std::size_t>(capacity));
+    std::memcpy(buffer, name->value.data(), count);
+    return length;
+}
+
+int setEntityNameBridge(const std::uint64_t entity, const std::uint8_t* name, const int length) {
+    if (g_world == nullptr || length < 0 || (length > 0 && name == nullptr)) {
+        return 0;
+    }
+    const entt::entity handle = g_world->lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    if (length == 0) {
+        g_world->registry().remove<hbn::Name>(handle);
+        return 1;
+    }
+    const std::string_view value(reinterpret_cast<const char*>(name),
+                                 static_cast<std::size_t>(length));
+    auto& component = g_world->registry().get_or_emplace<hbn::Name>(handle);
+    component.value.assign(value);
+    return 1;
+}
+
+int componentCountBridge(const std::uint32_t type) {
+    if (g_world == nullptr) {
+        return 0;
+    }
+    return static_cast<int>(hbn::script::generated::componentCount(
+        *g_world, static_cast<hbn::script::generated::ComponentType>(type)));
+}
+int queryComponentBridge(const std::uint32_t type, std::uint64_t* outEntities, const int capacity) {
+    if (g_world == nullptr || capacity < 0 || (capacity > 0 && outEntities == nullptr)) {
+        return 0;
+    }
+    return static_cast<int>(hbn::script::generated::componentQuery(
+        *g_world, static_cast<hbn::script::generated::ComponentType>(type), outEntities,
+        static_cast<std::size_t>(capacity)));
+}
+
+hbn::Quat multiplyQuat(const hbn::Quat lhs, const hbn::Quat rhs) {
+    hbn::Quat result;
+    result.w = lhs.w * rhs.w - lhs.x * rhs.x - lhs.y * rhs.y - lhs.z * rhs.z;
+    result.x = lhs.w * rhs.x + lhs.x * rhs.w + lhs.y * rhs.z - lhs.z * rhs.y;
+    result.y = lhs.w * rhs.y - lhs.x * rhs.z + lhs.y * rhs.w + lhs.z * rhs.x;
+    result.z = lhs.w * rhs.z + lhs.x * rhs.y - lhs.y * rhs.x + lhs.z * rhs.w;
+    return result;
+}
+
+hbn::Quat conjugateQuat(const hbn::Quat value) {
+    return hbn::Quat{-value.x, -value.y, -value.z, value.w};
+}
+
+hbn::Quat normalizeQuat(const hbn::Quat value) {
+    const float length =
+        std::sqrt(value.x * value.x + value.y * value.y + value.z * value.z + value.w * value.w);
+    if (length <= 1.0e-6F) {
+        return hbn::Quat::identity();
+    }
+    return hbn::Quat{value.x / length, value.y / length, value.z / length, value.w / length};
+}
+
+hbn::Vec3 rotateVector(const hbn::Quat rotation, const hbn::Vec3 value) {
+    const hbn::Vec3 axis{rotation.x, rotation.y, rotation.z};
+    const hbn::Vec3 cross{
+        axis.y * value.z - axis.z * value.y,
+        axis.z * value.x - axis.x * value.z,
+        axis.x * value.y - axis.y * value.x,
+    };
+    const hbn::Vec3 axisCross{
+        axis.y * cross.z - axis.z * cross.y,
+        axis.z * cross.x - axis.x * cross.z,
+        axis.x * cross.y - axis.y * cross.x,
+    };
+    return hbn::Vec3{
+        value.x + 2.0F * (rotation.w * cross.x + axisCross.x),
+        value.y + 2.0F * (rotation.w * cross.y + axisCross.y),
+        value.z + 2.0F * (rotation.w * cross.z + axisCross.z),
+    };
+}
+
+struct WorldPose {
+    hbn::Vec3 position{};
+    hbn::Quat rotation = hbn::Quat::identity();
+    hbn::Vec3 scale{1.0F, 1.0F, 1.0F};
+};
+
+bool resolveWorldPose(entt::registry& registry, const entt::entity entity, WorldPose& pose) {
+    std::array<entt::entity, 128> chain{};
+    std::size_t depth = 0;
+    for (entt::entity cursor = entity; cursor != entt::null;) {
+        if (!registry.valid(cursor) || depth >= chain.size()) {
+            return false;
+        }
+        chain[depth++] = cursor;
+        const auto* parent = registry.try_get<hbn::Parent>(cursor);
+        cursor = parent != nullptr ? parent->value : entt::null;
+    }
+    pose = WorldPose{};
+    for (std::size_t index = depth; index > 0; --index) {
+        const auto* local = registry.try_get<hbn::LocalTransform>(chain[index - 1]);
+        if (local == nullptr) {
+            continue;
+        }
+        const hbn::Vec3 scaled{
+            local->position.x * pose.scale.x,
+            local->position.y * pose.scale.y,
+            local->position.z * pose.scale.z,
+        };
+        const hbn::Vec3 offset = rotateVector(pose.rotation, scaled);
+        pose.position = hbn::Vec3{
+            pose.position.x + offset.x,
+            pose.position.y + offset.y,
+            pose.position.z + offset.z,
+        };
+        pose.rotation = normalizeQuat(multiplyQuat(pose.rotation, local->rotation));
+        pose.scale = hbn::Vec3{
+            pose.scale.x * local->scale.x,
+            pose.scale.y * local->scale.y,
+            pose.scale.z * local->scale.z,
+        };
+    }
+    return true;
+}
+
+void preserveWorldTransform(entt::registry& registry, const entt::entity child,
+                            const entt::entity parent) {
+    auto* local = registry.try_get<hbn::LocalTransform>(child);
+    if (local == nullptr) {
+        return;
+    }
+    WorldPose childPose;
+    WorldPose parentPose;
+    if (!resolveWorldPose(registry, child, childPose)) {
+        return;
+    }
+    if (parent != entt::null && !resolveWorldPose(registry, parent, parentPose)) {
+        return;
+    }
+    const hbn::Quat inverseParent = conjugateQuat(parentPose.rotation);
+    const hbn::Vec3 delta{
+        childPose.position.x - parentPose.position.x,
+        childPose.position.y - parentPose.position.y,
+        childPose.position.z - parentPose.position.z,
+    };
+    hbn::Vec3 position = rotateVector(inverseParent, delta);
+    const auto divide = [](const float value, const float scale) {
+        return std::abs(scale) > 1.0e-6F ? value / scale : value;
+    };
+    position = hbn::Vec3{
+        divide(position.x, parentPose.scale.x),
+        divide(position.y, parentPose.scale.y),
+        divide(position.z, parentPose.scale.z),
+    };
+    local->position = position;
+    local->rotation = normalizeQuat(multiplyQuat(inverseParent, childPose.rotation));
+    local->scale = hbn::Vec3{
+        divide(childPose.scale.x, parentPose.scale.x),
+        divide(childPose.scale.y, parentPose.scale.y),
+        divide(childPose.scale.z, parentPose.scale.z),
+    };
+}
+
+bool wouldCreateCycle(entt::registry& registry, const entt::entity child,
+                      const entt::entity parent) {
+    std::array<entt::entity, 128> visited{};
+    std::size_t count = 0;
+    for (entt::entity cursor = parent; cursor != entt::null;) {
+        if (cursor == child || count >= visited.size()) {
+            return true;
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            if (visited[index] == cursor) {
+                return true;
+            }
+        }
+        visited[count++] = cursor;
+        if (!registry.valid(cursor)) {
+            return false;
+        }
+        const auto* previous = registry.try_get<hbn::Parent>(cursor);
+        cursor = previous != nullptr ? previous->value : entt::null;
+    }
+    return false;
+}
+
+void removeChild(entt::registry& registry, const entt::entity parent, const entt::entity child) {
+    if (parent == entt::null || !registry.valid(parent)) {
+        return;
+    }
+    auto* children = registry.try_get<hbn::Children>(parent);
+    if (children == nullptr) {
+        return;
+    }
+    children->value.erase(std::remove(children->value.begin(), children->value.end(), child),
+                          children->value.end());
+}
+
+void addChild(entt::registry& registry, const entt::entity parent, const entt::entity child) {
+    auto& children = registry.get_or_emplace<hbn::Children>(parent);
+    if (std::find(children.value.begin(), children.value.end(), child) == children.value.end()) {
+        children.value.push_back(child);
+    }
+}
+
+int setParentBridge(const std::uint64_t childId, const std::uint64_t parentId,
+                    const int keepWorld) {
+    if (g_world == nullptr || !hbn::PersistentId(childId).valid() || childId == parentId) {
+        return 0;
+    }
+    const hbn::PersistentId child(childId);
+    const hbn::PersistentId parent(parentId);
+    const entt::entity childEntity = g_world->lookup(child);
+    const entt::entity parentEntity = parent.valid() ? g_world->lookup(parent) : entt::null;
+    if (childEntity != entt::null && parentEntity != entt::null &&
+        wouldCreateCycle(g_world->registry(), childEntity, parentEntity)) {
+        return 0;
+    }
+    hbn::World* world = g_world;
+    world->commands().withComponent(
+        child,
+        [world, child, parent, keepWorld](entt::registry& registry, const entt::entity target) {
+            if (!registry.valid(target)) {
+                return;
+            }
+            entt::entity parentEntity = entt::null;
+            if (parent.valid()) {
+                parentEntity = world->lookup(parent);
+                if (parentEntity == entt::null) {
+                    return;
+                }
+            }
+            if (wouldCreateCycle(registry, target, parentEntity)) {
+                return;
+            }
+            const auto* previous = registry.try_get<hbn::Parent>(target);
+            const entt::entity oldParent = previous != nullptr ? previous->value : entt::null;
+            if (oldParent == parentEntity) {
+                if (parentEntity != entt::null) {
+                    addChild(registry, parentEntity, target);
+                }
+                return;
+            }
+            if (keepWorld != 0) {
+                preserveWorldTransform(registry, target, parentEntity);
+            }
+            removeChild(registry, oldParent, target);
+            if (parentEntity != entt::null) {
+                registry.emplace_or_replace<hbn::Parent>(target, hbn::Parent{parentEntity});
+                addChild(registry, parentEntity, target);
+            } else {
+                registry.remove<hbn::Parent>(target);
+            }
+        });
+    return 1;
+}
+
+int getParentBridge(const std::uint64_t entity, std::uint64_t* outParent) {
+    if (g_world == nullptr || outParent == nullptr || !hbn::PersistentId(entity).valid()) {
+        return 0;
+    }
+    const entt::entity handle = g_world->lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    const auto* parent = g_world->registry().try_get<hbn::Parent>(handle);
+    if (parent == nullptr || parent->value == entt::null) {
+        return 0;
+    }
+    const auto* id = g_world->registry().try_get<hbn::PersistentId>(parent->value);
+    if (id == nullptr || !id->valid()) {
+        return 0;
+    }
+    *outParent = id->value;
+    return 1;
+}
+
+int getChildrenBridge(const std::uint64_t entity, std::uint64_t* outChildren, const int capacity) {
+    if (g_world == nullptr || capacity < 0 || (capacity > 0 && outChildren == nullptr)) {
+        return 0;
+    }
+    const entt::entity handle = g_world->lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    const auto* children = g_world->registry().try_get<hbn::Children>(handle);
+    if (children == nullptr) {
+        return 0;
+    }
+    int total = 0;
+    int written = 0;
+    for (const entt::entity child : children->value) {
+        if (!g_world->registry().valid(child)) {
+            continue;
+        }
+        const auto* id = g_world->registry().try_get<hbn::PersistentId>(child);
+        if (id == nullptr || !id->valid()) {
+            continue;
+        }
+        if (written < capacity) {
+            outChildren[written++] = id->value;
+        }
+        ++total;
+    }
+    return total;
 }
 
 hbn::BehaviorTreeAgent* findBehaviorTreeAgent(const std::uint64_t entity) {
@@ -890,6 +1301,54 @@ int physics2DApplyBridge(const std::uint64_t entity, const std::uint32_t operati
                : 0;
 }
 
+int physics2DLayerCollisionBridge(const std::uint32_t layerA, const std::uint32_t layerB,
+                                  const int enabled) {
+    if (!g_physics2DLayerCollision) {
+        return 0;
+    }
+    return g_physics2DLayerCollision(layerA, layerB, enabled != 0) ? 1 : 0;
+}
+
+int physics2DLayerCollisionQueryBridge(const std::uint32_t layerA, const std::uint32_t layerB) {
+    if (!g_physics2DLayerCollisionQuery) {
+        return 0;
+    }
+    return g_physics2DLayerCollisionQuery(layerA, layerB) ? 1 : 0;
+}
+
+int physics2DVehicleBridge(const std::uint64_t vehicle, const std::uint64_t chassis,
+                           const HostApiV1::Physics2DVehicleWheelV1* wheels, const int count,
+                           const std::uint32_t operation, const float motorSpeed,
+                           const float maxMotorTorque) {
+    if (!g_physics2DVehicle || count < 0 || count > 64 || (count > 0 && wheels == nullptr)) {
+        return 0;
+    }
+    std::vector<hbn::script::ScriptPhysics2DVehicleWheel> config;
+    config.reserve(static_cast<std::size_t>(count));
+    for (int index = 0; index < count; ++index) {
+        const HostApiV1::Physics2DVehicleWheelV1& source = wheels[index];
+        hbn::script::ScriptPhysics2DVehicleWheel wheel;
+        wheel.wheel = hbn::PersistentId(source.wheel);
+        wheel.anchorA = hbn::Vec2{source.anchorAX, source.anchorAY};
+        wheel.anchorB = hbn::Vec2{source.anchorBX, source.anchorBY};
+        wheel.axis = hbn::Vec2{source.axisX, source.axisY};
+        wheel.frequency = source.frequency;
+        wheel.damping = source.damping;
+        wheel.enableLimit = source.enableLimit != 0;
+        wheel.minLimit = source.minLimit;
+        wheel.maxLimit = source.maxLimit;
+        wheel.enableMotor = source.enableMotor != 0;
+        wheel.maxMotorTorque = source.maxMotorTorque;
+        wheel.drive = source.drive != 0;
+        config.push_back(wheel);
+    }
+    return g_physics2DVehicle(hbn::PersistentId(vehicle), hbn::PersistentId(chassis), config,
+                              motorSpeed, maxMotorTorque,
+                              static_cast<hbn::script::ScriptPhysics2DVehicleOperation>(operation))
+               ? 1
+               : 0;
+}
+
 int physics2DVelocityBridge(const std::uint64_t entity, float* values) {
     if (!g_physics2DVelocity || values == nullptr) {
         return 0;
@@ -1583,7 +2042,7 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
                  reinterpret_cast<void**>(&functions.runBehaviorTreeNode))) {
         return fail("managed bootstrap entry points are incomplete", error);
     }
-    if (functions.getAbiVersion == nullptr || functions.getAbiVersion() != kScriptHostAbiVersion) {
+    if (!isManagedScriptHostAbiCompatible(functions)) {
         return fail("managed script ABI version does not match native host", error);
     }
 
@@ -1594,6 +2053,7 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
     api.setTransform = &setTransformBridge;
     api.entityAlive = &entityAliveBridge;
     api.destroyEntity = &destroyEntityBridge;
+    api.createEntity = &createEntityBridge;
     api.propertyCount = &propertyCountBridge;
     api.propertyName = &propertyNameBridge;
     api.propertyType = &propertyTypeBridge;
@@ -1615,6 +2075,16 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
     api.componentHas = &componentHasBridge;
     api.componentGet = &componentGetBridge;
     api.componentSet = &componentSetBridge;
+    api.addComponent = &componentAddBridge;
+    api.removeComponent = &componentRemoveBridge;
+    api.getEntityName = &getEntityNameBridge;
+    api.setEntityName = &setEntityNameBridge;
+    api.findEntityByName = &findEntityByNameBridge;
+    api.componentCount = &componentCountBridge;
+    api.queryComponent = &queryComponentBridge;
+    api.getParent = &getParentBridge;
+    api.setParent = &setParentBridge;
+    api.getChildren = &getChildrenBridge;
     api.getInput = &getInputBridge;
     api.loadScene = &loadSceneBridge;
     api.assetExists = &assetExistsBridge;
@@ -1644,6 +2114,9 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
     api.physics2DRaycast = &physics2DRaycastBridge;
     api.physics2DApply = &physics2DApplyBridge;
     api.physics2DVelocity = &physics2DVelocityBridge;
+    api.physics2DLayerCollision = &physics2DLayerCollisionBridge;
+    api.physics2DLayerCollisionQuery = &physics2DLayerCollisionQueryBridge;
+    api.physics2DVehicle = &physics2DVehicleBridge;
     api.physics2DJoint = &physics2DJointBridge;
     api.physics2DContactCount = &physics2DContactCountBridge;
     api.physics2DContact = &physics2DContactBridge;
@@ -1671,6 +2144,21 @@ void shutdownManagedHost() {
     g_sceneLoader = {};
     g_assetExists = {};
     g_audioPlay = {};
+    g_entityCreate = {};
+    g_componentAdd = {};
+    g_componentRemove = {};
+    g_entityNameGet = {};
+    g_entityNameSet = {};
+    g_entityFindByName = {};
+    g_componentCount = {};
+    g_componentQuery = {};
+    g_entityParentGet = {};
+    g_entityParentSet = {};
+    g_entityChildrenGet = {};
+    g_scriptAttach = {};
+    g_scriptDetach = {};
+    g_prefabExists = {};
+    g_prefabInstantiate = {};
     g_videoStatus = {};
     g_uiSetText = {};
     g_uiSetVisible = {};
@@ -1680,6 +2168,9 @@ void shutdownManagedHost() {
     g_physics2DRaycast = {};
     g_physics2DApply = {};
     g_physics2DVelocity = {};
+    g_physics2DLayerCollision = {};
+    g_physics2DLayerCollisionQuery = {};
+    g_physics2DVehicle = {};
     g_physics2DJoint = {};
     g_physics2DContactCount = {};
     g_physics2DContact = {};
@@ -1707,6 +2198,62 @@ void setManagedAssetExists(std::function<bool(std::string_view)> handler) {
 
 void setManagedAudioPlay(std::function<bool(std::string_view, bool)> handler) {
     g_audioPlay = std::move(handler);
+}
+
+void setManagedEntityCreate(ScriptEntityCreateCallback handler) {
+    g_entityCreate = std::move(handler);
+}
+
+void setManagedComponentAdd(ScriptComponentAddCallback handler) {
+    g_componentAdd = std::move(handler);
+}
+
+void setManagedComponentRemove(ScriptComponentRemoveCallback handler) {
+    g_componentRemove = std::move(handler);
+}
+
+void setManagedEntityNameGet(ScriptEntityNameGetCallback handler) {
+    g_entityNameGet = std::move(handler);
+}
+
+void setManagedEntityNameSet(ScriptEntityNameSetCallback handler) {
+    g_entityNameSet = std::move(handler);
+}
+
+void setManagedEntityFindByName(ScriptEntityFindByNameCallback handler) {
+    g_entityFindByName = std::move(handler);
+}
+
+void setManagedComponentCount(ScriptComponentCountCallback handler) {
+    g_componentCount = std::move(handler);
+}
+
+void setManagedComponentQuery(ScriptComponentQueryCallback handler) {
+    g_componentQuery = std::move(handler);
+}
+
+void setManagedEntityParentGet(ScriptEntityParentGetCallback handler) {
+    g_entityParentGet = std::move(handler);
+}
+
+void setManagedEntityParentSet(ScriptEntityParentSetCallback handler) {
+    g_entityParentSet = std::move(handler);
+}
+
+void setManagedEntityChildrenGet(ScriptEntityChildrenGetCallback handler) {
+    g_entityChildrenGet = std::move(handler);
+}
+
+void setManagedScriptAttach(ScriptAttachCallback handler) { g_scriptAttach = std::move(handler); }
+
+void setManagedScriptDetach(ScriptDetachCallback handler) { g_scriptDetach = std::move(handler); }
+
+void setManagedPrefabExists(ScriptPrefabExistsCallback handler) {
+    g_prefabExists = std::move(handler);
+}
+
+void setManagedPrefabInstantiate(ScriptPrefabInstantiateCallback handler) {
+    g_prefabInstantiate = std::move(handler);
 }
 
 void setManagedVideoStatus(ScriptVideoStatusCallback handler) {
@@ -1745,6 +2292,18 @@ void setManagedPhysics2DApply(ScriptPhysics2DApplyCallback handler) {
 
 void setManagedPhysics2DVelocity(ScriptPhysics2DVelocityCallback handler) {
     g_physics2DVelocity = std::move(handler);
+}
+
+void setManagedPhysics2DLayerCollision(ScriptPhysics2DLayerCollisionCallback handler) {
+    g_physics2DLayerCollision = std::move(handler);
+}
+
+void setManagedPhysics2DLayerCollisionQuery(ScriptPhysics2DLayerCollisionQueryCallback handler) {
+    g_physics2DLayerCollisionQuery = std::move(handler);
+}
+
+void setManagedPhysics2DVehicle(ScriptPhysics2DVehicleCallback handler) {
+    g_physics2DVehicle = std::move(handler);
 }
 
 void setManagedPhysics2DJoint(ScriptPhysics2DJointCallback handler) {

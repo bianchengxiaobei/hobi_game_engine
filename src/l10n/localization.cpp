@@ -258,6 +258,61 @@ bool readLocales(const detail::JsonValue& root, std::vector<LocaleInfo>& out, st
     return true;
 }
 
+std::string quoteJsonString(std::string_view value) {
+    std::string out;
+    out.reserve(value.size() + 2U);
+    out.push_back('"');
+    for (const char character : value) {
+        switch (character) {
+        case '"':
+            out.append("\\\"");
+            break;
+        case '\\':
+            out.append("\\\\");
+            break;
+        case '\b':
+            out.append("\\b");
+            break;
+        case '\f':
+            out.append("\\f");
+            break;
+        case '\n':
+            out.append("\\n");
+            break;
+        case '\r':
+            out.append("\\r");
+            break;
+        case '\t':
+            out.append("\\t");
+            break;
+        default:
+            if (static_cast<unsigned char>(character) < 0x20U) {
+                constexpr char digits[] = "0123456789abcdef";
+                const unsigned char byte = static_cast<unsigned char>(character);
+                out.append("\\u00");
+                out.push_back(digits[(byte >> 4U) & 0x0FU]);
+                out.push_back(digits[byte & 0x0FU]);
+            } else {
+                out.push_back(character);
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+void appendStringArray(std::string& out, std::span<const std::string> values) {
+    out.push_back('[');
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        if (index != 0U) {
+            out.append(", ");
+        }
+        out.append(quoteJsonString(values[index]));
+    }
+    out.push_back(']');
+}
+
 bool hasFallbackCycle(const std::vector<LocaleInfo>& locales) {
     std::unordered_map<std::string, int> state;
     for (const LocaleInfo& locale : locales) {
@@ -375,6 +430,93 @@ bool parseCatalog(std::string_view json, Catalog& out, std::string* error) {
     return true;
 }
 
+bool parseLocaleManifest(std::string_view json, LocaleManifest& out, std::string* error) {
+    detail::JsonValue root;
+    if (!detail::parseJson(json, root, error)) {
+        return false;
+    }
+    if (root.type != detail::JsonValue::Type::Object) {
+        return setError(error, "locale manifest root must be an object");
+    }
+
+    LocaleManifest parsed;
+    if (const detail::JsonValue* schema = root.find("schema"); schema != nullptr) {
+        if (schema->type != detail::JsonValue::Type::Number || schema->number != 1.0) {
+            return setError(error, "locale manifest schema must be 1");
+        }
+    }
+
+    const detail::JsonValue* tag = root.find("tag");
+    if (tag == nullptr || tag->type != detail::JsonValue::Type::String ||
+        !isValidLocaleTag(tag->string)) {
+        return setError(error, "locale manifest tag is missing or invalid");
+    }
+    parsed.tag = tag->string;
+
+    const detail::JsonValue* name = root.find("name");
+    if (name == nullptr || name->type != detail::JsonValue::Type::String || name->string.empty()) {
+        return setError(error, "locale manifest needs a non-empty name");
+    }
+    parsed.name = name->string;
+
+    if (const detail::JsonValue* version = root.find("version"); version != nullptr) {
+        if (version->type != detail::JsonValue::Type::String) {
+            return setError(error, "locale manifest field 'version' must be a string");
+        }
+        parsed.version = version->string;
+    }
+    if (const detail::JsonValue* engine = root.find("engine"); engine != nullptr) {
+        if (engine->type != detail::JsonValue::Type::String) {
+            return setError(error, "locale manifest field 'engine' must be a string");
+        }
+        parsed.engine = engine->string;
+    }
+    if (const detail::JsonValue* fallback = root.find("fallback"); fallback != nullptr) {
+        if (fallback->type != detail::JsonValue::Type::String) {
+            return setError(error, "locale manifest field 'fallback' must be a string");
+        }
+        if (!fallback->string.empty()) {
+            if (!isValidLocaleTag(fallback->string)) {
+                return setError(error, "locale manifest fallback is invalid");
+            }
+            parsed.fallback = fallback->string;
+        }
+    }
+
+    const detail::JsonValue* package = root.find("package");
+    if (package == nullptr || package->type != detail::JsonValue::Type::String ||
+        package->string.empty()) {
+        return setError(error, "locale manifest needs a non-empty package");
+    }
+    parsed.package = package->string;
+
+    if (const detail::JsonValue* packRoot = root.find("root"); packRoot != nullptr) {
+        if (packRoot->type != detail::JsonValue::Type::String || packRoot->string.empty()) {
+            return setError(error, "locale manifest field 'root' must be a non-empty string");
+        }
+        parsed.root = packRoot->string;
+    }
+
+    if (const detail::JsonValue* fonts = root.find("fonts"); fonts != nullptr) {
+        if (fonts->type != detail::JsonValue::Type::Array) {
+            return setError(error, "locale manifest field 'fonts' must be an array");
+        }
+        parsed.fonts.reserve(fonts->array.size());
+        for (const detail::JsonValue& item : fonts->array) {
+            if (item.type != detail::JsonValue::Type::String || item.string.empty()) {
+                return setError(error, "locale manifest fonts must contain non-empty strings");
+            }
+            parsed.fonts.push_back(item.string);
+        }
+    }
+
+    out = std::move(parsed);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
 bool parseTranslationTable(std::string_view locale, std::string_view json, TranslationTable& out,
                            std::string* error) {
     if (!isValidLocaleTag(locale)) {
@@ -404,6 +546,65 @@ bool parseTranslationTable(std::string_view locale, std::string_view json, Trans
 
     out = std::move(parsed);
     return true;
+}
+
+std::string serializeTranslationTable(const TranslationTable& table) {
+    if (table.entries.empty()) {
+        return "{}\n";
+    }
+
+    std::vector<std::pair<std::string_view, std::string_view>> entries;
+    entries.reserve(table.entries.size());
+    for (const auto& [key, value] : table.entries) {
+        entries.emplace_back(key, value);
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const auto& left, const auto& right) { return left.first < right.first; });
+
+    std::string out = "{\n";
+    for (std::size_t index = 0; index < entries.size(); ++index) {
+        out.append("  ");
+        out.append(quoteJsonString(entries[index].first));
+        out.append(": ");
+        out.append(quoteJsonString(entries[index].second));
+        if (index + 1U != entries.size()) {
+            out.push_back(',');
+        }
+        out.push_back('\n');
+    }
+    out.append("}\n");
+    return out;
+}
+
+std::string serializeCatalog(const Catalog& catalog) {
+    std::string out = "{\n  \"schema\": 1,\n  \"default\": ";
+    out.append(quoteJsonString(catalog.defaultLocale));
+    out.append(",\n  \"locales\": [");
+    if (!catalog.locales.empty()) {
+        out.push_back('\n');
+    }
+    for (std::size_t index = 0; index < catalog.locales.size(); ++index) {
+        const LocaleInfo& locale = catalog.locales[index];
+        out.append("    {\n      \"tag\": ");
+        out.append(quoteJsonString(locale.tag));
+        out.append(",\n      \"name\": ");
+        out.append(quoteJsonString(locale.name));
+        if (!locale.fallbacks.empty()) {
+            out.append(",\n      \"fallback\": ");
+            appendStringArray(out, locale.fallbacks);
+        }
+        if (!locale.fonts.empty()) {
+            out.append(",\n      \"fonts\": ");
+            appendStringArray(out, locale.fonts);
+        }
+        out.append("\n    }");
+        if (index + 1U != catalog.locales.size()) {
+            out.push_back(',');
+        }
+        out.push_back('\n');
+    }
+    out.append("  ]\n}\n");
+    return out;
 }
 
 bool validatePlaceholders(const TranslationTable& reference, const TranslationTable& target,

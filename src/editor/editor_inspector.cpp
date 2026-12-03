@@ -373,6 +373,9 @@ bool EditorInspector::addComponent(const hbn::PersistentId id, const std::string
     } else if (type == "WheeledVehicle" || type == "Vehicle") {
         added =
             addComponentIfMissing<hbn::WheeledVehicle>(*world_, entity, "WheeledVehicle", error);
+    } else if (type == "WheeledVehicle2D" || type == "Vehicle2D") {
+        added = addComponentIfMissing<hbn::WheeledVehicle2D>(*world_, entity, "WheeledVehicle2D",
+                                                             error);
     } else if (type == "Ragdoll") {
         added = addComponentIfMissing<hbn::Ragdoll>(*world_, entity, "Ragdoll", error);
     } else if (type == "AnimationPlayer" || type == "Animation") {
@@ -381,6 +384,8 @@ bool EditorInspector::addComponent(const hbn::PersistentId id, const std::string
     } else if (type == "AnimationBlendTree" || type == "BlendTree") {
         added = addComponentIfMissing<hbn::AnimationBlendTree>(*world_, entity,
                                                                "AnimationBlendTree", error);
+    } else if (type == "AnimationLOD" || type == "AnimatorLOD") {
+        added = addComponentIfMissing<hbn::AnimationLOD>(*world_, entity, "AnimationLOD", error);
     } else if (type == "AnimationRig") {
         added = addComponentIfMissing<hbn::AnimationRig>(*world_, entity, type, error);
     } else if (type == "AnimationFootIK") {
@@ -516,6 +521,9 @@ bool EditorInspector::removeComponent(const hbn::PersistentId id, const std::str
     } else if (type == "WheeledVehicle" || type == "Vehicle") {
         removed =
             removeComponentIfPresent<hbn::WheeledVehicle>(*world_, entity, "WheeledVehicle", error);
+    } else if (type == "WheeledVehicle2D" || type == "Vehicle2D") {
+        removed = removeComponentIfPresent<hbn::WheeledVehicle2D>(*world_, entity,
+                                                                  "WheeledVehicle2D", error);
     } else if (type == "Ragdoll") {
         removed = removeComponentIfPresent<hbn::Ragdoll>(*world_, entity, "Ragdoll", error);
     } else if (type == "AnimationPlayer" || type == "Animation") {
@@ -524,6 +532,9 @@ bool EditorInspector::removeComponent(const hbn::PersistentId id, const std::str
     } else if (type == "AnimationBlendTree" || type == "BlendTree") {
         removed = removeComponentIfPresent<hbn::AnimationBlendTree>(*world_, entity,
                                                                     "AnimationBlendTree", error);
+    } else if (type == "AnimationLOD" || type == "AnimatorLOD") {
+        removed =
+            removeComponentIfPresent<hbn::AnimationLOD>(*world_, entity, "AnimationLOD", error);
     } else if (type == "AnimationRig") {
         removed = removeComponentIfPresent<hbn::AnimationRig>(*world_, entity, type, error);
     } else if (type == "AnimationFootIK") {
@@ -2142,6 +2153,7 @@ bool EditorInspector::readCollider2D(const hbn::PersistentId id,
     collider.restitution = component->restitution;
     collider.layer = component->layer;
     collider.mask = component->mask;
+    collider.oneWay = component->oneWay;
     return true;
 }
 
@@ -2203,6 +2215,7 @@ bool EditorInspector::applyCollider2D(const hbn::PersistentId id,
         component.restitution = collider.restitution;
         component.layer = collider.layer;
         component.mask = collider.mask;
+        component.oneWay = collider.oneWay;
         registry.emplace_or_replace<hbn::Collider2D>(target, component);
     });
     world_->endFrame(0.0F);
@@ -2306,6 +2319,120 @@ bool EditorInspector::applyJoint2D(const hbn::PersistentId id, const EditorJoint
         component.collideConnected = joint.collideConnected;
         component.enabled = joint.enabled;
         registry.emplace_or_replace<hbn::Joint2D>(target, component);
+    });
+    world_->endFrame(0.0F);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool EditorInspector::readWheeledVehicle2D(const hbn::PersistentId id,
+                                           EditorWheeledVehicle2DSettings& vehicle) const {
+    if (world_ == nullptr || !id.valid()) {
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        return false;
+    }
+    vehicle = {};
+    const auto* component = world_->registry().try_get<hbn::WheeledVehicle2D>(entity);
+    if (component == nullptr) {
+        return true;
+    }
+    vehicle.present = true;
+    vehicle.motorSpeed = component->motorSpeed;
+    vehicle.enabled = component->enabled;
+    vehicle.wheels.reserve(component->wheels.size());
+    for (const hbn::WheeledVehicle2DWheel& source : component->wheels) {
+        EditorWheeledVehicle2DWheelSettings wheel;
+        wheel.wheel = source.wheel.value;
+        wheel.anchorA = source.anchorA;
+        wheel.anchorB = source.anchorB;
+        wheel.axis = source.axis;
+        wheel.frequency = source.frequency;
+        wheel.damping = source.damping;
+        wheel.enableLimit = source.enableLimit;
+        wheel.minLimit = source.minLimit;
+        wheel.maxLimit = source.maxLimit;
+        wheel.enableMotor = source.enableMotor;
+        wheel.maxMotorTorque = source.maxMotorTorque;
+        wheel.drive = source.drive;
+        vehicle.wheels.push_back(wheel);
+    }
+    return true;
+}
+
+bool EditorInspector::applyWheeledVehicle2D(const hbn::PersistentId id,
+                                            const EditorWheeledVehicle2DSettings& vehicle,
+                                            std::string* error) {
+    if (world_ == nullptr || !id.valid()) {
+        setError(error, "no selection");
+        return false;
+    }
+    if (vehicle.present && vehicle.wheels.empty()) {
+        setError(error, "wheeled vehicle 2d has no wheels");
+        return false;
+    }
+    if (!std::isfinite(vehicle.motorSpeed)) {
+        setError(error, "wheeled vehicle 2d contains a non-finite value");
+        return false;
+    }
+    for (const EditorWheeledVehicle2DWheelSettings& wheel : vehicle.wheels) {
+        if (!hbn::PersistentId(wheel.wheel).valid()) {
+            setError(error, "wheeled vehicle 2d wheel reference is invalid");
+            return false;
+        }
+        if (!finite(wheel.anchorA) || !finite(wheel.anchorB) || !finite(wheel.axis) ||
+            !std::isfinite(wheel.frequency) || !std::isfinite(wheel.damping) ||
+            !std::isfinite(wheel.minLimit) || !std::isfinite(wheel.maxLimit) ||
+            !std::isfinite(wheel.maxMotorTorque)) {
+            setError(error, "wheeled vehicle 2d wheel contains a non-finite value");
+            return false;
+        }
+        const float axisLengthSquared =
+            wheel.axis.x * wheel.axis.x + wheel.axis.y * wheel.axis.y;
+        if (!(axisLengthSquared > 1.0e-12F) || wheel.frequency < 0.0F || wheel.damping < 0.0F ||
+            wheel.maxMotorTorque < 0.0F ||
+            (wheel.enableLimit && wheel.minLimit > wheel.maxLimit)) {
+            setError(error, "wheeled vehicle 2d wheel settings are invalid");
+            return false;
+        }
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        setError(error, "entity is not in the editor world");
+        return false;
+    }
+    hbn::World* world = world_;
+    world_->commands().withComponent(entity, [world, vehicle](const entt::entity target) {
+        auto& registry = world->registry();
+        if (!vehicle.present) {
+            registry.remove<hbn::WheeledVehicle2D>(target);
+            return;
+        }
+        hbn::WheeledVehicle2D component;
+        component.motorSpeed = vehicle.motorSpeed;
+        component.enabled = vehicle.enabled;
+        component.wheels.reserve(vehicle.wheels.size());
+        for (const EditorWheeledVehicle2DWheelSettings& source : vehicle.wheels) {
+            hbn::WheeledVehicle2DWheel wheel;
+            wheel.wheel = hbn::PersistentId(source.wheel);
+            wheel.anchorA = source.anchorA;
+            wheel.anchorB = source.anchorB;
+            wheel.axis = source.axis;
+            wheel.frequency = source.frequency;
+            wheel.damping = source.damping;
+            wheel.enableLimit = source.enableLimit;
+            wheel.minLimit = source.minLimit;
+            wheel.maxLimit = source.maxLimit;
+            wheel.enableMotor = source.enableMotor;
+            wheel.maxMotorTorque = source.maxMotorTorque;
+            wheel.drive = source.drive;
+            component.wheels.push_back(wheel);
+        }
+        registry.emplace_or_replace<hbn::WheeledVehicle2D>(target, component);
     });
     world_->endFrame(0.0F);
     if (error != nullptr) {
@@ -2828,6 +2955,60 @@ bool EditorInspector::applyAnimationBlendTree(const hbn::PersistentId id,
         component.synchronizePhase = blendTree.synchronizePhase;
         component.samples = blendTree.samples;
         registry.emplace_or_replace<hbn::AnimationBlendTree>(target, std::move(component));
+    });
+    world_->endFrame(0.0F);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool EditorInspector::readAnimationLOD(const hbn::PersistentId id,
+                                       EditorAnimationLODSettings& lod) const {
+    if (world_ == nullptr || !id.valid()) {
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        return false;
+    }
+    lod = {};
+    const auto* component = world_->registry().try_get<hbn::AnimationLOD>(entity);
+    if (component == nullptr) {
+        return true;
+    }
+    lod.present = true;
+    lod.lod = *component;
+    return true;
+}
+
+bool EditorInspector::applyAnimationLOD(const hbn::PersistentId id,
+                                        const EditorAnimationLODSettings& lod, std::string* error) {
+    if (world_ == nullptr || !id.valid()) {
+        setError(error, "no selection");
+        return false;
+    }
+    const hbn::AnimationLOD& value = lod.lod;
+    if (!std::isfinite(value.fullRateDistance) || !std::isfinite(value.halfRateDistance) ||
+        !std::isfinite(value.lowRateDistance) || !std::isfinite(value.cullDistance) ||
+        value.fullRateDistance < 0.0F || value.halfRateDistance < 0.0F ||
+        value.lowRateDistance < 0.0F || value.cullDistance < 0.0F) {
+        setError(error, "animation LOD contains an invalid distance");
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        setError(error, "entity is not in the editor world");
+        return false;
+    }
+    hbn::World* world = world_;
+    world_->commands().withComponent(entity, [world, lod](const entt::entity target) {
+        auto& registry = world->registry();
+        if (!lod.present) {
+            registry.remove<hbn::AnimationLOD>(target);
+            return;
+        }
+        registry.emplace_or_replace<hbn::AnimationLOD>(target, lod.lod);
     });
     world_->endFrame(0.0F);
     if (error != nullptr) {

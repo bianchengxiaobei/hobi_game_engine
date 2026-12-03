@@ -94,6 +94,9 @@ struct AnimatorStats {
     std::size_t evictedClips = 0;
     std::size_t decodeBudgetSkipped = 0;
     double decodeMs = 0.0;
+    std::size_t lodFull = 0;
+    std::size_t lodReduced = 0;
+    std::size_t lodSkipped = 0;
     std::size_t missingSkeletons = 0;
     std::size_t failed = 0;
 };
@@ -134,6 +137,9 @@ class AnimatorSystem {
     // Ready results stay queued in their ClipRecord until a later update.
     void setDecodeBudget(std::size_t maxClipsPerUpdate) noexcept;
     std::size_t decodeBudget() const noexcept;
+    // View origin for AnimationLOD distance checks. Without it LOD stays at full rate.
+    void setViewPosition(Vec3 position) noexcept;
+    void clearViewPosition() noexcept;
     void clearClips() noexcept;
 
     bool update(World& world, float dt, std::string* error = nullptr);

@@ -9,6 +9,7 @@
 3. `docs/02-architecture.md`：分层、线程、阶段。
 4. `docs/03-modules-and-plugins.md`：模块边界。
 5. 当前里程碑：`docs/13-roadmap.md` + 对应子系统文档。
+6. 资产管线（导入设置/变体/材质源/LOD）：`docs/44-asset-pipeline.md`（D050/D051）。
 
 ## 硬性规则
 
@@ -72,24 +73,27 @@ ctest --preset win-debug
 Debug/Release 两套矩阵：
 
 ```powershell
-.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/camera/timeline/vfx/audio/data/render/ui/editor/cli/video/ai
+.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/camera/timeline/vfx/audio/data/render/ui/editor/cli/video/sandbox/ai
 .\tools\run-tests.ps1 -Mode quick      # 标准链 170 个；与动画/相机/Timeline/渲染无关的改动
-.\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator/anim_retarget/anim_compress 56 个
+.\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator/anim_retarget/anim_compress 64 个
 .\tools\run-tests.ps1 -Mode camera     # 只构建并跑 camera 8 个（full/CineRig）
-.\tools\run-tests.ps1 -Mode timeline   # 只构建并跑 timeline 14 个（full/TimelineCpp）
+.\tools\run-tests.ps1 -Mode timeline   # 只构建并跑 timeline 15 个（full/TimelineCpp）
 .\tools\run-tests.ps1 -Mode vfx        # 只构建并跑 hbn.vfx.*（hbn_vfx_tests）
-.\tools\run-tests.ps1 -Mode audio      # 只构建并跑 audio 14 个（full/OpenAL）
-.\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 55 个
+.\tools\run-tests.ps1 -Mode audio      # 只构建并跑 audio 16 个（full/OpenAL）
+.\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 59 个（含语言包挂载/扫描）
 .\tools\run-tests.ps1 -Mode render     # render/scene/asset/UI + video surface smoke（含 GPU smoke）
-.\tools\run-tests.ps1 -Mode ui         # 只构建 hbn_ui_tests/hbn_ui_smoke，跑 hbn.ui.* 11 个
-.\tools\run-tests.ps1 -Mode editor     # 只构建 hbn_editor_tests/hbn_editor_l10n_tests/hobi_editor，跑 hbn.editor.*
-.\tools\run-tests.ps1 -Mode cli        # 构建 hobi_cli/hbn_editor_tests/hbn_session_tests，跑 CLI、command service 与 session
+.\tools\run-tests.ps1 -Mode ui         # 只构建 hbn_ui_tests/hbn_ui_smoke，跑 hbn.ui.* 16 个
+.\tools\run-tests.ps1 -Mode editor     # 只构建 hbn_editor_tests/hbn_editor_project_tests/hbn_editor_l10n_tests/hobi_editor，跑 hbn.editor.*
+.\tools\run-tests.ps1 -Mode l10n       # CPU lane；构建 hbn_l10n_tests/hbn_editor_l10n_tests/hbn_asset_language_pack_tests/hbn_lang_pack_tests/hbn_app_tests，跑文本/序列化/设置/本地化项目/语言包构建与 metadata/文案覆盖/切换编排测试
+.\tools\run-tests.ps1 -Mode cli        # 构建 hobi_cli/hobi_new_game/hbn_editor_tests/hbn_editor_project_tests/hbn_session_tests/screenshot checker，跑 CLI demo、game scene-runtime、command service、project config 与 session
 .\tools\run-tests.ps1 -Mode video      # 只构建 hbn_video_tests；需 HBN_ENABLE_VIDEO=ON 的 build 目录
+.\tools\run-tests.ps1 -Mode sandbox    # CPU lane；构建 hbn_platform_tests/hbn_plugin_tests/hbn_plugin_host，跑平台/插件 88 个
 .\tools\run-tests.ps1 -Mode ai         # 构建 nav/ai 单测、nav_bake、ai_nav_bench；需 NAV/AI=ON
-.\tools\run-tests.ps1 -Mode full       # full 260 个；跨模块/CMake/每日/CI
+.\tools\run-tests.ps1 -Mode full       # full 270 个；跨模块/CMake/每日/CI
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 py -3 tools\gen_csharp.py --check  # 验证 C# 组件生成物未过期
+py -3 tools\check_l10n_coverage.py  # 验证编辑器 tr()/trId() 静态文案均有 zh-Hans 文案
 .\tools\release.ps1 -BuildDir build\win-release -Version 0.9.0  # M11 发布演练
 ```
 
@@ -98,9 +102,11 @@ py -3 tools\gen_csharp.py --check  # 验证 C# 组件生成物未过期
 
 编辑器改动（`editor/`、`src/editor`、`include/hbn/editor`、`tests/unit/editor`）只跑
 `-Mode editor`，不跑 render_smoke 或全量渲染测试。CLI/session 改动（`tools/hobi_cli`、`tools/hobi.ps1`、
-`tests/integration/cli_smoke.cmake`、`src/session`、`include/hbn/session`、`tests/unit/session`）跑
+`tests/integration/cli_smoke.cmake`、`tests/integration/cli_demo_setup.cmake`、
+`tests/integration/cli_screenshot_check.cpp`、`tests/integration/game_scene_runtime.cmake`、
+`src/session`、`include/hbn/session`、`tests/unit/session`、`game/`）跑
 `-Mode cli`，不跑 render_smoke。
-`anim`/`camera`/`timeline`/`data`/`render`/`ui`/`editor`/`cli`/`video`/`ai` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
+`anim`/`camera`/`timeline`/`data`/`render`/`ui`/`editor`/`l10n`/`cli`/`video`/`sandbox`/`ai` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
 直接跑 full 目录，避免重复。`-Filter` 覆盖 `-R`，用于只跑单个测试。`-Config`
 默认 Release，开发迭代选一套配置即可；Debug/Release 矩阵由 CI/每日任务覆盖。
 `full` 只在跨模块改动、CMake/依赖变更、每日任务或发布前使用；提交前一般跑
@@ -113,7 +119,7 @@ camera → render 接线、render golden/GPU smoke 等）时，不跑 `render_sm
 
 **UI-only 改动**（`src/ui`、`include/hbn/ui`、`tests/unit/ui`、
 `tests/integration/ui_smoke.cpp`、`ui_pixel.png`、`ui_renderer.*`、`tests/golden/hbn_ui_smoke_d3d11.png`、`tests/golden/hbn_ui_effects_d3d11.png`）只跑
-`-Mode ui`，即 `hbn_ui_tests` + `hbn_ui_smoke` 的 `hbn.ui.*`（11 个）；
+`-Mode ui`，即 `hbn_ui_tests` + `hbn_ui_smoke` 的 `hbn.ui.*`（16 个）；
 **不要跑 `-Mode render` 或 `render_smoke`**（用户约定，2026-11-27）。
 `-Mode auto` 会将纯 UI 改动识别为 `ui`。
 
@@ -150,7 +156,7 @@ $env:HBN_AGENT = "alice"
 会话里，未指定 `-Agent` 且未设置 `HBN_AGENT` 时会自动使用 `opencode-<OPENCODE_PID>`，
 所以 agent 直接调用现有命令也会落进自己的 build 目录。
 
-- lane 分组：`anim/camera/timeline/audio` -> `cpu`（不配置/构建 renderer）；
+- lane 分组：`anim/camera/timeline/audio/l10n/sandbox` -> `cpu`（不配置/构建 renderer）；
   `ai` -> `ai`（不配置/构建 renderer）；`quick/data/render/ui/editor/vfx` -> `base`；
   `video` -> `video`；`full` -> `full`。`quick` 仍构建标准链全部 target（目录已隔离），
   `full` 构建 `all`；其余 lane 只构建各自 target 列表。

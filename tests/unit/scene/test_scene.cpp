@@ -28,7 +28,7 @@
 #include <parcel/scene/component_codec.hpp>
 #include <parcel/scene/scene_data.hpp>
 
-static_assert(sizeof(hbn::SpriteRenderer) == 68);
+static_assert(sizeof(hbn::SpriteRenderer) == 76);
 static_assert(offsetof(hbn::SpriteRenderer, color) == 16);
 static_assert(offsetof(hbn::SpriteRenderer, alphaCutoff) == 36);
 static_assert(offsetof(hbn::SpriteRenderer, sortingLayer) == 40);
@@ -40,6 +40,8 @@ static_assert(offsetof(hbn::SpriteRenderer, drawMode) == 64);
 static_assert(offsetof(hbn::SpriteRenderer, tileMode) == 65);
 static_assert(offsetof(hbn::SpriteRenderer, sortPoint) == 66);
 static_assert(offsetof(hbn::SpriteRenderer, maskInteraction) == 67);
+static_assert(offsetof(hbn::SpriteRenderer, lit) == 68);
+static_assert(offsetof(hbn::SpriteRenderer, normalMapStrength) == 72);
 
 namespace {
 
@@ -1338,6 +1340,40 @@ TEST_CASE("sprite mask ranges and nesting depth are deterministic") {
     CHECK(hbn::scene::spriteMaskDepthFor(masks, 3, 0) == 0);
 }
 
+TEST_CASE("sprite mask source quads use skinned vertices and world bounds") {
+    hbn::scene::SpriteGeometryDesc desc;
+    desc.sourceRectPixels = hbn::Vec4{0.0F, 0.0F, 32.0F, 32.0F};
+    desc.pixelsPerUnit = 16.0F;
+    desc.targetSize = hbn::Vec2{2.0F, 2.0F};
+    const hbn::scene::SpriteGeometry geometry = hbn::scene::buildSpriteGeometry(desc);
+    REQUIRE(geometry.quads.size() == 1U);
+    hbn::Mat4 world = hbn::Mat4::identity();
+    world.values[12] = 10.0F;
+    world.values[13] = 20.0F;
+
+    const hbn::scene::SpriteSkinQuad skinned = {
+        hbn::Vec3{10.0F, 20.0F, 0.0F},
+        hbn::Vec3{12.0F, 20.0F, 0.0F},
+        hbn::Vec3{12.0F, 22.0F, 0.0F},
+        hbn::Vec3{10.0F, 22.0F, 0.0F},
+    };
+    const std::array<hbn::scene::SpriteSkinQuad, 1> skinnedQuads{skinned};
+    std::vector<hbn::scene::SpriteMaskSourceQuad> sources;
+    std::string error;
+    REQUIRE(hbn::scene::buildSpriteMaskSourceQuads(geometry, world, skinnedQuads, sources, &error));
+    REQUIRE(sources.size() == 1U);
+    CHECK(sources[0].skinned);
+    CHECK(sources[0].boundsMin == (hbn::Vec3{10.0F, 20.0F, 0.0F}));
+    CHECK(sources[0].boundsMax == (hbn::Vec3{12.0F, 22.0F, 0.0F}));
+    CHECK(sources[0].vertices == skinned);
+
+    REQUIRE(hbn::scene::buildSpriteMaskSourceQuads(geometry, world, {}, sources, &error));
+    REQUIRE(sources.size() == 1U);
+    CHECK_FALSE(sources[0].skinned);
+    CHECK(sources[0].boundsMin == (hbn::Vec3{9.0F, 19.0F, 0.0F}));
+    CHECK(sources[0].boundsMax == (hbn::Vec3{11.0F, 21.0F, 0.0F}));
+}
+
 TEST_CASE("scene round-trips sprite renderers") {
     hbn::World world;
     hbn::SpriteRenderer source;
@@ -1938,6 +1974,35 @@ TEST_CASE("scene loader rolls back partially created entities") {
     CHECK(isNull(world.lookup(hbn::PersistentId(1))));
 }
 
+TEST_CASE("scene loader rolls back corrupted AI component payloads") {
+    const std::array<parcel::scene::ComponentTypeId, 3> aiTypes = {
+        parcel::scene::kNavAgentComponentType, parcel::scene::kNavMeshVolumeComponentType,
+        parcel::scene::kBehaviorTreeComponentType};
+    for (const parcel::scene::ComponentTypeId type : aiTypes) {
+        parcel::scene::SceneData scene;
+        scene.entities.push_back(record(1, 0, "AI"));
+
+        parcel::scene::ComponentChunk malformed;
+        malformed.type = type;
+        malformed.owners.push_back(entityId(1));
+        malformed.payloads.push_back({std::byte{0xff}, std::byte{0x00}, std::byte{0x7f}});
+        scene.components.push_back(std::move(malformed));
+
+        const auto encoded =
+            parcel::scene::EncodeScene(scene, parcel::scene::StandardComponentRegistry());
+        REQUIRE(encoded);
+
+        hbn::scene::SceneData document;
+        REQUIRE(hbn::scene::SceneLoader::decode(encoded.Value(), document));
+        hbn::World world;
+        std::string error;
+        CHECK_FALSE(hbn::scene::SceneLoader{}.instantiate(document, world, &error));
+        CHECK_FALSE(error.empty());
+        CHECK(world.registry().view<hbn::Name>().size() == 0);
+        CHECK(isNull(world.lookup(hbn::PersistentId(1))));
+    }
+}
+
 TEST_CASE("scene loader rejects malformed scene bytes") {
     const std::array<std::byte, 4> bytes{std::byte{0x00}, std::byte{0x01}, std::byte{0x02},
                                          std::byte{0x03}};
@@ -2033,6 +2098,14 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
             lookAt.target.entity = root;
             lookAt.maxYawDegrees = 30.0F;
             source.registry().emplace<hbn::AnimationLookAtIK>(entity, std::move(lookAt));
+            hbn::AnimationLOD lod;
+            lod.enabled = true;
+            lod.fullRateDistance = 12.0F;
+            lod.halfRateDistance = 24.0F;
+            lod.lowRateDistance = 48.0F;
+            lod.cullDistance = 96.0F;
+            lod.maxUpdateStride = 3;
+            source.registry().emplace<hbn::AnimationLOD>(entity, lod);
         });
     source.endFrame();
 
@@ -2041,6 +2114,8 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
     REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(source, {}, document, &error), error);
     REQUIRE(document.animationBlendTrees().size() == 1);
     CHECK(document.animationBlendTrees().front().entity == animated);
+    REQUIRE(document.animationLODs().size() == 1);
+    CHECK(document.animationLODs().front().entity == animated);
 
     std::vector<std::byte> bytes;
     REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(document, bytes, &error), error);
@@ -2079,6 +2154,15 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
     CHECK(decodedIK.hand.left.position.z == doctest::Approx(6.0F));
     CHECK(decodedIK.lookAt.target.entity == root);
     CHECK(decodedIK.lookAt.maxYawDegrees == doctest::Approx(30.0F));
+    REQUIRE(decoded.animationLODs().size() == 1);
+    const hbn::AnimationLOD& decodedLOD = decoded.animationLODs().front().lod;
+    CHECK(decoded.animationLODs().front().entity == animated);
+    CHECK(decodedLOD.enabled);
+    CHECK(decodedLOD.fullRateDistance == doctest::Approx(12.0F));
+    CHECK(decodedLOD.halfRateDistance == doctest::Approx(24.0F));
+    CHECK(decodedLOD.lowRateDistance == doctest::Approx(48.0F));
+    CHECK(decodedLOD.cullDistance == doctest::Approx(96.0F));
+    CHECK(decodedLOD.maxUpdateStride == 3);
 
     hbn::World target;
     hbn::scene::SceneLoader loader;
@@ -2098,6 +2182,10 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
     const auto* loadedLookAt = target.registry().try_get<hbn::AnimationLookAtIK>(targetAnimated);
     REQUIRE(loadedLookAt != nullptr);
     CHECK(loadedLookAt->target.entity == root);
+    const auto* loadedLOD = target.registry().try_get<hbn::AnimationLOD>(targetAnimated);
+    REQUIRE(loadedLOD != nullptr);
+    CHECK(loadedLOD->cullDistance == doctest::Approx(96.0F));
+    CHECK(loadedLOD->maxUpdateStride == 3);
 
     hbn::World deferredTarget;
     REQUIRE_MESSAGE(
@@ -2108,6 +2196,7 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
     REQUIRE_FALSE(isNull(deferredAnimated));
     REQUIRE(deferredTarget.registry().try_get<hbn::AnimationBlendTree>(deferredAnimated) !=
             nullptr);
+    REQUIRE(deferredTarget.registry().try_get<hbn::AnimationLOD>(deferredAnimated) != nullptr);
     const auto* deferredFoot =
         deferredTarget.registry().try_get<hbn::AnimationFootIK>(deferredAnimated);
     REQUIRE(deferredFoot != nullptr);
@@ -2138,6 +2227,10 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
           nullptr);
     CHECK(loadedPrefab.world()->registry().try_get<hbn::AnimationLookAtIK>(prefabAnimated) !=
           nullptr);
+    const auto* prefabLOD =
+        loadedPrefab.world()->registry().try_get<hbn::AnimationLOD>(prefabAnimated);
+    REQUIRE(prefabLOD != nullptr);
+    CHECK(prefabLOD->lowRateDistance == doctest::Approx(48.0F));
 
     hbn::World prefabInstance;
     REQUIRE_MESSAGE(loadedPrefab.instantiate(prefabInstance, {}, {}, &error), error);
@@ -2149,6 +2242,10 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
     const entt::entity instanceRoot = prefabInstance.lookup(instanceFoot.left.entity);
     REQUIRE_FALSE(isNull(instanceRoot));
     CHECK(prefabInstance.registry().get<hbn::Name>(instanceRoot).value == "Root");
+    const auto prefabLODs = prefabInstance.registry().view<const hbn::AnimationLOD>();
+    REQUIRE(prefabLODs.size() == 1);
+    CHECK(prefabInstance.registry().get<hbn::AnimationLOD>(prefabLODs.front()).maxUpdateStride ==
+          3);
 
     hbn::World deferredInstance;
     REQUIRE_MESSAGE(loadedPrefab.instantiateDeferred(deferredInstance, deferredInstance.commands(),
@@ -2162,6 +2259,8 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
     const entt::entity deferredRoot = deferredInstance.lookup(deferredInstanceFoot.left.entity);
     REQUIRE_FALSE(isNull(deferredRoot));
     CHECK(deferredInstance.registry().get<hbn::Name>(deferredRoot).value == "Root");
+    const auto deferredLODs = deferredInstance.registry().view<const hbn::AnimationLOD>();
+    REQUIRE(deferredLODs.size() == 1);
 }
 
 TEST_CASE("scene and prefab round-trip video players") {

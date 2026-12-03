@@ -24,6 +24,24 @@ if(NOT FFMPEG_FOUND)
     message(FATAL_ERROR "FFmpeg not found: install vcpkg ffmpeg or set HBN_FFMPEG_ROOT")
 endif()
 
+if(HBN_FFMPEG_ROOT)
+    set(_hbn_ffmpeg_tool "${HBN_FFMPEG_ROOT}/bin/ffmpeg.exe")
+    if(EXISTS "${_hbn_ffmpeg_tool}")
+        execute_process(
+            COMMAND "${_hbn_ffmpeg_tool}" -version
+            OUTPUT_VARIABLE _hbn_ffmpeg_version
+            ERROR_QUIET
+            RESULT_VARIABLE _hbn_ffmpeg_probe)
+        if(_hbn_ffmpeg_probe EQUAL 0 AND
+           _hbn_ffmpeg_version MATCHES "--enable-gpl|--enable-nonfree")
+            message(WARNING
+                "HBN_FFMPEG_ROOT points to a GPL/nonfree FFmpeg build. "
+                "It is usable for local development but release packaging is "
+                "blocked by tools/verify-ffmpeg-license.ps1; ship an LGPL build.")
+        endif()
+    endif()
+endif()
+
 if(NOT TARGET hbn_ffmpeg)
     add_library(hbn_ffmpeg INTERFACE)
     target_include_directories(hbn_ffmpeg SYSTEM INTERFACE ${FFMPEG_INCLUDE_DIRS})

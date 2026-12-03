@@ -16,11 +16,15 @@ constexpr std::string_view kUsage =
     "  scene new|info|describe|validate|save\n"
     "  entity create|destroy|duplicate|reparent|rename|transform|enable|get|list\n"
     "  component schema|list|get|set|add|remove\n"
-    "  batch <file.jsonl> [--dry-run] [--continue-on-error] [--save-on-error]\n";
+    "  batch <file.jsonl> [--dry-run] [--continue-on-error] [--save-on-error]\n"
+    "  script build [--config Release] [--output dir]\n"
+    "  run [--scene path] [--frames N] [--screenshot path] [--report-json path]"
+    " [--window|--headless]\n";
 
 bool isBooleanFlag(const std::string_view key) {
     static const std::set<std::string, std::less<>> flags{
-        "json", "dry-run", "continue-on-error", "save-on-error", "force", "help"};
+        "json",  "dry-run", "continue-on-error", "save-on-error",
+        "force", "help",    "headless",          "window"};
     return flags.find(key) != flags.end();
 }
 
@@ -121,6 +125,10 @@ int main(const int argc, char** argv) {
         response = hobi::cli::runComponent(options);
     } else if (group == "batch") {
         response = hobi::cli::runBatch(options);
+    } else if (group == "script") {
+        response = hobi::cli::runScript(options);
+    } else if (group == "run") {
+        response = hobi::cli::runRuntime(options);
     } else {
         response = hobi::cli::failure(group, "unknown_command", "unknown command group: " + group,
                                       static_cast<int>(hobi::cli::ExitCode::Usage));

@@ -103,11 +103,16 @@ class SystemScheduler {
 
   private:
     struct Entry;
+    struct RunEntry {
+        std::uint64_t id = 0;
+        const std::string* name = nullptr;
+        SystemFn fn;
+    };
 
     static std::size_t phaseIndex(FramePhase phase) noexcept;
 
     std::array<std::vector<std::unique_ptr<Entry>>, kFramePhaseCount> phases_;
-    std::array<std::vector<std::pair<std::uint64_t, SystemFn>>, kFramePhaseCount> runSnapshot_;
+    std::array<std::vector<RunEntry>, kFramePhaseCount> runSnapshot_;
     std::uint64_t nextId_ = 1;
 };
 

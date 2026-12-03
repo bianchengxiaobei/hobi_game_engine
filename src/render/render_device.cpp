@@ -1,4 +1,6 @@
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/profile.hpp>
+#include <hbn/platform/process_memory.hpp>
 #include <hbn/render/render_device.hpp>
 
 #include <hbn/render/ui_renderer.hpp>
@@ -32,6 +34,13 @@ bool fail(std::string* error, const char* message) {
 }
 
 #if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+
+double ticksToMilliseconds(const std::int64_t ticks, const std::int64_t frequency) noexcept {
+    if (frequency <= 0) {
+        return 0.0;
+    }
+    return static_cast<double>(ticks) * 1000.0 / static_cast<double>(frequency);
+}
 
 bgfx::RendererType::Enum toBgfxBackend(const RenderBackend backend) {
     switch (backend) {
@@ -660,6 +669,7 @@ RenderPickResult RenderDevice::pickResult() const {
 bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint16_t width,
                           const std::uint16_t height, const float time, std::string* error) {
     ZoneNamedN(hbnRenderZone, "RenderDevice::render", hbn::profile::tracyEnabled());
+    HBN_PROFILE_SCOPE("RenderDevice::render", hbn::profile::ProfileCategory::Render);
 #if !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
     (void)scene;
     (void)width;
@@ -688,16 +698,22 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     }
 
 #if defined(HBN_HAS_HBG)
-    if (!scene.cameras.empty()) {
-        impl_->renderer.setClearColor(scene.cameras.front().clearColor);
+    {
+        HBN_PROFILE_SCOPE("RenderSubmit", hbn::profile::ProfileCategory::Render);
+        if (!scene.cameras.empty()) {
+            impl_->renderer.setClearColor(scene.cameras.front().clearColor);
+        }
+        impl_->renderer.render(scene, renderWidth, renderHeight, time);
     }
-    impl_->renderer.render(scene, renderWidth, renderHeight, time);
 #else
-    if (!scene.cameras.empty()) {
-        impl_->renderer.setClearColor(scene.cameras.front().clearColor);
+    {
+        HBN_PROFILE_SCOPE("RenderSubmit", hbn::profile::ProfileCategory::Render);
+        if (!scene.cameras.empty()) {
+            impl_->renderer.setClearColor(scene.cameras.front().clearColor);
+        }
+        impl_->renderer.render(const_cast<hbg::render::RenderScene&>(scene), renderWidth,
+                               renderHeight, time);
     }
-    impl_->renderer.render(const_cast<hbg::render::RenderScene&>(scene), renderWidth, renderHeight,
-                           time);
     if (impl_->hdrpPickPending) {
         impl_->hdrpPick.slot = pickHdrpScene(scene, impl_->hdrpPickX, impl_->hdrpPickY,
                                              impl_->hdrpPickLimit, width, height);
@@ -727,33 +743,82 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
         bgfx::requestScreenShot(BGFX_INVALID_HANDLE, impl_->pendingScreenshot.c_str());
         impl_->pendingScreenshot.clear();
     }
-    bgfx::frame();
+    {
+        HBN_PROFILE_SCOPE("Present", hbn::profile::ProfileCategory::Render);
+        bgfx::frame();
+    }
     impl_->device.resources().endFrame();
     ++impl_->frameIndex;
 
+    RenderFrameStats& stats = impl_->stats;
+    const bgfx::Stats* bgfxStats = bgfx::getStats();
+    stats.cpuSubmitMs = 0.0;
+    stats.gpuFrameMs = 0.0;
+    stats.waitRenderMs = 0.0;
+    stats.drawCalls = 0;
+    stats.computeCalls = 0;
+    stats.textureCount = 0;
+    stats.frameBufferCount = 0;
+    stats.programCount = 0;
+    stats.viewCount = 0;
+    stats.textureMemoryBytes = 0;
+    stats.renderTargetMemoryBytes = 0;
+    stats.debugLineCount = 0;
+    stats.debugDrawCalls = 0;
+    if (bgfxStats != nullptr) {
+        stats.cpuSubmitMs =
+            ticksToMilliseconds(bgfxStats->cpuTimeEnd - bgfxStats->cpuTimeBegin,
+                                bgfxStats->cpuTimerFreq);
+        stats.gpuFrameMs =
+            ticksToMilliseconds(bgfxStats->gpuTimeEnd - bgfxStats->gpuTimeBegin,
+                                bgfxStats->gpuTimerFreq);
+        if (stats.gpuFrameMs <= 0.0 && bgfxStats->latencyGpu > 0) {
+            stats.gpuFrameMs = static_cast<double>(bgfxStats->latencyGpu) / 1000000.0;
+        }
+        stats.waitRenderMs = ticksToMilliseconds(bgfxStats->waitRender, bgfxStats->cpuTimerFreq);
+        stats.drawCalls = bgfxStats->numDraw;
+        stats.computeCalls = bgfxStats->numCompute;
+        stats.textureCount = bgfxStats->numTextures;
+        stats.frameBufferCount = bgfxStats->numFrameBuffers;
+        stats.programCount = bgfxStats->numPrograms;
+        stats.viewCount = bgfxStats->numViews;
+        stats.textureMemoryBytes =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, bgfxStats->textureMemoryUsed));
+        stats.renderTargetMemoryBytes =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0, bgfxStats->rtMemoryUsed));
+    }
+    if (hbn::profile::tracyEnabled()) {
+        const hbn::platform::ProcessMemoryStats memory = hbn::platform::processMemoryStats();
+        TracyPlot("Render/GPU ms", stats.gpuFrameMs);
+        TracyPlot("Render/CPU ms", stats.cpuSubmitMs);
+        TracyPlot("Memory/WorkingSet", static_cast<std::int64_t>(memory.workingSetBytes));
+        TracyPlot("Memory/Texture", static_cast<std::int64_t>(stats.textureMemoryBytes));
+        TracyPlot("Memory/RenderTarget", static_cast<std::int64_t>(stats.renderTargetMemoryBytes));
+        TracyPlot("Render/DrawCalls", static_cast<std::int64_t>(stats.drawCalls));
+    }
+
     const hbg::render::ForwardRenderer::FrameDiagnostics diagnostics =
         impl_->renderer.frameDiagnostics();
-    impl_->stats.frameIndex = impl_->frameIndex;
-    impl_->stats.passCount = diagnostics.passCount;
-    impl_->stats.videoUploads = impl_->videoOverlay ? impl_->videoOverlay->uploads() : 0;
-    impl_->stats.videoSurfaces = impl_->videoOverlay ? impl_->videoOverlay->renderedSurfaces() : 0;
-    impl_->stats.videoFullscreen =
-        impl_->videoOverlay ? impl_->videoOverlay->renderedFullscreen() : 0;
-    impl_->stats.deferred = diagnostics.deferred;
+    stats.frameIndex = impl_->frameIndex;
+    stats.passCount = diagnostics.passCount;
+    stats.videoUploads = impl_->videoOverlay ? impl_->videoOverlay->uploads() : 0;
+    stats.videoSurfaces = impl_->videoOverlay ? impl_->videoOverlay->renderedSurfaces() : 0;
+    stats.videoFullscreen = impl_->videoOverlay ? impl_->videoOverlay->renderedFullscreen() : 0;
+    stats.deferred = diagnostics.deferred;
 #if defined(HBN_HAS_HBG)
-    impl_->stats.opaqueInstances = diagnostics.opaqueInstances;
-    impl_->stats.ecsDrawCommands = diagnostics.ecsDrawCommands;
-    impl_->stats.ecsDrawRanges = diagnostics.ecsDrawRanges;
-    impl_->stats.ecsCompactedInstances = diagnostics.ecsCompactedInstances;
-    impl_->stats.ecsGpuCompaction = diagnostics.ecsGpuCompaction;
-    impl_->stats.ecsGpuCompactionInstances = diagnostics.ecsGpuCompactionInstances;
-    impl_->stats.ecsTransparentItems = diagnostics.ecsTransparentItems;
-    impl_->stats.deformationDispatches = diagnostics.skinComputeDispatches;
-    impl_->stats.gpuDeformation = diagnostics.skinComputeActive;
-    impl_->stats.ecsDrawSource = diagnostics.ecsDrawSource;
+    stats.opaqueInstances = diagnostics.opaqueInstances;
+    stats.ecsDrawCommands = diagnostics.ecsDrawCommands;
+    stats.ecsDrawRanges = diagnostics.ecsDrawRanges;
+    stats.ecsCompactedInstances = diagnostics.ecsCompactedInstances;
+    stats.ecsGpuCompaction = diagnostics.ecsGpuCompaction;
+    stats.ecsGpuCompactionInstances = diagnostics.ecsGpuCompactionInstances;
+    stats.ecsTransparentItems = diagnostics.ecsTransparentItems;
+    stats.deformationDispatches = diagnostics.skinComputeDispatches;
+    stats.gpuDeformation = diagnostics.skinComputeActive;
+    stats.ecsDrawSource = diagnostics.ecsDrawSource;
 #elif defined(HBN_HAS_HDRP)
-    impl_->stats.deformationDispatches = diagnostics.gpuSkinningDispatches;
-    impl_->stats.gpuDeformation = diagnostics.gpuSkinningActive;
+    stats.deformationDispatches = diagnostics.gpuSkinningDispatches;
+    stats.gpuDeformation = diagnostics.gpuSkinningActive;
 #endif
     if (error != nullptr) {
         error->clear();

@@ -74,6 +74,7 @@ public sealed class TransformDriverScript : ScriptBehaviour
         State["collider2d"] = Entity.Has<Collider2D>() ? 1 : 0;
         State["collider2d_points"] = collider2d.PointCount;
         State["collider2d_point1_x"] = (int)MathF.Round(collider2d.GetPoint(1).X * 100.0F);
+        State["collider2d_one_way"] = collider2d.OneWay;
         collider2d.Shape = Collider2DShape.Box;
         collider2d.PointCount = 4;
         collider2d.SetPoint(0, new Vector2(-1.0F, -1.0F));
@@ -86,6 +87,7 @@ public sealed class TransformDriverScript : ScriptBehaviour
         collider2d.Restitution = 0.2F;
         collider2d.Layer = 3;
         collider2d.Mask = 0xff00U;
+        collider2d.OneWay = 1;
         State["collider2d_set"] = Entity.Set(collider2d) ? 1 : 0;
         var joint2d = Entity.Get<Joint2D>();
         State["joint2d"] = Entity.Has<Joint2D>() ? 1 : 0;
@@ -95,6 +97,49 @@ public sealed class TransformDriverScript : ScriptBehaviour
         joint2d.Enabled = 0;
         joint2d.MotorSpeed = 3.5F;
         State["joint2d_set"] = Entity.Set(joint2d) ? 1 : 0;
+        var vehicle2d = Entity.Get<WheeledVehicle2D>();
+        State["wheeledvehicle2d"] = Entity.Has<WheeledVehicle2D>() ? 1 : 0;
+        State["wheeledvehicle2d_count"] = vehicle2d.WheelCount;
+        State["wheeledvehicle2d_motor"] = (int)MathF.Round(vehicle2d.MotorSpeed * 100.0F);
+        if (vehicle2d.WheelCount > 0)
+        {
+            var wheel0 = vehicle2d.GetWheel(0);
+            State["wheeledvehicle2d_wheel"] = (long)wheel0.Wheel;
+            State["wheeledvehicle2d_anchor_x"] = (int)MathF.Round(wheel0.AnchorA.X * 100.0F);
+            State["wheeledvehicle2d_drive"] = wheel0.Drive;
+        }
+        vehicle2d.MotorSpeed = 3.25F;
+        vehicle2d.Enabled = 0;
+        vehicle2d.SetWheel(0, new WheeledVehicle2DWheel
+        {
+            Wheel = 201,
+            AnchorA = new Vector2(-1.0F, -0.5F),
+            AnchorB = new Vector2(0.0F, 0.0F),
+            Axis = new Vector2(0.0F, 1.0F),
+            Frequency = 3.0F,
+            Damping = 0.4F,
+            EnableLimit = 1,
+            MinLimit = -0.25F,
+            MaxLimit = 0.75F,
+            EnableMotor = 1,
+            MaxMotorTorque = 222.0F,
+            Drive = 1,
+        });
+        vehicle2d.SetWheel(1, new WheeledVehicle2DWheel
+        {
+            Wheel = 202,
+            AnchorA = new Vector2(1.0F, -0.5F),
+            AnchorB = new Vector2(0.0F, 0.0F),
+            Axis = new Vector2(0.0F, 1.0F),
+            Frequency = 2.0F,
+            Damping = 0.3F,
+            EnableLimit = 0,
+            EnableMotor = 1,
+            MaxMotorTorque = 111.0F,
+            Drive = 0,
+        });
+        vehicle2d.WheelCount = 2;
+        State["wheeledvehicle2d_set"] = Entity.Set(vehicle2d) ? 1 : 0;
     }
 }
 
@@ -361,6 +406,23 @@ public sealed class Physics2DProbeScript : ScriptBehaviour
         var hasLinear = Physics2D.TryGetLinearVelocity(Entity, out var linear);
         State["physics2d_linear_x"] = hasLinear ? (int)MathF.Round(linear.X * 100.0F) : -1;
         State["physics2d_linear_y"] = hasLinear ? (int)MathF.Round(linear.Y * 100.0F) : -1;
+        State["physics2d_layer_set"] = Physics2D.SetLayerCollision(0, 1, false) ? 1 : 0;
+        State["physics2d_layer_off"] = Physics2D.GetLayerCollision(0, 1) ? 1 : 0;
+        State["physics2d_layer_invalid"] = Physics2D.SetLayerCollision(32, 0, true) ? 1 : 0;
+        State["physics2d_layer_set_on"] = Physics2D.SetLayerCollision(0, 1, true) ? 1 : 0;
+        State["physics2d_layer_on"] = Physics2D.GetLayerCollision(0, 1) ? 1 : 0;
+        var vehicle = new Entity(93);
+        var vehicleWheels = new[]
+        {
+            new Vehicle2DWheelSettings(new Entity(94), new Vector2(1.0F, 0.5F), Vector2.Zero,
+                new Vector2(0.0F, 1.0F), 4.0F, 0.7F, false, -1.0F, 1.0F, true, 100.0F, true)
+        };
+        State["physics2d_vehicle_created"] =
+            Physics2D.CreateVehicle(vehicle, Entity, vehicleWheels, 2.0F) ? 1 : 0;
+        State["physics2d_vehicle_has"] = Physics2D.HasVehicle(vehicle) ? 1 : 0;
+        State["physics2d_vehicle_motor"] =
+            Physics2D.SetVehicleMotor(vehicle, 3.0F, 150.0F) ? 1 : 0;
+        State["physics2d_vehicle_destroyed"] = Physics2D.DestroyVehicle(vehicle) ? 1 : 0;
 
         var joint = new Entity(90);
         var jointSettings = new Joint2DSettings(Joint2DType.Revolute, new Vector2(1.0F, 2.0F),
@@ -602,5 +664,114 @@ public sealed class CustomNodeScript : ScriptBehaviour
     {
         State["bt_node"] = nodeName;
         return nodeName == "CustomNode" ? BehaviorTreeStatus.Success : BehaviorTreeStatus.Failure;
+    }
+}
+
+public sealed class EntityCreateProbeScript : ScriptBehaviour
+{
+    public override void OnCreate()
+    {
+        var created = Entities.Create("Created", default, new Vector3(1.0F, 2.0F, 3.0F),
+            Quaternion.Identity, new Vector3(2.0F, 3.0F, 4.0F));
+        State["created_id"] = (long)created.Id;
+        State["created_valid"] = created.IsValid ? 1 : 0;
+        State["created_exists"] = created.Exists() ? 1 : 0;
+
+        var addTarget = Entities.Create("AddTarget", default, Vector3.Zero, Quaternion.Identity);
+        State["add_result"] = addTarget.Add(new Layer { Value = 7 }) ? 1 : 0;
+        State["add_exists"] = addTarget.Exists() ? 1 : 0;
+        State["bridge_add"] = addTarget.Add(new Collider2D()) ? 1 : 0;
+
+        var removeTarget = Entities.Create("RemoveTarget", default, Vector3.Zero,
+            Quaternion.Identity);
+        State["remove_result"] = removeTarget.Remove<LocalTransform>() ? 1 : 0;
+        State["bridge_remove"] = removeTarget.Remove<Collider2D>() ? 1 : 0;
+    }
+}
+
+public sealed class EntityQueryProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        if (State.ContainsKey("query_done"))
+        {
+            return;
+        }
+
+        var transforms = new Entity[1];
+        State["query_transform_count"] = Entities.Count<LocalTransform>();
+        State["query_transform_total"] = Entities.FindAll<LocalTransform>(transforms);
+        State["query_transform_first"] = (int)transforms[0].Id;
+        State["query_transform_valid"] = transforms[0].Exists() ? 1 : 0;
+        State["query_transform_zero_total"] =
+            Entities.FindAll<LocalTransform>(Array.Empty<Entity>());
+
+        var layers = new Entity[1];
+        State["query_layer_count"] = Entities.Count<Layer>();
+        State["query_layer_total"] = Entities.FindAll<Layer>(layers);
+        State["query_layer_valid"] = layers[0].Exists() ? 1 : 0;
+
+        var colliders = new Entity[1];
+        State["query_collider_count"] = Entities.Count<Collider2D>();
+        State["query_collider_total"] = Entities.FindAll<Collider2D>(colliders);
+        State["query_collider_valid"] = colliders[0].Exists() ? 1 : 0;
+
+        State["query_name_found"] =
+            Entities.TryFindByName("QueryAlpha", out var alpha) && alpha.Exists() ? 1 : 0;
+        State["query_name_missing"] =
+            Entities.TryFindByName("QueryMissing", out _) ? 1 : 0;
+        State["query_done"] = 1;
+    }
+}
+
+public sealed class EntityHierarchyProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        if (!State.ContainsKey("hierarchy_phase"))
+        {
+            var foundAlpha = Entities.TryFindByName("ParentA", out var alpha);
+            var foundChildA = Entities.TryFindByName("ChildA", out var childA);
+            var foundChildB = Entities.TryFindByName("ChildB", out var childB);
+            State["hierarchy_find_mask"] =
+                (foundAlpha ? 1 : 0) | (foundChildA ? 2 : 0) | (foundChildB ? 4 : 0);
+            if (!foundAlpha || !foundChildA || !foundChildB)
+            {
+                State["hierarchy_failed"] = 1;
+                State["hierarchy_phase"] = 1;
+                return;
+            }
+
+            State["alpha_id"] = (long)alpha.Id;
+            State["child_a_id"] = (long)childA.Id;
+            State["child_b_id"] = (long)childB.Id;
+            State["parent_root"] = alpha.Parent.IsValid ? 1 : 0;
+            State["parent_set_a"] = childA.SetParent(alpha, true) ? 1 : 0;
+            State["parent_set_b"] = childB.SetParent(alpha, false) ? 1 : 0;
+            State["parent_self"] = alpha.SetParent(alpha) ? 1 : 0;
+            State["name_read"] = alpha.Name == "ParentA" ? 1 : 0;
+            alpha.Name = "RenamedA";
+            State["name_write"] = alpha.Name == "RenamedA" ? 1 : 0;
+            State["hierarchy_phase"] = 1;
+            return;
+        }
+
+        if (State.ContainsKey("hierarchy_done"))
+        {
+            return;
+        }
+
+        var alphaAfter = new Entity((ulong)(long)State["alpha_id"]);
+        var childAAfter = new Entity((ulong)(long)State["child_a_id"]);
+        State["parent_of_a"] = childAAfter.Parent.Id == alphaAfter.Id ? 1 : 0;
+        var childBAfter = new Entity((ulong)(long)State["child_b_id"]);
+        State["parent_of_b"] = childBAfter.Parent.Id == alphaAfter.Id ? 1 : 0;
+
+        var children = new Entity[1];
+        State["children_total"] = alphaAfter.GetChildren(children);
+        State["children_valid"] = children[0].Exists() ? 1 : 0;
+        State["parent_cycle"] = alphaAfter.SetParent(childAAfter) ? 1 : 0;
+        State["parent_root_after"] = alphaAfter.Parent.IsValid ? 1 : 0;
+        State["hierarchy_done"] = 1;
     }
 }

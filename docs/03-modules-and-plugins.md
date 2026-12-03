@@ -92,10 +92,10 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 
 | 模块 | Target | 依赖 | 提供服务 | 关键系统 |
 |---|---|---|---|---|
-| core | `hbn_core` | 无 | 日志/断言/时间/线程/ID/math 别名/Job 系统（`jobs::parallelFor`） | - |
-| platform | `hbn_platform` | core | `PlatformService` | - |
+| core | `hbn_core` | 无 | 日志/断言/时间/线程/ID/math 别名/Job 系统（`jobs::parallelFor`）/`profile::FrameProfiler` | - |
+| platform | `hbn_platform` | core | `PlatformService`、`processMemoryStats` | - |
 | world | `hbn_world` | core | `World`、调度、命令缓冲 | - |
-| plugin | `hbn_plugin` | core, platform, world | `PluginHost`、`PluginManager`、`PluginLibraryCache`、`ForeignComponentStore` | 插件加载/系统/POD 组件/热重载 |
+| plugin | `hbn_plugin` | core, platform, world | `PluginHost`、`PluginManager`、`PluginLibraryCache`、`ForeignComponentStore`、`SandboxHostController`、`SandboxAssetBridge`、`SandboxPluginRuntime` | 插件加载/系统/POD 组件/热重载；V3 host/child、资产命令桥和 game/editor sandbox runtime |
 | reflection | `hbn_reflection` | core | `ComponentBinder`、meta 注册 | - |
 | diagnostics | `hbn_diagnostics` | core, platform | `DiagnosticsService` | 统计、崩溃、Tracy |
 | l10n | `hbn_l10n` | core | `LocalizationService`、`Catalog`、`TranslationTable` | 平铺文案表、catalog、fallback、占位符校验 |
@@ -106,14 +106,15 @@ add_subdirectory("${HBN_INPUT_ROOT}" "${CMAKE_BINARY_DIR}/modules/input" EXCLUDE
 | physics | `hbn_physics` | core, world, scene; Jolt(private) | `PhysicsWorld` | Jolt 刚体/碰撞、height field、角色/射线 layer mask、ECS Transform 同步 |
 | physics2d | `hbn_physics2d` | core, world, scene; Box2D(private, optional) | `Physics2DWorld` | Box2D 2D 刚体/碰撞、sprite 形状、层掩码、sensor、raycast、2D joint、ECS Transform 同步 |
 | animation | `hbn_animation` | core; AnimancerCpp(private, optional) | `AnimationClip`/`Skeleton`/`Pose` 采样 | - |
+| secondary | `hbn_secondary` | core, world, scene, animation, asset; physics(private) | `ModuleInfo`/`Capabilities` 骨架；SpringBone 组件与 scene metadata v6 已落地，SoftBody 后续 | P2，默认 `HBN_ENABLE_SECONDARY=ON`，不进入 `hbn_min` |
 | camera | `hbn_camera` | world | `CameraService` | CameraRigSystem |
 | timeline | `hbn_timeline` | world, asset, scene; anim(private) | `TimelineService` | TimelineSystem |
 | vfx | `hbn_vfx` | core, world, asset, scene, render(private) | `VfxSystem`、`VfxEmitter`、`VfxSimulation`、`VfxCaps`（统一 API；A CPU 粒子，B1 hdrp `.vfxb` GPU） | CPU 粒子共享 billboard sprite 批处理、曲线/排序、scene-depth 软粒子与 unlit；便携 `.vfx.json` effect asset；hdrp `assetPath` 走实例 handle，支持动态生命周期/播放控制/属性；ecs 走便携降级或缺失资产回退；场景/Prefab/编辑器/C# 已接 |
 | audio | `hbn_audio` | core, asset | `AudioService` | AudioSystem |
 | ui | `hbn_ui` | core, input, render（l10n 可选） | `UiService`（RmlUi 文档/输入捕获/本地化 attach/setLocalizedText） | UiLayout/RmlUi render pass |
 | script_csharp | `hbn_script_csharp` | core、world、scene；FlatBuffers private；组件桥 manifest 生成 | `ScriptService`、`ScriptUpdateSystem`、`ScriptCompiler`、`ScriptHotReloadController` | hostfxr/ALC + FlatBuffers PropertyBag + ECS Script + managed Entity/Transform 生命周期 + manifest 生成的组件 Get/Set/Has（LocalTransform/Layer/Camera）+ Physics/Character host callback + dotnet build 触发 |
-| session | `hbn_session` | core、world、platform、asset、scene、render、physics、camera、animation、script_csharp；app public | `RuntimeSession`、`RuntimeSystems`（P1 v0：场景、变换、物理、脚本、动画、相机、渲染、截图） | 持有/组合单 World 的运行时阶段，供 CLI run、game、PIE 共用；可选 VFX/audio/timeline/UI/nav/AI/streaming 待 SESSION-004 |
-| editor | `hbn_editor` | script_csharp、scene、world、asset、platform、core（可选） | `EditorConsole`、`ScriptBuildPanel`、`EditorPackPanel`、`EditorAssetBrowser`、`EditorAssetDrop`、`EditorHierarchy`、`EditorInspector`、`EditorCommandStack`、`EditorEntityOps`、`EditorViewportCamera`、`EditorPieSession`、`EditorSceneSnapshot`、`CSharpEditorUiHost` | `hobi_editor` ImGui 脚本编译/热重载/可点击与过滤/上下排序/拖拽改父级/Shift/Ctrl 多选/Ctrl+A 全选/多选中心 gizmo/可编辑变换/Transform 增删与 Name/Layer/Disabled/Script 检查器/脚本类型列表/编辑快照 Undo/Redo/相机轨道缩放聚焦/PIE 独立 World 快照 + play World 脚本 tick/场景快照保存加载/Package 面板调用 hbn_packager/Parcel manifest 资产列表过滤选择/MeshAsset 插入场景；LocalTransform 实体立方体预览/地面网格/统计/选中高亮/鼠标轨道缩放/GPU 场景点选（CPU 回退）/X/Y/Z 移动/旋转/缩放 gizmo/世界本地坐标/Shift 吸附/递归删实体/浅拷贝；通用 MeshRenderer 桥接、GPU 场景点选与 ImGui 编辑器壳、主菜单/Viewport/Panels/Inspector 停靠、C# 声明式工具面板（含 collectible ALC 热重载、实体可选列表、Name/Disabled/Transform/MeshRenderer/SpriteRenderer/Camera/Light/AudioSource/RigidBody/Collider/RigidBody2D/Collider2D/Joint2D/Joint/CharacterController/WheeledVehicle/Ragdoll/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/Morph/Animation/BlendTree/IK/CompoundCollider/VideoPlayer/Script/SpriteMask/NavAgent/NavMeshVolume/BehaviorTree/VfxEmitter 编辑与组件增删）已接入 |
+| session | `hbn_session` | core、world、platform、asset、scene、render、physics、camera、animation、script_csharp（physics2d 可选）；app public | `RuntimeSession`、`RuntimeSystems`（场景、变换、物理/2D、脚本、动画、相机、渲染、截图） | 持有/组合单 World 的运行时阶段，供 CLI run、game 默认 scene 路径/PIE 共用；可选 physics2d/audio/timeline/UI/VFX/nav/AI/streaming 已接入并按 target/选项降级；`attachWithScripts` 复用编辑器 ScriptService |
+| editor | `hbn_editor` | script_csharp、scene、world、asset、platform、core；session（可选） | `EditorConsole`、`ScriptBuildPanel`、`EditorPackPanel`、`EditorAssetBrowser`、`EditorAssetDrop`、`EditorHierarchy`、`EditorInspector`、`EditorCommandStack`、`EditorEntityOps`、`EditorViewportCamera`、`EditorPieSession`、`EditorSceneSnapshot`、`EditorProfilerModel`、`CSharpEditorUiHost` | `hobi_editor` ImGui 脚本编译/热重载/可点击与过滤/上下排序/拖拽改父级/Shift/Ctrl 多选/Ctrl+A 全选/多选中心 gizmo/可编辑变换/Transform 增删与 Name/Layer/Disabled/Script 检查器/脚本类型列表/编辑快照 Undo/Redo/相机轨道缩放聚焦/PIE 独立 World 快照 + play World 脚本 tick/场景快照保存加载/Package 面板调用 hbn_packager/Parcel manifest 资产列表过滤选择/MeshAsset 插入场景；LocalTransform 实体立方体预览/地面网格/统计/选中高亮/鼠标轨道缩放/GPU 场景点选（CPU 回退）/X/Y/Z 移动/旋转/缩放 gizmo/世界本地坐标/Shift 吸附/递归删实体/浅拷贝；通用 MeshRenderer 桥接、GPU 场景点选与 ImGui 编辑器壳、主菜单/Viewport/Panels/Inspector 停靠、C# 声明式工具面板（含 collectible ALC 热重载、实体可选列表、Name/Disabled/Transform/MeshRenderer/SpriteRenderer/Camera/Light/AudioSource/RigidBody/Collider/RigidBody2D/Collider2D/Joint2D/Joint/CharacterController/WheeledVehicle/Ragdoll/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/Morph/Animation/BlendTree/IK/CompoundCollider/VideoPlayer/Script/SpriteMask/NavAgent/NavMeshVolume/BehaviorTree/VfxEmitter 编辑与组件增删）已接入 |
 | game | `hobi_new_game` | 全部 | 可执行 | - |
 
 M0-13 的 `hbn_full` 是接口聚合 target：`hbn_min` + `hbn_plugin` + `hbg_app`/`ecs_core`/
@@ -128,14 +129,27 @@ M4 起加入 `hbn_render`（TransformSystem、RenderWorld 提取、EcsBatchBuild
 真正的服务模块在 M1/M4 逐步替换这些底层 target。
 
 后置模块：`hbn_streaming`（世界分区/流式/HLOD）、`hbn_terrain`、`hbn_water`、
-`hbn_vegetation`、`hbn_video`、`hbn_net`、`hbn_nav`、`hbn_ai`、`hbn_script_lua`、
-`hbn_script_python`。`hbn_terrain` 已落地 `.hbnterrain` schema、R16/R32
+`hbn_vegetation`、`hbn_video`、`hbn_net`、`hbn_nav`、`hbn_ai`、`hbn_asset_import`、
+`hbn_script_lua`、`hbn_script_python`。`hbn_asset_import` 是离线/编辑器侧 source
+扫描/状态、导入、规则、依赖图和 pack facade；不进入 `hbn_min`，Parcel 缺失时以
+stub 编译，任务见
+`docs/44-asset-pipeline.md`。`hbn_terrain` 已落地 `.hbnterrain` schema、R16/R32
 heightfield、RGBA8 splat 解码、descriptor+payload 装配置、4 级 LOD/skirt 网格、
 CPU 高度采样/LOD 滞回、程序化 mesh 注册、chunk cache 预算、MeshRenderer 实体与
 heightfield 碰撞接线；文件与 `AssetService` 包内 payload 加载、程序化 mesh
 延迟移除队列、自动 LOD 接缝裙边、splat atlas/标准材质已完成，atlas 已按
 固定槽位自动接入 chunk cache；Tier 1 atlas 初始上传与 `imageRevisions` 驱动的
-槽位重传已由双端 render smoke 验证，双端接缝渲染后续。`hbn_vfx` 已进入
+槽位重传已由双端 render smoke 验证，双端接缝渲染后续。
+`hbn_vegetation` 已以 `HBN_ENABLE_VEGETATION` 落地 `.hbnveg` schema 1、
+R8/RGBA8 密度图解码、确定性 jittered-grid 散布、坡度/高度过滤、32 m chunk
+分桶，以及 `VegetationChunkRenderSystem` 的 prototype 合并、material 分组、
+距离 LOD/滞回、`Disabled` 剔除、程序化 mesh/MeshRenderer 接线与已注册 species GUID 的
+CPU prototype 解码，并提供内存/文件/AssetService 包内同步加载、
+`VegetationAsyncLoader` 异步 request/poll、`VegetationPrototypeLoader` species mesh/material
+异步解析、最近优先 100k 实例预算与 cell 重载稳定 key，接 `StreamingService` 生命周期的
+`VegetationCellContentProvider`，以及自动生成 placement/chunk 的
+`VegetationCellRenderer`；session/game/editor PIE 已由 `VegetationRuntime` 组合，
+双端 D3D11 golden 与 gameplay 静态碰撞已接，编辑器基础密度面板已接。`hbn_vfx` 已进入
 A(P1) + B1 阶段（CPU 便携后端批处理/曲线/场景编辑/C# + hdrp `.vfxb` GPU），ecs GPU 仍后置；
 `hbn_streaming` 已有 cell 槽位、`WorldPartition`、`CellState`、`StreamingPlan`、
 `.hbnworld` 解析、同步/异步 `StreamingService` 与 `AssetCellSceneSource`；

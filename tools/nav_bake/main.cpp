@@ -19,6 +19,7 @@
 #include <iostream>
 #include <memory>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -33,6 +34,7 @@ struct Options {
     fs::path scene;
     fs::path meshDir;
     fs::path output;
+    fs::path gridOutputDir;
     hbn::nav::NavMeshBuildSettings settings;
     bool demo = false;
     bool showHelp = false;
@@ -44,13 +46,21 @@ void printUsage() {
               << "options:\n"
               << "  --scene=<file>            engine scene (.hbns/.hbnscene)\n"
               << "  --mesh-dir=<dir>          directory with <guid>.prca MeshAssets\n"
-              << "  --output=<file>           output .hbnnav\n"
+              << "  --output=<file>           output .hbnnav (single tile)\n"
+              << "  --grid-output-dir=<dir>   split into tile_<x>_<y>.hbnnav files\n"
               << "  --agent-radius=<m>        default 0.4\n"
               << "  --agent-height=<m>        default 1.8\n"
               << "  --max-climb=<m>           default 0.4\n"
               << "  --max-slope=<deg>         default 45\n"
               << "  --cell-size=<m>           default 0.3\n"
               << "  --cell-height=<m>         default 0.2\n"
+              << "  --tile-x=<int>            tile grid X (streaming cells)\n"
+              << "  --tile-y=<int>            tile grid Y\n"
+              << "  --tile-layer=<uint>       tile layer\n"
+              << "  --grid-origin-x=<m>       tile grid origin X\n"
+              << "  --grid-origin-z=<m>       tile grid origin Z\n"
+              << "  --grid-tile-width=<m>     tile grid width\n"
+              << "  --grid-tile-height=<m>    tile grid height\n"
               << "  --demo                    bake a flat 20x20 floor\n"
               << "  --help                    show this message\n";
 }
@@ -93,6 +103,8 @@ bool parseOptions(const int argc, char** argv, Options& options) {
             options.meshDir = fs::path(std::string(value));
         } else if (key == "--output") {
             options.output = fs::path(std::string(value));
+        } else if (key == "--grid-output-dir") {
+            options.gridOutputDir = fs::path(std::string(value));
         } else if (key == "--agent-radius") {
             if (!parseFloat(value, options.settings.agentRadius)) {
                 return false;
@@ -113,6 +125,33 @@ bool parseOptions(const int argc, char** argv, Options& options) {
             if (!parseFloat(value, options.settings.cellSize)) {
                 return false;
             }
+        } else if (key == "--tile-x") {
+            options.settings.tileX = std::atoi(std::string(value).c_str());
+        } else if (key == "--tile-y") {
+            options.settings.tileY = std::atoi(std::string(value).c_str());
+        } else if (key == "--grid-origin-x") {
+            if (!parseFloat(value, options.settings.gridOriginX)) {
+                return false;
+            }
+        } else if (key == "--grid-origin-z") {
+            if (!parseFloat(value, options.settings.gridOriginZ)) {
+                return false;
+            }
+        } else if (key == "--grid-tile-width") {
+            if (!parseFloat(value, options.settings.gridTileWidth)) {
+                return false;
+            }
+        } else if (key == "--grid-tile-height") {
+            if (!parseFloat(value, options.settings.gridTileHeight)) {
+                return false;
+            }
+        } else if (key == "--tile-layer") {
+            const int layer = std::atoi(std::string(value).c_str());
+            if (layer < 0) {
+                std::cerr << "--tile-layer must be >= 0\n";
+                return false;
+            }
+            options.settings.tileLayer = static_cast<unsigned>(layer);
         } else if (key == "--cell-height") {
             if (!parseFloat(value, options.settings.cellHeight)) {
                 return false;
@@ -374,8 +413,14 @@ int main(const int argc, char** argv) {
         printUsage();
         return 0;
     }
-    if (options.output.empty() || (!options.demo && options.scene.empty())) {
+    const bool splitGrid = !options.gridOutputDir.empty();
+    if ((!splitGrid && options.output.empty()) || (!options.demo && options.scene.empty())) {
         printUsage();
+        return 1;
+    }
+    if (splitGrid &&
+        (options.settings.gridTileWidth <= 0.0f || options.settings.gridTileHeight <= 0.0f)) {
+        std::cerr << "grid output requires --grid-tile-width and --grid-tile-height\n";
         return 1;
     }
 
@@ -387,6 +432,33 @@ int main(const int argc, char** argv) {
     } else if (!collectSceneGeometry(options, vertices, indices, error)) {
         std::cerr << "navmesh geometry collection failed: " << error << '\n';
         return 1;
+    }
+
+    if (splitGrid) {
+        std::vector<hbn::nav::NavMeshBuildResult> tiles;
+        if (!hbn::nav::buildNavMeshTiles(vertices, indices, options.settings, tiles, &error)) {
+            std::cerr << "navmesh split bake failed: " << error << '\n';
+            return 1;
+        }
+        std::size_t totalBytes = 0;
+        for (const hbn::nav::NavMeshBuildResult& tile : tiles) {
+            std::ostringstream name;
+            name << "tile_" << tile.tileX << '_' << tile.tileY;
+            if (tile.tileLayer != 0) {
+                name << '_' << tile.tileLayer;
+            }
+            name << ".hbnnav";
+            const fs::path path = options.gridOutputDir / name.str();
+            if (!writeFile(path, tile.bytes, error)) {
+                std::cerr << "navmesh tile write failed: " << error << '\n';
+                return 1;
+            }
+            totalBytes += tile.bytes.size();
+        }
+        std::cout << "wrote " << tiles.size() << " tiles to " << options.gridOutputDir.string()
+                  << " bytes=" << totalBytes << " sourceHash=" << std::hex
+                  << tiles.front().sourceHash << std::dec << '\n';
+        return 0;
     }
 
     hbn::nav::NavMeshBuildResult result;

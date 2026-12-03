@@ -234,11 +234,24 @@ bool compressFile(const std::string& input, const std::string& output,
 
     std::size_t originalKeys = 0;
     std::size_t reducedKeys = 0;
-    std::unique_ptr<anim::BoneLocalClip> reduced =
-        reduceClip(*source, settings.epsilon, originalKeys, reducedKeys);
-    const float maxError = clipMaxError(*source, *reduced);
-    if (settings.verify && maxError > settings.epsilon + kVerifySlack) {
-        return fail(error, "keyframe reduction exceeded epsilon");
+    float effectiveEpsilon = settings.epsilon;
+    float maxError = 0.0f;
+    std::uint32_t attempts = 0;
+    std::unique_ptr<anim::BoneLocalClip> reduced;
+    const std::uint32_t maxAttempts =
+        settings.adaptiveEpsilon ? std::max(1u, settings.maxAdaptiveAttempts) : 1u;
+    for (attempts = 1; attempts <= maxAttempts; ++attempts) {
+        reduced = reduceClip(*source, effectiveEpsilon, originalKeys, reducedKeys);
+        maxError = clipMaxError(*source, *reduced);
+        if (!settings.verify || maxError <= effectiveEpsilon + kVerifySlack) {
+            break;
+        }
+        if (!settings.adaptiveEpsilon || attempts == maxAttempts) {
+            return fail(error, "keyframe reduction exceeded epsilon (max error " +
+                                   std::to_string(maxError) + " > " +
+                                   std::to_string(effectiveEpsilon) + ")");
+        }
+        effectiveEpsilon *= std::clamp(settings.adaptiveEpsilonStep, 0.1f, 0.99f);
     }
 
     std::vector<std::uint8_t> payload = anim::encodeClip(*reduced, &error);
@@ -270,7 +283,7 @@ bool compressFile(const std::string& input, const std::string& output,
     header.payloadBytes = storedPayload.size();
     header.originalKeys = originalKeys;
     header.reducedKeys = reducedKeys;
-    header.epsilon = settings.epsilon;
+    header.epsilon = effectiveEpsilon;
     header.payloadHash = hashBytes(storedPayload);
     if (!writePayload(output, header, storedPayload, error))
         return false;
@@ -283,7 +296,9 @@ bool compressFile(const std::string& input, const std::string& output,
     report.reducedKeys = reducedKeys;
     report.chunkCount = chunkCount;
     report.maxError = maxError;
-    report.epsilon = settings.epsilon;
+    report.epsilon = effectiveEpsilon;
+    report.requestedEpsilon = settings.epsilon;
+    report.attempts = attempts;
     return true;
 }
 

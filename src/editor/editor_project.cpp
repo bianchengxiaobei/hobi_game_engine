@@ -98,9 +98,22 @@ JsonValue makeNumber(const double value) {
     return result;
 }
 
+JsonValue makeBool(const bool value) {
+    JsonValue result;
+    result.type = parcel::assets::JsonType::Bool;
+    result.bool_value = value;
+    return result;
+}
+
 JsonValue makeObject() {
     JsonValue result;
     result.type = parcel::assets::JsonType::Object;
+    return result;
+}
+
+JsonValue makeArray() {
+    JsonValue result;
+    result.type = parcel::assets::JsonType::Array;
     return result;
 }
 
@@ -153,6 +166,24 @@ bool readInt(const JsonValue& object, const std::string_view key, int& out, cons
     return true;
 }
 
+bool readBool(const JsonValue& object, const std::string_view key, bool& out, const bool required,
+              const std::string_view field, std::string* error) {
+    const JsonValue* value = object.Find(key);
+    if (value == nullptr) {
+        if (required) {
+            setError(error, "missing required field: " + std::string(field));
+            return false;
+        }
+        return true;
+    }
+    if (!value->IsBool()) {
+        setError(error, std::string(field) + " must be a boolean");
+        return false;
+    }
+    out = value->bool_value;
+    return true;
+}
+
 bool readNumber(const JsonValue& object, const std::string_view key, double& out,
                 const bool required, const double minimum, const double maximum,
                 const std::string_view field, std::string* error) {
@@ -193,6 +224,147 @@ bool readObject(const JsonValue& object, const std::string_view key, const JsonV
     return true;
 }
 
+bool readStringArray(const JsonValue& object, const std::string_view key,
+                     const std::string_view field, std::vector<std::string>& out,
+                     std::string* error) {
+    const JsonValue* value = object.Find(key);
+    if (value == nullptr) {
+        return true;
+    }
+    if (!value->IsArray()) {
+        setError(error, std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value->array_value.size());
+    for (std::size_t index = 0; index < value->array_value.size(); ++index) {
+        const JsonValue& item = value->array_value[index];
+        const std::string itemField = std::string(field) + "[" + std::to_string(index) + "]";
+        if (!item.IsString() || item.string_value.empty()) {
+            setError(error, itemField + " must be a non-empty string");
+            return false;
+        }
+        out.push_back(item.string_value);
+    }
+    return true;
+}
+
+bool readVariantGroups(const JsonValue& object,
+                       std::map<std::string, std::vector<std::string>>& out, std::string* error) {
+    const JsonValue* groups = object.Find("variantGroups");
+    if (groups == nullptr) {
+        return true;
+    }
+    if (!groups->IsObject()) {
+        setError(error, "assets.variantGroups must be an object");
+        return false;
+    }
+    for (const auto& [name, value] : groups->object_value) {
+        if (name.empty()) {
+            setError(error, "assets.variantGroups group name must not be empty");
+            return false;
+        }
+        if (out.contains(name)) {
+            setError(error, "duplicate assets.variantGroups entry: " + name);
+            return false;
+        }
+        if (!value.IsArray()) {
+            setError(error, "assets.variantGroups." + name + " must be an array");
+            return false;
+        }
+        std::vector<std::string> members;
+        members.reserve(value.array_value.size());
+        for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+            const JsonValue& item = value.array_value[index];
+            const std::string itemField =
+                "assets.variantGroups." + name + "[" + std::to_string(index) + "]";
+            if (!item.IsString() || item.string_value.empty()) {
+                setError(error, itemField + " must be a non-empty string");
+                return false;
+            }
+            members.push_back(item.string_value);
+        }
+        out.emplace(name, std::move(members));
+    }
+    return true;
+}
+
+bool isValidVariantName(const std::string_view name) {
+    if (name.empty() || name.size() > 64) {
+        return false;
+    }
+    for (const char value : name) {
+        const bool alpha = (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z');
+        const bool digit = value >= '0' && value <= '9';
+        if (!alpha && !digit && value != '_' && value != '.' && value != '-') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validateVariants(const ProjectAssetsConfig& assets, std::string* error) {
+    for (std::size_t index = 0; index < assets.variants.size(); ++index) {
+        const std::string& name = assets.variants[index];
+        const std::string field = "assets.variants[" + std::to_string(index) + "]";
+        if (!isValidVariantName(name)) {
+            setError(error, field + " must match [A-Za-z0-9_.-]{1,64}");
+            return false;
+        }
+        for (std::size_t previous = 0; previous < index; ++previous) {
+            if (assets.variants[previous] == name) {
+                setError(error, "duplicate variant name: " + name);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool validateVariantGroups(const ProjectAssetsConfig& assets, std::string* error) {
+    for (const auto& [name, members] : assets.variantGroups) {
+        if (name.empty()) {
+            setError(error, "assets.variantGroups group name must not be empty");
+            return false;
+        }
+        if (members.empty()) {
+            setError(error, "assets.variantGroups." + name + " must not be empty");
+            return false;
+        }
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            const std::string field =
+                "assets.variantGroups." + name + "[" + std::to_string(index) + "]";
+            if (members[index].empty()) {
+                setError(error, field + " must not be empty");
+                return false;
+            }
+            if (!validateRelativePath(members[index], field, error)) {
+                return false;
+            }
+            for (std::size_t previous = 0; previous < index; ++previous) {
+                if (members[previous] == members[index]) {
+                    setError(error,
+                             "duplicate asset in variant group " + name + ": " + members[index]);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool validateProjectInput(const ProjectConfig& config, std::string* error) {
+    if (config.input.players < 1 || config.input.players > 64) {
+        setError(error, "input.players must be an integer in [1, 64]");
+        return false;
+    }
+    if (config.input.defaultMap.empty()) {
+        setError(error, "input.defaultMap must not be empty");
+        return false;
+    }
+    return true;
+}
+
 bool validateProjectPaths(const ProjectConfig& config, std::string* error) {
     return validateRelativePath(config.scene, "scene", error) &&
            validateRelativePath(config.assets.source, "assets.source", error) &&
@@ -200,11 +372,16 @@ bool validateProjectPaths(const ProjectConfig& config, std::string* error) {
            validateRelativePath(config.assets.database, "assets.database", error) &&
            validateRelativePath(config.assets.root, "assets.root", error) &&
            validateRelativePath(config.assets.packConfig, "assets.packConfig", error) &&
+           validateRelativePath(config.assets.importRules, "assets.importRules", error) &&
+           validateVariants(config.assets, error) && validateVariantGroups(config.assets, error) &&
            validateRelativePath(config.scripts.project, "scripts.project", error) &&
            validateRelativePath(config.scripts.output, "scripts.output", error) &&
            validateRelativePath(config.scripts.assembly, "scripts.assembly", error) &&
            validateRelativePath(config.scripts.runtimeConfig, "scripts.runtimeConfig", error) &&
            validateRelativePath(config.scripts.bootstrap, "scripts.bootstrap", error) &&
+           validateRelativePath(config.input.asset, "input.asset", error) &&
+           validateRelativePath(config.input.cooked, "input.cooked", error) &&
+           validateRelativePath(config.input.overrides, "input.overrides", error) &&
            validateRelativePath(config.package.output, "package.output", error) &&
            validateRelativePath(config.parcel.importConfig.shaderManifest,
                                 "parcel.import.shaderManifest", error) &&
@@ -247,7 +424,12 @@ bool parseProject(const JsonValue& root, ProjectConfig& config, std::string* err
             !readString(*assets, "version", config.assets.version, false, "assets.version",
                         error) ||
             !readString(*assets, "packConfig", config.assets.packConfig, false, "assets.packConfig",
-                        error)) {
+                        error) ||
+            !readString(*assets, "importRules", config.assets.importRules, false,
+                        "assets.importRules", error) ||
+            !readStringArray(*assets, "variants", "assets.variants", config.assets.variants,
+                             error) ||
+            !readVariantGroups(*assets, config.assets.variantGroups, error)) {
             return false;
         }
     }
@@ -267,6 +449,36 @@ bool parseProject(const JsonValue& root, ProjectConfig& config, std::string* err
                         "scripts.runtimeConfig", error) ||
             !readString(*scripts, "bootstrap", config.scripts.bootstrap, false, "scripts.bootstrap",
                         error)) {
+            return false;
+        }
+    }
+
+    const JsonValue* input = nullptr;
+    if (!readObject(root, "input", input, false, "input", error)) {
+        return false;
+    }
+    if (input != nullptr) {
+        if (!readString(*input, "asset", config.input.asset, false, "input.asset", error) ||
+            !readString(*input, "cooked", config.input.cooked, false, "input.cooked", error) ||
+            !readString(*input, "overrides", config.input.overrides, false, "input.overrides",
+                        error) ||
+            !readInt(*input, "players", config.input.players, false, 1, 64, "input.players",
+                     error) ||
+            !readString(*input, "defaultMap", config.input.defaultMap, false, "input.defaultMap",
+                        error)) {
+            return false;
+        }
+
+        const JsonValue* backends = nullptr;
+        if (!readObject(*input, "backends", backends, false, "input.backends", error)) {
+            return false;
+        }
+        if (backends != nullptr && (!readBool(*backends, "rawInput", config.input.backends.rawInput,
+                                              false, "input.backends.rawInput", error) ||
+                                    !readBool(*backends, "xinput", config.input.backends.xinput,
+                                              false, "input.backends.xinput", error) ||
+                                    !readBool(*backends, "hid", config.input.backends.hid, false,
+                                              "input.backends.hid", error))) {
             return false;
         }
     }
@@ -333,7 +545,7 @@ bool parseProject(const JsonValue& root, ProjectConfig& config, std::string* err
         return false;
     }
 
-    if (!validateProjectPaths(config, error)) {
+    if (!validateProjectInput(config, error) || !validateProjectPaths(config, error)) {
         return false;
     }
 
@@ -382,6 +594,13 @@ bool parseToolchain(const JsonValue& root, ToolchainConfig& config, std::string*
     return true;
 }
 
+bool hasInputConfig(const ProjectConfig& config) {
+    return !config.input.asset.empty() || !config.input.cooked.empty() ||
+           !config.input.overrides.empty() || config.input.players != 1 ||
+           !config.input.backends.rawInput || !config.input.backends.xinput ||
+           !config.input.backends.hid || config.input.defaultMap != "Player";
+}
+
 JsonValue projectJson(const ProjectConfig& config) {
     JsonValue root = makeObject();
     addMember(root, "schema", makeNumber(config.schema));
@@ -406,6 +625,29 @@ JsonValue projectJson(const ProjectConfig& config) {
     addMember(assetsValue, "package", makeString(assets.package));
     addMember(assetsValue, "version", makeString(assets.version));
     addMember(assetsValue, "packConfig", makeString(assets.packConfig));
+    if (!assets.importRules.empty()) {
+        addMember(assetsValue, "importRules", makeString(assets.importRules));
+    }
+    if (!assets.variants.empty()) {
+        JsonValue variantsValue = makeArray();
+        variantsValue.array_value.reserve(assets.variants.size());
+        for (const std::string& name : assets.variants) {
+            variantsValue.array_value.push_back(makeString(name));
+        }
+        addMember(assetsValue, "variants", std::move(variantsValue));
+    }
+    if (!assets.variantGroups.empty()) {
+        JsonValue groupsValue = makeObject();
+        for (const auto& [name, members] : assets.variantGroups) {
+            JsonValue membersValue = makeArray();
+            membersValue.array_value.reserve(members.size());
+            for (const std::string& member : members) {
+                membersValue.array_value.push_back(makeString(member));
+            }
+            addMember(groupsValue, name, std::move(membersValue));
+        }
+        addMember(assetsValue, "variantGroups", std::move(groupsValue));
+    }
     addMember(root, "assets", std::move(assetsValue));
 
     if (!config.scripts.project.empty() || !config.scripts.output.empty() ||
@@ -418,6 +660,27 @@ JsonValue projectJson(const ProjectConfig& config) {
         addMember(scriptsValue, "runtimeConfig", makeString(config.scripts.runtimeConfig));
         addMember(scriptsValue, "bootstrap", makeString(config.scripts.bootstrap));
         addMember(root, "scripts", std::move(scriptsValue));
+    }
+
+    if (hasInputConfig(config)) {
+        JsonValue inputValue = makeObject();
+        if (!config.input.asset.empty()) {
+            addMember(inputValue, "asset", makeString(config.input.asset));
+        }
+        if (!config.input.cooked.empty()) {
+            addMember(inputValue, "cooked", makeString(config.input.cooked));
+        }
+        if (!config.input.overrides.empty()) {
+            addMember(inputValue, "overrides", makeString(config.input.overrides));
+        }
+        addMember(inputValue, "players", makeNumber(config.input.players));
+        JsonValue backendsValue = makeObject();
+        addMember(backendsValue, "rawInput", makeBool(config.input.backends.rawInput));
+        addMember(backendsValue, "xinput", makeBool(config.input.backends.xinput));
+        addMember(backendsValue, "hid", makeBool(config.input.backends.hid));
+        addMember(inputValue, "backends", std::move(backendsValue));
+        addMember(inputValue, "defaultMap", makeString(config.input.defaultMap));
+        addMember(root, "input", std::move(inputValue));
     }
 
     JsonValue runValue = makeObject();
@@ -526,7 +789,7 @@ bool ProjectConfig::save(const std::string_view path, platform::IFileSystem& fil
         setError(error, "project requires non-empty name, scene, and assets.source");
         return false;
     }
-    if (!validateProjectPaths(*this, error)) {
+    if (!validateProjectInput(*this, error) || !validateProjectPaths(*this, error)) {
         return false;
     }
     if (!createParentDirectories(files, path, error)) {
@@ -599,6 +862,15 @@ ProjectDoctorReport ProjectConfig::doctor(const ToolchainConfig* toolchain) cons
     addCheck("scene", scene, true, false);
     addCheck("assets.source", assets.source, true, true);
     addCheck("assets.packConfig", assets.packConfig, true, false);
+    if (!assets.importRules.empty()) {
+        addCheck("assets.importRules", assets.importRules, true, false);
+    }
+    for (const auto& [groupName, members] : assets.variantGroups) {
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            addCheck("assets.variantGroups." + groupName + "[" + std::to_string(index) + "]",
+                     members[index], true, false);
+        }
+    }
     addCheck("parcel.pack.config", parcel.packConfig.config, true, false);
     if (!scripts.project.empty()) {
         addCheck("scripts.project", scripts.project, true, false);
@@ -624,6 +896,15 @@ ProjectDoctorReport ProjectConfig::doctor(const ToolchainConfig* toolchain) cons
     }
     if (!assets.root.empty()) {
         addCheck("assets.root", assets.root, false, true);
+    }
+    if (!input.asset.empty()) {
+        addCheck("input.asset", input.asset, input.cooked.empty(), false);
+    }
+    if (!input.cooked.empty()) {
+        addCheck("input.cooked", input.cooked, false, false);
+    }
+    if (!input.overrides.empty()) {
+        addCheck("input.overrides", input.overrides, false, false);
     }
     if (!scripts.output.empty()) {
         addCheck("scripts.output", scripts.output, false, true);

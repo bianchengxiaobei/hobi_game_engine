@@ -1,5 +1,8 @@
 # 06 资产与场景
 
+> 后 Beta 资产管线（导入设置/依赖图/运行时变体/`.hbnmaterial` 材质源/自动 LOD）的
+> 需求、schema、任务与验收见 `docs/44-asset-pipeline.md`（D050/D051）。
+
 ## 1. Parcel 使用范围
 
 | Parcel target | 引擎用途 | 链接方 |

@@ -11,7 +11,7 @@ namespace Hobi.Scripting;
 public static unsafe class Bootstrap
 {
     private const int MaxConsecutiveFailures = 5;
-    private const uint ScriptHostAbiVersion = 7;
+    private const uint ScriptHostAbiVersion = 8;
 
     private static Dictionary<int, InstanceRecord> _instances = new();
     private static Dictionary<string, Type> _types = new(StringComparer.Ordinal);
@@ -127,6 +127,47 @@ public static unsafe class Bootstrap
             int*, int> Physics2DContactV2;
         public delegate* unmanaged[Cdecl]<int, ulong*, ulong*, float*, float*, float*, float*, int*,
             int*, int> Physics2DContactEventV2;
+        public delegate* unmanaged[Cdecl]<uint, uint, int, int> Physics2DLayerCollision;
+        public delegate* unmanaged[Cdecl]<uint, uint, int> Physics2DLayerCollisionQuery;
+        public delegate* unmanaged[Cdecl]<ulong, ulong, Vehicle2DWheelV1*, int, uint, float, float,
+            int> Physics2DVehicle;
+        public delegate* unmanaged[Cdecl]<byte*, int, ulong, float*, float*, float*, ulong*, int>
+            CreateEntity;
+        public delegate* unmanaged[Cdecl]<ulong, uint, byte*, int, int> AddComponent;
+        public delegate* unmanaged[Cdecl]<ulong, uint, int> RemoveComponent;
+        public delegate* unmanaged[Cdecl]<ulong, byte*, int, int> GetEntityName;
+        public delegate* unmanaged[Cdecl]<ulong, byte*, int, int> SetEntityName;
+        public delegate* unmanaged[Cdecl]<byte*, int, ulong*, int> FindEntityByName;
+        public delegate* unmanaged[Cdecl]<uint, int> ComponentCount;
+        public delegate* unmanaged[Cdecl]<uint, ulong*, int, int> QueryComponent;
+        public delegate* unmanaged[Cdecl]<ulong, ulong*, int> GetParent;
+        public delegate* unmanaged[Cdecl]<ulong, ulong, int, int> SetParent;
+        public delegate* unmanaged[Cdecl]<ulong, ulong*, int, int> GetChildren;
+        public delegate* unmanaged[Cdecl]<ulong, byte*, int, int> AttachScript;
+        public delegate* unmanaged[Cdecl]<ulong, int> DetachScript;
+        public delegate* unmanaged[Cdecl]<byte*, int, int> PrefabExists;
+        public delegate* unmanaged[Cdecl]<byte*, int, ulong, float*, float*, float*, ulong*, int>
+            PrefabInstantiate;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    internal struct Vehicle2DWheelV1
+    {
+        public ulong Wheel;
+        public float AnchorAX;
+        public float AnchorAY;
+        public float AnchorBX;
+        public float AnchorBY;
+        public float AxisX;
+        public float AxisY;
+        public float Frequency;
+        public float Damping;
+        public float MinLimit;
+        public float MaxLimit;
+        public float MaxMotorTorque;
+        public byte EnableLimit;
+        public byte EnableMotor;
+        public byte Drive;
     }
 
     private sealed class FieldRecord
@@ -193,7 +234,7 @@ public static unsafe class Bootstrap
         }
 
         var api = (HostApiV1*)apiPointer;
-        if (api->Size < (uint)sizeof(HostApiV1))
+        if (api->Size != (uint)sizeof(HostApiV1))
         {
             return -2;
         }
@@ -251,6 +292,7 @@ public static unsafe class Bootstrap
 
         var bytes = new byte[length];
         Marshal.Copy((IntPtr)data, bytes, 0, length);
+        Time.Reset();
         return LoadAssembly(bytes, preserve: false);
     }
 
@@ -605,6 +647,130 @@ public static unsafe class Bootstrap
 
         var copy = value;
         return _api.ComponentSet(entity, typeId, (byte*)&copy, sizeof(T)) != 0;
+    }
+
+    public static bool AddComponent<T>(ulong entity, uint typeId, in T value)
+        where T : unmanaged
+    {
+        if (_api.AddComponent == null)
+        {
+            return false;
+        }
+
+        var copy = value;
+        return _api.AddComponent(entity, typeId, (byte*)&copy, sizeof(T)) != 0;
+    }
+
+    public static bool RemoveComponent(ulong entity, uint typeId)
+    {
+        return _api.RemoveComponent != null && _api.RemoveComponent(entity, typeId) != 0;
+    }
+
+    internal static int ComponentCount(uint typeId)
+    {
+        return _api.ComponentCount != null ? _api.ComponentCount(typeId) : 0;
+    }
+
+    internal static unsafe string GetEntityName(ulong entity)
+    {
+        if (_api.GetEntityName == null)
+        {
+            return string.Empty;
+        }
+
+        var length = _api.GetEntityName(entity, null, 0);
+        if (length <= 0)
+        {
+            return string.Empty;
+        }
+
+        var bytes = new byte[length];
+        fixed (byte* pointer = bytes)
+        {
+            _api.GetEntityName(entity, pointer, length);
+        }
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    internal static unsafe bool SetEntityName(ulong entity, string name)
+    {
+        if (_api.SetEntityName == null)
+        {
+            return false;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(name ?? string.Empty);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.SetEntityName(entity, pointer, bytes.Length) != 0;
+        }
+    }
+
+    internal static ulong GetParent(ulong entity)
+    {
+        if (_api.GetParent == null)
+        {
+            return 0;
+        }
+
+        ulong parent = 0;
+        return _api.GetParent(entity, &parent) != 0 ? parent : 0;
+    }
+
+    internal static bool SetParent(ulong child, ulong parent, bool keepWorld)
+    {
+        return _api.SetParent != null &&
+               _api.SetParent(child, parent, keepWorld ? 1 : 0) != 0;
+    }
+
+    internal static unsafe int GetChildren(ulong entity, Entity[] results)
+    {
+        if (_api.GetChildren == null || results == null)
+        {
+            return 0;
+        }
+
+        if (results.Length == 0)
+        {
+            return _api.GetChildren(entity, null, 0);
+        }
+
+        var ids = new ulong[results.Length];
+        fixed (ulong* pointer = ids)
+        {
+            var total = _api.GetChildren(entity, pointer, ids.Length);
+            var count = Math.Min(total, ids.Length);
+            for (var index = 0; index < count; ++index)
+            {
+                results[index] = new Entity(ids[index]);
+            }
+            return total;
+        }
+    }
+
+    internal static unsafe int QueryComponents(uint typeId, Entity[] results)
+    {
+        if (_api.QueryComponent == null || results == null)
+        {
+            return 0;
+        }
+
+        if (results.Length == 0)
+        {
+            return _api.QueryComponent(typeId, null, 0);
+        }
+
+        var ids = new ulong[results.Length];
+        fixed (ulong* pointer = ids)
+        {
+            var total = _api.QueryComponent(typeId, pointer, ids.Length);
+            var count = Math.Min(total, ids.Length);
+            for (var index = 0; index < count; ++index)
+            {
+                results[index] = new Entity(ids[index]);
+            }
+            return total;
+        }
     }
 
     private static string PropertyName(ulong entity, int index)
@@ -1584,6 +1750,57 @@ public static unsafe class Bootstrap
             settings.CollideConnected ? 1 : 0) != 0;
     }
 
+    internal static bool Physics2DLayerCollisionCall(uint layerA, uint layerB, bool enabled)
+    {
+        return _api.Physics2DLayerCollision != null &&
+               _api.Physics2DLayerCollision(layerA, layerB, enabled ? 1 : 0) != 0;
+    }
+
+    internal static bool Physics2DLayerCollisionQuery(uint layerA, uint layerB)
+    {
+        return _api.Physics2DLayerCollisionQuery != null &&
+               _api.Physics2DLayerCollisionQuery(layerA, layerB) != 0;
+    }
+
+    internal static unsafe bool Physics2DVehicleCall(ulong vehicle, ulong chassis,
+        Vehicle2DWheelSettings[] wheels, float motorSpeed, float maxMotorTorque, uint operation)
+    {
+        if (_api.Physics2DVehicle == null || wheels.Length > 64)
+        {
+            return false;
+        }
+
+        var nativeWheels = new Vehicle2DWheelV1[wheels.Length];
+        for (var index = 0; index < wheels.Length; ++index)
+        {
+            var wheel = wheels[index];
+            nativeWheels[index] = new Vehicle2DWheelV1
+            {
+                Wheel = wheel.Wheel.Id,
+                AnchorAX = wheel.AnchorA.X,
+                AnchorAY = wheel.AnchorA.Y,
+                AnchorBX = wheel.AnchorB.X,
+                AnchorBY = wheel.AnchorB.Y,
+                AxisX = wheel.Axis.X,
+                AxisY = wheel.Axis.Y,
+                Frequency = wheel.Frequency,
+                Damping = wheel.Damping,
+                MinLimit = wheel.MinLimit,
+                MaxLimit = wheel.MaxLimit,
+                MaxMotorTorque = wheel.MaxMotorTorque,
+                EnableLimit = wheel.EnableLimit ? (byte)1 : (byte)0,
+                EnableMotor = wheel.EnableMotor ? (byte)1 : (byte)0,
+                Drive = wheel.Drive ? (byte)1 : (byte)0
+            };
+        }
+
+        fixed (Vehicle2DWheelV1* data = nativeWheels)
+        {
+            return _api.Physics2DVehicle(vehicle, chassis, data, wheels.Length, operation,
+                motorSpeed, maxMotorTorque) != 0;
+        }
+    }
+
     internal static int Physics2DContactCount()
     {
         return _api.Physics2DContactCount != null ? _api.Physics2DContactCount() : 0;
@@ -1913,9 +2130,49 @@ public static unsafe class Bootstrap
         return _api.EntityAlive != null && _api.EntityAlive(entity) != 0;
     }
 
+    internal static unsafe ulong CreateEntity(string? name, ulong parent, Vector3 position,
+        Quaternion rotation, Vector3 scale)
+    {
+        if (_api.CreateEntity == null)
+        {
+            return 0;
+        }
+
+        var nameBytes = name == null ? null : Encoding.UTF8.GetBytes(name);
+        var positionValues = new[] { position.X, position.Y, position.Z };
+        var rotationValues = new[] { rotation.X, rotation.Y, rotation.Z, rotation.W };
+        var scaleValues = new[] { scale.X, scale.Y, scale.Z };
+        fixed (byte* namePointer = nameBytes)
+        fixed (float* positionPointer = positionValues)
+        fixed (float* rotationPointer = rotationValues)
+        fixed (float* scalePointer = scaleValues)
+        {
+            ulong entity = 0;
+            return _api.CreateEntity(namePointer, nameBytes?.Length ?? 0, parent, positionPointer,
+                rotationPointer, scalePointer, &entity) != 0
+                ? entity
+                : 0;
+        }
+    }
+
     internal static bool DestroyEntity(ulong entity)
     {
         return _api.DestroyEntity != null && _api.DestroyEntity(entity) != 0;
+    }
+
+    internal static unsafe ulong FindEntityByName(string name)
+    {
+        if (_api.FindEntityByName == null || name == null)
+        {
+            return 0;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(name);
+        fixed (byte* pointer = bytes)
+        {
+            ulong entity = 0;
+            return _api.FindEntityByName(pointer, bytes.Length, &entity) != 0 ? entity : 0;
+        }
     }
 
     internal static void LogMessage(string message)

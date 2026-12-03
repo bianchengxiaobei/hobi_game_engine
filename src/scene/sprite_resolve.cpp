@@ -60,6 +60,20 @@ const Mat4* entityWorldMatrix(const entt::registry& registry, const entt::entity
 
 } // namespace
 
+SpriteLighting resolveSpriteLighting(const asset::SpriteView& view,
+                                     const SpriteRenderer& renderer) {
+    SpriteLighting lighting;
+    lighting.lit = renderer.lit;
+    lighting.normalMapStrength = renderer.normalMapStrength;
+    for (const asset::SpriteSecondaryTextureView& secondary : view.secondaryTextures) {
+        if (secondary.valid && secondary.name == "_NormalMap") {
+            lighting.normalImageIndex = static_cast<std::int32_t>(secondary.imageIndex);
+            break;
+        }
+    }
+    return lighting;
+}
+
 struct SpriteResolveSystem::Impl {
     struct LoadedSprite {
         asset::AssetHandle handle;
@@ -152,6 +166,61 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
         return view;
     };
 
+    const auto resolveSkinQuads = [&](const entt::entity entity, const asset::SpriteView& view,
+                                      const SpriteRenderer& renderer, const Mat4& worldMatrix,
+                                      const SpriteGeometry& geometry,
+                                      std::vector<SpriteSkinQuad>& skinnedQuads) {
+        skinnedQuads.clear();
+        const SkinBinding* binding = registryWorld.try_get<SkinBinding>(entity);
+        if (binding == nullptr || binding->joints.empty() || view.bones.empty() ||
+            view.skin.vertices.empty()) {
+            return false;
+        }
+        std::vector<Mat4> bindMatrices;
+        if (!buildSpriteBoneBindMatrices(view, worldMatrix, geometry.targetSize, bindMatrices,
+                                         nullptr)) {
+            return false;
+        }
+        std::vector<Mat4> boneWorld(view.bones.size(), Mat4::identity());
+        bool matched = false;
+        for (std::size_t boneIndex = 0; boneIndex < view.bones.size(); ++boneIndex) {
+            boneWorld[boneIndex] = bindMatrices[boneIndex];
+            const asset::SpriteBoneView& bone = view.bones[boneIndex];
+            entt::entity joint = entt::null;
+            for (const PersistentId jointId : binding->joints) {
+                const entt::entity candidate = world.lookup(jointId);
+                if (candidate == entt::null) {
+                    continue;
+                }
+                const Name* name = registryWorld.try_get<Name>(candidate);
+                if (name != nullptr && (name->value == bone.name || name->value == bone.id)) {
+                    joint = candidate;
+                    break;
+                }
+            }
+            if (joint == entt::null && binding->joints.size() == view.bones.size()) {
+                const entt::entity candidate = world.lookup(binding->joints[boneIndex]);
+                if (candidate != entt::null) {
+                    joint = candidate;
+                }
+            }
+            if (joint != entt::null) {
+                if (const Mat4* jointWorld = entityWorldMatrix(registryWorld, joint);
+                    jointWorld != nullptr) {
+                    boneWorld[boneIndex] = *jointWorld;
+                    matched = true;
+                }
+            }
+        }
+        if (!matched || !buildSpriteSkinGeometry(view, geometry, worldMatrix, renderer.flipX,
+                                                 renderer.flipY, boneWorld, skinnedQuads,
+                                                 nullptr)) {
+            skinnedQuads.clear();
+            return false;
+        }
+        return true;
+    };
+
     struct ResolvedMask {
         SpriteMaskRange range;
         std::vector<hbg::render::Sprite> sources;
@@ -188,16 +257,22 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
         if (geometry.quads.empty()) {
             continue;
         }
+        std::vector<SpriteSkinQuad> skinnedQuads;
+        resolveSkinQuads(entity, *view, sourceRenderer, *worldMatrix, geometry, skinnedQuads);
+        std::vector<SpriteMaskSourceQuad> sourceQuads;
+        std::string sourceError;
+        if (!buildSpriteMaskSourceQuads(geometry, *worldMatrix, skinnedQuads, sourceQuads,
+                                        &sourceError)) {
+            ++impl_->stats.skipped;
+            continue;
+        }
         ResolvedMask resolved;
         resolved.range.sortingLayer = sourceRenderer.sortingLayer;
         resolved.range.sortingOrder = sourceRenderer.sortingOrder;
         resolved.range.frontRange = mask.frontRange;
         resolved.range.backRange = mask.backRange;
         resolved.range.enabled = mask.enabled;
-        for (const SpriteGeometryQuad& quad : geometry.quads) {
-            if (quad.rect.z <= 0.0f || quad.rect.w <= 0.0f) {
-                continue;
-            }
+        for (const SpriteMaskSourceQuad& quad : sourceQuads) {
             hbg::render::Sprite source;
             source.imageIndex = static_cast<int>(view->imageIndex);
             source.uvRect = hbg::Vec4{quad.uvRect.x, quad.uvRect.y, quad.uvRect.z, quad.uvRect.w};
@@ -211,25 +286,13 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
             source.alphaCutoff = mask.alphaCutoff;
             source.maskSource = true;
             source.maskCutoff = mask.alphaCutoff;
-            const Vec3 corners[4] = {
-                hbg::transformPoint(source.world, hbg::Vec3{quad.rect.x, quad.rect.y, 0.0f}),
-                hbg::transformPoint(source.world,
-                                    hbg::Vec3{quad.rect.x + quad.rect.z, quad.rect.y, 0.0f}),
-                hbg::transformPoint(source.world, hbg::Vec3{quad.rect.x + quad.rect.z,
-                                                             quad.rect.y + quad.rect.w, 0.0f}),
-                hbg::transformPoint(source.world,
-                                    hbg::Vec3{quad.rect.x, quad.rect.y + quad.rect.w, 0.0f}),
-            };
-            source.worldBounds.min = corners[0];
-            source.worldBounds.max = corners[0];
-            for (const Vec3& corner : corners) {
-                source.worldBounds.min.x = std::min(source.worldBounds.min.x, corner.x);
-                source.worldBounds.min.y = std::min(source.worldBounds.min.y, corner.y);
-                source.worldBounds.min.z = std::min(source.worldBounds.min.z, corner.z);
-                source.worldBounds.max.x = std::max(source.worldBounds.max.x, corner.x);
-                source.worldBounds.max.y = std::max(source.worldBounds.max.y, corner.y);
-                source.worldBounds.max.z = std::max(source.worldBounds.max.z, corner.z);
+            source.lit = false;
+            if (quad.skinned) {
+                source.customGeometry = true;
+                source.vertices = quad.vertices;
             }
+            source.worldBounds.min = quad.boundsMin;
+            source.worldBounds.max = quad.boundsMax;
             resolved.sources.push_back(source);
         }
         if (!resolved.sources.empty()) {
@@ -322,52 +385,9 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
             continue;
         }
         std::vector<SpriteSkinQuad> skinnedQuads;
-        bool skinActive = false;
-        if (const SkinBinding* binding = registryWorld.try_get<SkinBinding>(entity);
-            binding != nullptr && !binding->joints.empty() && !view->bones.empty() &&
-            !view->skin.vertices.empty()) {
-            std::vector<Mat4> bindMatrices;
-            if (buildSpriteBoneBindMatrices(*view, *worldMatrix, geometry.targetSize, bindMatrices,
-                                            nullptr)) {
-                std::vector<Mat4> boneWorld(view->bones.size(), Mat4::identity());
-                bool matched = false;
-                for (std::size_t boneIndex = 0; boneIndex < view->bones.size(); ++boneIndex) {
-                    boneWorld[boneIndex] = bindMatrices[boneIndex];
-                    const asset::SpriteBoneView& bone = view->bones[boneIndex];
-                    entt::entity joint = entt::null;
-                    for (const PersistentId jointId : binding->joints) {
-                        const entt::entity candidate = world.lookup(jointId);
-                        if (candidate == entt::null) {
-                            continue;
-                        }
-                        const Name* name = registryWorld.try_get<Name>(candidate);
-                        if (name != nullptr &&
-                            (name->value == bone.name || name->value == bone.id)) {
-                            joint = candidate;
-                            break;
-                        }
-                    }
-                    if (joint == entt::null && binding->joints.size() == view->bones.size()) {
-                        const entt::entity candidate = world.lookup(binding->joints[boneIndex]);
-                        if (candidate != entt::null) {
-                            joint = candidate;
-                        }
-                    }
-                    if (joint != entt::null) {
-                        if (const Mat4* jointWorld = entityWorldMatrix(registryWorld, joint);
-                            jointWorld != nullptr) {
-                            boneWorld[boneIndex] = *jointWorld;
-                            matched = true;
-                        }
-                    }
-                }
-                if (matched &&
-                    buildSpriteSkinGeometry(*view, geometry, *worldMatrix, renderer.flipX,
-                                            renderer.flipY, boneWorld, skinnedQuads, nullptr)) {
-                    skinActive = true;
-                }
-            }
-        }
+        const bool skinActive =
+            resolveSkinQuads(entity, *view, renderer, *worldMatrix, geometry, skinnedQuads);
+        const SpriteLighting lighting = resolveSpriteLighting(*view, renderer);
         const hbg::Vec3 sortPosition = hbg::transformPoint(
             *worldMatrix, hbg::Vec3{geometry.sortOffset.x, geometry.sortOffset.y, 0.0f});
         for (std::size_t quadIndex = 0; quadIndex < geometry.quads.size(); ++quadIndex) {
@@ -392,6 +412,10 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
             sprite.alphaCutoff = renderer.alphaCutoff;
             sprite.maskMode = maskMode;
             sprite.maskDepth = maskDepth;
+            sprite.lit = lighting.lit;
+            sprite.lightLayerMask = renderer.lightLayerMask;
+            sprite.normalImageIndex = lighting.normalImageIndex;
+            sprite.normalMapStrength = lighting.normalMapStrength;
             for (const asset::SpriteSecondaryTextureView& secondary : view->secondaryTextures) {
                 if (!secondary.valid || secondary.slot >= sprite.secondaryImageIndices.size()) {
                     continue;

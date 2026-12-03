@@ -126,9 +126,8 @@ bool validateNavMeshAsset(const fs::path& path, std::string& error) {
     }
     file.seekg(0, std::ios::end);
     const std::streamoff size = file.tellg();
-    constexpr std::uint64_t headerSize = 64;
     constexpr std::uint64_t trailerSize = 8;
-    if (size < 0 || static_cast<std::uint64_t>(size) < headerSize + trailerSize) {
+    if (size < 0 || static_cast<std::uint64_t>(size) < 64 + trailerSize) {
         error = "navmesh asset is too small: " + path.string();
         return false;
     }
@@ -143,13 +142,16 @@ bool validateNavMeshAsset(const fs::path& path, std::string& error) {
     std::uint32_t version = 0;
     std::uint32_t tileCount = 0;
     std::uint32_t tileSize = 0;
-    if (!readLittleEndianU32(file, 8, version) || version != 1 ||
-        !readLittleEndianU32(file, 44, tileCount) || tileCount != 1 ||
-        !readLittleEndianU32(file, 60, tileSize) || tileSize == 0 ||
+    if (!readLittleEndianU32(file, 8, version) || (version != 1 && version != 2) ||
+        (version == 1 && !readLittleEndianU32(file, 44, tileCount)) ||
+        (version == 2 && !readLittleEndianU32(file, 60, tileCount)) || tileCount != 1 ||
+        (version == 1 && !readLittleEndianU32(file, 60, tileSize)) ||
+        (version == 2 && !readLittleEndianU32(file, 76, tileSize)) || tileSize == 0 ||
         tileSize > 64U * 1024U * 1024U) {
         error = "navmesh asset header is invalid: " + path.string();
         return false;
     }
+    const std::uint64_t headerSize = version == 2 ? 80 : 64;
     if (static_cast<std::uint64_t>(size) != headerSize + tileSize + trailerSize) {
         error = "navmesh asset size does not match its tile payload: " + path.string();
         return false;

@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -310,6 +311,130 @@ TEST_CASE("video system decodes asynchronously and exposes the current frame") {
     CHECK(system.update(world, 0.0f));
     waitForVideoFrame(world, system, id);
     CHECK_FALSE(system.playerStatus(id).finished);
+}
+
+TEST_CASE("video system restarts across ten lifecycle cycles") {
+    const std::string path = fixture("vp90-2-02-size-64x64.webm").string();
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        hbn::World world;
+        hbn::video::VideoSystem system;
+        const hbn::PersistentId id = world.commands().create(
+            hbn::PersistentId::invalid(), [&world, &path](const entt::entity entity) {
+                hbn::VideoPlayer player;
+                player.assetPath = path;
+                player.playOnAwake = true;
+                world.registry().emplace<hbn::VideoPlayer>(entity, std::move(player));
+            });
+        world.commands().flush(world.registry());
+
+        waitForVideoFrame(world, system, id);
+        const hbn::video::VideoPlayerStatus status = system.playerStatus(id);
+        CAPTURE(cycle);
+        CHECK(status.ready);
+        CHECK(status.duration > 0.0);
+
+        system.reset();
+        CHECK_FALSE(system.playerStatus(id).ready);
+    }
+}
+
+TEST_CASE("video system plays a user-provided webm file") {
+#if defined(_MSC_VER)
+    char* fileValue = nullptr;
+    std::size_t fileSize = 0;
+    _dupenv_s(&fileValue, &fileSize, "HBN_VIDEO_PLAY_FILE");
+    const std::string userFile = fileValue != nullptr ? fileValue : "";
+    std::free(fileValue);
+#else
+    const char* fileValue = std::getenv("HBN_VIDEO_PLAY_FILE");
+    const std::string userFile = fileValue != nullptr ? fileValue : "";
+#endif
+    if (userFile.empty()) {
+        MESSAGE("set HBN_VIDEO_PLAY_FILE=<path.webm> to test a local file");
+        return;
+    }
+
+    hbn::World world;
+    hbn::video::VideoSystem system;
+    const hbn::PersistentId id = world.commands().create(
+        hbn::PersistentId::invalid(), [&world, &userFile](const entt::entity entity) {
+            hbn::VideoPlayer player;
+            player.assetPath = userFile;
+            player.playOnAwake = true;
+            player.loop = true;
+            world.registry().emplace<hbn::VideoPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    std::string error;
+    hbn::video::VideoPlayerStatus status;
+    for (int attempt = 0; attempt < 2000; ++attempt) {
+        REQUIRE_MESSAGE(system.update(world, 1.0F / 60.0F, &error), error);
+        status = system.playerStatus(id);
+        if (status.ready) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE_MESSAGE(status.ready, error);
+    CHECK(status.duration > 0.0);
+    for (int frame = 0; frame < 120; ++frame) {
+        REQUIRE(system.update(world, 1.0F / 60.0F, &error));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    waitForVideoFrame(world, system, id);
+    status = system.playerStatus(id);
+    CHECK(status.ready);
+    CHECK(status.time >= 0.0);
+    CHECK(status.frameSerial > 0);
+}
+
+TEST_CASE("video system soaks thirty minutes of simulated playback") {
+#if defined(_MSC_VER)
+    char* soakValue = nullptr;
+    std::size_t soakSize = 0;
+    _dupenv_s(&soakValue, &soakSize, "HBN_VIDEO_SOAK");
+    const bool soakEnabled = soakValue != nullptr;
+    std::free(soakValue);
+#else
+    const bool soakEnabled = std::getenv("HBN_VIDEO_SOAK") != nullptr;
+#endif
+    if (!soakEnabled) {
+        MESSAGE("set HBN_VIDEO_SOAK=1 to run the 30-minute simulated soak");
+        return;
+    }
+
+    hbn::World world;
+    hbn::video::VideoSystem system;
+    const std::string path = fixture("vp90-2-02-size-64x64.webm").string();
+    const hbn::PersistentId id = world.commands().create(
+        hbn::PersistentId::invalid(), [&world, &path](const entt::entity entity) {
+            hbn::VideoPlayer player;
+            player.assetPath = path;
+            player.playOnAwake = true;
+            player.loop = true;
+            world.registry().emplace<hbn::VideoPlayer>(entity, std::move(player));
+        });
+    world.commands().flush(world.registry());
+
+    waitForVideoFrame(world, system, id);
+    hbn::VideoPlayer& player = world.registry().get<hbn::VideoPlayer>(world.lookup(id));
+    constexpr int kFrames = 30 * 60 * 60;
+    for (int frame = 0; frame < kFrames; ++frame) {
+        if (frame % 3600 == 0) {
+            player.seekRequested = true;
+            player.seekTime = 0.0;
+        }
+        REQUIRE(system.update(world, 1.0F / 60.0F));
+        if (frame % 600 == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    waitForVideoFrame(world, system, id);
+    const hbn::video::VideoPlayerStatus status = system.playerStatus(id);
+    CHECK(status.ready);
+    CHECK(status.duration > 0.0);
+    CHECK(status.time >= 0.0);
 }
 
 TEST_CASE("video decoder rejects non-VP9 video codecs") {

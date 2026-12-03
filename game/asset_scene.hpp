@@ -13,6 +13,10 @@ namespace hbn::render {
 class RenderDevice;
 }
 
+namespace hbn::scene {
+class SceneData;
+}
+
 namespace hbn::game {
 
 using hbn::asset::AssetGuid;
@@ -43,7 +47,10 @@ class AssetScene {
     // Loads an engine .hbnscene from the package root (or an absolute path)
     // and instantiates its camera/VFX components into the dedicated VFX world.
     bool initializeScene(const std::string& scenePath, std::string* error = nullptr);
+    bool initializeSceneAsset(const std::string& address, std::string* error = nullptr);
     bool updateVfx(float deltaSeconds, std::string* error = nullptr);
+    bool renderFrame(std::uint16_t width, std::uint16_t height, float time,
+                     std::string* error = nullptr);
     void setRenderDevice(render::RenderDevice* device) noexcept;
     void shutdownVfx() noexcept;
     std::uint32_t activeVfxParticles() const noexcept;
@@ -69,6 +76,12 @@ class AssetScene {
     std::size_t renderObjectCount() const noexcept;
     std::size_t sceneVfxEmitterCount() const noexcept;
     std::size_t pendingCount() const noexcept;
+    std::size_t animationSamples() const noexcept;
+    std::size_t animationAnimators() const noexcept;
+    std::size_t animationMissingClips() const noexcept;
+    std::size_t animationPendingClips() const noexcept;
+    std::size_t animationFailures() const noexcept;
+    std::size_t sceneResolvedObjects() const noexcept;
     std::uint64_t revision() const noexcept;
     double lastUpdateMs() const noexcept;
     double maxUpdateMs() const noexcept;
@@ -82,6 +95,7 @@ class AssetScene {
     struct VfxRuntime;
 
     bool fail(std::string message);
+    bool activateScene(const hbn::scene::SceneData& sceneData, std::string* error);
     bool syncVfxScene(float deltaSeconds, std::string* error);
     void releaseAssets() noexcept;
 
@@ -100,6 +114,7 @@ class AssetScene {
     double lastUpdateMs_ = 0.0;
     double maxUpdateMs_ = 0.0;
     bool meshObjectAdded_ = false;
+    bool animationWarningLogged_ = false;
     bool gpuVfx_ = false;
     bool initialized_ = false;
     bool ready_ = false;

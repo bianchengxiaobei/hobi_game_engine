@@ -202,8 +202,10 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
   `hbn.render.hdrp_sprite_skin_d3d11`；单元测试覆盖 2 骨/4 骨、无 skin fallback
   和自动权重/JSON 往返。渲染器改动记录在
   `patches/0007-sprite-custom-vertices.md`。
-- 1000 个 8 骨 sprite 的性能预算、权重笔刷/热图和动画 clip 驱动 joint 的
-  专用 golden 尚未补齐；当前先以 16x16 控制网格和 CPU 路径落地。
+- 权重热图和笔刷已接入 Sprite Editor（选择骨骼后按纹理像素半径绘制，走
+  Undo/Apply）；1000 个 8 骨 sprite 的 CPU 蒙皮基准已补
+  `hbn.sprite_skin.bench_1000`，动画 clip 驱动 joint 的专用 golden 仍受渲染器
+  回归环境限制。当前仍以 16x16 控制网格和 CPU 路径落地。
 
 ## 5. S4：Sprite Mask 与独立 2D 物理
 
@@ -233,7 +235,8 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
 - 新增 `hbn.render.sprite_mask_d3d11/vulkan` 与
   `hbn.render.hdrp_sprite_mask_d3d11`；renderer 改动见
   `patches/0008-sprite-mask-stencil.md`。
-- 未做：mask source 的 CPU skin、软粒子 depth、自定义 mask material、超过 4 层；
+- mask source 与普通 sprite 共用 CPU skin 四角顶点/bounds；未做：软粒子 depth、
+  自定义 mask material、超过 4 层；
   S4B 独立 2D 物理见下节。
 
 ### 5.2 S4B 独立 2D 物理
@@ -244,7 +247,7 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
   `hbn_physics2d` 私有链接；关闭时不进入 `hbn_full`，保留 Jolt planar 兼容路径。
 - 组件：`RigidBody2D`（Static/Kinematic/Dynamic、mass/gravity/damping/
   fixedRotation/enabled）、`Collider2D`（Box/Circle/Capsule/Polygon/Edge/Sprite、
-  offset/points/trigger/friction/restitution/layer/mask）、`Joint2D`
+  offset/points/trigger/friction/restitution/layer/mask/oneWay）、`Joint2D`
   （Distance/Revolute/Prismatic/Weld、limits/motor/spring）。
 - 数据：Parcel 类型 29/30/31；Scene/Prefab 往返和 `connected` 重映射已完成；
   `Collider2DComponent.points` 上限 256。
@@ -252,21 +255,28 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
   复用 `SpriteResolveSystem` 的 `MeshCollision` 烘焙；每个三角形生成 Box2D
   polygon fixture，缺失时回退 rect；PPU/pivot/flip 与渲染一致。
 - 运行时：`Physics2DWorld` 固定步长、body hash 重建、Dynamic Transform 写回、
-  层掩码、sensor begin 事件、raycast、Distance/Revolute/Prismatic/Weld。
+  平面 mesh 相邻三角形合并为凸多边形 fixture（最多 8 顶点）、Polygon
+  collider 支持凹形/超过 8 点的耳切与凸块合并、
+  层掩码、运行时层碰撞矩阵、运行时车辆装配、sensor begin 事件、raycast、
+  Distance/Revolute/Prismatic/Weld。
 - 测试：Parcel codec；Hobi 动态落地、polygon、layer mask、sensor、joint、
   baked sprite mesh；scene/prefab 往返；C# `Physics2D` host callback、runtime
   joint 和 2D 组件桥单测；game headless 与 editor PIE 初始化/退出。
-- 编辑器：`RigidBody2D`/`Collider2D`/`Joint2D` Inspector 读写、增删和 ImGui
+- 编辑器：`RigidBody2D`/`Collider2D`/`Joint2D`/`WheeledVehicle2D` Inspector 读写、
+  增删和 ImGui
   字段已接入，Undo/Apply 走现有快照路径。
 - C#：`Physics2D.Raycast`、`AddForce`/`AddImpulse`/`SetLinearVelocity`、
-  `TryGetLinearVelocity`、runtime joint（含 Wheel）、`ContactCount`/`TryGetContact`；
-  `RigidBody2D`/`Collider2D`/`Joint2D` 组件通过 `Entity.Get/TryGet/Set/Has`
-  读写，`Collider2D` polygon 使用固定 256 点 bridge；持续接触和
+  `TryGetLinearVelocity`、层碰撞矩阵、车辆装配、runtime joint（含 Wheel）、
+  `ContactCount`/`TryGetContact`；
+  `RigidBody2D`/`Collider2D`/`Joint2D`/`WheeledVehicle2D` 组件通过
+  `Entity.Get/TryGet/Set/Has` 读写，`Collider2D` polygon 使用固定 256 点 bridge，
+  `WheeledVehicle2D` 使用固定 32 wheel bridge；持续接触和
   `OnCollision*/OnTrigger*` 2D 回调（含 `NormalImpulse`）；`Character2D` capsule mover 和运动平台
   携带已接；game 与 editor PIE 已接线。
 
-未做：2D 车辆装配/单向平台、关节可视化和离线 sprite 凹凸分解工具。
-实现说明见 `docs/31-physics2d.md`。
+S4B 的自动 alpha 轮廓提取和更紧凑的离线凸分解已落地；运行时/场景/编辑器车辆
+装配、C# 车辆组件桥、车辆/关节完整视口调试、单向平台和层碰撞矩阵已支持。实现
+说明见 `docs/31-physics2d.md`。
 
 ## 6. 跨仓库边界
 

@@ -22,6 +22,7 @@ enum class ExitCode : int {
     Runtime = 5,
     Package = 6,
     Environment = 7,
+    ScreenshotUnavailable = 77,
 };
 
 struct Options {
@@ -66,6 +67,7 @@ Response fromCommandResult(std::string_view command, bool ok, std::string_view j
 int exitCodeForError(std::string_view code);
 
 std::optional<std::vector<double>> parseNumberList(std::string_view text);
+std::optional<double> parseNumber(std::string_view text);
 std::optional<bool> parseBool(std::string_view text);
 std::optional<int> parseInt(std::string_view text);
 std::string readTextFile(const std::filesystem::path& path);

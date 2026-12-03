@@ -2,8 +2,57 @@
 
 #include <cstdio>
 #include <cwchar>
+#include <vector>
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc >= 3 && wcscmp(argv[1], L"--capability") == 0) {
+        PSID* groupSids = nullptr;
+        DWORD groupSidCount = 0;
+        PSID* capabilitySids = nullptr;
+        DWORD capabilitySidCount = 0;
+        if (DeriveCapabilitySidsFromName(argv[2], &groupSids, &groupSidCount, &capabilitySids,
+                                         &capabilitySidCount) == FALSE) {
+            return 71;
+        }
+        if (capabilitySidCount != 1) {
+            for (DWORD index = 0; index < groupSidCount; ++index) {
+                LocalFree(groupSids[index]);
+            }
+            LocalFree(groupSids);
+            for (DWORD index = 0; index < capabilitySidCount; ++index) {
+                LocalFree(capabilitySids[index]);
+            }
+            LocalFree(capabilitySids);
+            return 72;
+        }
+        BOOL member = FALSE;
+        HANDLE token = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) != FALSE) {
+            DWORD bytes = 0;
+            GetTokenInformation(token, TokenCapabilities, nullptr, 0, &bytes);
+            std::vector<unsigned char> storage(bytes);
+            if (bytes != 0 && GetTokenInformation(token, TokenCapabilities, storage.data(), bytes,
+                                                  &bytes) != FALSE) {
+                const auto* groups = reinterpret_cast<const TOKEN_GROUPS*>(storage.data());
+                for (DWORD index = 0; index < groups->GroupCount; ++index) {
+                    if (EqualSid(groups->Groups[index].Sid, capabilitySids[0]) != FALSE) {
+                        member = TRUE;
+                        break;
+                    }
+                }
+            }
+            CloseHandle(token);
+        }
+        for (DWORD index = 0; index < groupSidCount; ++index) {
+            LocalFree(groupSids[index]);
+        }
+        LocalFree(groupSids);
+        for (DWORD index = 0; index < capabilitySidCount; ++index) {
+            LocalFree(capabilitySids[index]);
+        }
+        LocalFree(capabilitySids);
+        return member != FALSE ? 0 : 70;
+    }
     if (argc >= 3 && wcscmp(argv[1], L"--network") == 0) {
         wchar_t* end = nullptr;
         const unsigned long port = wcstoul(argv[2], &end, 10);

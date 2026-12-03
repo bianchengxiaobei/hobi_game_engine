@@ -43,6 +43,10 @@ int main() {
         std::fprintf(stderr, "input smoke: snapshot unavailable\n");
         return 1;
     }
+    if (!input.mouse().available || !input.keyboard().available) {
+        std::fprintf(stderr, "input smoke: raw devices unavailable\n");
+        return 1;
+    }
 
     if (!input.injectKey('w', true) || !input.injectKey('d', true)) {
         std::fprintf(stderr, "input smoke: key injection unavailable\n");
@@ -53,6 +57,11 @@ int main() {
     if (!near(snapshot.move.x, 0.70710678f) || !near(snapshot.move.y, 0.70710678f)) {
         std::fprintf(stderr, "input smoke: diagonal move mismatch (%.3f, %.3f)\n", snapshot.move.x,
                      snapshot.move.y);
+        return 1;
+    }
+    if (!input.keyDown(hbn::InputKey::W) || !input.keyDown(hbn::InputKey::D) ||
+        !input.keyPressed(hbn::InputKey::W)) {
+        std::fprintf(stderr, "input smoke: raw keyboard press mismatch\n");
         return 1;
     }
 
@@ -77,6 +86,10 @@ int main() {
     if (!near(snapshot.move.x, 1.0f) || !near(snapshot.move.y, 0.0f)) {
         std::fprintf(stderr, "input smoke: horizontal move mismatch (%.3f, %.3f)\n",
                      snapshot.move.x, snapshot.move.y);
+        return 1;
+    }
+    if (input.keyDown(hbn::InputKey::W) || !input.keyReleased(hbn::InputKey::W)) {
+        std::fprintf(stderr, "input smoke: raw keyboard release mismatch\n");
         return 1;
     }
 

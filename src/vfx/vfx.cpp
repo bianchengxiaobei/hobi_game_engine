@@ -1658,6 +1658,7 @@ bool VfxSystem::update(World& world, asset::RenderAssetRegistry& assets,
             sprite.sortingOrder = emitter.sortingOrder;
             sprite.rendererPriority = emitter.rendererPriority;
             sprite.alphaClip = false;
+            sprite.lit = false;
             sprite.softDistance = effect.softParticles ? std::max(0.0f, effect.softDistance) : 0.0f;
             scene->sprites.push_back(sprite);
         }

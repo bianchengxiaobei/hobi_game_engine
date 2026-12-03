@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +24,10 @@ struct ProjectAssetsConfig {
     std::string package;
     std::string version;
     std::string packConfig = "pack.json";
+    // Empty importRules disables rule-file checks. Empty variants means the implicit default only.
+    std::string importRules;
+    std::vector<std::string> variants;
+    std::map<std::string, std::vector<std::string>> variantGroups;
 };
 
 struct ProjectScriptsConfig {
@@ -31,6 +36,21 @@ struct ProjectScriptsConfig {
     std::string assembly;
     std::string runtimeConfig;
     std::string bootstrap;
+};
+
+struct ProjectInputBackendsConfig {
+    bool rawInput = true;
+    bool xinput = true;
+    bool hid = true;
+};
+
+struct ProjectInputConfig {
+    std::string asset;
+    std::string cooked;
+    std::string overrides;
+    int players = 1;
+    ProjectInputBackendsConfig backends;
+    std::string defaultMap = "Player";
 };
 
 struct ProjectRunConfig {
@@ -83,6 +103,7 @@ class ProjectConfig {
     std::string scene;
     ProjectAssetsConfig assets;
     ProjectScriptsConfig scripts;
+    ProjectInputConfig input;
     ProjectRunConfig run;
     ProjectPackageConfig package;
     ProjectParcelConfig parcel;

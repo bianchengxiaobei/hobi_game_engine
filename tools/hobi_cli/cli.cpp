@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -242,7 +243,11 @@ int exitCodeForError(const std::string_view code) {
         code == "toolchain_not_found" || code == "toolchain_invalid") {
         return static_cast<int>(ExitCode::Environment);
     }
-    if (code == "io_error" || code == "save_failed" || code == "runtime_error") {
+    if (code == "screenshot_unavailable" || code == "screenshot_failed") {
+        return static_cast<int>(ExitCode::ScreenshotUnavailable);
+    }
+    if (code == "io_error" || code == "save_failed" || code == "runtime_error" ||
+        code == "script_build_failed") {
         return static_cast<int>(ExitCode::Runtime);
     }
     return static_cast<int>(ExitCode::Runtime);
@@ -279,6 +284,20 @@ std::optional<std::vector<double>> parseNumberList(const std::string_view text) 
         return std::nullopt;
     }
     return numbers;
+}
+
+std::optional<double> parseNumber(const std::string_view text) {
+    const std::string value = trim(text);
+    if (value.empty()) {
+        return std::nullopt;
+    }
+    char* end = nullptr;
+    errno = 0;
+    const double result = std::strtod(value.c_str(), &end);
+    if (errno != 0 || end != value.c_str() + value.size() || !std::isfinite(result)) {
+        return std::nullopt;
+    }
+    return result;
 }
 
 std::optional<bool> parseBool(const std::string_view text) {

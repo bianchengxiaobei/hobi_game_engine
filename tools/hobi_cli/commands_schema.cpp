@@ -46,6 +46,21 @@ void appendCliCommands(JsonValue& commands) {
                                  {{"file", arg("string", true)},
                                   {"continue-on-error", arg("bool", false)},
                                   {"save-on-error", arg("bool", false)}}));
+    addElement(commands, command("script.build", true,
+                                 {{"config", arg("string", false)},
+                                  {"output", arg("string", false)},
+                                  {"assembly-name", arg("string", false)}}));
+    addElement(commands, command("run", false,
+                                 {{"scene", arg("string", false)},
+                                  {"assets-root", arg("string", false)},
+                                  {"frames", arg("integer", false)},
+                                  {"dt", arg("number", false)},
+                                  {"headless", arg("bool", false)},
+                                  {"window", arg("bool", false)},
+                                  {"width", arg("integer", false)},
+                                  {"height", arg("integer", false)},
+                                  {"screenshot", arg("string", false)},
+                                  {"report-json", arg("string", false)}}));
 }
 
 } // namespace

@@ -17,6 +17,9 @@ CSHARP_PATH = ROOT / "managed" / "Hobi.Scripting" / "GeneratedComponents.cs"
 VALUE_TYPES = {"byte", "ushort", "float", "int", "uint", "ulong", "Vector2", "Vector3",
                "Vector4", "Quaternion", "Guid128"}
 
+WHEELED_VEHICLE2D_CAPACITY = 32
+WHEELED_VEHICLE2D_VALUES_PER_WHEEL = 14
+
 NATIVE_VALUE_TYPES = {
     "byte": "std::uint8_t",
     "ushort": "std::uint16_t",
@@ -139,6 +142,13 @@ def validate(manifest: dict) -> None:
                     continue
                 if not field.get("nativeName"):
                     field["nativeName"] = lower_camel(field["name"])
+        if component.get("wheeledVehicle2d"):
+            if not component.get("bridge"):
+                fail(f"{csharp}: wheeled vehicle bridges require bridge=true")
+            field_names = {field["name"] for field in fields}
+            for required in ("WheelCount", "MotorSpeed", "Enabled"):
+                if required not in field_names:
+                    fail(f"{csharp}: wheeled vehicle bridge requires {required}")
 
 
 def render_header(manifest: dict) -> str:
@@ -169,6 +179,12 @@ def render_header(manifest: dict) -> str:
         "                 std::size_t capacity);",
         "int componentSet(hbn::World& world, std::uint64_t entity, ComponentType type, const void* data,",
         "                 std::size_t capacity);",
+        "int componentAdd(hbn::World& world, std::uint64_t entity, ComponentType type, const void* data,",
+        "                 std::size_t capacity);",
+        "int componentRemove(hbn::World& world, std::uint64_t entity, ComponentType type);",
+        "std::size_t componentCount(hbn::World& world, ComponentType type);",
+        "std::size_t componentQuery(hbn::World& world, ComponentType type, std::uint64_t* outEntities,",
+        "                          std::size_t capacity);",
         "",
         "} // namespace hbn::script::generated",
         "",
@@ -178,6 +194,10 @@ def render_header(manifest: dict) -> str:
 
 def bridge_type_name(component: dict) -> str:
     return f"{component['csharp']}Bridge"
+
+
+def is_wheeled_vehicle2d(component: dict) -> bool:
+    return bool(component.get("wheeledVehicle2d"))
 
 
 def bridge_field_name(field: dict) -> str:
@@ -192,11 +212,116 @@ def render_bridge_struct(component: dict) -> list[str]:
             lines.append(f"    {native_type(field)} {bridge_field_name(field)}[{count}];")
         else:
             lines.append(f"    {native_type(field)} {bridge_field_name(field)};")
+        if is_wheeled_vehicle2d(component) and field["name"] == "WheelCount":
+            lines.append(
+                f"    std::uint64_t wheelIds[{WHEELED_VEHICLE2D_CAPACITY}];"
+            )
+            lines.append(
+                "    float wheelData"
+                f"[{WHEELED_VEHICLE2D_CAPACITY * WHEELED_VEHICLE2D_VALUES_PER_WHEEL}];"
+            )
     lines += ["};", ""]
     return lines
 
 
+def render_wheeled_vehicle2d_bridge_functions(component: dict) -> list[str]:
+    name = bridge_type_name(component)
+    native = component["native"]
+    motor_native = next(field["nativeName"] for field in component["fields"]
+                        if field["name"] == "MotorSpeed")
+    enabled_native = next(field["nativeName"] for field in component["fields"]
+                          if field["name"] == "Enabled")
+    values = WHEELED_VEHICLE2D_VALUES_PER_WHEEL
+    capacity = WHEELED_VEHICLE2D_CAPACITY
+    lines = [
+        f"int componentGet{component['csharp']}(hbn::World& world, const std::uint64_t entity,",
+        "                             void* data, const std::size_t capacity) {",
+        f"    if (data == nullptr || capacity != sizeof({name})) {{",
+        "        return 0;",
+        "    }",
+        "    const entt::entity handle = world.lookup(hbn::PersistentId(entity));",
+        "    if (handle == entt::null) {",
+        "        return 0;",
+        "    }",
+        f"    const auto* component = world.registry().try_get<{native}>(handle);",
+        "    if (component == nullptr) {",
+        "        return 0;",
+        "    }",
+        f"    {name} out{{}};",
+        "    const std::size_t count =",
+        f"        std::min<std::size_t>(component->wheels.size(), {capacity}U);",
+        "    out.wheelCount = static_cast<std::int32_t>(count);",
+        "    for (std::size_t index = 0; index < count; ++index) {",
+        "        const auto& wheel = component->wheels[index];",
+        "        out.wheelIds[index] = wheel.wheel.value;",
+        f"        float* values = out.wheelData + index * {values}U;",
+        "        values[0] = wheel.anchorA.x;",
+        "        values[1] = wheel.anchorA.y;",
+        "        values[2] = wheel.anchorB.x;",
+        "        values[3] = wheel.anchorB.y;",
+        "        values[4] = wheel.axis.x;",
+        "        values[5] = wheel.axis.y;",
+        "        values[6] = wheel.frequency;",
+        "        values[7] = wheel.damping;",
+        "        values[8] = wheel.enableLimit ? 1.0F : 0.0F;",
+        "        values[9] = wheel.minLimit;",
+        "        values[10] = wheel.maxLimit;",
+        "        values[11] = wheel.enableMotor ? 1.0F : 0.0F;",
+        "        values[12] = wheel.maxMotorTorque;",
+        "        values[13] = wheel.drive ? 1.0F : 0.0F;",
+        "    }",
+        f"    out.{lower_camel('MotorSpeed')} = component->{motor_native};",
+        f"    out.{lower_camel('Enabled')} = static_cast<std::uint8_t>(component->{enabled_native} ? 1 : 0);",
+        "    std::memcpy(data, &out, sizeof(out));",
+        "    return 1;",
+        "}",
+        "",
+        f"int componentSet{component['csharp']}(hbn::World& world, const std::uint64_t entity,",
+        "                             const void* data, const std::size_t capacity) {",
+        f"    if (data == nullptr || capacity != sizeof({name})) {{",
+        "        return 0;",
+        "    }",
+        "    const entt::entity handle = world.lookup(hbn::PersistentId(entity));",
+        "    if (handle == entt::null) {",
+        "        return 0;",
+        "    }",
+        f"    auto* component = world.registry().try_get<{native}>(handle);",
+        "    if (component == nullptr) {",
+        "        return 0;",
+        "    }",
+        f"    {name} in{{}};",
+        "    std::memcpy(&in, data, sizeof(in));",
+        f"    const std::size_t count = static_cast<std::size_t>(",
+        f"        std::clamp(in.wheelCount, 0, {capacity}));",
+        "    component->wheels.resize(count);",
+        "    for (std::size_t index = 0; index < count; ++index) {",
+        "        auto& wheel = component->wheels[index];",
+        "        const float* values = in.wheelData + index * " + str(values) + "U;",
+        "        wheel.wheel = hbn::PersistentId(in.wheelIds[index]);",
+        "        wheel.anchorA = {values[0], values[1]};",
+        "        wheel.anchorB = {values[2], values[3]};",
+        "        wheel.axis = {values[4], values[5]};",
+        "        wheel.frequency = values[6];",
+        "        wheel.damping = values[7];",
+        "        wheel.enableLimit = values[8] != 0.0F;",
+        "        wheel.minLimit = values[9];",
+        "        wheel.maxLimit = values[10];",
+        "        wheel.enableMotor = values[11] != 0.0F;",
+        "        wheel.maxMotorTorque = values[12];",
+        "        wheel.drive = values[13] != 0.0F;",
+        "    }",
+        f"    component->{motor_native} = in.{lower_camel('MotorSpeed')};",
+        f"    component->{enabled_native} = in.{lower_camel('Enabled')} != 0;",
+        "    return 1;",
+        "}",
+        "",
+    ]
+    return lines
+
+
 def render_bridge_functions(component: dict) -> list[str]:
+    if is_wheeled_vehicle2d(component):
+        return render_wheeled_vehicle2d_bridge_functions(component)
     name = bridge_type_name(component)
     native = component["native"]
     fields = component["fields"]
@@ -357,6 +482,63 @@ def render_source(manifest: dict) -> str:
         "    return 1;",
         "}",
         "",
+        "template <typename T>",
+        "int componentAddImpl(hbn::World& world, const std::uint64_t entity, const void* data,",
+        "                     const std::size_t capacity) {",
+        "    validateComponentType<T>();",
+        "    const hbn::PersistentId id(entity);",
+        "    if (!id.valid() || data == nullptr || capacity != sizeof(T)) {",
+        "        return 0;",
+        "    }",
+        "    T value;",
+        "    std::memcpy(&value, data, sizeof(T));",
+        "    world.commands().withComponent(",
+        "        id, [value](entt::registry& registry, const entt::entity handle) {",
+        "            registry.emplace_or_replace<T>(handle, value);",
+        "        });",
+        "    return 1;",
+        "}",
+        "",
+        "template <typename T>",
+        "int componentRemoveImpl(hbn::World& world, const std::uint64_t entity) {",
+        "    validateComponentType<T>();",
+        "    const hbn::PersistentId id(entity);",
+        "    if (!id.valid()) {",
+        "        return 0;",
+        "    }",
+        "    world.commands().withComponent(",
+        "        id, [](entt::registry& registry, const entt::entity handle) {",
+        "            registry.remove<T>(handle);",
+        "        });",
+        "    return 1;",
+        "}",
+        "",
+        "template <typename T> std::size_t componentCountImpl(hbn::World& world) {",
+        "    std::size_t count = 0;",
+        "    for (const entt::entity handle :",
+        "         world.registry().view<const T, const hbn::PersistentId>()) {",
+        "        (void)handle;",
+        "        ++count;",
+        "    }",
+        "    return count;",
+        "}",
+        "",
+        "template <typename T>",
+        "std::size_t componentQueryImpl(hbn::World& world, std::uint64_t* outEntities,",
+        "                              const std::size_t capacity) {",
+        "    std::size_t total = 0;",
+        "    std::size_t written = 0;",
+        "    for (const entt::entity handle :",
+        "         world.registry().view<const T, const hbn::PersistentId>()) {",
+        "        if (written < capacity && outEntities != nullptr) {",
+        "            const auto& id = world.registry().get<const hbn::PersistentId>(handle);",
+        "            outEntities[written++] = id.value;",
+        "        }",
+        "        ++total;",
+        "    }",
+        "    return total;",
+        "}",
+        "",
     ]
     for component in components:
         if component.get("bridge"):
@@ -420,10 +602,167 @@ def render_source(manifest: dict) -> str:
         "    return 0;",
         "}",
         "",
+        "int componentAdd(hbn::World& world, const std::uint64_t entity, const ComponentType type,",
+        "                 const void* data, const std::size_t capacity) {",
+        "    switch (type) {",
+    ]
+    for component in components:
+        lines.append(f"    case ComponentType::{component['csharp']}:")
+        if component.get("bridge"):
+            lines.append("        return 0;")
+        else:
+            lines.append(
+                f"        return componentAddImpl<{component['native']}>(world, entity, data, capacity);"
+            )
+    lines += [
+        "    }",
+        "    return 0;",
+        "}",
+        "",
+        "int componentRemove(hbn::World& world, const std::uint64_t entity, const ComponentType type) {",
+        "    switch (type) {",
+    ]
+    for component in components:
+        lines.append(f"    case ComponentType::{component['csharp']}:")
+        if component.get("bridge"):
+            lines.append("        return 0;")
+        else:
+            lines.append(
+                f"        return componentRemoveImpl<{component['native']}>(world, entity);"
+            )
+    lines += [
+        "    }",
+        "    return 0;",
+        "}",
+        "",
+        "std::size_t componentCount(hbn::World& world, const ComponentType type) {",
+        "    switch (type) {",
+    ]
+    for component in components:
+        lines += [
+            f"    case ComponentType::{component['csharp']}:",
+            f"        return componentCountImpl<{component['native']}>(world);",
+        ]
+    lines += [
+        "    }",
+        "    return 0;",
+        "}",
+        "",
+        "std::size_t componentQuery(hbn::World& world, const ComponentType type,",
+        "                          std::uint64_t* outEntities, const std::size_t capacity) {",
+        "    switch (type) {",
+    ]
+    for component in components:
+        lines += [
+            f"    case ComponentType::{component['csharp']}:",
+            f"        return componentQueryImpl<{component['native']}>(world, outEntities, capacity);",
+        ]
+    lines += [
+        "    }",
+        "    return 0;",
+        "}",
+        "",
         "} // namespace hbn::script::generated",
         "",
     ]
     return "\n".join(lines)
+
+
+def render_csharp_wheeled_vehicle2d_wheel() -> list[str]:
+    return [
+        "[StructLayout(LayoutKind.Sequential, Pack = 4)]",
+        "public struct WheeledVehicle2DWheel",
+        "{",
+        "    public ulong Wheel;",
+        "    public Vector2 AnchorA;",
+        "    public Vector2 AnchorB;",
+        "    public Vector2 Axis;",
+        "    public float Frequency;",
+        "    public float Damping;",
+        "    public byte EnableLimit;",
+        "    public float MinLimit;",
+        "    public float MaxLimit;",
+        "    public byte EnableMotor;",
+        "    public float MaxMotorTorque;",
+        "    public byte Drive;",
+        "}",
+        "",
+    ]
+
+
+def render_csharp_wheeled_vehicle2d(component: dict) -> list[str]:
+    capacity = WHEELED_VEHICLE2D_CAPACITY
+    values = WHEELED_VEHICLE2D_VALUES_PER_WHEEL
+    data_size = capacity * values
+    return [
+        "[StructLayout(LayoutKind.Sequential, Pack = 8)]",
+        "public unsafe struct WheeledVehicle2D",
+        "{",
+        "    public int WheelCount;",
+        f"    public fixed ulong WheelIds[{capacity}];",
+        f"    public fixed float WheelData[{data_size}];",
+        "    public float MotorSpeed;",
+        "    public byte Enabled;",
+        "",
+        f"    public const int WheelCapacity = {capacity};",
+        f"    public const int WheelValueCount = {values};",
+        "",
+        "    public WheeledVehicle2DWheel GetWheel(int index)",
+        "    {",
+        "        if (index < 0 || index >= WheelCount || index >= WheelCapacity)",
+        "            throw new ArgumentOutOfRangeException(nameof(index));",
+        "        fixed (ulong* ids = WheelIds)",
+        "        fixed (float* data = WheelData)",
+        "        {",
+        "            int offset = index * WheelValueCount;",
+        "            return new WheeledVehicle2DWheel",
+        "            {",
+        "                Wheel = ids[index],",
+        "                AnchorA = new Vector2(data[offset], data[offset + 1]),",
+        "                AnchorB = new Vector2(data[offset + 2], data[offset + 3]),",
+        "                Axis = new Vector2(data[offset + 4], data[offset + 5]),",
+        "                Frequency = data[offset + 6],",
+        "                Damping = data[offset + 7],",
+        "                EnableLimit = (byte)(data[offset + 8] != 0.0F ? 1 : 0),",
+        "                MinLimit = data[offset + 9],",
+        "                MaxLimit = data[offset + 10],",
+        "                EnableMotor = (byte)(data[offset + 11] != 0.0F ? 1 : 0),",
+        "                MaxMotorTorque = data[offset + 12],",
+        "                Drive = (byte)(data[offset + 13] != 0.0F ? 1 : 0),",
+        "            };",
+        "        }",
+        "    }",
+        "",
+        "    public void SetWheel(int index, WheeledVehicle2DWheel value)",
+        "    {",
+        "        if (index < 0 || index >= WheelCapacity)",
+        "            throw new ArgumentOutOfRangeException(nameof(index));",
+        "        if (index >= WheelCount)",
+        "            WheelCount = index + 1;",
+        "        fixed (ulong* ids = WheelIds)",
+        "        fixed (float* data = WheelData)",
+        "        {",
+        "            int offset = index * WheelValueCount;",
+        "            ids[index] = value.Wheel;",
+        "            data[offset] = value.AnchorA.X;",
+        "            data[offset + 1] = value.AnchorA.Y;",
+        "            data[offset + 2] = value.AnchorB.X;",
+        "            data[offset + 3] = value.AnchorB.Y;",
+        "            data[offset + 4] = value.Axis.X;",
+        "            data[offset + 5] = value.Axis.Y;",
+        "            data[offset + 6] = value.Frequency;",
+        "            data[offset + 7] = value.Damping;",
+        "            data[offset + 8] = value.EnableLimit != 0 ? 1.0F : 0.0F;",
+        "            data[offset + 9] = value.MinLimit;",
+        "            data[offset + 10] = value.MaxLimit;",
+        "            data[offset + 11] = value.EnableMotor != 0 ? 1.0F : 0.0F;",
+        "            data[offset + 12] = value.MaxMotorTorque;",
+        "            data[offset + 13] = value.Drive != 0 ? 1.0F : 0.0F;",
+        "        }",
+        "    }",
+        "}",
+        "",
+    ]
 
 
 def render_csharp(manifest: dict) -> str:
@@ -445,6 +784,9 @@ def render_csharp(manifest: dict) -> str:
             comma = "," if index + 1 < len(enum["values"]) else ""
             lines.append(f"    {value}{comma}")
         lines += ["}", ""]
+
+    if any(is_wheeled_vehicle2d(component) for component in components):
+        lines += render_csharp_wheeled_vehicle2d_wheel()
 
     if any(field["type"] == "Guid128" for component in components
            for field in component["fields"]):
@@ -485,6 +827,9 @@ def render_csharp(manifest: dict) -> str:
         ]
 
     for component in components:
+        if is_wheeled_vehicle2d(component):
+            lines += render_csharp_wheeled_vehicle2d(component)
+            continue
         has_fixed = any(fixed_count(field) is not None for field in component["fields"])
         pack = 8 if any(field["type"] == "ulong" for field in component["fields"]) else 4
         lines += [

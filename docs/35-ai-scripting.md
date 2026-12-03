@@ -84,9 +84,22 @@ dotnet build examples/ai-scripts/AiAgentScript.csproj -c Release
 py -3 tools/gen_csharp.py --check
 ```
 
-编辑器中用 `--assets-root` 打开含 `.hbnnav`/`.hbnbt` 的资产，PIE 启动时会创建
-`NavMeshService`/`BehaviorTreeService`，并桥接 `ScriptService`。打包时
-`hbn_packager` 会校验 `.hbnnav` header/size 与 `.hbnbt` XML/JSON 后原样复制。
+编辑器中用 `--assets-root` 打开含 `.hbnnav`/`.hbnbt` 的资产。`hbn_session` /
+`hobi_new_game --scene-runtime` 已把 `NavMeshService`/`NavAgentSystem` 与
+`BehaviorTreeService` 桥接到 `ScriptService`；编辑器 PIE 也使用同一套 host 回调。
+打包时 `hbn_packager` 会校验 `.hbnnav` header/size 与 `.hbnbt` XML/JSON 后原样复制。
+
+## 3.1 应用层感知示例
+
+`examples/ai-scripts/PerceptionExample.cs` 用 `Physics.Raycast` 做视线遮挡，把
+`canSeeTarget`/`targetDistance` 写入黑板，并由 `ScriptAction script="CanSeeTarget"`
+读取。引擎不新增 Perception 组件；应用可替换为 FOV、听觉或游戏自定义查询。
+
+```csharp
+var origin = Entity.Position + new Vector3(0.0F, 1.0F, 0.0F);
+var visible = Physics.Raycast(origin, direction, out var hit, distance + 0.5F);
+BehaviorTree.SetBool(Entity, "canSeeTarget", visible);
+```
 
 ## 4. 约束
 

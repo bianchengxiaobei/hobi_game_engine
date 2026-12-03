@@ -82,6 +82,8 @@ class EditorSpriteEditor {
     bool addSelectedBone(SpriteBone bone, std::string* error = nullptr);
     bool updateSelectedBone(std::string_view boneId, SpriteBone bone, std::string* error = nullptr);
     bool setSelectedSkin(SpriteSkin skin, std::string* error = nullptr);
+    bool paintSelectedSkinWeight(Vec2 texturePoint, std::string_view boneId, float weight,
+                                 float radius, std::string* error = nullptr);
     bool removeSelectedBone(std::string_view boneId, std::string* error = nullptr);
     bool setSelectedRect(Vec4 rect, std::string* error = nullptr);
     bool setSelectedPivot(Vec2 pivot, std::string* error = nullptr);
@@ -89,6 +91,14 @@ class EditorSpriteEditor {
     bool setSelectedBorder(Vec4 border, std::string* error = nullptr);
     bool setSelectedOutline(std::vector<Vec2> points, std::string* error = nullptr);
     bool setSelectedPhysicsShape(std::vector<Vec2> points, std::string* error = nullptr);
+    bool generateSelectedOutlineFromAlpha(std::uint8_t alphaThreshold, float tolerance,
+                                          std::size_t maxPoints = 256,
+                                          std::string* error = nullptr,
+                                          std::size_t componentIndex = 0);
+    bool generateSelectedPhysicsShapeFromAlpha(std::uint8_t alphaThreshold, float tolerance,
+                                               std::size_t maxPoints = 256,
+                                               std::string* error = nullptr,
+                                               std::size_t componentIndex = 0);
     bool addSelectedOutlinePoint(Vec2 point, std::string* error = nullptr);
     bool addSelectedPhysicsPoint(Vec2 point, std::string* error = nullptr);
     bool moveSelectedOutlinePoint(std::size_t index, Vec2 point, std::string* error = nullptr);

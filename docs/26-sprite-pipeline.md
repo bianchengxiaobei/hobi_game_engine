@@ -269,7 +269,8 @@ Sliced/Tiled 使用 `border`，但 border 全 0 时退化为一个 quad。
 - `SpriteMask` 实体不直接显示。组件字段：`sprite`（为空时回退到同实体
   `SpriteRenderer.sprite`）、`alphaCutoff`、`frontRange`、`backRange`、`enabled`。
 - 若同实体有 `SpriteRenderer`，mask source 复用其 size/flip/drawMode 和
-  sorting layer/order；否则按资产的源尺寸、Simple、layer/order 0 生成。
+  sorting layer/order；否则按资产的源尺寸、Simple、layer/order 0 生成。mask
+  source 与普通 sprite 共用 CPU skin 结果，使用蒙皮后的四角 world 顶点和 bounds。
 - 匹配规则：sprite 与 mask 同 sorting layer，且 sprite order 位于
   `[mask.order - backRange, mask.order + frontRange]`。最多 4 个 active mask，
   按 sorting key 稳定排序后截断。
@@ -279,8 +280,8 @@ Sliced/Tiled 使用 `border`，但 border 全 0 时退化为一个 quad。
 - Parcel：`SpriteRendererComponent` 扩展 v2 增加 `mask_interaction`；新增
   `SpriteMaskComponent`（type 28）保存 sprite/cutoff/range/enabled。旧 v1
   sprite renderer payload 的 mask interaction 为 None。
-- 首版限制：mask source 不参与 CPU skin、不绑定 soft-depth sampler、不支持
-  自定义 mask material；mask 超过 4 个时按排序截断。
+- 首版限制：不绑定 soft-depth sampler、不支持自定义 mask material；mask 超过
+  4 个时按排序截断。
 
 ## 5. 当前限制
 
@@ -294,7 +295,7 @@ Sliced/Tiled 使用 `border`，但 border 全 0 时退化为一个 quad。
   匹配，其次按 bone id；匹配不到时该骨骼保持 bind pose。joint transform 的
   单位必须与 sprite target 一致；不支持把像素空间 joint 自动换算成世界单位。
 - 运行时最多对每个输入 quad 生成 4 个最终顶点；单次几何仍受 4096 quad 限制。
-  动画后物理、权重笔刷/热图和 GPU skin 尚未实现。
+  动画后物理和 GPU skin 尚未实现；权重热图/笔刷已在 Sprite Editor 接入。
   `source_rect` 为后续物理/调试保留原始坐标。
 - 内置 unlit sprite shader 已接入 `_AlphaTex`：其 R 通道在 alpha clip 前乘到
   主纹理 alpha；其余 secondary 名称保留给自定义 material，不改变内置光照。

@@ -248,6 +248,14 @@
         {
           "name": "MaskInteraction",
           "type": "SpriteMaskInteraction"
+        },
+        {
+          "name": "Lit",
+          "type": "byte"
+        },
+        {
+          "name": "NormalMapStrength",
+          "type": "float"
         }
       ]
     },
@@ -480,6 +488,12 @@
           "name": "Mask",
           "type": "uint",
           "nativeName": "mask"
+        },
+        {
+          "name": "OneWay",
+          "type": "byte",
+          "nativeName": "oneWay",
+          "nativeBool": true
         }
       ]
     },
@@ -552,6 +566,31 @@
         {
           "name": "Enabled",
           "type": "byte"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "native": "hbn::WheeledVehicle2D",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "WheeledVehicle2D",
+      "bridge": true,
+      "wheeledVehicle2d": true,
+      "fields": [
+        {
+          "name": "WheelCount",
+          "type": "int"
+        },
+        {
+          "name": "MotorSpeed",
+          "type": "float",
+          "nativeName": "motorSpeed"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte",
+          "nativeName": "enabled",
+          "nativeBool": true
         }
       ]
     }

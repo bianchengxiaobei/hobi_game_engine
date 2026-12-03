@@ -17,6 +17,7 @@
 #include <hbn/world/world.hpp>
 
 #include "plugin_manifest.hpp"
+#include "utf8_path.hpp"
 
 namespace hbn::plugin {
 namespace {
@@ -26,12 +27,11 @@ std::string normalizePath(std::string_view path) {
         return {};
     }
     std::error_code error;
-    const std::filesystem::path absolute =
-        std::filesystem::absolute(std::filesystem::path(path), error);
+    const std::filesystem::path absolute = std::filesystem::absolute(utf8::fromString(path), error);
     if (error) {
         return std::string(path);
     }
-    return absolute.lexically_normal().string();
+    return utf8::toString(absolute.lexically_normal());
 }
 
 std::vector<std::string> readDependencies(const HbnPluginDescV1* desc) {
@@ -477,14 +477,14 @@ Result<void> PluginManager::discover(std::string_view manifestPath) {
         return Result<void>::failure(parsed.error());
     }
 
-    const std::filesystem::path manifest(manifestPath);
+    const std::filesystem::path manifest = utf8::fromString(manifestPath);
     const std::filesystem::path parent = manifest.parent_path();
     for (const detail::ManifestPlugin& plugin : parsed.value()) {
-        std::filesystem::path path = plugin.path;
+        std::filesystem::path path = utf8::fromString(plugin.path);
         if (path.is_relative() && !parent.empty()) {
             path = parent / path;
         }
-        Impl::Entry& entry = impl_->ensureEntry(path.string());
+        Impl::Entry& entry = impl_->ensureEntry(utf8::toString(path));
         entry.enabled = plugin.enabled;
     }
     return Result<void>::success();

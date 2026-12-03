@@ -82,6 +82,19 @@ struct RenderPickResult {
 
 struct RenderFrameStats {
     std::uint64_t frameIndex = 0;
+    double cpuSubmitMs = 0.0;
+    double gpuFrameMs = 0.0;
+    double waitRenderMs = 0.0;
+    std::uint32_t drawCalls = 0;
+    std::uint32_t computeCalls = 0;
+    std::uint16_t textureCount = 0;
+    std::uint16_t frameBufferCount = 0;
+    std::uint16_t programCount = 0;
+    std::uint16_t viewCount = 0;
+    std::uint64_t textureMemoryBytes = 0;
+    std::uint64_t renderTargetMemoryBytes = 0;
+    std::uint32_t debugLineCount = 0;
+    std::uint32_t debugDrawCalls = 0;
     std::uint32_t passCount = 0;
     std::uint64_t opaqueInstances = 0;
     std::uint32_t ecsDrawCommands = 0;

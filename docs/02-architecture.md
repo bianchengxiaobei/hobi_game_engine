@@ -118,7 +118,7 @@ hobi_new/
   patches/          对子模块的补丁记录
   src/
     core/ platform/ world/ plugin/ reflection/ components/ systems/
-    input/ asset/ scene/ render/ anim/ camera/ timeline/ vfx/ audio/ ui/
+    input/ asset/ asset_import/ scene/ render/ anim/ camera/ timeline/ vfx/ audio/ ui/
     script/ editor/ diagnostics/ save/ l10n/ net/ ai/
     terrain/ water/ vegetation/ video/            （后置模块占位）
     app/

@@ -75,6 +75,9 @@ if (-not (Test-Path -LiteralPath "$BuildDir\CMakeCache.txt")) {
 if ($Configure) {
     Invoke-Checked "configure" { cmake --preset $Preset }
 }
+Invoke-Checked "ffmpeg license check" {
+    & (Join-Path $PSScriptRoot "verify-ffmpeg-license.ps1") -BuildDir $BuildDir
+}
 if (-not $SkipBuild) {
     Invoke-Checked "build" { cmake --build $BuildDir --config $Configuration --parallel }
 }

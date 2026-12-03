@@ -4,16 +4,211 @@
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/prefab.hpp>
 #include <hbn/scene/scene_loader.hpp>
+#include <hbn/scene/sprite_alpha_contour.hpp>
+#include <hbn/scene/sprite_collision.hpp>
 #include <hbn/scene/scene_writer.hpp>
 #include <hbn/world/world.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace {
 bool isNull(entt::entity entity) { return entity == entt::null; }
 } // namespace
+
+TEST_CASE("sprite physics shape reports convex parts and point limits") {
+    hbn::scene::SpritePhysicsShapeInfo info;
+    std::string error;
+    REQUIRE(hbn::scene::inspectSpritePhysicsShape({}, info, &error));
+    CHECK(info.fallback);
+    CHECK_FALSE(info.warning.empty());
+
+    REQUIRE(hbn::scene::inspectSpritePhysicsShape(
+        {{0.0F, 0.0F}, {1.0F, 0.0F}, {1.0F, 1.0F}, {0.0F, 1.0F}}, info, &error));
+    CHECK(info.pointCount == 4);
+    CHECK(info.triangleCount == 2);
+    CHECK(info.convexPartCount == 1);
+    CHECK(info.convex);
+    CHECK(info.warning.empty());
+
+    REQUIRE(hbn::scene::inspectSpritePhysicsShape(
+        {{0.1F, 0.1F}, {0.9F, 0.1F}, {0.9F, 0.4F}, {0.4F, 0.4F}, {0.4F, 0.9F},
+         {0.1F, 0.9F}}, info, &error));
+    CHECK(info.pointCount == 6);
+    CHECK(info.triangleCount == 4);
+    CHECK(info.convexPartCount == 2);
+    CHECK_FALSE(info.convex);
+    CHECK(info.warning.find("concave") != std::string::npos);
+
+    const std::vector<hbn::Vec2> tooMany(hbn::scene::kMaxSpritePhysicsShapePoints + 1U,
+                                         hbn::Vec2{0.5F, 0.5F});
+    CHECK_FALSE(hbn::scene::inspectSpritePhysicsShape(tooMany, info, &error));
+    CHECK(error.find("4096") != std::string::npos);
+
+    CHECK_FALSE(hbn::scene::inspectSpritePhysicsShape(
+        {{0.0F, 0.0F}, {1.1F, 0.0F}, {0.0F, 1.0F}}, info, &error));
+    CHECK(error.find("normalized") != std::string::npos);
+}
+
+TEST_CASE("sprite physics shape ignores duplicate contour points") {
+    hbn::scene::SpritePhysicsShapeInfo info;
+    std::string error;
+    REQUIRE(hbn::scene::inspectSpritePhysicsShape(
+        {{0.0F, 0.0F}, {1.0F, 0.0F}, {1.0F, 0.0F}, {1.0F, 1.0F}, {0.0F, 1.0F}}, info,
+        &error));
+    CHECK(info.pointCount == 5);
+    CHECK(info.triangleCount == 2);
+    CHECK(info.convexPartCount == 1);
+    CHECK(info.convex);
+
+    hbn::asset::SpriteView view;
+    view.valid = true;
+    view.rect = {0.0F, 0.0F, 16.0F, 16.0F};
+    view.pivot = {0.5F, 0.5F};
+    view.pixelsPerUnit = 8.0F;
+    view.physicsShape = {{0.0F, 0.0F}, {1.0F, 0.0F}, {1.0F, 0.0F}, {1.0F, 1.0F},
+                         {0.0F, 1.0F}};
+    hbn::SpriteRenderer renderer;
+    renderer.size = {2.0F, 2.0F};
+    hbn::MeshCollision collision;
+    REQUIRE_MESSAGE(hbn::scene::buildSpriteCollisionMesh(view, renderer, 3, collision, &error),
+                    error);
+    CHECK(collision.vertices.size() == 4);
+    CHECK(collision.indices.size() == 6);
+}
+
+TEST_CASE("sprite alpha contour extracts the largest component") {
+    constexpr std::uint32_t width = 8;
+    constexpr std::uint32_t height = 8;
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4U, 0);
+    const auto fill = [&](const int x0, const int y0, const int x1, const int y1) {
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                rgba[(static_cast<std::size_t>(y) * width + x) * 4U + 3U] = 255;
+            }
+        }
+    };
+    fill(2, 2, 6, 6);
+    std::vector<hbn::Vec2> points;
+    hbn::scene::SpriteAlphaContourInfo info;
+    std::string error;
+    REQUIRE(hbn::scene::extractSpriteAlphaContour(
+        rgba, width, height, {0.0F, 0.0F, 8.0F, 8.0F}, {}, points, &info, &error));
+    CHECK(info.pixelCount == 16);
+    CHECK(info.componentCount == 1);
+    CHECK(points.size() == 4);
+    for (const hbn::Vec2& point : points) {
+        CHECK(point.x >= 0.25F);
+        CHECK(point.x <= 0.75F);
+        CHECK(point.y >= 0.25F);
+        CHECK(point.y <= 0.75F);
+    }
+
+    fill(0, 0, 1, 1);
+    REQUIRE(hbn::scene::extractSpriteAlphaContour(
+        rgba, width, height, {0.0F, 0.0F, 8.0F, 8.0F}, {}, points, &info, &error));
+    CHECK(info.componentCount == 2);
+    CHECK(info.ignoredAdditionalComponents);
+    CHECK(info.pixelCount == 16);
+
+    hbn::scene::SpriteAlphaContourOptions options;
+    options.componentIndex = 1;
+    REQUIRE(hbn::scene::extractSpriteAlphaContour(rgba, width, height,
+                                                 {0.0F, 0.0F, 8.0F, 8.0F}, options, points,
+                                                 &info, &error));
+    CHECK(info.selectedComponent == 1);
+    CHECK(info.pixelCount == 1);
+    CHECK(points.size() == 4);
+    for (const hbn::Vec2& point : points) {
+        CHECK(point.x >= 0.0F);
+        CHECK(point.x <= 0.125F);
+        CHECK(point.y >= 0.0F);
+        CHECK(point.y <= 0.125F);
+    }
+    options.componentIndex = 2;
+    CHECK_FALSE(hbn::scene::extractSpriteAlphaContour(
+        rgba, width, height, {0.0F, 0.0F, 8.0F, 8.0F}, options, points, &info, &error));
+    CHECK(error.find("out of range") != std::string::npos);
+
+    std::fill(rgba.begin(), rgba.end(), 0);
+    fill(1, 1, 7, 2);
+    fill(1, 1, 2, 7);
+    REQUIRE(hbn::scene::extractSpriteAlphaContour(
+        rgba, width, height, {0.0F, 0.0F, 8.0F, 8.0F}, {}, points, &info, &error));
+    CHECK(points.size() == 6);
+    hbn::scene::SpritePhysicsShapeInfo shape;
+    REQUIRE(hbn::scene::inspectSpritePhysicsShape(points, shape, &error));
+    CHECK_FALSE(shape.convex);
+
+    CHECK_FALSE(hbn::scene::extractSpriteAlphaContour(
+        rgba, width, height, {0.0F, 0.0F, 1.0F, 1.0F}, {}, points, &info, &error));
+    CHECK(error.find("alpha") != std::string::npos);
+}
+
+TEST_CASE("sprite alpha contour handles holes and single pixels") {
+    constexpr std::uint32_t width = 10;
+    constexpr std::uint32_t height = 10;
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4U, 0);
+    for (std::size_t index = 3U; index < rgba.size(); index += 4U) {
+        rgba[index] = 255;
+    }
+    for (int y = 3; y < 7; ++y) {
+        for (int x = 3; x < 7; ++x) {
+            rgba[(static_cast<std::size_t>(y) * width + x) * 4U + 3U] = 0;
+        }
+    }
+    std::vector<hbn::Vec2> points;
+    hbn::scene::SpriteAlphaContourInfo info;
+    std::string error;
+    REQUIRE(hbn::scene::extractSpriteAlphaContour(
+        rgba, width, height, {0.0F, 0.0F, 10.0F, 10.0F}, {}, points, &info, &error));
+    CHECK(info.pixelCount == 84U);
+    CHECK(points.size() == 4U);
+    for (const hbn::Vec2& point : points) {
+        CHECK((point.x == 0.0F || point.x == 1.0F));
+        CHECK((point.y == 0.0F || point.y == 1.0F));
+    }
+
+    std::fill(rgba.begin(), rgba.end(), 0);
+    rgba[(static_cast<std::size_t>(4) * width + 4) * 4U + 3U] = 255;
+    REQUIRE(hbn::scene::extractSpriteAlphaContour(
+        rgba, width, height, {0.0F, 0.0F, 8.0F, 8.0F}, {}, points, &info, &error));
+    CHECK(info.pixelCount == 1U);
+    CHECK(points.size() == 4U);
+}
+
+TEST_CASE("sprite alpha contour respects the point budget") {
+    constexpr std::uint32_t width = 32;
+    constexpr std::uint32_t height = 32;
+    std::vector<std::uint8_t> rgba(static_cast<std::size_t>(width) * height * 4U, 0);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x <= y; ++x) {
+            rgba[(static_cast<std::size_t>(y) * width + x) * 4U + 3U] = 255;
+        }
+    }
+    std::vector<hbn::Vec2> points;
+    hbn::scene::SpriteAlphaContourInfo info;
+    std::string error;
+    hbn::scene::SpriteAlphaContourOptions options;
+    options.simplificationTolerance = 0.0F;
+    options.maxPoints = 8;
+    REQUIRE(hbn::scene::extractSpriteAlphaContour(rgba, width, height,
+                                                 {0.0F, 0.0F, 32.0F, 32.0F}, options, points,
+                                                 &info, &error));
+    CHECK(points.size() <= 8U);
+    CHECK(points.size() >= 3U);
+    hbn::scene::SpritePhysicsShapeInfo shape;
+    REQUIRE(hbn::scene::inspectSpritePhysicsShape(points, shape, &error));
+
+    options.maxPoints = 2;
+    CHECK_FALSE(hbn::scene::extractSpriteAlphaContour(rgba, width, height,
+                                                      {0.0F, 0.0F, 32.0F, 32.0F}, options,
+                                                      points, &info, &error));
+    CHECK(error.find("requires more than") != std::string::npos);
+}
 
 TEST_CASE("scene round-trips 2d physics components") {
     hbn::World world;
@@ -27,6 +222,7 @@ TEST_CASE("scene round-trips 2d physics components") {
             collider.shape = hbn::Collider2DShape::Box;
             collider.size = {8.0F, 1.0F};
             collider.layer = 1;
+            collider.oneWay = true;
             world.registry().emplace<hbn::Collider2D>(entity, collider);
         });
     const hbn::PersistentId body = world.commands().create({}, [&world](const entt::entity entity) {
@@ -50,6 +246,17 @@ TEST_CASE("scene round-trips 2d physics components") {
         world.registry().emplace<hbn::Collider2D>(entity, collider);
     });
     world.endFrame();
+    {
+        hbn::WheeledVehicle2D vehicle;
+        hbn::WheeledVehicle2DWheel wheel;
+        wheel.wheel = ground;
+        wheel.anchorA = {1.0F, -0.5F};
+        wheel.anchorB = {0.0F, 0.0F};
+        wheel.drive = true;
+        vehicle.motorSpeed = 2.0F;
+        vehicle.wheels.push_back(wheel);
+        world.registry().emplace<hbn::WheeledVehicle2D>(world.lookup(body), vehicle);
+    }
     {
         hbn::Joint2D joint;
         joint.connected = ground;
@@ -91,6 +298,14 @@ TEST_CASE("scene round-trips 2d physics components") {
     CHECK(collider.trigger);
     CHECK(collider.layer == 2U);
     CHECK(collider.mask == 3U);
+    CHECK(target.registry().get<hbn::Collider2D>(target.lookup(ground)).oneWay);
+    REQUIRE(target.registry().all_of<hbn::WheeledVehicle2D>(loadedBody));
+    const hbn::WheeledVehicle2D& vehicle =
+        target.registry().get<hbn::WheeledVehicle2D>(loadedBody);
+    REQUIRE(vehicle.wheels.size() == 1U);
+    CHECK(vehicle.motorSpeed == doctest::Approx(2.0F));
+    CHECK(vehicle.wheels[0].wheel == ground);
+    CHECK(vehicle.wheels[0].drive);
     const hbn::Joint2D& joint = target.registry().get<hbn::Joint2D>(loadedBody);
     CHECK(joint.connected == ground);
     CHECK(joint.kind == hbn::Joint2DKind::Wheel);
@@ -125,7 +340,15 @@ TEST_CASE("prefab round-trips 2d physics components") {
             collider.shape = hbn::Collider2DShape::Circle;
             collider.radius = 0.5F;
             collider.trigger = true;
+            collider.oneWay = true;
             source.registry().emplace<hbn::Collider2D>(entity, collider);
+            hbn::WheeledVehicle2D vehicle;
+            hbn::WheeledVehicle2DWheel wheel;
+            wheel.wheel = root;
+            wheel.anchorA = {1.0F, 0.0F};
+            wheel.anchorB = {0.0F, 0.0F};
+            vehicle.wheels.push_back(wheel);
+            source.registry().emplace<hbn::WheeledVehicle2D>(entity, vehicle);
         });
     source.endFrame();
     {
@@ -162,6 +385,13 @@ TEST_CASE("prefab round-trips 2d physics components") {
     CHECK(collider.shape == hbn::Collider2DShape::Circle);
     CHECK(collider.radius == doctest::Approx(0.5F));
     CHECK(collider.trigger);
+    CHECK(collider.oneWay);
+    REQUIRE(target.registry().all_of<hbn::WheeledVehicle2D>(loadedChild));
+    const hbn::WheeledVehicle2D& vehicle =
+        target.registry().get<hbn::WheeledVehicle2D>(loadedChild);
+    REQUIRE(vehicle.wheels.size() == 1U);
+    CHECK(vehicle.wheels[0].wheel.valid());
+    CHECK(vehicle.wheels[0].wheel != target.persistentId(loadedChild));
     const hbn::Joint2D& joint = target.registry().get<hbn::Joint2D>(loadedChild);
     CHECK(joint.connected.valid());
     CHECK(joint.connected != target.persistentId(loadedChild));

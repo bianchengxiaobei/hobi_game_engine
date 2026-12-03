@@ -26,6 +26,8 @@ jobs:
         run: python tools/check_layering.py
       - name: Module manifest rules
         run: python tools/check_modules.py
+      - name: Localization coverage
+        run: python tools/check_l10n_coverage.py
       - name: Tool self-tests
         run: python -m unittest discover -s tools/tests -v
 
@@ -112,3 +114,54 @@ jobs:
         run: cmake --build --preset macos-debug --parallel 4
       - name: Test
         run: ctest --preset macos-debug
+
+  ai-platform:
+    name: ai-${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            preset: ci
+            config: RelWithDebInfo
+          - os: ubuntu-24.04
+            preset: linux-debug
+            config: Debug
+          - os: macos-14
+            preset: macos-debug
+            config: Debug
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ env.VCPKG_BASELINE }}
+          path: vcpkg
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg/downloads
+          key: ${{ runner.os }}-ai-vcpkg-${{ env.VCPKG_BASELINE }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Bootstrap vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+      - name: Bootstrap vcpkg (Unix)
+        if: runner.os != 'Windows'
+        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+      - name: Configure AI/nav
+        shell: bash
+        run: >
+          cmake --preset ${{ matrix.preset }} -B build/ai-ci
+          -DHBN_ENABLE_NAV=ON -DHBN_ENABLE_AI=ON -DHBN_BUILD_NAV_BAKE=ON
+      - name: Build AI/nav targets
+        run: cmake --build build/ai-ci --config ${{ matrix.config }} --parallel 4 --target hbn_nav_tests hbn_ai_tests hbn_nav_bake
+      - name: Test AI/nav targets
+        run: ctest --test-dir build/ai-ci -C ${{ matrix.config }} -R "hbn.nav|hbn.ai" -E "bench|build_1km|soak" --output-on-failure

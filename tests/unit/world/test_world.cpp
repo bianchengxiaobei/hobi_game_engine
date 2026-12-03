@@ -1,9 +1,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
 
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/world/command_buffer.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/events.hpp>
@@ -47,6 +49,36 @@ bool isNull(entt::entity entity) { return entity == entt::null; }
 bool sameEntity(entt::entity lhs, entt::entity rhs) { return lhs == rhs; }
 
 bool sameId(hbn::PersistentId lhs, hbn::PersistentId rhs) { return lhs == rhs; }
+
+class ActiveProfilerGuard {
+  public:
+    explicit ActiveProfilerGuard(hbn::profile::FrameProfiler& profiler)
+        : previous_(hbn::profile::activeFrameProfiler()) {
+        hbn::profile::setActiveFrameProfiler(&profiler);
+    }
+
+    ~ActiveProfilerGuard() { hbn::profile::setActiveFrameProfiler(previous_); }
+
+    ActiveProfilerGuard(const ActiveProfilerGuard&) = delete;
+    ActiveProfilerGuard& operator=(const ActiveProfilerGuard&) = delete;
+
+  private:
+    hbn::profile::FrameProfiler* previous_;
+};
+
+const hbn::profile::ProfileScopeSample*
+findScope(const hbn::profile::FrameProfiler::FrameRange& frames, const std::string_view name,
+          const hbn::profile::ProfileCategory category) {
+    for (const hbn::profile::ProfileFrame& frame : frames) {
+        for (std::size_t index = 0; index < frame.scopeCount; ++index) {
+            const hbn::profile::ProfileScopeSample& scope = frame.scopes[index];
+            if (std::string_view(scope.name) == name && scope.category == category) {
+                return &scope;
+            }
+        }
+    }
+    return nullptr;
+}
 
 } // namespace
 
@@ -231,6 +263,56 @@ TEST_CASE("system scheduler runs phases in order and priority order within a pha
     CHECK(world.scheduler().remove(render));
     CHECK(world.scheduler().remove(end));
     CHECK(world.scheduler().contains(begin));
+}
+
+TEST_CASE("world records phase and named system profiler scopes") {
+    using namespace hbn::profile;
+
+    hbn::World world;
+    world.scheduler().add(hbn::FramePhase::BeginFrame, "begin.system", {}, 0,
+                          [](hbn::World&, float) {});
+    world.scheduler().add(hbn::FramePhase::Update, "update.system", {}, 0,
+                          [](hbn::World&, float) {});
+    world.scheduler().add(hbn::FramePhase::EndFrame, "end.system", {}, 0,
+                          [](hbn::World&, float) {});
+
+    FrameProfiler profiler;
+    ActiveProfilerGuard active(profiler);
+    profiler.beginFrame(42);
+    world.runFrame(0.016f);
+    profiler.endFrame();
+
+    const FrameProfiler::FrameRange frames = profiler.frames();
+    REQUIRE(frames.size() == 1);
+    const ProfileFrame& frame = frames[0];
+    CHECK(frame.frameIndex == 42);
+    REQUIRE(frame.scopeCount >= 12);
+
+    const ProfileScopeSample* beginPhase = findScope(frames, "BeginFrame", ProfileCategory::World);
+    const ProfileScopeSample* updatePhase = findScope(frames, "Update", ProfileCategory::World);
+    const ProfileScopeSample* endPhase = findScope(frames, "EndFrame", ProfileCategory::World);
+    const ProfileScopeSample* updateSystem =
+        findScope(frames, "update.system", ProfileCategory::World);
+    const ProfileScopeSample* endSystem = findScope(frames, "end.system", ProfileCategory::World);
+    REQUIRE(beginPhase != nullptr);
+    REQUIRE(updatePhase != nullptr);
+    REQUIRE(endPhase != nullptr);
+    REQUIRE(updateSystem != nullptr);
+    REQUIRE(endSystem != nullptr);
+    CHECK(beginPhase->depth == 0);
+    CHECK(updatePhase->depth == 0);
+    CHECK(endPhase->depth == 0);
+    CHECK(updateSystem->depth == 1);
+    CHECK(endSystem->depth == 1);
+    CHECK_FALSE(beginPhase->incomplete);
+    CHECK_FALSE(updatePhase->incomplete);
+    CHECK_FALSE(endPhase->incomplete);
+    CHECK_FALSE(updateSystem->incomplete);
+    CHECK_FALSE(endSystem->incomplete);
+
+    for (std::size_t index = 0; index < frame.scopeCount; ++index) {
+        CHECK_FALSE(frame.scopes[index].incomplete);
+    }
 }
 
 TEST_CASE("system access reports read-write and write-write conflicts") {

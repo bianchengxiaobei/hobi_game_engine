@@ -78,6 +78,23 @@ public enum Joint2DKind : byte
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct WheeledVehicle2DWheel
+{
+    public ulong Wheel;
+    public Vector2 AnchorA;
+    public Vector2 AnchorB;
+    public Vector2 Axis;
+    public float Frequency;
+    public float Damping;
+    public byte EnableLimit;
+    public float MinLimit;
+    public float MaxLimit;
+    public byte EnableMotor;
+    public float MaxMotorTorque;
+    public byte Drive;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct Guid128
 {
     public uint A;
@@ -159,6 +176,8 @@ public struct SpriteRenderer
     public SpriteTileMode TileMode;
     public SpriteSortPoint SortPoint;
     public SpriteMaskInteraction MaskInteraction;
+    public byte Lit;
+    public float NormalMapStrength;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -228,6 +247,7 @@ public unsafe struct Collider2D
     public float Restitution;
     public uint Layer;
     public uint Mask;
+    public byte OneWay;
 
     public const int PointCapacity = 256;
 
@@ -274,6 +294,73 @@ public struct Joint2D
     public byte Enabled;
 }
 
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+public unsafe struct WheeledVehicle2D
+{
+    public int WheelCount;
+    public fixed ulong WheelIds[32];
+    public fixed float WheelData[448];
+    public float MotorSpeed;
+    public byte Enabled;
+
+    public const int WheelCapacity = 32;
+    public const int WheelValueCount = 14;
+
+    public WheeledVehicle2DWheel GetWheel(int index)
+    {
+        if (index < 0 || index >= WheelCount || index >= WheelCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (ulong* ids = WheelIds)
+        fixed (float* data = WheelData)
+        {
+            int offset = index * WheelValueCount;
+            return new WheeledVehicle2DWheel
+            {
+                Wheel = ids[index],
+                AnchorA = new Vector2(data[offset], data[offset + 1]),
+                AnchorB = new Vector2(data[offset + 2], data[offset + 3]),
+                Axis = new Vector2(data[offset + 4], data[offset + 5]),
+                Frequency = data[offset + 6],
+                Damping = data[offset + 7],
+                EnableLimit = (byte)(data[offset + 8] != 0.0F ? 1 : 0),
+                MinLimit = data[offset + 9],
+                MaxLimit = data[offset + 10],
+                EnableMotor = (byte)(data[offset + 11] != 0.0F ? 1 : 0),
+                MaxMotorTorque = data[offset + 12],
+                Drive = (byte)(data[offset + 13] != 0.0F ? 1 : 0),
+            };
+        }
+    }
+
+    public void SetWheel(int index, WheeledVehicle2DWheel value)
+    {
+        if (index < 0 || index >= WheelCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        if (index >= WheelCount)
+            WheelCount = index + 1;
+        fixed (ulong* ids = WheelIds)
+        fixed (float* data = WheelData)
+        {
+            int offset = index * WheelValueCount;
+            ids[index] = value.Wheel;
+            data[offset] = value.AnchorA.X;
+            data[offset + 1] = value.AnchorA.Y;
+            data[offset + 2] = value.AnchorB.X;
+            data[offset + 3] = value.AnchorB.Y;
+            data[offset + 4] = value.Axis.X;
+            data[offset + 5] = value.Axis.Y;
+            data[offset + 6] = value.Frequency;
+            data[offset + 7] = value.Damping;
+            data[offset + 8] = value.EnableLimit != 0 ? 1.0F : 0.0F;
+            data[offset + 9] = value.MinLimit;
+            data[offset + 10] = value.MaxLimit;
+            data[offset + 11] = value.EnableMotor != 0 ? 1.0F : 0.0F;
+            data[offset + 12] = value.MaxMotorTorque;
+            data[offset + 13] = value.Drive != 0 ? 1.0F : 0.0F;
+        }
+    }
+}
+
 internal static class ComponentRegistry
 {
     public static uint IdOf<T>() where T : unmanaged
@@ -288,6 +375,7 @@ internal static class ComponentRegistry
         if (typeof(T) == typeof(RigidBody2D)) return 8;
         if (typeof(T) == typeof(Collider2D)) return 9;
         if (typeof(T) == typeof(Joint2D)) return 10;
+        if (typeof(T) == typeof(WheeledVehicle2D)) return 11;
         throw new NotSupportedException(
             $"script component type is not registered: {typeof(T).FullName}");
     }

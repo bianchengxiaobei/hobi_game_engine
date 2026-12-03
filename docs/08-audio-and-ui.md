@@ -29,7 +29,10 @@
   音量、pitch 与 spatial，支持 clip GUID resolver/`AssetService` 自动加载、
   source 总线与语音上限；候选按 `priority` 降序、监听器距离升序启动，超出上限
   时按 `priority` 抢占低优先级 voice（`preempted`），否则计入 `virtualized`；
-  实体销毁或组件移除会停止并回收 voice。
+  实体销毁或组件移除会停止并回收 voice。`AudioSystem::handleLocaleChanged()`
+  在 active 语言包切换后停止所有 voice、卸载系统解析的 clip 缓存，并保持已有
+  `AudioSource` slot 不因 `playOnAwake` 自动重启；`clearClipCache()` 可单独清理
+  缓存（调用方需先停止相关 voice）。
 - `hobi_new_game` 在 Update 阶段接入 `AudioSystem`，`AssetScene` 暴露
   `AssetService` 作为 GUID 解析后端；游戏主循环把 `SceneOcclusionQuery` 包装为
   `AudioSystem::setOcclusionResolver()`，headless 无设备时仍保持逻辑 voice。
@@ -184,13 +187,19 @@ struct UiService {
 
 - `hbn_ui` 模块：`UiService` 生命周期、文件/内存 RML 文档、可见性、尺寸/DPI、更新与卸载。
   有 GPU 时先 `attachRenderDevice` 再加载文档，字体 atlas 才会生成到纹理。
+- `UiService::latestDocument()` 返回最近加载且仍存活的文档；C# 旧
+  `Ui.SetText/SetVisible` 通过它保留按 element id 的语义，无文档时返回 `false`。
 - 引擎侧 `Rml::RenderInterface` 适配：编译/提交几何、RGBA8 字体纹理、scissor、
   premultiplied→straight alpha；`hbn_render::UiRenderer` 将 base/layer 渲染到离屏
   RGBA8 target，按预乘 alpha 合成，最后在 view 4095 提交 UI pass。
 - `LoadTexture` 经 RmlUi FileInterface 读文件，由 `bimg::imageParse` 解码为 RGBA8
   后上传；`hbn.ui.render_d3d11` 覆盖 2x2 PNG 解码与 `<img>` 文档绘制。
-- 字体：主字体 + fallback 族加载；缺字体时保留可诊断警告。
+- 字体：主字体 + fallback 族 + `UiConfig::fonts` 额外字体列表；`loadFonts` 可在
+  初始化后追加语言包 raw 字体，缺字体时保留可诊断警告。
 - 本地化：平铺 JSON 字符串表、`data-l10n` 属性应用、缺 key 原文回退并只告警一次。
+- 语言切换 UI：`reloadDocuments` 保留文档 handle，释放 RmlUi texture/geometry
+  与样式/模板缓存后重载路径/内存文档，重新应用本地化并触发 `onLocaleChanged`。
+- `AssetService` 绑定：相对 UI 文件先经 `openRaw` 读取，失败回退 `UiConfig.root`。
 - 数据绑定：`bindData` 声明 `hbn` 数据模型变量（文档用 `data-model="hbn"`），
   `setData` 更新并 `DirtyVariable`；当前支持字符串值，复杂类型/事件绑定后置。
 - 输入：`UiInputEvent`（指针/滚轮/键盘/文本）直接路由；`InputService::uiFrame` 汇总
@@ -202,7 +211,7 @@ struct UiService {
 - File/System interface 在 `hbn_ui` 内实现，不暴露 insys；标准构建可使用 stub。
 - 交互：`onClick`/`onClickDelegated` 处理静态与动态行点击，表单控件支持
   `value`/`setValue`，供编辑器检查器读写变换字段。
-- 测试：`hbn.ui.*` 8 个单测 + `hbn.ui.render_d3d11`（10 文档）与
+- 测试：`hbn.ui.*` 13 个单测 + `hbn.ui.render_d3d11`（10 文档）与
   `hbn.ui.render_effects_d3d11`（color matrix/blur/drop-shadow/clip mask/mask-image/box-shadow）
   GPU smoke；两次默认按单通道 <=2、差异像素 <=0.1% 的容差比较 golden。
   `hbn.input.smoke` 验证 UI 键盘帧与捕获屏蔽。

@@ -7,9 +7,25 @@ add_executable(hobi_cli
     commands_scene.cpp
     commands_entity.cpp
     commands_component.cpp
-    commands_batch.cpp)
-target_link_libraries(hobi_cli PRIVATE hbn_editor parcel_assets)
-target_compile_definitions(hobi_cli PRIVATE HBN_CLI_HAS_PARCEL_JSON=1)
+    commands_batch.cpp
+    commands_script.cpp
+    commands_run.cpp)
+target_link_libraries(hobi_cli PRIVATE
+    hbn_editor hbn_script_csharp parcel_assets parcel_pack parcel_serialize)
+if(TARGET hbn_session)
+    target_link_libraries(hobi_cli PRIVATE hbn_session)
+    target_compile_definitions(hobi_cli PRIVATE HBN_CLI_HAS_SESSION=1)
+endif()
+target_compile_definitions(hobi_cli PRIVATE
+    HBN_CLI_HAS_PARCEL_JSON=1
+    "HBN_CLI_TEMPLATE_DIR=\"${PROJECT_SOURCE_DIR}/templates/game\"")
+if(HBN_SCRIPTING_NETHOST_DLL)
+    add_custom_command(TARGET hobi_cli POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${HBN_SCRIPTING_NETHOST_DLL}" "$<TARGET_FILE_DIR:hobi_cli>"
+        VERBATIM)
+endif()
+hbn_copy_box2d_runtime(hobi_cli)
 hbn_set_engine_warnings(hobi_cli)
 hbn_set_runtime_library(hobi_cli)
 set_target_properties(hobi_cli PROPERTIES FOLDER "tools")

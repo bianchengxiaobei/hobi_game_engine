@@ -22,16 +22,18 @@ ctest --preset win-release
 
 `release.ps1` 会依次执行：
 
-1. 构建指定配置（可用 `-SkipBuild` 跳过）。
-2. 跑完整 `ctest`（可用 `-SkipTests` 跳过）。
-3. 生成 `hbn_sample` 资产 fixture，调用 `hbn_packager` 打包游戏。
-4. 在包目录运行 `run.bat --headless --frames=3 --no-audio --expect-scene` 冒烟。
-5. 收集游戏与运行时 DLL 的 PDB，生成符号 zip。
-6. 生成主发布 zip。
-7. 若构建了 `hbn_example_hello_cube`，调用 `examples/hello-cube/package.ps1` 生成
+1. 运行 `tools/verify-ffmpeg-license.ps1`，拒绝 GPL/nonfree 的
+   `HBN_FFMPEG_ROOT`；发布必须使用 LGPL FFmpeg。
+2. 构建指定配置（可用 `-SkipBuild` 跳过）。
+3. 跑完整 `ctest`（可用 `-SkipTests` 跳过）。
+4. 生成 `hbn_sample` 资产 fixture，调用 `hbn_packager` 打包游戏。
+5. 在包目录运行 `run.bat --headless --frames=3 --no-audio --expect-scene` 冒烟。
+6. 收集游戏与运行时 DLL 的 PDB，生成符号 zip。
+7. 生成主发布 zip。
+8. 若构建了 `hbn_example_hello_cube`，调用 `examples/hello-cube/package.ps1` 生成
    并冒烟 `hello-cube` 示例包（可用 `-SkipExample` 跳过）。
-8. 分别解压主发布 zip 与示例 zip 到临时目录，再跑一次包内冒烟，校验实际发布物。
-9. 生成 `SHA256SUMS` 和 `release-manifest.json`。
+9. 分别解压主发布 zip 与示例 zip 到临时目录，再跑一次包内冒烟，校验实际发布物。
+10. 生成 `SHA256SUMS` 和 `release-manifest.json`。
 
 开发迭代可复用已有构建：
 

@@ -16,7 +16,7 @@ namespace hbn::plugin::sandbox {
 inline constexpr std::uint32_t kSandboxCommandMagic = 0x4d4d4f43u;
 inline constexpr std::uint16_t kSandboxCommandVersion = 1;
 inline constexpr std::size_t kSandboxCommandHeaderBytes = 32;
-inline constexpr std::size_t kSandboxCommandAckBytes = 16;
+inline constexpr std::size_t kSandboxCommandAckBytes = 24;
 
 enum class SandboxCommandStatus : std::uint32_t {
     Ok = 0,
@@ -29,6 +29,7 @@ struct SandboxCommandAck {
     std::uint64_t commandSequence = 0;
     SandboxCommandStatus status = SandboxCommandStatus::Ok;
     std::uint32_t flags = 0;
+    std::uint64_t entity = 0;
 };
 
 inline bool isKnownSandboxCommandKind(SandboxCommandKind kind) noexcept {
@@ -38,6 +39,9 @@ inline bool isKnownSandboxCommandKind(SandboxCommandKind kind) noexcept {
     case SandboxCommandKind::AddComponent:
     case SandboxCommandKind::RemoveComponent:
     case SandboxCommandKind::SetComponent:
+    case SandboxCommandKind::LoadAsset:
+    case SandboxCommandKind::ReleaseAsset:
+    case SandboxCommandKind::RegisterAssetType:
         return true;
     }
     return false;
@@ -94,6 +98,7 @@ inline Result<std::vector<std::byte>> encodeSandboxCommandAck(const SandboxComma
     detail::writeU64(output.data(), ack.commandSequence);
     detail::writeU32(output.data() + 8, static_cast<std::uint32_t>(ack.status));
     detail::writeU32(output.data() + 12, ack.flags);
+    detail::writeU64(output.data() + 16, ack.entity);
     return Result<std::vector<std::byte>>::success(std::move(output));
 }
 
@@ -105,6 +110,7 @@ inline Result<SandboxCommandAck> decodeSandboxCommandAck(std::span<const std::by
     ack.commandSequence = detail::readU64(payload.data());
     ack.status = static_cast<SandboxCommandStatus>(detail::readU32(payload.data() + 8));
     ack.flags = detail::readU32(payload.data() + 12);
+    ack.entity = detail::readU64(payload.data() + 16);
     return Result<SandboxCommandAck>::success(ack);
 }
 

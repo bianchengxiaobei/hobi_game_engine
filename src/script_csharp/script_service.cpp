@@ -16,6 +16,7 @@ struct ScriptService::Impl {
     bool initialized = false;
     std::uint64_t revision = 0;
     std::string lastError;
+    std::string sceneLoadError;
 
     std::string queryError() const {
 #if defined(HBN_HAS_DOTNET)
@@ -87,7 +88,21 @@ void ScriptService::setInputState(const ScriptInputState& input) {
 void ScriptService::setSceneLoadCallback(
     std::function<bool(std::string_view, std::string*)> callback) {
 #if defined(HBN_HAS_DOTNET)
-    detail::setManagedSceneLoader(std::move(callback));
+    impl_->sceneLoadError.clear();
+    if (!callback) {
+        detail::setManagedSceneLoader({});
+        return;
+    }
+    detail::setManagedSceneLoader(
+        [this, callback = std::move(callback)](const std::string_view path, std::string* error) {
+            std::string loadError;
+            const bool loaded = callback(path, &loadError);
+            impl_->sceneLoadError = loaded ? std::string{} : loadError;
+            if (error != nullptr) {
+                *error = loadError;
+            }
+            return loaded;
+        });
 #else
     (void)callback;
 #endif
@@ -106,6 +121,127 @@ void ScriptService::setAudioPlayCallback(std::function<bool(std::string_view, bo
     (void)callback;
 #endif
 }
+
+void ScriptService::setEntityCreateCallback(ScriptEntityCreateCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedEntityCreate(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setComponentAddCallback(ScriptComponentAddCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedComponentAdd(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setComponentRemoveCallback(ScriptComponentRemoveCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedComponentRemove(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setEntityNameGetCallback(ScriptEntityNameGetCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedEntityNameGet(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setEntityNameSetCallback(ScriptEntityNameSetCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedEntityNameSet(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setEntityFindByNameCallback(ScriptEntityFindByNameCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedEntityFindByName(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setComponentCountCallback(ScriptComponentCountCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedComponentCount(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setComponentQueryCallback(ScriptComponentQueryCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedComponentQuery(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setEntityParentGetCallback(ScriptEntityParentGetCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedEntityParentGet(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setEntityParentSetCallback(ScriptEntityParentSetCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedEntityParentSet(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setEntityChildrenGetCallback(ScriptEntityChildrenGetCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedEntityChildrenGet(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setScriptAttachCallback(ScriptAttachCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedScriptAttach(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setScriptDetachCallback(ScriptDetachCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedScriptDetach(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setPrefabExistsCallback(ScriptPrefabExistsCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPrefabExists(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setPrefabInstantiateCallback(ScriptPrefabInstantiateCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPrefabInstantiate(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
 void ScriptService::setVideoStatusCallback(ScriptVideoStatusCallback callback) {
 #if defined(HBN_HAS_DOTNET)
     detail::setManagedVideoStatus(std::move(callback));
@@ -178,6 +314,24 @@ void ScriptService::setPhysics2DVelocityCallback(ScriptPhysics2DVelocityCallback
 #endif
 }
 
+void ScriptService::setPhysics2DLayerCollisionCallback(
+    ScriptPhysics2DLayerCollisionCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPhysics2DLayerCollision(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setPhysics2DLayerCollisionQueryCallback(
+    ScriptPhysics2DLayerCollisionQueryCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPhysics2DLayerCollisionQuery(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
 void ScriptService::setPhysics2DJointCallback(ScriptPhysics2DJointCallback callback) {
 #if defined(HBN_HAS_DOTNET)
     detail::setManagedPhysics2DJoint(std::move(callback));
@@ -222,6 +376,14 @@ void ScriptService::setPhysics2DContactEventCallback(ScriptPhysics2DContactEvent
 void ScriptService::setPhysics2DCharacterCallback(ScriptPhysics2DCharacterCallback callback) {
 #if defined(HBN_HAS_DOTNET)
     detail::setManagedPhysics2DCharacter(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setPhysics2DVehicleCallback(ScriptPhysics2DVehicleCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPhysics2DVehicle(std::move(callback));
 #else
     (void)callback;
 #endif
@@ -307,6 +469,7 @@ void ScriptService::shutdown() {
         impl_->initialized = false;
         ++impl_->revision;
         impl_->lastError.clear();
+        impl_->sceneLoadError.clear();
     }
 }
 
@@ -651,7 +814,13 @@ std::string ScriptService::typeNameForId(const std::uint64_t typeId) const {
     return {};
 }
 
-std::string ScriptService::lastError() const { return impl_->queryError(); }
+std::string ScriptService::lastError() const {
+    const std::string managedError = impl_->queryError();
+    if (!managedError.empty()) {
+        return managedError;
+    }
+    return impl_->sceneLoadError;
+}
 
 ScriptServiceStats ScriptService::stats() const {
     ScriptServiceStats result;

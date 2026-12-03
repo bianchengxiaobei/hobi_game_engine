@@ -41,13 +41,14 @@ Beta 是可被外部开发者下载、构建、打开示例工程并完成「编
 
 地形、水、植被、HLOD/世界分区、视频播放、VFX 运行时与编辑器、Lua/Python 后端、
 Metal/Linux 运行时验证、动态插件热卸载、网络、AI/导航、完整资产/场景编辑流水线、
+布料/软体/破坏（P2，v1 范围见 `docs/45-secondary-motion.md`、`docs/46-destruction.md`）、
 超分/纹理流送/PSO 缓存、GI 新特性、HDR 输出。详见 `docs/16-post-beta-backlog.md`。
 
 ### 3.3 非目标（不承诺）
 
 - 主机、移动端运行时。
 - 光追、虚拟几何、Mesh Shader、DDGI。
-- 布料/破坏/面部动捕、联机大厅、反作弊。
+- 面部动捕、联机大厅、反作弊；布料/软体/破坏的 v1 范围已移入 3.2 P2。
 - Unity API/资产/Shader 兼容。
 
 ## 4. 成功标准（可度量）

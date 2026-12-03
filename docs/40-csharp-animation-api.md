@@ -1,0 +1,294 @@
+# 40 C# 动画脚本接口
+
+## 0. 状态与范围
+
+- 状态：规划稿，依赖 `docs/36` 的 P0/G1–G9、`docs/07` 的 AnimatorSystem。
+- 目标：让 C# 脚本控制已有的 `AnimationPlayer`：播放/暂停/时间/速度/层/事件，
+  并明确根运动、混合树、IK、Morph 的首版边界。
+- 非目标：运行时创建动画 Clip、运行时编辑骨骼/蒙皮、替换 AnimatorSystem、
+  在 C# 里实现动画采样器。
+
+## 1. 现状
+
+- 原生 `AnimationPlayer` 是非 POD（`std::vector<AssetGuid> clips`、
+  `std::vector<AnimationLayer> layers`、函数指针 `fadeCurve`），见
+  `include/hbn/scene/components.hpp:549`。
+- `AnimatorSystem` 已支持 Clip 播放、过渡、层、状态机、混合树、事件、根运动、
+  IK、Morph、LOD（见 `docs/07`、`docs/24`）。
+- 动画事件已入队 `entt::dispatcher`（`include/hbn/scene/animator.hpp:22`），
+  但 C# 没有读取/接收。
+- C# 生成组件清单没有 `AnimationPlayer`/`AnimationBlendTree`/`AnimationRig`/
+  `MorphWeights`；`Entity.Get<T>` 不支持它们。
+- 编辑器 C# Tools 能编辑动画字段，但那是编辑器桥，不是游戏脚本 API。
+
+## 2. 设计原则
+
+1. **不把非 POD 塞进生成器**：动画用专用 `Animator` API + 固定布局 POD 快照。
+2. **Clip 由场景/Prefab 授权**：脚本只选择已有 Clip/层/状态，不在运行时插入资产；
+   需要动态换装/换 Clip 时，后续用专用 `SetClips` 或 Prefab 变体。
+3. **事件在帧边界派发**：AnimatorSystem 产出事件 → 运行时队列 → 脚本 `OnAnimationEvent`，
+   不在采样栈内直接调用用户代码。
+4. **根运动由 AnimatorSystem 应用**：C# 只开关 `applyRootMotion`；逐帧 delta 读取后置。
+5. **固定上限**：层/事件/Clip 列表都不跨 ABI 传原生容器；层用索引 + 固定字段。
+
+## 3. C# API
+
+### 3.1 状态与 Clip
+
+```csharp
+public readonly struct AnimatorState
+{
+    public bool Valid { get; }
+    public int ClipIndex { get; }
+    public float Time { get; }
+    public float NormalizedTime { get; }
+    public float Speed { get; }
+    public bool Playing { get; }
+    public bool ApplyRootMotion { get; }
+    public int LayerCount { get; }
+    public int StateMachineState { get; }
+    public bool StateMachineEnabled { get; }
+    public bool BlendTreeEnabled { get; }
+    public float BlendTreeX { get; }
+    public float BlendTreeY { get; }
+}
+
+public static class Animator
+{
+    public static bool Has(Entity entity);
+    public static bool TryGetState(Entity entity, out AnimatorState state);
+
+    public static int GetClipCount(Entity entity);
+    public static bool TryGetClip(Entity entity, int index, out Guid128 clip);
+    public static bool TryGetClipIndex(Entity entity, Guid128 clip, out int index);
+
+    public static bool Play(Entity entity, int clipIndex, float fadeDuration = 0.0f);
+    public static bool Play(Entity entity, Guid128 clip, float fadeDuration = 0.0f);
+    public static bool Play(Entity entity, string clipAddress, float fadeDuration = 0.0f);
+    public static bool CrossFade(Entity entity, int clipIndex, float fadeDuration);
+    public static bool Stop(Entity entity);
+    public static bool Pause(Entity entity);
+    public static bool Resume(Entity entity);
+    public static bool SetTime(Entity entity, float seconds);
+    public static bool SetSpeed(Entity entity, float speed);
+    public static bool SetPlaying(Entity entity, bool playing);
+    public static bool SetApplyRootMotion(Entity entity, bool apply);
+}
+```
+
+约束：
+
+- `Play` 只接受 `AnimationPlayer.clips` 中已有的 Clip；`clipAddress` 通过
+  `AssetService::find(address)` 解析为 GUID，再匹配索引，找不到返回 false。
+- `Play` 设置 `clipIndex`、重置 `time`/`playing`，按 `fadeDuration` 设置过渡；
+  `CrossFade` 保留当前时间为过渡起点。
+- `SetTime` 单位为秒，clamp 到 `[0, duration]`；duration 由 Clip 决定，脚本可用
+  `GetClipDuration` 读取（见下）。
+- `speed` 允许负数（倒放）；0 等同暂停推进但仍保留 `playing` 状态。
+- `Animator` 不提供运行时添加/删除 Clip 的 API；Clip 列表由场景/Prefab/资产流程提供。
+
+补充：
+
+```csharp
+public static bool TryGetClipDuration(Entity entity, int index, out float seconds);
+public static bool TryGetClipDuration(Entity entity, Guid128 clip, out float seconds);
+```
+
+### 3.2 层
+
+```csharp
+public readonly struct AnimatorLayerState
+{
+    public bool Valid { get; }
+    public int ClipIndex { get; }
+    public float Time { get; }
+    public float Speed { get; }
+    public float Weight { get; }
+    public float TargetWeight { get; }
+    public bool Additive { get; }
+}
+
+public static class Animator
+{
+    public static int GetLayerCount(Entity entity);
+    public static bool TryGetLayer(Entity entity, int layer, out AnimatorLayerState state);
+    public static bool SetLayerWeight(Entity entity, int layer, float weight);
+    public static bool SetLayerTargetWeight(Entity entity, int layer, float weight);
+    public static bool SetLayerSpeed(Entity entity, int layer, float speed);
+    public static bool SetLayerClip(Entity entity, int layer, int clipIndex);
+    public static bool SetLayerTime(Entity entity, int layer, float seconds);
+}
+```
+
+- 层索引越界返回 false；不新增/删除层。
+- `boneMask` 是 `std::vector<float>`，P4 不暴露；需要遮罩时在场景/Prefab 配置。
+- 层 0 为基础层；`additive` 由场景配置，C# 只读。
+
+### 3.3 事件
+
+```csharp
+public enum AnimationEventKind : byte { Marker = 0, End = 1 }
+
+public readonly struct AnimationEvent
+{
+    public Entity Entity { get; }
+    public Guid128 Clip { get; }
+    public ulong NameHash { get; }
+    public float NormalizedTime { get; }
+    public float Time { get; }
+    public AnimationEventKind Kind { get; }
+}
+
+public abstract class ScriptBehaviour
+{
+    public virtual void OnAnimationEvent(AnimationEvent animationEvent) { }
+}
+
+public static class Animator
+{
+    public static ulong HashName(string name);
+    public static bool TryGetEventName(ulong hash, out string name); // 可选：资产事件表
+}
+```
+
+- `HashName` 与动画/编辑器使用同一 `hashString`，用于比较 marker 名称。
+- AnimatorSystem 产生的事件按实体匹配脚本实例；没有脚本实例的事件丢弃。
+- 事件在 `OnUpdate` 前派发；同一帧多个事件按采样顺序派发。
+- `End` 事件在 Clip 结束/循环边界按现有规则只触发一次。
+- 脚本异常按现有连续异常隔离处理。
+
+### 3.4 状态机、混合树、IK、Morph（P4 边界）
+
+首版（P4.1）只做：
+
+- 基础播放/过渡/时间/速度/层/事件/根运动开关；
+- `StateMachineState`/`BlendTree` 只读快照；
+- Morph 只读权重数量/值（可选）。
+
+二期（P4.2，另开任务）做：
+
+```csharp
+public static bool SetStateMachineState(Entity entity, int state);
+public static bool SetStateMachineEnabled(Entity entity, bool enabled);
+public static bool SetBlendTreeEnabled(Entity entity, bool enabled);
+public static bool SetBlendTreeParameter(Entity entity, float x, float y);
+public static bool SetFootIK(Entity entity, in FootIKSettings settings);
+public static bool SetHandIK(Entity entity, in HandIKSettings settings);
+public static bool SetLookAtIK(Entity entity, in LookAtIKSettings settings);
+public static bool SetMorphWeight(Entity entity, int index, float weight);
+```
+
+这些结构需要固定布局和上限，不能在首版混入基础 API。
+
+## 4. 原生与 ABI 设计
+
+### 4.1 POD 快照
+
+```cpp
+struct HbnAnimatorStateV1 {
+    std::int32_t clipIndex;
+    float time;
+    float normalizedTime;
+    float speed;
+    std::uint8_t playing;
+    std::uint8_t applyRootMotion;
+    std::int32_t layerCount;
+    std::int32_t stateMachineState;
+    std::uint8_t stateMachineEnabled;
+    std::uint8_t blendTreeEnabled;
+    float blendTreeX;
+    float blendTreeY;
+};
+
+struct HbnAnimatorLayerV1 {
+    std::int32_t clipIndex;
+    float time;
+    float speed;
+    float weight;
+    float targetWeight;
+    std::uint8_t additive;
+};
+
+struct HbnAnimationEventV1 {
+    std::uint64_t entity;
+    std::uint8_t clip[16];
+    std::uint64_t nameHash;
+    float normalizedTime;
+    float time;
+    std::uint8_t kind;
+};
+```
+
+### 4.2 host 回调
+
+```cpp
+using AnimatorGetStateFn = int (*)(std::uint64_t entity, HbnAnimatorStateV1* out);
+using AnimatorGetLayerFn = int (*)(std::uint64_t entity, int layer,
+    HbnAnimatorLayerV1* out);
+using AnimatorOpFn = int (*)(std::uint64_t entity, std::uint32_t op,
+    float a, float b, std::uint64_t c, const std::uint8_t* text, int textLength);
+using AnimatorClipCountFn = int (*)(std::uint64_t entity);
+using AnimatorGetClipFn = int (*)(std::uint64_t entity, int index,
+    std::uint8_t* outGuid);
+using AnimationEventCountFn = int (*)();
+using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
+```
+
+- 通过 `AnimationPlayer*` 直接读写 POD 字段；不做结构性 vector 变更。
+- `AnimatorOp` 的 `op`：Play/CrossFade/Stop/Pause/Resume/SetTime/SetSpeed/
+  SetApplyRootMotion/SetLayerWeight/SetLayerSpeed/SetLayerClip/SetLayerTime。
+- `Play` 的 Clip 解析在 native 完成；`text` 只在 `PlayByAddress` 使用。
+- `AnimationEventAt` 从运行时事件队列读取；`ScriptService` 在帧边界调用 managed
+  `Bootstrap.DispatchAnimationEvent`，再路由到实例。
+
+### 4.3 运行时接线
+
+- game、`hbn_session`、editor PIE 必须：
+  1. 在 `AnimatorSystem::update` 后 drain `entt::dispatcher` 中的动画事件；
+  2. 在脚本 `OnUpdate` 前调用 `ScriptService::dispatchAnimationEvents()`；
+  3. 无 AnimatorSystem 时事件队列为空，API 返回 false。
+- 现有 `docs/07` 的事件派发顺序保持不变；本册只补「到 C#」这一段。
+
+## 5. 测试计划
+
+| 测试 | 类型 | 内容 |
+|---|---|---|
+| `script.animator.state` | 单测 | 读 AnimationPlayer 快照、无效实体 |
+| `script.animator.play` | 单测 | clipIndex/GUID/address 播放、时间重置 |
+| `script.animator.control` | 单测 | pause/resume/speed/time/root motion 开关 |
+| `script.animator.layers` | 单测 | 层权重/速度/Clip/时间，越界 |
+| `script.animator.events` | 单测 | marker/end 事件派发到 OnAnimationEvent |
+| `script.animator.hotreload` | 单测 | 热重载后状态/事件仍工作 |
+| `hbn.animator.*` | 现有 | 不回归采样/事件/根运动/层/IK |
+| `hbn.script.game_runtime` | 集成 | 真实 AnimatorSystem + 脚本播放 |
+
+测试可用最小 Clip/Skeleton fixture；事件测试可直接构造 `AnimationEvent` 队列，
+不必依赖渲染。涉及根运动时验证 `CharacterController`/`LocalTransform` 的现有行为。
+
+## 6. 任务清单
+
+- [ ] ANIM-001 定义 POD 快照/事件结构 + ABI 追加。
+- [ ] ANIM-002 native `Animator` 读写：状态、Clip 列表、播放/暂停/时间/速度。
+- [ ] ANIM-003 层 API：数量/状态/权重/速度/Clip/时间。
+- [ ] ANIM-004 事件队列 drain + `ScriptBehaviour.OnAnimationEvent` 派发。
+- [ ] ANIM-005 托管 `Animator` API + `HashName` + 无效句柄降级。
+- [ ] ANIM-006 game/session/editor PIE 事件接线。
+- [ ] ANIM-007 单测/集成/热重载。
+- [ ] ANIM-008 更新 `docs/07`、`docs/09`、`docs/21`、`docs/24`。
+- [ ] ANIM-009 P4.2 评估状态机/混合树/IK/Morph API（单独任务）。
+
+## 7. 验收标准
+
+- C# 能播放/暂停/恢复/停止已有 Clip，设置时间/速度/层权重，读取状态。
+- marker/end 事件能回调到脚本，事件顺序稳定，无脚本时安全丢弃。
+- 脚本开关根运动后，AnimatorSystem 的现有根运动行为不变。
+- 热重载后 Animator 状态（ECS 组件）保持，新脚本实例继续控制。
+- 无动画资产/无 AnimatorSystem/无效实体都返回 false，不崩溃。
+- 现有 `hbn.animator.*` 和动画基准不回归。
+
+## 8. 限制与后续
+
+- P4.1 不运行时添加/删除 Clip 或层；不暴露 `boneMask`。
+- 根运动逐帧 delta 读取、混合树参数/IK/Morph 写入放到 P4.2。
+- 状态机转移仍由场景/Prefab 配置，脚本只读/置 state；不做运行时图编辑。
+- 不把 `AnimationPlayer` 加进通用 `Entity.Get<T>`；避免非 POD 跨 ABI。

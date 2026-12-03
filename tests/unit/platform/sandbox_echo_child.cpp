@@ -115,7 +115,13 @@ bool writeAll(HANDLE handle, const std::vector<std::byte>& bytes) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    bool ignoreStop = false;
+    for (int index = 1; index < argc; ++index) {
+        if (std::string_view(argv[index]) == "--ignore-stop") {
+            ignoreStop = true;
+        }
+    }
     wchar_t pipeName[512]{};
     const DWORD pipeNameLength = GetEnvironmentVariableW(L"HBN_CHILD_PIPE", pipeName, 512);
     HANDLE namedPipe = INVALID_HANDLE_VALUE;
@@ -191,6 +197,11 @@ int main() {
         std::span<const std::byte>(payload.value().data(), payload.value().size()));
     if (!frame.hasValue() || !writeAll(output, frame.value())) {
         return 7;
+    }
+    if (ignoreStop) {
+        for (;;) {
+            Sleep(1000);
+        }
     }
     return 0;
 }

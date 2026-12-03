@@ -98,7 +98,7 @@ AnimancerCpp 已通过 `HBN_ANIM_ROOT` 接入（`cmake/SiblingModules.cmake:102-
 
 ## 3. 建议决策
 
-以下编号是本文的局部编号，评审通过后再迁入 `docs/01-decisions.md`。
+以下编号是本文的局部编号，已迁入 `docs/01-decisions.md`（D057–D060）；保留本表用于追溯对应关系。
 
 | 编号 | 决策 | 理由 |
 |---|---|---|
@@ -174,7 +174,8 @@ AnimancerCpp 已通过 `HBN_ANIM_ROOT` 接入（`cmake/SiblingModules.cmake:102-
 - 增加 skeleton world scratch buffer 与 owner world 解析（或明确复用上一帧
   `LocalToWorld` 的条件）。
 - 增加 `AnimatorStats` 字段：`blendTreeSamples`、`ikChains`、`ikFailures`、
-  `lodFull/lodReduced/lodSkipped`。
+  `lodFull/lodReduced/lodSkipped`；`AnimationLOD` 已接入 scene metadata v5、
+  Prefab、deferred 与实例化。
 - 不改变现有 22 个 animator 单测结果。
 
 验收：
@@ -299,14 +300,28 @@ AnimancerCpp `anim_pack` 生成 18 骨、1 个 2.54167s clip 的 `.ab` 与 skele
 为 0/0.0395647°/0；输出 394,694 bytes，`--validate` 与 `anim_validate` 均通过。
 该 retargeted `.ab` 默认 `hbn_anim_compress --epsilon 0.001` 成功
 （394,694 → 12,214 bytes，max error 0.000892401），decompress 后再次校验通过。
-原始 Take001 直接压缩时默认 epsilon 因最大误差 0.00102425 略超差而拒绝，
-`--epsilon 0.0011` 可成功（29,518 → 11,710 bytes）。已用
-`hbn_render_smoke --scene=humanoid --humanoid-clip=... --humanoid-skeleton=...`
-在 D3D11 下播放 retargeted `.ab`（18 骨 debug stick mesh + SkinBinding/
-AnimationPlayer），不同帧截图的手臂/腿部姿态有变化；随后用 GLB 导出的临时
-`Take001.mesh.bin`（带 JOINTS_0/WEIGHTS_0）替换 debug mesh，`--humanoid-mesh`
-播放实际 787 顶点角色网格，D3D11 75 帧截图显示真实角色手臂/腿部动画。正式
-Parcel SceneAsset 网格/材质管线仍待接，Blender 预览已确认原始 FBX mesh 动画。
+原始 Take001 直接压缩时默认 epsilon 曾因最大误差 0.00102425 略超差而拒绝；
+现在 `compressFile` 在 verify 超差时以 0.9 倍 epsilon 自动重试（最多 4 次），
+原始 Take001 默认 `--epsilon 0.001` 实测第 2 次成功：29,518 → 11,710 bytes，
+effective epsilon 0.0009、max error 0.000897169；`--no-adaptive-epsilon` 可关闭。
+已用 `hbn_render_smoke --scene=humanoid --humanoid-clip=... --humanoid-skeleton=...`
+验证 retargeted `.ab`，并用 GLB 导出的临时 `Take001.mesh.bin` 验证实际 787 顶点
+角色网格；该 render_smoke 路径仍是开发期兜底。
+
+正式运行时资产路径已接到 `hobi_new_game`：`AssetScene` 通过 `AssetService` 加载
+Parcel MeshAsset/MaterialAsset/TextureAsset，SceneAsset（或 `.hbnscene` payload）
+经 `SceneLoader` 实例化，`AnimationPlayer` 的 RawFile GUID 由 `AnimatorSystem`
+加载并驱动 `SkinBinding`；resolver 结果通过 `EcsBridge` 渲染，场景玩家不再只
+渲染 fallback mesh。`hbn_sample_pack --humanoid` 生成包含纹理材质、蒙皮网格、
+RawFile `.ab` 和 SceneAsset 的测试包；新增 `hbn.asset.humanoid_pack_create`、
+`hbn.integration.game_humanoid_assets`、`game_humanoid_render/pixels` 覆盖加载、
+动画采样和截图。实际 GLB 经 Parcel glTF importer 已验证产出 13 个 MeshAsset、
+11 个 MaterialAsset、SceneAsset 和 AnimationClipAsset；用
+`hbn_asset_scene_smoke --scene-asset=source/AnimatedCharacter.glb` 实测通过
+AssetService/SceneLoader 加载，解析出 13 个可渲染对象、24 个 mesh view、11 个材质
+（静态渲染路径）。其中 Parcel `AnimationClipAsset` 到引擎 RawFile `.ab` 的离线
+转换/骨骼顺序重映射仍未接入；当前正式动画路径要求 `.ab` + 与 SkinBinding 一致的
+骨骼顺序，该场景会记录一次“animation clip must be raw .ab”告警后继续静态渲染。
 
 ### WP1.5 动画图（可选，后置，2-3 周）
 
@@ -320,6 +335,15 @@ Parcel SceneAsset 网格/材质管线仍待接，Blender 预览已确认原始 F
   后端；不跨 DLL、不暴露句柄、不进入场景格式。
 - 与现有状态机/混合树的关系、是否支持子图/嵌套图在实现前单独评审。
 - 测试：节点/边校验、过渡条件、循环、参数变化、与 layers 的组合。
+
+### WP7 可选高级项（不排期）
+
+- 动画图：按 WP1.5 的进入条件评审；当前状态机 + 混合树已覆盖现有演示。
+- C# 动画参数 API：需要玩法确认要暴露哪些参数（speed/state/blend tree），以及
+  ABI 尾部追加策略；当前只暴露组件与 C# Tools Inspector 字段。
+- 动画 LOD 与渲染 LOD 共用距离策略：需要渲染 LOD 组件的稳定距离源与质量门槛；
+  当前动画 LOD 不替代渲染 LOD。
+- 以上三项没有实际玩法需求前不实现，避免扩大公共 API 和跨后端改动。
 
 ### WP2 IK（2-4 周）
 
@@ -472,7 +496,7 @@ class AnimationGroundQuery {
 - 单测：animation 组新增 2 条两骨链用例；animator 组新增手部 world/entity
   目标、脚部 ground/fallback/rotation/hipOffset、look-at clamp/body/eyes、IK
   budget 用例；scene 组扩展 IK metadata/Prefab/实例化往返；editor 组新增 IK
-  Inspector 用例。当前 animation 6、animator 41、scene 32 条通过；editor IK
+  Inspector 用例。当前 animation 6、animator 44、scene 39 条通过；editor IK
   Inspector 2 条通过。
 - 预算实测：`hbn.animator.bench_ik_100` 使用 100 个 11 骨角色、每帧 200 条脚
   IK 链 + ground query；Release 参考 p10 1.20ms、median 1.36ms、p95 2.48ms，
@@ -587,19 +611,23 @@ class AnimationGroundQuery {
   `--chunk-size` 控制块大小（默认 16384，0 关闭）；运行时先校验整包 hash，再
   校验/拼接 chunk 后 decode。
 - 关键帧削减按候选 key 邻域 7 个采样点检查，保留保留 key 的原始切线；默认
-  `--epsilon 0.001`，`--verify` 逐曲线检查最大分量误差，超差拒绝写出。
+  `--epsilon 0.001`，`--verify` 逐曲线检查最大分量误差。verify 超差时默认以
+  0.9 倍 epsilon 自动重试（最多 4 次，`--no-adaptive-epsilon` 关闭），报告
+  requested/effective epsilon 与实际 attempts；仍超差才拒绝写出。
 - `--decompress` 还原削减后的 `.ab`；`--info` 输出 header/统计。`--no-verify`
   仅用于调试，不建议发布链使用。
 - 运行时 `AnimationClip::decode` 自动识别 `HBAH` magic：校验版本/payload hash 后
   解码内嵌 `.ab`；坏 header/hash 返回明确错误。`AnimatorSystem` 的 RawFile 路径
   无需改调用即可读取 `.abh`。
-- 测试：`hbn.anim_compress.*` 4 条覆盖削减/roundtrip、非法输入、坏 payload、
-  CLI；`hbn.animation.*` 5 条加入 `.abh`/chunked runtime decode 与坏 hash 拒绝。
+- 测试：`hbn.anim_compress.*` 5 条覆盖削减/roundtrip、非法输入、坏 payload、
+  adaptive epsilon、CLI；`hbn.animation.*` 5 条加入 `.abh`/chunked runtime decode
+  与坏 hash 拒绝。
 - 验收：
   - [x] roundtrip、误差阈值、坏 payload/hash、版本/非法 header。
   - [x] 运行时 `AnimationClip::decode` 自动读取 `.abh`。
   - [x] chunk 表与 chunked payload roundtrip。
   - [x] 运行时异步解码、流式 LRU 与每帧 decode 安装预算。
+  - [x] verify 超差时自适应 epsilon（原始 Take001 默认成功）。
   - [ ] 时间/TRS 量化。
 - 限制：尚无损坏 `.abh` 回退到原 `.ab` 的策略；`.abh` 当前只做关键帧削减和
   chunk 表，未做量化；运行时仍整包拼接 chunk，未按 chunk 单独流式读取。
@@ -644,8 +672,9 @@ struct AnimationLOD {
 
 实现要点：
 
-- v1 只做时间节流：按 `frame % stride` 跳过采样，累计 `dt`，下次更新时一次推进
-  时间；事件按累计区间派发，根运动按累计区间提取，morph 一次更新。
+- v1 只做时间节流：按 `(frame + entity 稳定相位) % stride` 错峰跳过采样，累计
+  `dt`，下次更新时一次推进时间；事件按累计区间派发，根运动按累计区间提取，morph
+  一次更新。
 - 跳过帧保持上一次 joint 姿态；不改变骨骼数量/索引。
 - IK 默认只在 full rate 执行；reduced/skipped 时停用或降低权重，避免脚部滞后。
 - 统计 `lodFull/lodReduced/lodSkipped`；编辑器可显示当前 LOD 级别。
@@ -657,12 +686,49 @@ struct AnimationLOD {
   当前行为逐帧一致。
 - 1000 实例场景对比 `AnimatorSystem::update` 中位耗时。
 
-### WP6 文档、性能与收尾（0.5 周）
+当前进度（2026-12-03，第一批）：
 
-- 更新 `docs/07` 的组件/求值顺序/测试段落；更新 `docs/13` 里程碑状态。
-- 更新 `docs/17` 的动画预算与测试矩阵。
-- 若新增 C# 参数入口，更新 `tools/gen_csharp.py` 与 `py -3 tools\gen_csharp.py --check`。
-- 记录未做项与回退开关。
+- 已新增 `AnimationLOD`（默认 full 20 / half 40 / low 80 / cull 120、
+  `maxUpdateStride=4`）和 `AnimatorSystem::setViewPosition()`/
+  `clearViewPosition()`；未设置视点时保持全速率。
+- 按 `(frame + entity 稳定相位) % stride` 错峰采样，避免大量远端角色在同一帧集中
+  更新；跳过帧把 `dt` 累计到下次采样，事件、根运动、morph 使用累计 `dt` 一次推进；
+  跳过帧不写 joint，保留上一帧姿态。
+- 带 10% 滞回：进入低速率需越过阈值 1.1 倍，回到高速率需低于阈值 0.9 倍；
+  超过 `cullDistance` 时停止采样并清空累计 `dt`，回到范围后可直接恢复。
+- reduced/skipped 帧不执行 IK，避免脚部目标滞后；统计
+  `lodFull/lodReduced/lodSkipped`；`AnimationLOD` 已接入 scene metadata v5、
+  Prefab、deferred 与实例化。
+- 单测覆盖 stride 4、实体相位错峰、跨跳过帧 root motion/morph、远端剔除与
+  视点恢复、reduced 帧 IK 关闭、跨跳过帧 marker 事件，以及 metadata/Prefab/deferred
+  往返与原生/C# Tools Inspector read/apply。`anim` 组 64 条通过（animation 6、
+  animator 44、retarget 5、compress 5，含 4 条基准）。
+- 1000x8 基准新增 `--lod-realistic`（45% 近距、30% 中距、20% 低距、5% 剔除）：
+  关闭 LOD 时 wall-p10 0.60–0.64ms、median 0.75–0.99ms；固定 60 单位 LOD
+  wall-p10 0.28–0.31ms、median 0.32–0.50ms；真实分布 wall-p10 0.55ms、
+  median 0.83–1.08ms、p95 1.96–2.33ms。试验 15/30/70/120 可降到 median
+  0.49–0.50ms，但 15–30 单位角色会提前降频；默认阈值保留 20/40/80/120、stride 4，
+  基准支持 `--lod-full/--lod-half/--lod-low/--lod-cull/--lod-stride` 覆盖。
+  该规模仍在 CTest 8ms 门限内。
+- C# Tools 已新增 `Animation LOD` 面板（enabled、full/half/low/cull、stride、
+  Apply AnimationLOD）；session 仍用上一帧 `CameraFrame.position` 注入视点。
+
+### WP6 文档、性能与收尾（已完成第一轮）
+
+- `docs/07` 已补资产表（Mesh/Material/Texture/SceneAsset/RawFile）、`--scene-asset`
+  和未完成的 `AnimationClipAsset` 转换；`docs/13` 已补正式人形路径、adaptive
+  epsilon 与 64 条 anim 状态。
+- `docs/17` 已补 64 条 anim 矩阵、adaptive epsilon、humanoid Parcel fixture、
+  D3D11 screenshot/pixel 校验与 1000x8 LOD 性能记录；D-AN 决策已迁入 `docs/01`
+  D057–D060。
+- C# 组件生成物未改；`py -3 tools\gen_csharp.py --check` 保持通过。
+- 未做项：时间/TRS 量化、`.abh` 损坏回退原 `.ab`、按 chunk 独立流式读取、
+  Parcel `AnimationClipAsset` → RawFile `.ab`/骨骼顺序重映射、动画图、C# 动画
+  参数 API、动画 LOD 与渲染 LOD 共用距离策略、跨系统 Clip 引用计数。
+- 回退开关：`HBN_BUILD_ANIM_COMPRESS=OFF` 跳过压缩工具；`--no-adaptive-epsilon`
+  保持一次 epsilon 验证；不加载 SceneAsset 时 `AssetScene` 保留 fallback mesh；
+  `hbn_render_smoke --scene=humanoid --humanoid-mesh` 仅作为开发期临时预览；
+  `HBN_ENABLE_ANIMATION=OFF`/无 AnimancerCpp 时 `hbn_animation` stub 必须可构建。
 
 ## 6. 里程碑与建议顺序
 
@@ -684,8 +750,10 @@ WP1 的 1D/2D 混合、metadata/编辑器链路已落地；下一步按 M-A 验�
 | 场景/Prefab/序列化 | metadata、复制、`instantiateDeferred` | `.\tools\run-tests.ps1 -Mode data` 或 `-Mode full` |
 | 编辑器 | Inspector、Undo/Redo、组件增删 | `.\tools\run-tests.ps1 -Mode editor` |
 | 渲染证据 | IK/混合树截图（仅改渲染路径时） | `.\tools\run-tests.ps1 -Mode render` |
+| 正式人形资产 | Parcel Mesh/Material/Texture/Scene + RawFile `.ab`、动画采样 | `ctest -R "humanoid"`（fixture/pack/game/render/pixels） |
+| 压缩误差 | adaptive epsilon、roundtrip、坏 payload/hash | `ctest -R "hbn.anim_compress"` |
 | C# 生成物 | 若改组件 manifest | `py -3 tools\gen_csharp.py --check` |
-| 性能 | 1000x8 基准扩展 | `.\build\render-smoke\tests\perf\Release\hbn_animator_bench.exe` |
+| 性能 | 1000x8 + realistic LOD 基准 | `.\build\render-smoke\tests\perf\Release\hbn_animator_bench.exe --lod-realistic` |
 
 要求：
 

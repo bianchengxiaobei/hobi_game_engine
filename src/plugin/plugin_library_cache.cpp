@@ -1,5 +1,7 @@
 #include <hbn/plugin/plugin_library_cache.hpp>
 
+#include "utf8_path.hpp"
+
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -14,12 +16,11 @@ std::string normalizePath(std::string_view path) {
         return {};
     }
     std::error_code error;
-    const std::filesystem::path absolute =
-        std::filesystem::absolute(std::filesystem::path(path), error);
+    const std::filesystem::path absolute = std::filesystem::absolute(utf8::fromString(path), error);
     if (error) {
         return std::string(path);
     }
-    return absolute.lexically_normal().string();
+    return utf8::toString(absolute.lexically_normal());
 }
 
 } // namespace

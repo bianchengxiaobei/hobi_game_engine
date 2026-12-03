@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <hbn/asset/asset.hpp>
 #include <hbn/audio/audio.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/world_transform.hpp>
@@ -47,7 +49,7 @@ Mat4 entityWorldMatrix(World& world, const entt::entity entity) {
     return Mat4::identity();
 }
 
-std::string subtitlePathForPlayer(const VideoPlayer& player) {
+std::string subtitlePathForPlayer(const VideoPlayer& player, asset::AssetService* assets) {
     if (!player.subtitlePath.empty()) {
         return player.subtitlePath;
     }
@@ -56,11 +58,45 @@ std::string subtitlePathForPlayer(const VideoPlayer& player) {
     }
     std::filesystem::path path(player.assetPath);
     path.replace_extension(".vtt");
+    const std::string derived = path.string();
+    if (assets != nullptr && assets->find(derived).has_value()) {
+        return derived;
+    }
     std::error_code error;
     if (!std::filesystem::exists(path, error)) {
         return {};
     }
     return path.string();
+}
+
+bool readAssetText(asset::AssetService& assets, std::string_view location, std::string& output,
+                   std::string* error) {
+    constexpr std::uint64_t kMaxSubtitleBytes = 4U * 1024U * 1024U;
+    auto reader = assets.openRaw(location, error);
+    if (!reader) {
+        return false;
+    }
+    if (!reader->valid()) {
+        if (error != nullptr) {
+            *error = "raw asset reader is invalid: " + std::string(location);
+        }
+        return false;
+    }
+    if (reader->size() > kMaxSubtitleBytes) {
+        if (error != nullptr) {
+            *error = "subtitle asset is too large: " + std::string(location);
+        }
+        return false;
+    }
+    output.resize(static_cast<std::size_t>(reader->size()));
+    if (!output.empty() &&
+        !reader->read(
+            0, std::span<std::byte>(reinterpret_cast<std::byte*>(output.data()), output.size()),
+            error)) {
+        output.clear();
+        return false;
+    }
+    return true;
 }
 
 struct QueuedFrame {
@@ -223,6 +259,7 @@ void stopRuntime(PlayerRuntime& runtime, audio::AudioService* audio) {
 struct VideoSystem::Impl {
     std::unordered_map<PersistentId, std::unique_ptr<PlayerRuntime>, PersistentIdHash> players;
     audio::AudioService* audio = nullptr;
+    asset::AssetService* assets = nullptr;
     render::RenderDevice* renderDevice = nullptr;
 
     ~Impl() { stopAll(); }
@@ -330,7 +367,7 @@ struct VideoSystem::Impl {
 
     void loadSubtitles(PlayerRuntime& runtime, const VideoPlayer& player) {
         runtime.subtitleSourcePath = player.subtitlePath;
-        runtime.subtitlePath = subtitlePathForPlayer(player);
+        runtime.subtitlePath = subtitlePathForPlayer(player, assets);
         runtime.subtitles.clear();
         runtime.subtitleError.clear();
         runtime.subtitleText.clear();
@@ -338,7 +375,15 @@ struct VideoSystem::Impl {
             return;
         }
         std::string subtitleError;
-        if (!runtime.subtitles.loadFile(runtime.subtitlePath, &subtitleError)) {
+        bool loaded = false;
+        if (assets != nullptr && assets->find(runtime.subtitlePath).has_value()) {
+            std::string text;
+            loaded = readAssetText(*assets, runtime.subtitlePath, text, &subtitleError) &&
+                     runtime.subtitles.parse(text, &subtitleError);
+        } else {
+            loaded = runtime.subtitles.loadFile(runtime.subtitlePath, &subtitleError);
+        }
+        if (!loaded) {
             runtime.subtitleError = std::move(subtitleError);
         }
     }
@@ -356,7 +401,11 @@ struct VideoSystem::Impl {
         runtime->decoder = std::make_unique<VideoDecoder>();
 
         std::string openError;
-        if (!runtime->decoder->openFile(player.assetPath, &openError)) {
+        const bool packaged = assets != nullptr && assets->find(player.assetPath).has_value();
+        const bool opened = packaged
+                                ? runtime->decoder->openAsset(*assets, player.assetPath, &openError)
+                                : runtime->decoder->openFile(player.assetPath, &openError);
+        if (!opened) {
             runtime->failed = true;
             runtime->error = std::move(openError);
             error = runtime->error;
@@ -399,6 +448,10 @@ void VideoSystem::setAudioService(audio::AudioService* service) noexcept {
     }
     impl_->releaseAudioVoices();
     impl_->audio = service;
+}
+
+void VideoSystem::setAssetService(asset::AssetService* service) noexcept {
+    impl_->assets = service;
 }
 
 void VideoSystem::setRenderDevice(render::RenderDevice* device) noexcept {

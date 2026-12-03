@@ -1,6 +1,6 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
-    [ValidateSet("auto", "quick", "physics", "anim", "camera", "timeline", "vfx", "audio", "data", "render", "ui", "editor", "cli", "video", "sandbox", "ai", "full")]
+    [ValidateSet("auto", "quick", "physics", "anim", "camera", "timeline", "vfx", "audio", "data", "render", "ui", "editor", "l10n", "cli", "video", "sandbox", "ai", "full")]
     [string]$Mode = "auto",
     [ValidateSet("Debug", "Release")]
     [string]$Config = "Release",
@@ -144,6 +144,7 @@ function Get-AgentTier {
         "ai" { return "ai" }
         "video" { return "video" }
         "sandbox" { return "cpu" }
+        "l10n" { return "cpu" }
         "full" { return "full" }
         default { return "base" }
     }
@@ -645,6 +646,12 @@ function Select-Mode {
     if ($physicsChanges.Count -eq $nonDocs.Count) {
         return "physics"
     }
+    $l10nChanges = @($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]l10n[\\/]|^include[\\/]hbn[\\/]l10n[\\/]|^tools[\\/]lang_pack[\\/]|^tests[\\/]unit[\\/]l10n[\\/]|^editor[\\/]l10n[\\/]|^src[\\/]editor[\\/]editor_localization|^include[\\/]hbn[\\/]editor[\\/]editor_localization|^tests[\\/]unit[\\/]editor[\\/]test_editor_localization)"
+        })
+    if ($l10nChanges.Count -eq $nonDocs.Count) {
+        return "l10n"
+    }
     $editorChanges = @($nonDocs | Where-Object {
             $_ -match "(^editor[\\/]|^src[\\/]editor[\\/]|^include[\\/]hbn[\\/]editor[\\/]|^tests[\\/]unit[\\/]editor[\\/])"
         })
@@ -652,7 +659,7 @@ function Select-Mode {
         return "editor"
     }
     $cliChanges = @($nonDocs | Where-Object {
-            $_ -match "(^tools[\\/]hobi_cli[\\/]|^tools[\\/]hobi\.ps1$|^tests[\\/]integration[\\/]cli_smoke\.cmake$|^src[\\/]session[\\/]|^include[\\/]hbn[\\/]session[\\/]|^tests[\\/]unit[\\/]session[\\/])"
+            $_ -match "(^tools[\\/]hobi_cli[\\/]|^tools[\\/]hobi\.ps1$|^tests[\\/]integration[\\/](cli_(smoke\.cmake|demo_setup\.cmake|screenshot_check\.cpp)|game_scene_runtime\.cmake)$|^templates[\\/]|^src[\\/]session[\\/]|^include[\\/]hbn[\\/]session[\\/]|^tests[\\/]unit[\\/]session[\\/]|^game[\\/])"
         })
     if ($cliChanges.Count -eq $nonDocs.Count) {
         return "cli"
@@ -823,7 +830,7 @@ switch ($Mode) {
         $testFilter = "^hbn\.audio\."
     }
     "data" {
-        $buildTargets = @("hbn_asset_tests", "hbn_scene_tests")
+        $buildTargets = @("hbn_asset_tests", "hbn_asset_language_pack_tests", "hbn_scene_tests")
         $testFilter = "^hbn\.(asset|scene)\."
         $testExclude = "^hbn\.asset\.sample_pack_create$"
     }
@@ -837,16 +844,21 @@ switch ($Mode) {
         $testFilter = "^hbn\.ui\."
     }
     "editor" {
-        $buildTargets = @("hbn_editor_tests", "hbn_editor_l10n_tests", "hobi_editor", "hbn_packager")
+        $buildTargets = @("hbn_editor_tests", "hbn_editor_profiler_tests", "hbn_editor_l10n_tests", "hobi_editor", "hbn_packager")
         $testFilter = "^hbn\.editor\."
+    }
+    "l10n" {
+        $buildTargets = @("hbn_l10n_tests", "hbn_editor_l10n_tests", "hbn_asset_language_pack_tests",
+            "hbn_lang_pack_tests", "hbn_app_tests")
+        $testFilter = "^hbn\.(l10n|app|editor\.l10n)\.|^hbn\.lang_pack\.|^hbn\.asset\.language pack|^hbn\.contract\.l10n_coverage$"
     }
     "cli" {
         $testDir = $StdDir
-        $buildTargets = @("hobi_cli", "hbn_editor_tests")
+        $buildTargets = @("hobi_cli", "hobi_new_game", "hbn_editor_tests", "hbn_editor_project_tests", "hbn_cli_screenshot_check")
         if (Test-Path -LiteralPath (Join-Path $RepoRoot "src\session\CMakeLists.txt")) {
             $buildTargets += "hbn_session_tests"
         }
-        $testFilter = "^hbn\.cli\.|^hbn\.editor\..*command (service|stack)|^hbn\.session\."
+        $testFilter = "^hbn\.cli\.|^hbn\.editor\..*command (service|stack)|^hbn\.editor\.editor project|^hbn\.session\.|^hbn\.integration\.game_scene_runtime$"
     }
     "video" {
         $testDir = $StdDir
@@ -854,7 +866,8 @@ switch ($Mode) {
         $testFilter = "^hbn\.video\."
     }
     "sandbox" {
-        $buildTargets = @("hbn_platform_tests", "hbn_platform_smoke", "hbn_plugin_tests")
+        $buildTargets = @("hbn_platform_tests", "hbn_platform_smoke", "hbn_plugin_tests",
+            "hbn_sandbox_ipc_child", "hbn_plugin_host", "hbn_hello_plugin")
         $testFilter = "^hbn\.(platform|plugin)\."
     }
     "ai" {

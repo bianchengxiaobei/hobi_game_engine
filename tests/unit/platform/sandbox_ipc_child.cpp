@@ -108,7 +108,7 @@ int main() {
         return 25;
     }
     const hbn::plugin::sandbox::SandboxCommandAck ack{
-        command.header.sequence, hbn::plugin::sandbox::SandboxCommandStatus::Ok, 0};
+        command.header.sequence, hbn::plugin::sandbox::SandboxCommandStatus::Ok, 0, 0};
     const hbn::Result<std::vector<std::byte>> ackPayload =
         hbn::plugin::sandbox::encodeSandboxCommandAck(ack);
     if (!ackPayload.hasValue()) {

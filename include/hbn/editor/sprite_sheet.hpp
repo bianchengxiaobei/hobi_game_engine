@@ -186,6 +186,8 @@ bool computeSpriteBonePoses(const SpriteSheetEntry& entry, std::vector<SpriteBon
 // weights are replaced. Used by the editor Skin panel and tests.
 bool autoWeightSpriteSkin(const SpriteSheetEntry& entry, std::uint32_t columns, std::uint32_t rows,
                           SpriteSkin& skin, std::string* error = nullptr);
+[[nodiscard]] Vec4 spriteSkinHeatmapColor(const SpriteSheetEntry& entry,
+                                          const SpriteSkinVertex& vertex);
 // Packs every visible sprite rect into deterministic atlas pages using a
 // height-sorted shelf algorithm. The page rects are integer pixels in page
 // space. The source texture is not copied here; this is the authoring layout

@@ -17,6 +17,10 @@
 #include <hbn/audio/audio.hpp>
 #endif
 
+#if defined(HBN_ASSET_TEST_VIDEO)
+#include <hbn/video/video.hpp>
+#endif
+
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -131,6 +135,20 @@ void WriteFile(const std::filesystem::path& path, std::span<const std::byte> dat
     file.write(reinterpret_cast<const char*>(data.data()),
                static_cast<std::streamsize>(data.size()));
     REQUIRE(file);
+}
+
+std::vector<std::byte> ReadFile(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    REQUIRE(file);
+    const std::streamoff size = file.tellg();
+    REQUIRE(size >= 0);
+    file.seekg(0, std::ios::beg);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+    if (!bytes.empty()) {
+        file.read(reinterpret_cast<char*>(bytes.data()), size);
+        REQUIRE(file);
+    }
+    return bytes;
 }
 
 #if defined(HBN_ASSET_TEST_AUDIO)
@@ -432,6 +450,118 @@ TEST_CASE("asset service packages raw webm and vtt files") {
 
     subtitle.reset();
     video.reset();
+    service.shutdown();
+    std::filesystem::remove_all(root, fsError);
+#endif
+}
+
+TEST_CASE("video system plays a packaged raw webm through asset service") {
+#if !defined(HBN_HAS_PARCEL) || !defined(HBN_ASSET_TEST_VIDEO)
+    MESSAGE("Parcel asset runtime or video is unavailable");
+#else
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_asset_video_pack";
+    std::filesystem::remove_all(root, fsError);
+    const std::filesystem::path project = root / "project";
+    const std::filesystem::path cooked = project / "cooked";
+    const std::filesystem::path output = root / "build";
+    std::filesystem::create_directories(cooked);
+
+    const std::vector<std::byte> webm =
+        ReadFile(std::filesystem::path(HBN_VIDEO_FIXTURE_DIR) / "vp90-2-02-size-64x64.webm");
+    REQUIRE_FALSE(webm.empty());
+    const std::string vttText = "WEBVTT\n\n00:00:00.000 --> 00:01:00.000\npackaged subtitle\n";
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+    const auto writeRaw = [&](std::string_view name, const parcel::core::AssetGuid& guid,
+                              std::span<const std::byte> bytes) {
+        parcel::assets::RawFileAsset raw;
+        raw.name = std::string(name);
+        raw.data.assign(bytes.begin(), bytes.end());
+        const auto encoded = parcel::assets::EncodeAssetBytes(raw, registry);
+        REQUIRE(encoded);
+        WriteFile(cooked / "video" / (guid.ToHex() + ".prca"), encoded.Value());
+    };
+    const parcel::core::AssetGuid videoGuid = GuidFrom("video-clip");
+    const parcel::core::AssetGuid subtitleGuid = GuidFrom("video-clip-subtitle");
+    writeRaw("clip", videoGuid, webm);
+    writeRaw("clip-subtitle", subtitleGuid,
+             std::as_bytes(std::span<const char>(vttText.data(), vttText.size())));
+
+    parcel::pack::PackConfig packConfig;
+    packConfig.project_root = ToUtf8(project);
+    packConfig.cooked_root = ToUtf8(cooked);
+    packConfig.output_root = ToUtf8(output);
+    packConfig.package_name = "hbn_asset_video_playback";
+    packConfig.package_version = "1.0.0";
+    packConfig.target = "windows";
+    packConfig.jobs = 1;
+    const auto addCollector = [&packConfig](std::string name, const parcel::core::AssetGuid& guid,
+                                            std::string address) {
+        parcel::pack::CollectorConfig collector;
+        collector.name = std::move(name);
+        collector.type = parcel::pack::CollectorType::Main;
+        collector.path = "video";
+        collector.files = {guid.ToHex() + ".prca"};
+        collector.address_rule = parcel::pack::AddressRule::Address;
+        collector.address = std::move(address);
+        collector.bundle = collector.name;
+        packConfig.collectors.push_back(std::move(collector));
+    };
+    addCollector("video-clip", videoGuid, "video/clip.webm");
+    addCollector("video-clip-subtitle", subtitleGuid, "video/clip.vtt");
+    const auto packResult = parcel::pack::RunPack(packConfig);
+    std::string packError;
+    if (!packResult) {
+        packError = packResult.GetError().ToString();
+    }
+    REQUIRE_MESSAGE(packResult, packError);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = packConfig.package_name;
+    config.root = packResult.Value().output_directory;
+    config.workerThreads = 1;
+    config.frameBudgetMs = 2.0;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+
+    hbn::World world;
+    const hbn::PersistentId id(77);
+    world.commands().createWithId(id, {}, [&world](const entt::entity entity) {
+        hbn::VideoPlayer player;
+        player.assetPath = "video/clip.webm";
+        player.subtitlePath = "video/clip.vtt";
+        player.playOnAwake = true;
+        world.registry().emplace<hbn::VideoPlayer>(entity, player);
+    });
+    world.endFrame(0.0F);
+
+    hbn::video::VideoSystem system;
+    system.setAssetService(&service);
+    hbn::video::VideoPlayerStatus status;
+    for (int attempt = 0; attempt < 500; ++attempt) {
+        system.update(world, 1.0F / 60.0F);
+        status = system.playerStatus(id);
+        if (status.ready) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        system.update(world, 1.0F / 60.0F);
+        status = system.playerStatus(id);
+    }
+    CHECK(status.ready);
+    CHECK(status.duration > 0.0);
+    CHECK(status.time >= 0.0);
+    CHECK(status.subtitleError.empty());
+    CHECK(status.subtitleActive);
+    CHECK(status.subtitleText.find("packaged subtitle") != std::string::npos);
+
+    system.reset();
     service.shutdown();
     std::filesystem::remove_all(root, fsError);
 #endif
@@ -1481,6 +1611,10 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(resolvedSprite.secondaryMask == 3U);
     CHECK(resolvedSprite.secondaryImageIndices[0] == 1);
     CHECK(resolvedSprite.secondaryImageIndices[1] == 0);
+    CHECK(resolvedSprite.lit);
+    CHECK(resolvedSprite.normalImageIndex == 0);
+    CHECK(resolvedSprite.normalMapStrength == doctest::Approx(1.0f));
+    CHECK(resolvedSprite.lightLayerMask == 0xffffU);
     CHECK(resolvedSprite.world.values[12] == doctest::Approx(1.0f));
     CHECK(resolvedSprite.world.values[13] == doctest::Approx(2.0f));
     CHECK(resolvedSprite.world.values[14] == doctest::Approx(3.0f));
@@ -1494,6 +1628,9 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     spriteRenderer.drawMode = hbn::SpriteDrawMode::Sliced;
     spriteRenderer.size = hbn::Vec2{0.5f, 0.5f};
     spriteRenderer.sortPoint = hbn::SpriteSortPoint::Pivot;
+    spriteRenderer.lit = false;
+    spriteRenderer.normalMapStrength = 0.3f;
+    spriteRenderer.lightLayerMask = 0x0002U;
     spriteRegistry.emplace_or_replace<hbn::SpriteRenderer>(spriteEntity, spriteRenderer);
     REQUIRE(spriteResolver.update(spriteWorld, service, renderAssets, &error));
     REQUIRE(resolvedSpriteScene->sprites.size() == 2);
@@ -1505,6 +1642,10 @@ TEST_CASE("render asset registry materializes a packaged scene") {
         CHECK(quad.sortPosition.x == doctest::Approx(1.0f));
         CHECK(quad.sortPosition.y == doctest::Approx(2.0f));
         CHECK(quad.sortPosition.z == doctest::Approx(3.0f));
+        CHECK_FALSE(quad.lit);
+        CHECK(quad.normalImageIndex == 0);
+        CHECK(quad.normalMapStrength == doctest::Approx(0.3f));
+        CHECK(quad.lightLayerMask == 0x0002U);
     }
     CHECK(resolvedSpriteScene->sprites.front().size == (hbg::Vec2{0.375f, 0.5f}));
     CHECK(resolvedSpriteScene->sprites.back().size == (hbg::Vec2{0.125f, 0.5f}));

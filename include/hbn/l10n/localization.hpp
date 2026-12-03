@@ -34,10 +34,29 @@ struct TranslationTable {
     const std::string* find(std::string_view key) const noexcept;
 };
 
+/// Metadata from a language pack's locale.json. `root` is relative to the pack
+/// directory and defaults to "assets".
+struct LocaleManifest {
+    int schema = 1;
+    std::string tag;
+    std::string name;
+    std::string version;
+    std::string engine;
+    std::string fallback;
+    std::string package;
+    std::string root = "assets";
+    std::vector<std::string> fonts;
+};
+
 /// Parsers leave out unchanged on failure and clear error on success.
 bool parseCatalog(std::string_view json, Catalog& out, std::string* error = nullptr);
+bool parseLocaleManifest(std::string_view json, LocaleManifest& out, std::string* error = nullptr);
 bool parseTranslationTable(std::string_view locale, std::string_view json, TranslationTable& out,
                            std::string* error = nullptr);
+
+/// Stable UTF-8 JSON serialization with sorted translation keys.
+std::string serializeCatalog(const Catalog& catalog);
+std::string serializeTranslationTable(const TranslationTable& table);
 
 struct LocaleArgument {
     std::string_view name;

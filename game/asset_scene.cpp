@@ -1,10 +1,17 @@
 #include "asset_scene.hpp"
+#include <hbn/core/log.hpp>
 #include <hbn/core/profile.hpp>
+#include <hbn/render/ecs_bridge.hpp>
+#include <hbn/render/render_device.hpp>
+#include <hbn/render/render_submit.hpp>
 #include <hbn/render/transform.hpp>
+#include <hbn/scene/animator.hpp>
 #include <hbn/scene/camera_pipeline.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/planar_light_resolve.hpp>
 #include <hbn/scene/scene_loader.hpp>
 #include <hbn/scene/scene_resolve.hpp>
+#include <hbn/scene/sprite_resolve.hpp>
 #include <hbn/scene/vfx_components.hpp>
 #include <hbn/vfx/vfx.hpp>
 #include <hbn/world/world.hpp>
@@ -55,6 +62,11 @@ struct AssetScene::VfxRuntime {
     hbn::vfx::VfxSystem system;
     hbn::scene::CameraPipeline cameraPipeline;
     hbn::scene::SceneResolveSystem sceneResolve;
+    hbn::scene::SpriteResolveSystem spriteResolve;
+    hbn::scene::PlanarLightResolveSystem planarLightResolve;
+    hbn::scene::AnimatorSystem animator;
+    std::unique_ptr<hbn::render::EcsBridge> bridge;
+    std::unique_ptr<hbn::render::RenderSubmitSystem> submit;
     std::size_t spriteBase = 0;
     bool sceneDriven = false;
 };
@@ -63,8 +75,8 @@ AssetScene::AssetScene() = default;
 
 AssetScene::~AssetScene() { shutdown(); }
 
-bool AssetScene::initialize(const std::string& root, const std::string& package,
-                            std::string* error, const bool requireSampleAssets) {
+bool AssetScene::initialize(const std::string& root, const std::string& package, std::string* error,
+                            const bool requireSampleAssets) {
     shutdown();
     const auto failWith = [&](std::string message) {
         if (error != nullptr) {
@@ -191,7 +203,8 @@ void AssetScene::update(double budgetMs) {
     }
     ready_ = materialsComplete && meshesComplete && renderAssets_.pendingCount() == 0 &&
              renderAssets_.meshCount() > 0 && renderAssets_.materialCount() > 0;
-    if (ready_ && !meshObjectAdded_ && !meshGuids_.empty()) {
+    const bool sceneActive = vfx_ != nullptr && vfx_->sceneDriven;
+    if (ready_ && !meshObjectAdded_ && !sceneActive && !meshGuids_.empty()) {
         if (!renderAssets_.addMeshObject(meshGuids_.front(), &localError)) {
             (void)fail(std::move(localError));
             return;
@@ -301,11 +314,64 @@ bool AssetScene::initializeScene(const std::string& scenePath, std::string* erro
     if (!hbn::scene::SceneLoader::decode(bytes, sceneData, error)) {
         return false;
     }
+    return activateScene(sceneData, error);
+}
 
+bool AssetScene::initializeSceneAsset(const std::string& address, std::string* error) {
+    if (!initialized_ || !ready_) {
+        if (error != nullptr) {
+            *error = "asset scene must be ready before initializing scene";
+        }
+        return false;
+    }
+    if (address.empty()) {
+        if (error != nullptr) {
+            *error = "scene asset address is required";
+        }
+        return false;
+    }
+    const std::optional<AssetInfo> info = service_.find(address);
+    if (!info || info->type != "SceneAsset") {
+        if (error != nullptr) {
+            *error = "scene asset is not in the manifest: " + address;
+        }
+        return false;
+    }
+    const AssetHandle handle = service_.load(info->address, AssetKind::Scene);
+    if (!handle.valid()) {
+        if (error != nullptr) {
+            *error = "scene asset could not be loaded: " + address;
+        }
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (service_.state(handle) == AssetState::Loading &&
+           std::chrono::steady_clock::now() < deadline) {
+        service_.update(2.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (service_.state(handle) != AssetState::Ready) {
+        service_.release(handle);
+        if (error != nullptr) {
+            *error = "scene asset did not become ready: " + address;
+        }
+        return false;
+    }
+    hbn::scene::SceneData sceneData;
+    const bool loaded = hbn::scene::SceneLoader::load(service_, handle, sceneData, error);
+    service_.release(handle);
+    if (!loaded) {
+        return false;
+    }
+    return activateScene(sceneData, error);
+}
+
+bool AssetScene::activateScene(const hbn::scene::SceneData& sceneData, std::string* error) {
     vfx_ = std::make_unique<VfxRuntime>();
     vfx_->spriteBase = renderAssets_.sceneSpriteCount();
     vfx_->system.setAssetRoot(root_);
     vfx_->sceneDriven = true;
+    vfx_->animator.setAssetService(&service_);
     hbn::scene::SceneLoader loader;
     hbn::scene::SceneLoadStats stats;
     if (!loader.instantiate(sceneData, vfx_->world, error, &stats)) {
@@ -313,6 +379,12 @@ bool AssetScene::initializeScene(const std::string& scenePath, std::string* erro
         return false;
     }
     vfx_->world.endFrame(0.0F);
+    renderAssets_.clearSceneObjects();
+    meshObjectAdded_ = false;
+    animationWarningLogged_ = false;
+    if (renderDevice_ != nullptr) {
+        setRenderDevice(renderDevice_);
+    }
     sceneVfxEmitterCount_ = sceneData.vfxEmitters().size();
 
     bool sceneGpuVfx = false;
@@ -346,13 +418,30 @@ bool AssetScene::syncVfxScene(const float deltaSeconds, std::string* error) {
         }
         return true;
     }
+    if (vfx_->sceneDriven) {
+        std::string animationError;
+        if (!vfx_->animator.update(vfx_->world, deltaSeconds, &animationError) &&
+            !animationError.empty() && !animationWarningLogged_) {
+            HBN_LOG_WARN("game") << "asset scene animation skipped: " << animationError;
+            animationWarningLogged_ = true;
+        }
+    }
     if (!hbn::render::updateLocalToWorld(vfx_->world.registry(), error)) {
         return false;
     }
-    if (vfx_->sceneDriven &&
-        !vfx_->sceneResolve.update(vfx_->world, renderAssets_, error)) {
-        return false;
+    if (vfx_->sceneDriven) {
+        if (!vfx_->sceneResolve.update(vfx_->world, renderAssets_, error)) {
+            return false;
+        }
+        if (!vfx_->spriteResolve.update(vfx_->world, service_, renderAssets_, error)) {
+            return false;
+        }
+        vfx_->spriteBase = renderAssets_.sceneSpriteCount();
+        if (!vfx_->planarLightResolve.update(vfx_->world, service_, renderAssets_, error)) {
+            return false;
+        }
     }
+    vfx_->world.endFrame(deltaSeconds);
     if (auto* scene = renderAssets_.scene()) {
         if (!vfx_->cameraPipeline.update(vfx_->world, *scene, deltaSeconds, error)) {
             return false;
@@ -384,17 +473,69 @@ bool AssetScene::updateVfx(const float deltaSeconds, std::string* error) {
     return true;
 }
 
-void AssetScene::setRenderDevice(render::RenderDevice* device) noexcept { renderDevice_ = device; }
+void AssetScene::setRenderDevice(render::RenderDevice* device) noexcept {
+    if (renderDevice_ != nullptr) {
+        renderDevice_->setDrawSource(nullptr);
+    }
+    renderDevice_ = device;
+    if (vfx_ != nullptr) {
+        vfx_->submit.reset();
+        if (vfx_->bridge != nullptr) {
+            vfx_->bridge->shutdown();
+            vfx_->bridge.reset();
+        }
+    }
+    if (device == nullptr || vfx_ == nullptr) {
+        return;
+    }
+    hbn::render::EcsBridgeConfig config;
+    config.maxEntitiesPerBatch = 64;
+    config.allocatorBytes = 1u << 20;
+    config.initialInstanceBytes = 16u << 10;
+    config.maxInstanceBytes = 1u << 20;
+    auto bridge = std::make_unique<hbn::render::EcsBridge>();
+    std::string error;
+    if (!bridge->initializeWithResources(device->resources(), config, &error)) {
+        HBN_LOG_WARN("game") << "asset scene render bridge unavailable: " << error;
+        return;
+    }
+    vfx_->submit = std::make_unique<hbn::render::RenderSubmitSystem>(*device, *bridge);
+    vfx_->bridge = std::move(bridge);
+}
+
+bool AssetScene::renderFrame(const std::uint16_t width, const std::uint16_t height,
+                             const float time, std::string* error) {
+    if (renderDevice_ == nullptr || !renderDevice_->initialized()) {
+        if (error != nullptr) {
+            *error = "render device is not initialized";
+        }
+        return false;
+    }
+    if (vfx_ != nullptr && vfx_->submit != nullptr) {
+        return vfx_->submit->submit(vfx_->world, *renderAssets_.scene(), width, height, time,
+                                    error);
+    }
+    return renderDevice_->render(*renderAssets_.scene(), width, height, time, error);
+}
 
 void AssetScene::shutdownVfx() noexcept {
     if (vfx_ != nullptr) {
+        if (renderDevice_ != nullptr) {
+            renderDevice_->setDrawSource(nullptr);
+        }
+        vfx_->planarLightResolve.reset();
+        vfx_->spriteResolve.reset();
+        vfx_->submit.reset();
+        if (vfx_->bridge != nullptr) {
+            vfx_->bridge->shutdown();
+            vfx_->bridge.reset();
+        }
         vfx_->system.reset();
         vfx_.reset();
     }
     sceneVfxEmitterCount_ = 0;
     gpuVfx_ = false;
 }
-
 
 std::uint32_t AssetScene::activeVfxParticles() const noexcept {
     return vfx_ != nullptr ? vfx_->system.activeParticles() : 0U;
@@ -425,6 +566,7 @@ void AssetScene::shutdown() {
     materialGuids_.clear();
     meshGuids_.clear();
     meshObjectAdded_ = false;
+    animationWarningLogged_ = false;
     gpuVfx_ = false;
     materialAssetCount_ = 0;
     meshAssetCount_ = 0;
@@ -459,12 +601,38 @@ std::size_t AssetScene::materialCount() const noexcept { return renderAssets_.ma
 std::size_t AssetScene::imageCount() const noexcept { return renderAssets_.imageCount(); }
 
 std::size_t AssetScene::renderObjectCount() const noexcept {
-    return renderAssets_.sceneObjectCount();
+    const std::size_t fallback = renderAssets_.sceneObjectCount();
+    return fallback +
+           (vfx_ != nullptr && vfx_->sceneDriven ? vfx_->sceneResolve.stats().resolved : 0);
 }
 
 std::size_t AssetScene::sceneVfxEmitterCount() const noexcept { return sceneVfxEmitterCount_; }
 
 std::size_t AssetScene::pendingCount() const noexcept { return renderAssets_.pendingCount(); }
+
+std::size_t AssetScene::animationSamples() const noexcept {
+    return vfx_ != nullptr ? vfx_->animator.stats().sampled : 0;
+}
+
+std::size_t AssetScene::animationAnimators() const noexcept {
+    return vfx_ != nullptr ? vfx_->animator.stats().animators : 0;
+}
+
+std::size_t AssetScene::animationMissingClips() const noexcept {
+    return vfx_ != nullptr ? vfx_->animator.stats().missingClips : 0;
+}
+
+std::size_t AssetScene::animationPendingClips() const noexcept {
+    return vfx_ != nullptr ? vfx_->animator.stats().pendingClips : 0;
+}
+
+std::size_t AssetScene::animationFailures() const noexcept {
+    return vfx_ != nullptr ? vfx_->animator.stats().failed : 0;
+}
+
+std::size_t AssetScene::sceneResolvedObjects() const noexcept {
+    return vfx_ != nullptr ? vfx_->sceneResolve.stats().resolved : 0;
+}
 
 std::uint64_t AssetScene::revision() const noexcept { return renderAssets_.revision(); }
 

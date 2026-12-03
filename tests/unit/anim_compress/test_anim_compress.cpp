@@ -1,11 +1,14 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -48,6 +51,39 @@ anim::BoneLocalClip makeClip() {
     return clip;
 }
 
+anim::BoneLocalClip makeOvershootClip() {
+    constexpr float kTimes[] = {
+        0.0f,         0.0527999997f, 0.118239999f, 0.192159995f, 0.264719993f, 0.310400009f,
+        0.382880002f, 0.464720011f,  0.558400035f, 0.612720013f, 0.677200019f, 0.713039994f,
+        0.753440022f, 0.805200040f,  0.839360058f, 0.875680089f, 0.943040073f, 1.03896010f,
+        1.13408005f,  1.15576005f,   1.23960006f,  1.30672002f,  1.40631998f,  1.46311998f,
+        1.51528001f,  1.60935998f,   1.68919992f,  1.72359991f,  1.79431987f,  1.88911986f,
+        1.95159984f,  2.01639986f,
+    };
+    constexpr float kValues[] = {
+        0.0230928361f,   0.0706870854f,  0.178004056f,   -0.145280659f, 0.186900258f,
+        0.0368658304f,   -0.0667777956f, -0.0823774338f, 0.240890384f,  0.223539919f,
+        0.0228016675f,   -0.076815635f,  0.236939222f,   -0.241829544f, -0.22553739f,
+        -0.00669655204f, 0.0434955359f,  -0.246726096f,  -0.156252563f, -0.206897706f,
+        -0.125098854f,   -0.158561587f,  -0.187858164f,  -0.185270488f, -0.0643039346f,
+        -0.185631305f,   0.136710912f,   -0.0486086309f, -0.191587448f, 0.0756748915f,
+        0.144092023f,    -0.0701730847f,
+    };
+    anim::BoneLocalClip clip;
+    clip.length = 2.0f;
+    clip.looping = true;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    for (std::size_t index = 0; index < std::size(kTimes); ++index) {
+        channel.position[0].keys.push_back(
+            anim::Keyframe{kTimes[index], kValues[index], 0.0f, 0.0f});
+        channel.position[1].keys.push_back(anim::Keyframe{kTimes[index], 0.0f, 0.0f, 0.0f});
+        channel.position[2].keys.push_back(anim::Keyframe{kTimes[index], 0.0f, 0.0f, 0.0f});
+    }
+    clip.channels.push_back(std::move(channel));
+    return clip;
+}
 void writeBytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
     std::ofstream file(path, std::ios::binary);
     REQUIRE(file.good());
@@ -172,4 +208,39 @@ TEST_CASE("animation compression detects a corrupted payload") {
     CHECK_FALSE(hbn::anim_compress::decompressFile(corruptedPath.string(), restoredPath.string(),
                                                    report, error));
     CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("animation compression adapts epsilon when verification overshoots") {
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "hbn_anim_compress_adaptive";
+    std::error_code directoryError;
+    std::filesystem::remove_all(directory, directoryError);
+    std::filesystem::create_directories(directory, directoryError);
+    REQUIRE_FALSE(static_cast<bool>(directoryError));
+
+    const std::filesystem::path sourcePath = directory / "source.ab";
+    const std::filesystem::path compressedPath = directory / "source.abh";
+    const std::vector<std::uint8_t> sourceBytes = anim::encodeClip(makeOvershootClip());
+    REQUIRE_FALSE(sourceBytes.empty());
+    writeBytes(sourcePath, sourceBytes);
+
+    hbn::anim_compress::CompressSettings settings;
+    settings.verify = true;
+    settings.epsilon = 0.01725f;
+    settings.adaptiveEpsilon = false;
+    hbn::anim_compress::CompressReport report;
+    std::string error;
+    REQUIRE_FALSE(hbn::anim_compress::compressFile(sourcePath.string(), compressedPath.string(),
+                                                   settings, report, error));
+    CHECK(error.find("exceeded epsilon") != std::string::npos);
+
+    settings.adaptiveEpsilon = true;
+    settings.maxAdaptiveAttempts = 4;
+    REQUIRE_MESSAGE(hbn::anim_compress::compressFile(sourcePath.string(), compressedPath.string(),
+                                                     settings, report, error),
+                    error);
+    CHECK(report.attempts > 1);
+    CHECK(report.epsilon < settings.epsilon);
+    CHECK(report.requestedEpsilon == doctest::Approx(settings.epsilon));
+    CHECK(report.maxError <= report.epsilon + 1.0e-6f);
 }

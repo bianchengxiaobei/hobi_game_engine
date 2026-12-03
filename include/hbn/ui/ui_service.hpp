@@ -8,9 +8,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace hbn {
 struct InputService;
+}
+
+namespace hbn::asset {
+class AssetService;
 }
 
 namespace hbn::render {
@@ -134,6 +139,13 @@ struct UiConfig {
     std::string fontFamily = "SegoeUI";
     std::string fallbackFont;
     std::string fallbackFamily = "HBNFallback";
+    /// Additional fallback font faces loaded before the first document.
+    /// Paths use UiConfig::root; for language-pack raw fonts call loadFonts()
+    /// after attachAssetService(). Embedded family names are available to RML.
+    std::vector<std::string> fonts;
+    /// Invoked after reloadDocuments() has reloaded every document and applied
+    /// localization. Callers must re-register click/delegated listeners here.
+    std::function<void()> onLocaleChanged;
     std::uint16_t width = 1280;
     std::uint16_t height = 720;
     float scale = 1.0f;
@@ -163,6 +175,24 @@ class UiService {
                                             std::string* error = nullptr);
     void unloadDocument(UiDocumentHandle document);
     void setVisible(UiDocumentHandle document, bool visible);
+
+    /// Returns the most recently loaded document that is still alive, or 0.
+    UiDocumentHandle latestDocument() const noexcept;
+
+    /// Reloads every document from its original path or memory source, keeping
+    /// document handles stable. Lists/rows and listeners created at runtime are
+    /// discarded; UiConfig::onLocaleChanged is called after the reload so the
+    /// caller can rebuild them. Releases RmlUi texture/geometry caches first so
+    /// images are re-read from the active language pack.
+    bool reloadDocuments(std::string* error = nullptr);
+
+    /// Loads additional fallback font faces after UiService::initialize().
+    /// Paths go through the file interface, so raw assets in the active
+    /// language pack are supported after attachAssetService().
+    bool loadFonts(std::span<const std::string> fontPaths, std::string* error = nullptr);
+    /// Returns the font paths successfully loaded by initialize()/loadFonts().
+    std::vector<std::string> loadedFonts() const;
+
     bool onClick(UiDocumentHandle document, std::string_view elementId,
                  std::function<void()> callback);
 
@@ -200,6 +230,11 @@ class UiService {
     bool loadLocalization(std::string_view json, std::string* error = nullptr);
     std::string localize(std::string_view key) const;
     bool applyLocalization(UiDocumentHandle document);
+
+    /// Reads relative RmlUi file paths through AssetService::openRaw first and
+    /// falls back to UiConfig::root. The asset service must outlive the UI.
+    bool attachAssetService(hbn::asset::AssetService& service);
+    void detachAssetService();
 
     /// The service must outlive the attachment. When attached, localize() and
     /// data-l10n use LocalizationService instead of loadLocalization().

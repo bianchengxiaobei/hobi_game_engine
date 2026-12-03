@@ -1,4 +1,5 @@
-﻿using System.Numerics;
+﻿using System;
+using System.Numerics;
 
 namespace Hobi.Scripting;
 
@@ -109,6 +110,41 @@ public readonly struct Joint2DSettings
     public bool CollideConnected { get; }
 }
 
+public readonly struct Vehicle2DWheelSettings
+{
+    public Vehicle2DWheelSettings(Entity wheel, Vector2 anchorA, Vector2 anchorB,
+        Vector2? axis = null, float frequency = 4.0F, float damping = 0.7F,
+        bool enableLimit = false, float minLimit = -1.0F, float maxLimit = 1.0F,
+        bool enableMotor = true, float maxMotorTorque = 1000.0F, bool drive = true)
+    {
+        Wheel = wheel;
+        AnchorA = anchorA;
+        AnchorB = anchorB;
+        Axis = axis ?? new Vector2(0.0F, 1.0F);
+        Frequency = frequency;
+        Damping = damping;
+        EnableLimit = enableLimit;
+        MinLimit = minLimit;
+        MaxLimit = maxLimit;
+        EnableMotor = enableMotor;
+        MaxMotorTorque = maxMotorTorque;
+        Drive = drive;
+    }
+
+    public Entity Wheel { get; }
+    public Vector2 AnchorA { get; }
+    public Vector2 AnchorB { get; }
+    public Vector2 Axis { get; }
+    public float Frequency { get; }
+    public float Damping { get; }
+    public bool EnableLimit { get; }
+    public float MinLimit { get; }
+    public float MaxLimit { get; }
+    public bool EnableMotor { get; }
+    public float MaxMotorTorque { get; }
+    public bool Drive { get; }
+}
+
 public static class Physics2D
 {
     private const uint AddForceOperation = 0;
@@ -117,6 +153,10 @@ public static class Physics2D
     private const uint CreateJointOperation = 0;
     private const uint DestroyJointOperation = 1;
     private const uint HasJointOperation = 2;
+    private const uint CreateVehicleOperation = 0;
+    private const uint SetVehicleMotorOperation = 1;
+    private const uint HasVehicleOperation = 2;
+    private const uint DestroyVehicleOperation = 3;
 
     public static bool Raycast(Vector2 origin, Vector2 direction, out RaycastHit2D hit,
         float maxDistance = 1000.0F, uint layerMask = 0xFFFFFFFFu, Entity ignore = default)
@@ -151,6 +191,59 @@ public static class Physics2D
     public static bool TryGetLinearVelocity(Entity entity, out Vector2 velocity)
     {
         return Bootstrap.TryGetPhysics2DVelocity(entity.Id, out velocity);
+    }
+
+    public static bool SetLayerCollision(int layerA, int layerB, bool enabled)
+    {
+        if (layerA < 0 || layerA >= 32 || layerB < 0 || layerB >= 32)
+        {
+            return false;
+        }
+        return Bootstrap.Physics2DLayerCollisionCall((uint)layerA, (uint)layerB, enabled);
+    }
+
+    public static bool GetLayerCollision(int layerA, int layerB)
+    {
+        if (layerA < 0 || layerA >= 32 || layerB < 0 || layerB >= 32)
+        {
+            return false;
+        }
+        return Bootstrap.Physics2DLayerCollisionQuery((uint)layerA, (uint)layerB);
+    }
+
+    public static bool CreateVehicle(Entity vehicle, Entity chassis,
+        Vehicle2DWheelSettings[] wheels, float motorSpeed = 0.0F)
+    {
+        if (!vehicle.IsValid || !chassis.IsValid || wheels.Length == 0 || wheels.Length > 64)
+        {
+            return false;
+        }
+        return Bootstrap.Physics2DVehicleCall(vehicle.Id, chassis.Id, wheels, motorSpeed,
+            wheels[0].MaxMotorTorque, CreateVehicleOperation);
+    }
+
+    public static bool SetVehicleMotor(Entity vehicle, float motorSpeed, float maxMotorTorque)
+    {
+        if (!vehicle.IsValid || maxMotorTorque < 0.0F)
+        {
+            return false;
+        }
+        return Bootstrap.Physics2DVehicleCall(vehicle.Id, 0, Array.Empty<Vehicle2DWheelSettings>(),
+            motorSpeed, maxMotorTorque, SetVehicleMotorOperation);
+    }
+
+    public static bool HasVehicle(Entity vehicle)
+    {
+        return vehicle.IsValid &&
+               Bootstrap.Physics2DVehicleCall(vehicle.Id, 0, Array.Empty<Vehicle2DWheelSettings>(),
+                   0.0F, 0.0F, HasVehicleOperation);
+    }
+
+    public static bool DestroyVehicle(Entity vehicle)
+    {
+        return vehicle.IsValid &&
+               Bootstrap.Physics2DVehicleCall(vehicle.Id, 0, Array.Empty<Vehicle2DWheelSettings>(),
+                   0.0F, 0.0F, DestroyVehicleOperation);
     }
 
     public static bool CreateJoint(Entity joint, Entity first, Entity second)

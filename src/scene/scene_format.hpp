@@ -29,6 +29,12 @@ bool decodeAnimationBlendTreeMetadata(std::span<const std::byte> metadata,
 std::vector<std::byte> encodeAnimationIKMetadata(std::span<const SceneAnimationIKRecord> iks);
 bool decodeAnimationIKMetadata(std::span<const std::byte> metadata,
                                std::vector<SceneAnimationIKRecord>& out, std::string* error);
+std::vector<std::byte> encodeAnimationLODMetadata(std::span<const SceneAnimationLODRecord> lods);
+bool decodeAnimationLODMetadata(std::span<const std::byte> metadata,
+                                std::vector<SceneAnimationLODRecord>& out, std::string* error);
+std::vector<std::byte> encodeSpringBoneMetadata(std::span<const SceneSpringBoneRecord> springBones);
+bool decodeSpringBoneMetadata(std::span<const std::byte> metadata,
+                              std::vector<SceneSpringBoneRecord>& out, std::string* error);
 std::vector<std::byte> encodeVideoPlayerMetadata(std::span<const SceneVideoPlayerRecord> players);
 bool decodeVideoPlayerMetadata(std::span<const std::byte> metadata,
                                std::vector<SceneVideoPlayerRecord>& out, std::string* error);
@@ -37,12 +43,16 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
                     std::span<const SceneVfxEmitterRecord> emitters,
                     std::span<const SceneAnimationBlendTreeRecord> blendTrees,
                     std::span<const SceneAnimationIKRecord> iks,
+                    std::span<const SceneAnimationLODRecord> lods,
+                    std::span<const SceneSpringBoneRecord> springBones,
                     std::span<const SceneVideoPlayerRecord> videoPlayers);
 bool decodeSceneMetadata(std::span<const std::byte> metadata,
                          std::vector<ScenePrefabSourceRecord>& prefabs,
                          std::vector<SceneVfxEmitterRecord>& emitters,
                          std::vector<SceneAnimationBlendTreeRecord>& blendTrees,
                          std::vector<SceneAnimationIKRecord>& iks,
+                         std::vector<SceneAnimationLODRecord>& lods,
+                         std::vector<SceneSpringBoneRecord>& springBones,
                          std::vector<SceneVideoPlayerRecord>& videoPlayers, std::string* error);
 
 } // namespace hbn::scene::detail

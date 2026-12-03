@@ -2,7 +2,7 @@
 
 状态：V0 骨架、V1 VP9 解码、V2 Opus/PCM/A-V、V3a fullscreen GPU YUV、
 V3b surface/fullscreen video pass、V4a WebVTT/SRT 字幕与 UI overlay、
-V4b `HBN.VideoTrack` Timeline 驱动、V5a Scene/Prefab 往返、V5b 编辑器 Inspector、V5c C# Video API、V5d raw 打包验证已落地（2026-12-02）。
+V4b `HBN.VideoTrack` Timeline 驱动、V5a Scene/Prefab 往返、V5b 编辑器 Inspector、V5c C# Video API、V5d raw 打包、V5e game/editor 状态接线已落地（2026-12-02）。
 `HBN_ENABLE_VIDEO` 默认 `OFF`；打开后链接 FFmpeg 并构建解码与契约测试。
 
 V0 落地（2026-12-01）：
@@ -81,7 +81,7 @@ V3b 落地（2026-12-02，surface）：
   `videoFullscreen` 为实际 fullscreen draw 数。
 - 验证：`hbn.render.video_surface_smoke` / `hbn.render.video_surface_vulkan`
   在 ecs-graphics 与 hdrp-bgfx 均通过（surface `videoSurfaces=1`，legacy
-  fullscreen `videoFullscreen=1`）；`hbn.video.*` 17/17。ecs surface golden
+  fullscreen `videoFullscreen=1`）；`hbn.video.*` 20/20。ecs surface golden
   `tests/golden/hbn_video_surface.png` 与 hdrp golden
   `tests/golden/hbn_video_surface_hdrp.png` 在 D3D11/Vulkan 通过；
   fullscreen golden `tests/golden/hbn_video_fullscreen.png` /
@@ -99,7 +99,7 @@ V3b 落地（2026-12-02，surface）：
 
 ## 1. 现状与复用点
 
-当前 `hbn_video` 为 V5d fullscreen/surface GPU YUV、音频、字幕、Timeline 视频轨、编辑器 Inspector、C# API 与 raw 打包链：
+当前 `hbn_video` 为 V5e fullscreen/surface GPU YUV、音频、字幕、Timeline 视频轨、编辑器 Inspector、C# API、raw 打包与 game/editor 接线：
 
 - `CMakeLists.txt` 有 `HBN_ENABLE_VIDEO=OFF`；`src/CMakeLists.txt` 只在开关打开时
   `add_subdirectory(video)`；`hbn_full` 在 target 存在时链接并定义
@@ -470,11 +470,16 @@ struct TimelineVideoEvent {
   默认尝试视频同名 `.vtt`。
 - 不新增 Parcel Video 资产类型；打包器把 `.webm`/`.vtt` 作为 raw 文件纳入
   bundle，运行时经 `AssetService::openRaw` 读取。
-- FFmpeg：`vcpkg.json` 已加入 `ffmpeg` 9.0.2#1；`x64-windows` 动态链接；
-  部署 `avcodec/avformat/avutil/swresample/swscale` DLL；`THIRD_PARTY_NOTICES.md`
-  与 `docs/18` 已记录。离线验证可设 `HBN_FFMPEG_ROOT` 指向预编译 FFmpeg。
-- 许可：D008 + 运行时白名单只允许 VP9/Opus/WebM；vcpkg 默认二进制包含
-  H.264/AAC 解码器，发布前法务复核；若法务要求彻底移除，切换 vcpkg overlay
+- FFmpeg：`vcpkg.json` 声明 `ffmpeg` 9.0.2#1；开发/离线验证也可用
+  `HBN_FFMPEG_ROOT` 指向预编译动态库。部署 `avcodec/avformat/avutil/`
+  `swresample/swscale` DLL；`THIRD_PARTY_NOTICES.md` 与 `docs/18` 已记录。
+- 许可：D008 + 运行时白名单只允许 VP9/Opus/WebM。本地已验证
+  `build/ffmpeg-lgpl`（vcpkg FFmpeg 9.0.2 源码，LGPL、无 GPL/nonfree）可编译，
+  并通过 `hbn.video.*`、game/editor smoke 与 release rehearsal；旧的
+  `E:/GameVideoPlay/third_party/ffmpeg` 是 GPL 构建，禁止用于发布。
+  `tools/verify-ffmpeg-license.ps1` 已接入 `tools/release.ps1`，会拒绝
+  GPL/nonfree 的 `HBN_FFMPEG_ROOT`。vcpkg 默认二进制仍含 H.264/AAC 解码器，
+  发布前需法务确认专利/LGPL；若要求彻底移除，切换 vcpkg overlay
   （`--disable-everything` 后只开 VP9/Opus/WebM）。
 
 ## 12. 场景、Prefab、编辑器与 C#
@@ -499,8 +504,12 @@ struct TimelineVideoEvent {
 - V5d 打包已验证：cooked `RawFileAsset` 使用独立 collector +
   `AddressRule::Address`（每个 raw bundle 只含一个 asset），生成
   `video/intro.webm`/`video/intro.vtt` 地址；`AssetService::openRaw` 可逐字节读回。
-- 待办：许可复核；调用方需在 game/editor 中把 `ScriptVideoStatusCallback`
-  接到 `VideoSystem`。
+- V5e 运行时接线：`VideoSystem::setAssetService` 用 `AssetService` 打开打包
+  `.webm`/`.vtt`（视频走 `openAsset`，字幕走 `openRaw` + `VideoSubtitleTrack::parse`）；
+  game 在音频/资产/渲染初始化后创建 `VideoSystem`，以 `Update` priority 20
+  更新，并把 `ScriptVideoStatusCallback` 映射到 `playerStatus`；editor PIE
+  为每个 play World 创建独立 `VideoSystem`，逐帧更新并在停止 PIE 时重置。
+- 待办：法务签署 H.264/AAC 专利/LGPL 条款（LGPL FFmpeg 构建与发布 guard 已完成）。
 - 编辑器预览：优先复用运行时 `VideoSystem` + 视口 camera basis；全屏预览
   需要独立 viewport 时按现有 `RenderDevice` 视口接口处理。
 
@@ -520,6 +529,7 @@ src/editor/editor_inspector.cpp
 src/editor/editor_asset_browser.cpp
 src/editor/editor_scene_document.cpp
 editor/main.cpp
+game/main.cpp
 src/scene/scene_format.cpp
 src/scene/scene_format.hpp
 src/scene/scene_writer.cpp
@@ -571,7 +581,7 @@ CMake/工具改动：`CMakeLists.txt`、`src/CMakeLists.txt`、`tests/CMakeLists
 `tools/run-tests.ps1`、`tools/compile-video-shaders.py`、`vcpkg.json`、
 `THIRD_PARTY_NOTICES.md`。
 
-V0-V5d 已创建：`include/hbn/scene/video_components.hpp`、`include/hbn/video/video.hpp`、
+V0-V5e 已创建：`include/hbn/scene/video_components.hpp`、`include/hbn/video/video.hpp`、
 `src/video/video.cpp`、`src/video/video_decoder.cpp`、`src/video/video_subtitle.cpp`、
 `include/hbn/video/subtitle.hpp`、`include/hbn/ui/video_subtitle_overlay.hpp`、
 `src/ui/video_subtitle_overlay.cpp`、`src/video/CMakeLists.txt`、
@@ -601,7 +611,7 @@ V3a 新增：GPU 构建 caps、`RenderDevice::updateVideoOverlay` 生命周期�
 `VideoSystem::setRenderDevice`；D3D11/Vulkan shader 编译由构建/工具检查。
 V4a 新增：WebVTT（BOM/CRLF/NOTE/重叠 cue/cue settings/HTML 标签）与 SRT
 解析、坏时间戳/缺失文件、`VideoSystem` active subtitle/禁用开关，以及
-`hbn_ui` overlay 显示/隐藏；`hbn.video.*` 共 17 个，UI 覆盖 1 个。
+`hbn_ui` overlay 显示/隐藏；`hbn.video.*` 共 20 个，UI 覆盖 1 个。
 V4b 新增：Timeline `HBN.VideoTrack` JSON、Start/SetTime/Pause/Stop 事件、
 绑定 `VideoPlayer` 的 asset/seek/speed/volume/loop/mute 同步；`hbn.timeline.*`
 共 14 个。
@@ -611,8 +621,11 @@ V5b 新增：editor inspector `VideoPlayer` 读写/校验、Add/Remove 与 scene
 摘要/校验；`hbn.editor.*` 共 96 个（含 smoke）。
 V5c 新增：C# `Video` Add/Remove/Has/TryGet/Set 与 Play/Pause/Stop/Restart/Seek、
 `HbnVideoPlayerV1` ABI 桥；`hbn.script.*` 34 个单测通过（2 个进程级 smoke
-  需 game 可执行文件）。
-  V5d 新增：packaged raw `.webm`/`.vtt` 地址与 range 读取测试；`hbn.asset` 17 个单测 + `hbn.scene` 38 个，共 55 个。
+需 game 可执行文件）。
+V5d 新增：packaged raw `.webm`/`.vtt` 地址与 range 读取测试。
+V5e 新增：packaged VP9 WebM 经 `VideoSystem::setAssetService` 异步播放、
+duration/ready 与打包 VTT 字幕文本校验；game/editor 的状态回调接线；新增 10 次 VideoSystem 生命周期重启、30 分钟模拟播放 soak（`HBN_VIDEO_SOAK=1`）与用户 WebM 解码测试（`HBN_VIDEO_PLAY_FILE`）。
+`hbn.asset` 18 个单测 + `hbn.scene` 38 个，共 56 个。
 
 集成/GPU：
 
@@ -639,6 +652,37 @@ ECS 用 `hbn_video_surface.png` / `hbn_video_fullscreen.png`，HDRP 用
 `tests/unit/video`、`tests/fixtures/video`、视频 shader/工具改动
 识别为 `video`；涉及 `src/render` 或外部 renderer 时回退 `full`/`render`。
 
+### 用自有 MP4 验证
+
+运行时只接受 WebM/Matroska + VP9/Opus，MP4/H.264/AAC 会明确报错。用本机
+GPL 开发版 FFmpeg 转码（仅供测试，不随游戏发布）：
+
+```powershell
+$ffmpeg = "E:\GameVideoPlay\third_party\ffmpeg\bin\ffmpeg.exe"
+& $ffmpeg -i .\input.mp4 `
+  -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709,format=yuv420p" `
+  -c:v libvpx-vp9 -b:v 0 -crf 32 -row-mt 1 `
+  -c:a libopus -b:a 128k -ar 48000 -ac 2 `
+  -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 `
+  .\clip.webm
+```
+
+无音轨时把音频参数换成 `-an`。若画面偏黄，优先确认 `VideoPlayer` 的
+`render mode` 为 `0`（fullscreen），并保留上面的 BT.709 色彩标签；
+`Surface` 模式会进入场景光照/后处理链。然后 probe 并用环境变量跑真实文件：
+
+```powershell
+& "E:\GameVideoPlay\third_party\ffmpeg\bin\ffprobe.exe" -v error `
+  -select_streams v:0 -show_entries stream=codec_name,pix_fmt,width,height `
+  -of default=nw=1 .\clip.webm
+$env:HBN_VIDEO_PLAY_FILE = (Resolve-Path .\clip.webm).Path
+.\build\render-smoke\tests\unit\video\Release\hbn_video_tests.exe `
+  --test-case="video system plays a user-provided webm file"
+```
+
+该用例会打开文件、等待首帧、检查 duration 并连续解码 120 帧；失败时看
+`only VP9 is allowed` / `only Opus is allowed`，说明转码参数不对。
+
 ## 15. 里程碑与体量
 
 | 阶段 | 内容 | 估计 |
@@ -649,7 +693,7 @@ ECS 用 `hbn_video_surface.png` / `hbn_video_fullscreen.png`，HDRP 用
 | V3a（已完成） | fullscreen GPU YUV overlay、shader、资源上传 | 2-3 天 |
 | V3b（已完成） | surface 外部 video pass、双后端 smoke/golden | 4-7 天 |
 | V4（已完成） | WebVTT/SRT、UI overlay、Timeline 视频轨 | 4-6 天 |
-| V5（进行中） | 场景/Prefab、编辑器 Inspector、C#/Time-Duration、raw 打包已完成；许可复核/状态回调接线待办 | 3-5 天 |
+| V5（完成，法务待签） | 场景/Prefab、编辑器 Inspector、C#/Time-Duration、raw 打包、game/editor 状态接线、LGPL FFmpeg 与 release smoke 已完成；H.264/AAC 法务确认待办 | 3-5 天 |
 
 合计约 4-6 周（含 buffer）。V1 选择双后端 GPU YUV，V3 是主要风险项；
 如需压缩，先保留全屏 + 音频 + 字幕 + Timeline，把 surface/editor/C# 放到后续。
@@ -660,6 +704,7 @@ ECS 用 `hbn_video_surface.png` / `hbn_video_fullscreen.png`，HDRP 用
 |---|---|---|
 | D002 渲染器冻结 | 双后端 pass 需要 fork 修改 | D038 限定范围；两份 patch；两后端 golden |
 | FFmpeg 默认二进制含 H.264/AAC | 与 D008/专利冲突 | 运行时 allowlist 拒绝；发布前法务复核；必要时切 overlay |
+| 本地 `HBN_FFMPEG_ROOT` 为 GPL | 发布污染 | `verify-ffmpeg-license.ps1` 阻断 release；CMake configure 警告 |
 | FFmpeg LGPL 动态分发 | 发布合规 | DLL 可替换、NOTICE、源码获取说明 |
 | 软解 CPU | 1080p/4K 掉帧 | worker 解码、丢帧、预算统计；硬件解码后置 |
 | YUV 纹理上传带宽 | 高分辨率卡顿 | 只传新帧、限制活动数、必要时降分辨率 |
@@ -688,7 +733,8 @@ ECS 用 `hbn_video_surface.png` / `hbn_video_fullscreen.png`，HDRP 用
 4. 音频与视频同步误差 <= 50ms；暂停/恢复/seek 后不累积漂移。
 5. WebVTT 字幕按时间显示；Timeline `HBN.VideoTrack` 能驱动播放/暂停/seek/loop。
 6. 场景/Prefab 往返保留 `VideoPlayer`；编辑器 Inspector 可编辑。
-7. 30 分钟 soak 与 PIE 10 次后线程、纹理、voice、资产句柄零泄漏。
+7. 30 分钟模拟播放 soak（`HBN_VIDEO_SOAK=1`）与 10 次 VideoSystem 生命周期
+   已通过；真实墙钟 30 分钟与带视频的 PIE 10 次线程/纹理/voice/句柄泄漏检查仍待补。
 8. 文档更新：`docs/01` D038、`docs/03`、`docs/05`、`docs/07`、`docs/08`、
    `docs/13`、`docs/15`、`docs/16`、`docs/17`、`docs/18`、`docs/27`、
    `THIRD_PARTY_NOTICES.md`。

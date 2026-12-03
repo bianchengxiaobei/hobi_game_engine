@@ -1,6 +1,8 @@
 #include "app/debug_ui.h"
 #include "app/window.h"
 #include "csharp_ui_host.hpp"
+#include "localization_panel_ui.hpp"
+#include "profiler_window.hpp"
 #include "sprite_editor_window.hpp"
 #include "vfx_editor_window.hpp"
 
@@ -11,7 +13,9 @@
 #include <imgui_internal.h>
 #include <parcel/assets/json.hpp>
 
+#include <hbn/asset/asset.hpp>
 #include <hbn/asset/render_assets.hpp>
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/jobs.hpp>
 #include <hbn/editor/editor_asset_browser.hpp>
 #include <hbn/editor/editor_asset_drop.hpp>
@@ -21,10 +25,12 @@
 #include <hbn/editor/editor_hierarchy.hpp>
 #include <hbn/editor/editor_inspector.hpp>
 #include <hbn/editor/editor_localization.hpp>
+#include <hbn/editor/editor_localization_project.hpp>
 #include <hbn/editor/editor_pack_panel.hpp>
 #include <hbn/editor/editor_pie.hpp>
 #include <hbn/editor/editor_plugin_panel.hpp>
 #include <hbn/editor/editor_prefab_panel.hpp>
+#include <hbn/editor/editor_profiler.hpp>
 #include <hbn/editor/editor_scene_snapshot.hpp>
 #include <hbn/editor/editor_settings.hpp>
 #include <hbn/editor/editor_viewport.hpp>
@@ -35,11 +41,16 @@
 #include <hbn/physics2d/physics2d.hpp>
 #endif
 #include <hbn/platform/paths.hpp>
+#include <hbn/platform/process_memory.hpp>
 #include <hbn/plugin/plugin_library_cache.hpp>
 #include <hbn/plugin/plugin_manager.hpp>
+#include <hbn/plugin/sandbox_plugin_runtime.hpp>
 #include <hbn/render/render_device.hpp>
+#include <hbn/render/transform.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/planar_light_resolve.hpp>
 #include <hbn/scene/sprite_geometry.hpp>
+#include <hbn/scene/sprite_resolve.hpp>
 #if defined(HBN_EDITOR_HAS_STREAMING)
 #include <hbn/scene/scene_loader.hpp>
 #include <hbn/streaming/asset_cell_source.hpp>
@@ -47,11 +58,16 @@
 #include <hbn/streaming/world_partition_cell_editor.hpp>
 #include <hbn/streaming/world_partition_panel.hpp>
 #endif
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+#include <hbn/vegetation/vegetation_density_editor.hpp>
+#include <hbn/vegetation/vegetation_runtime.hpp>
+#endif
 #if defined(HBN_EDITOR_HAS_AI)
 #include <hbn/ai/ai.hpp>
 #endif
 #if defined(HBN_EDITOR_HAS_NAV)
 #include <hbn/nav/nav.hpp>
+#include <hbn/nav/scene_geometry.hpp>
 #endif
 #if defined(HBN_HAS_VFX)
 #include <hbn/vfx/vfx.hpp>
@@ -59,9 +75,14 @@
 #endif
 #include <hbn/script_csharp/script_service.hpp>
 #include <hbn/script_csharp/script_system.hpp>
+#if defined(HBN_HAS_VIDEO)
+#include <hbn/video/video.hpp>
+#endif
 #include <hbn/world/world.hpp>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -76,7 +97,9 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -673,10 +696,12 @@ const ComponentProbe kComponentProbes[] = {
     {"RigidBody2D", "RigidBody2D", &entityHasComponent<hbn::RigidBody2D>},
     {"Collider2D", "Collider2D", &entityHasComponent<hbn::Collider2D>},
     {"Joint2D", "Joint2D", &entityHasComponent<hbn::Joint2D>},
+    {"WheeledVehicle2D", "WheeledVehicle2D", &entityHasComponent<hbn::WheeledVehicle2D>},
     {"WheeledVehicle", "WheeledVehicle", &entityHasComponent<hbn::WheeledVehicle>},
     {"Ragdoll", "Ragdoll", &entityHasComponent<hbn::Ragdoll>},
     {"AnimationPlayer", "Animation", &entityHasComponent<hbn::AnimationPlayer>},
     {"AnimationBlendTree", "BlendTree", &entityHasComponent<hbn::AnimationBlendTree>},
+    {"AnimationLOD", "AnimationLOD", &entityHasComponent<hbn::AnimationLOD>},
     {"AnimationRig", "AnimationRig", &entityHasComponent<hbn::AnimationRig>},
     {"AnimationFootIK", "FootIK", &entityHasComponent<hbn::AnimationFootIK>},
     {"AnimationHandIK", "HandIK", &entityHasComponent<hbn::AnimationHandIK>},
@@ -703,6 +728,7 @@ struct Options {
     std::string gameExe;
     std::string assetsRoot;
     std::string sourceRoot;
+    std::string localizationRoot;
     std::string package = "hbn_sample";
     std::string packageVersion = "1.0.0";
     std::string packageOutput;
@@ -719,6 +745,12 @@ struct Options {
     std::string editorFont;
     std::vector<std::string> pluginPaths;
     std::string pluginManifest;
+    std::vector<std::string> sandboxPluginPaths;
+    std::vector<std::string> sandboxPluginRoots;
+    std::vector<std::string> sandboxAssetRoots;
+    std::vector<hbn::platform::ChildProcessNetworkCapability> sandboxNetworkCapabilities;
+    std::string sandboxHostPath;
+    bool sandboxAppContainer = false;
     std::string navMeshFile;
     bool pluginsEnabled = true;
     bool pieOnStart = false;
@@ -758,6 +790,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.assetsRoot = std::string(argument.substr(14));
         } else if (argument.starts_with("--source-root=")) {
             options.sourceRoot = std::string(argument.substr(14));
+        } else if (argument.starts_with("--localization-root=")) {
+            options.localizationRoot = std::string(argument.substr(20));
         } else if (argument.starts_with("--editor-ui-assembly=")) {
             options.editorUiAssembly = std::string(argument.substr(21));
         } else if (argument.starts_with("--editor-ui-host-assembly=")) {
@@ -774,6 +808,25 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.pluginPaths.emplace_back(argument.substr(9));
         } else if (argument.starts_with("--plugin-manifest=")) {
             options.pluginManifest = std::string(argument.substr(18));
+        } else if (argument.starts_with("--sandbox-plugin=")) {
+            options.sandboxPluginPaths.emplace_back(argument.substr(17));
+        } else if (argument.starts_with("--sandbox-plugin-root=")) {
+            options.sandboxPluginRoots.emplace_back(argument.substr(22));
+        } else if (argument.starts_with("--sandbox-asset-root=")) {
+            options.sandboxAssetRoots.emplace_back(argument.substr(21));
+        } else if (argument.starts_with("--sandbox-host=")) {
+            options.sandboxHostPath = std::string(argument.substr(15));
+        } else if (argument.starts_with("--sandbox-network=")) {
+            const std::optional<hbn::platform::ChildProcessNetworkCapability> capability =
+                hbn::platform::parseChildProcessNetworkCapability(argument.substr(18));
+            if (!capability.has_value()) {
+                std::fprintf(stderr, "unknown sandbox network capability: %s\n",
+                             std::string(argument.substr(18)).c_str());
+                return false;
+            }
+            options.sandboxNetworkCapabilities.push_back(*capability);
+        } else if (argument == "--sandbox-appcontainer") {
+            options.sandboxAppContainer = true;
         } else if (argument == "--no-plugins") {
             options.pluginsEnabled = false;
         } else if (argument.starts_with("--sprite-editor-screenshot=")) {
@@ -817,6 +870,18 @@ bool parseOptions(int argc, char** argv, Options& options) {
     }
     if (options.packageOutput.empty()) {
         options.packageOutput = "build/package/" + options.package;
+    }
+    if (!options.sandboxPluginPaths.empty() && !options.pluginsEnabled) {
+        std::fprintf(stderr, "--sandbox-plugin cannot be combined with --no-plugins\n");
+        return false;
+    }
+    if (!options.sandboxPluginRoots.empty() && options.sandboxPluginPaths.empty()) {
+        std::fprintf(stderr, "--sandbox-plugin-root requires --sandbox-plugin\n");
+        return false;
+    }
+    if (!options.sandboxNetworkCapabilities.empty() && !options.sandboxAppContainer) {
+        std::fprintf(stderr, "--sandbox-network requires --sandbox-appcontainer\n");
+        return false;
     }
     return true;
 }
@@ -974,6 +1039,42 @@ hbg::Bounds editorGizmoBounds(const hbn::Vec3 origin, const hbn::Vec3 direction)
     const hbg::Bounds unitCube{hbg::Vec3(-0.5F, -0.5F, -0.5F), hbg::Vec3(0.5F, 0.5F, 0.5F)};
     return hbg::transformBounds(editorGizmoMatrix(origin, direction), unitCube);
 }
+
+hbg::Mat4 editorJointMatrix(const hbn::Vec3 start, const hbn::Vec3 end,
+                            const float thickness = 0.035F) {
+    const hbn::Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
+    const float length = std::sqrt(dot3(delta, delta));
+    const hbn::Vec3 axis = length > 1.0e-6F ? normalize3(delta) : hbn::Vec3{1.0F, 0.0F, 0.0F};
+    const hbn::Vec3 up =
+        std::abs(axis.y) > 0.9F ? hbn::Vec3{1.0F, 0.0F, 0.0F} : hbn::Vec3{0.0F, 1.0F, 0.0F};
+    const hbn::Vec3 side = normalize3(cross3(up, axis));
+    const hbn::Vec3 other = cross3(axis, side);
+    hbg::Mat4 matrix = hbg::Mat4::identity();
+    matrix.values[0] = axis.x * length;
+    matrix.values[1] = axis.y * length;
+    matrix.values[2] = axis.z * length;
+    matrix.values[4] = side.x * thickness;
+    matrix.values[5] = side.y * thickness;
+    matrix.values[6] = side.z * thickness;
+    matrix.values[8] = other.x * thickness;
+    matrix.values[9] = other.y * thickness;
+    matrix.values[10] = other.z * thickness;
+    matrix.values[12] = (start.x + end.x) * 0.5F;
+    matrix.values[13] = (start.y + end.y) * 0.5F;
+    matrix.values[14] = (start.z + end.z) * 0.5F;
+    return matrix;
+}
+hbg::Mat4 editorPointMatrix(const hbn::Vec3 position, const float size = 0.06F) {
+    hbg::Mat4 matrix = hbg::Mat4::identity();
+    matrix.values[0] = size;
+    matrix.values[5] = size;
+    matrix.values[10] = size;
+    matrix.values[12] = position.x;
+    matrix.values[13] = position.y;
+    matrix.values[14] = position.z;
+    return matrix;
+}
+
 hbg::Mat4 editorLocalMatrix(const hbn::LocalTransform& transform) {
     hbn::Quat rotation = transform.rotation;
     const float lengthSquared = rotation.x * rotation.x + rotation.y * rotation.y +
@@ -1121,6 +1222,106 @@ bool writeBinaryFile(const std::string& path, const std::vector<std::byte>& byte
     }
     return true;
 }
+#if defined(HBN_EDITOR_HAS_STREAMING) && defined(HBN_EDITOR_HAS_NAV)
+class PieNavCellProvider final : public hbn::streaming::ICellContentProvider {
+  public:
+    PieNavCellProvider(hbn::nav::NavMeshService& navMesh, std::string sceneRoot,
+                       hbn::asset::AssetService* assets = nullptr)
+        : navMesh_(navMesh), sceneRoot_(std::move(sceneRoot)), assets_(assets) {}
+
+    void onCellActivating(hbn::World&, const hbn::streaming::CellDesc& cell,
+                          hbn::CommandBuffer&) override {
+        addCell(cell);
+    }
+
+    void onCellDeactivating(hbn::World&, const hbn::streaming::CellDesc& cell,
+                            hbn::CommandBuffer&) override {
+        removeCell(cell.slot);
+    }
+
+  private:
+    struct TileKey {
+        int x = 0;
+        int y = 0;
+        unsigned layer = 0;
+    };
+
+    static std::uint32_t readU32(const std::vector<std::byte>& bytes, const std::size_t offset) {
+        if (offset + 4 > bytes.size()) {
+            return 0;
+        }
+        return static_cast<std::uint32_t>(bytes[offset]) |
+               (static_cast<std::uint32_t>(bytes[offset + 1]) << 8U) |
+               (static_cast<std::uint32_t>(bytes[offset + 2]) << 16U) |
+               (static_cast<std::uint32_t>(bytes[offset + 3]) << 24U);
+    }
+
+    void addCell(const hbn::streaming::CellDesc& cell) {
+        if (cell.scene.empty()) {
+            return;
+        }
+        removeCell(cell.slot);
+        std::filesystem::path path(cell.scene);
+        if (path.is_relative() && !sceneRoot_.empty()) {
+            path = std::filesystem::path(sceneRoot_) / path;
+        }
+        path.replace_extension(".hbnnav");
+        std::string error;
+        std::vector<std::byte> bytes = readBinaryFile(path.string(), &error);
+        if (bytes.size() < 64 && assets_ != nullptr) {
+            std::filesystem::path address = cell.scene;
+            address.replace_extension(".hbnnav");
+            std::unique_ptr<hbn::asset::RawAssetReader> reader =
+                assets_->openRaw(address.generic_string(), &error);
+            if (reader != nullptr && reader->valid()) {
+                constexpr std::uint64_t kMaxNavAssetBytes = 64ULL * 1024ULL * 1024ULL;
+                const std::uint64_t size = reader->size();
+                if (size > kMaxNavAssetBytes) {
+                    return;
+                }
+                bytes.resize(static_cast<std::size_t>(size));
+                if (!bytes.empty() &&
+                    !reader->read(0, std::span<std::byte>(bytes.data(), bytes.size()), &error)) {
+                    bytes.clear();
+                }
+            }
+        }
+        if (bytes.size() < 64) {
+            return;
+        }
+        const std::uint32_t version = readU32(bytes, 8);
+        const std::size_t tileOffset = version >= 2 ? 64 : 48;
+        if (tileOffset + 12 > bytes.size()) {
+            return;
+        }
+        const std::uint32_t tileX = readU32(bytes, tileOffset);
+        const std::uint32_t tileY = readU32(bytes, tileOffset + 4);
+        const std::uint32_t tileLayer = readU32(bytes, tileOffset + 8);
+        if (!navMesh_.addTile(bytes, &error)) {
+            std::fprintf(stderr, "PIE navmesh cell %u load failed: %s\n",
+                         static_cast<unsigned>(cell.slot), error.c_str());
+            return;
+        }
+        tiles_.insert_or_assign(cell.slot, TileKey{static_cast<int>(tileX), static_cast<int>(tileY),
+                                                   static_cast<unsigned>(tileLayer)});
+    }
+
+    void removeCell(const std::uint16_t slot) {
+        const auto found = tiles_.find(slot);
+        if (found == tiles_.end()) {
+            return;
+        }
+        (void)navMesh_.removeTile(found->second.x, found->second.y, found->second.layer);
+        tiles_.erase(found);
+    }
+
+    hbn::nav::NavMeshService& navMesh_;
+    std::string sceneRoot_;
+    hbn::asset::AssetService* assets_ = nullptr;
+    std::unordered_map<std::uint16_t, TileKey> tiles_;
+};
+#endif
+
 struct EditorGuidHash {
     std::size_t operator()(const hbn::asset::AssetGuid& guid) const noexcept {
         std::size_t hash = 1469598103934665603ull;
@@ -1352,8 +1553,49 @@ struct EditorPreviewAssets {
             }
             hbg::render::Sprite copy = sprite;
             copy.imageIndex = imageIndex;
+            if (copy.normalImageIndex >= 0) {
+                const int normalIndex = copy.normalImageIndex + static_cast<int>(imageOffset);
+                copy.normalImageIndex =
+                    normalIndex < static_cast<int>(scene.images.size()) ? normalIndex : -1;
+            }
             scene.sprites.push_back(copy);
         }
+    }
+
+    void copyPlanarTo(hbg::render::RenderScene& scene) const {
+        scene.planarLightStyles = {};
+        scene.planarLights.clear();
+        scene.planarLightVertices.clear();
+        scene.planarLightIndices.clear();
+        scene.planarShadowCasters.clear();
+        scene.planarShadowPoints.clear();
+
+        const hbg::render::RenderScene* source = registry.scene();
+        if (source == nullptr) {
+            return;
+        }
+        scene.planarLightStyles = source->planarLightStyles;
+        scene.planarLights = source->planarLights;
+        const auto offsetImage = [this, &scene](int& imageIndex) {
+            if (imageIndex < 0) {
+                return;
+            }
+            const int offsetIndex = imageIndex + static_cast<int>(imageOffset);
+            imageIndex =
+                offsetIndex >= 0 && static_cast<std::size_t>(offsetIndex) < scene.images.size()
+                    ? offsetIndex
+                    : -1;
+        };
+        for (hbg::render::PlanarLight& light : scene.planarLights) {
+            offsetImage(light.cookieImageIndex);
+        }
+        scene.planarLightVertices = source->planarLightVertices;
+        scene.planarLightIndices = source->planarLightIndices;
+        scene.planarShadowCasters = source->planarShadowCasters;
+        for (hbg::render::PlanarShadowCaster& caster : scene.planarShadowCasters) {
+            offsetImage(caster.imageIndex);
+        }
+        scene.planarShadowPoints = source->planarShadowPoints;
     }
 
     void copyTo(hbg::render::RenderScene& scene) {
@@ -1506,6 +1748,215 @@ struct EditorPreviewAssets {
         error.clear();
     }
 };
+
+#if defined(HBN_EDITOR_HAS_NAV)
+struct EditorNavBakeResult {
+    std::vector<hbn::nav::NavMeshBuildResult> tiles;
+    std::size_t bytes = 0;
+    std::uint64_t sourceHash = 0;
+    std::string error;
+};
+
+struct EditorNavBakeInput {
+    std::vector<float> vertices;
+    std::vector<std::int32_t> indices;
+    hbn::nav::NavMeshBuildSettings settings;
+    bool split = false;
+};
+
+bool runEditorNavBake(EditorNavBakeInput input, std::atomic<bool>& cancelled,
+                      std::atomic<float>& progress, EditorNavBakeResult& result) {
+    result = {};
+    const hbn::nav::NavBakeProgressCallback report = [&cancelled, &progress](const float value) {
+        progress.store(std::clamp(value, 0.0f, 1.0f), std::memory_order_relaxed);
+        return !cancelled.load(std::memory_order_relaxed);
+    };
+    if (input.split) {
+        if (!hbn::nav::buildNavMeshTiles(input.vertices, input.indices, input.settings,
+                                         result.tiles, &result.error, {}, report)) {
+            result.tiles.clear();
+            return false;
+        }
+    } else {
+        hbn::nav::NavMeshBuildResult tile;
+        if (!hbn::nav::buildNavMesh(input.vertices, input.indices, input.settings, tile,
+                                    &result.error, {}, report)) {
+            result.tiles.clear();
+            return false;
+        }
+        result.tiles.push_back(std::move(tile));
+    }
+    for (const hbn::nav::NavMeshBuildResult& tile : result.tiles) {
+        result.bytes += tile.bytes.size();
+        result.sourceHash = tile.sourceHash;
+    }
+    if (result.tiles.empty()) {
+        result.error = "navmesh bake produced no tiles";
+        return false;
+    }
+    return true;
+}
+
+class EditorNavBakeJob {
+  public:
+    EditorNavBakeJob() = default;
+    ~EditorNavBakeJob() { stop(); }
+
+    EditorNavBakeJob(const EditorNavBakeJob&) = delete;
+    EditorNavBakeJob& operator=(const EditorNavBakeJob&) = delete;
+
+    bool start(EditorNavBakeInput input) {
+        if (running_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        stop();
+        cancelled_.store(false, std::memory_order_relaxed);
+        finished_.store(false, std::memory_order_relaxed);
+        progress_.store(0.0f, std::memory_order_relaxed);
+        running_.store(true, std::memory_order_release);
+        thread_ = std::thread([this, input = std::move(input)]() mutable {
+            EditorNavBakeResult result;
+            (void)runEditorNavBake(std::move(input), cancelled_, progress_, result);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                result_ = std::move(result);
+            }
+            finished_.store(true, std::memory_order_release);
+            running_.store(false, std::memory_order_release);
+        });
+        return true;
+    }
+
+    void cancel() { cancelled_.store(true, std::memory_order_relaxed); }
+
+    void reset() {
+        stop();
+        std::lock_guard<std::mutex> lock(mutex_);
+        result_ = {};
+        cancelled_.store(false, std::memory_order_relaxed);
+        finished_.store(false, std::memory_order_relaxed);
+        running_.store(false, std::memory_order_relaxed);
+        progress_.store(0.0F, std::memory_order_relaxed);
+    }
+
+    bool running() const { return running_.load(std::memory_order_acquire); }
+    bool finished() const { return finished_.load(std::memory_order_acquire); }
+    float progress() const { return progress_.load(std::memory_order_relaxed); }
+
+    bool take(EditorNavBakeResult& result) {
+        if (!finished()) {
+            return false;
+        }
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        result = std::move(result_);
+        result_ = {};
+        finished_.store(false, std::memory_order_release);
+        return true;
+    }
+
+  private:
+    void stop() {
+        cancel();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    std::thread thread_;
+    std::mutex mutex_;
+    std::atomic<bool> cancelled_{false};
+    std::atomic<bool> running_{false};
+    std::atomic<bool> finished_{false};
+    std::atomic<float> progress_{0.0F};
+    EditorNavBakeResult result_;
+};
+
+bool collectEditorNavGeometry(hbn::World& world, EditorPreviewAssets& previewAssets,
+                              std::vector<float>& vertices, std::vector<std::int32_t>& indices,
+                              std::string& error) {
+    vertices.clear();
+    indices.clear();
+    bool includeRender = false;
+    bool includeCollision = false;
+    bool hasVolume = false;
+    for (const entt::entity entity : world.registry().view<const hbn::NavMeshVolume>()) {
+        const auto& volume = world.registry().get<hbn::NavMeshVolume>(entity);
+        if (!volume.enabled) {
+            continue;
+        }
+        hasVolume = true;
+        includeRender = includeRender || volume.source != hbn::NavMeshVolumeSource::Collision;
+        includeCollision = includeCollision || volume.source != hbn::NavMeshVolumeSource::Render;
+    }
+    if (!hasVolume) {
+        includeRender = true;
+        includeCollision = true;
+    }
+
+    if (includeRender) {
+        for (const entt::entity entity :
+             world.registry().view<const hbn::MeshRenderer, const hbn::LocalTransform>()) {
+            const hbn::MeshRenderer& renderer = world.registry().get<hbn::MeshRenderer>(entity);
+            if (!renderer.mesh.valid()) {
+                continue;
+            }
+            std::vector<hbn::asset::ProceduralVertex> meshVertices;
+            std::vector<std::uint32_t> meshIndices;
+            if (!previewAssets.registry.copyMesh(renderer.mesh, meshVertices, meshIndices,
+                                                 &error)) {
+                if (error.empty()) {
+                    error = "mesh is not available in the preview registry";
+                }
+                return false;
+            }
+            if (meshVertices.empty() || meshIndices.empty()) {
+                continue;
+            }
+            const hbg::Mat4 worldMatrix = editorEntityWorldMatrix(world, entity);
+            const std::uint32_t base = static_cast<std::uint32_t>(vertices.size() / 3);
+            for (const hbn::asset::ProceduralVertex& vertex : meshVertices) {
+                const hbn::Vec3 position =
+                    hbg::transformPoint(worldMatrix, hbg::Vec3{vertex.position.x, vertex.position.y,
+                                                               vertex.position.z});
+                vertices.push_back(position.x);
+                vertices.push_back(position.y);
+                vertices.push_back(position.z);
+            }
+            for (const std::uint32_t index : meshIndices) {
+                if (index >= meshVertices.size()) {
+                    error = "mesh index is out of range";
+                    return false;
+                }
+                indices.push_back(static_cast<std::int32_t>(base + index));
+            }
+        }
+    }
+
+    if (includeCollision) {
+        std::vector<float> collisionVertices;
+        std::vector<std::int32_t> collisionIndices;
+        if (!hbn::nav::collectNavCollisionGeometry(world, {}, collisionVertices, collisionIndices,
+                                                   &error)) {
+            return false;
+        }
+        const std::uint32_t base = static_cast<std::uint32_t>(vertices.size() / 3);
+        vertices.insert(vertices.end(), collisionVertices.begin(), collisionVertices.end());
+        indices.reserve(indices.size() + collisionIndices.size());
+        for (const std::int32_t index : collisionIndices) {
+            indices.push_back(static_cast<std::int32_t>(base) + index);
+        }
+    }
+
+    if (vertices.empty() || indices.empty()) {
+        error = "scene has no render or collision geometry available for navmesh baking";
+        return false;
+    }
+    return true;
+}
+#endif
 
 std::string entityName(hbn::World& world, const hbn::PersistentId id) {
     const entt::entity entity = world.lookup(id);
@@ -1887,6 +2338,64 @@ bool parseFloatList(std::string_view text, std::vector<float>& values) {
     return true;
 }
 
+bool parseBlackboardText(std::string_view text, std::vector<hbn::BlackboardValue>& values) {
+    values.clear();
+    const auto trim = [](std::string_view value) {
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())) != 0) {
+            value.remove_prefix(1);
+        }
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())) != 0) {
+            value.remove_suffix(1);
+        }
+        return value;
+    };
+    std::size_t begin = 0;
+    while (begin <= text.size()) {
+        const std::size_t end = text.find(';', begin);
+        const std::string_view entry =
+            end == std::string_view::npos ? text.substr(begin) : text.substr(begin, end - begin);
+        const std::string_view trimmed = trim(entry);
+        if (!trimmed.empty()) {
+            const std::size_t equals = trimmed.find('=');
+            if (equals == std::string_view::npos) {
+                return false;
+            }
+            const std::string_view name = trim(trimmed.substr(0, equals));
+            const std::string_view raw = trim(trimmed.substr(equals + 1));
+            if (name.empty()) {
+                return false;
+            }
+            hbn::BlackboardValue value;
+            value.name = std::string(name);
+            if (raw == "true" || raw == "false") {
+                value.type = hbn::BlackboardValueType::Bool;
+                value.boolValue = raw == "true";
+            } else if (std::int64_t integer = 0; parseIntegerText(raw, integer)) {
+                value.type = hbn::BlackboardValueType::Int;
+                value.intValue = integer;
+            } else {
+                std::vector<float> floats;
+                if (raw.find(',') != std::string_view::npos && parseFloatList(raw, floats) &&
+                    floats.size() == 3) {
+                    value.type = hbn::BlackboardValueType::Vec3;
+                    value.vec3Value = {floats[0], floats[1], floats[2]};
+                } else if (float scalar = 0.0F; parseFloat(raw, scalar)) {
+                    value.type = hbn::BlackboardValueType::Float;
+                    value.floatValue = scalar;
+                } else {
+                    value.type = hbn::BlackboardValueType::String;
+                    value.stringValue = std::string(raw);
+                }
+            }
+            values.push_back(std::move(value));
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    return true;
+}
 std::string formatFloatList(const std::vector<float>& values) {
     std::string result;
     for (const float value : values) {
@@ -1937,6 +2446,70 @@ std::string formatBlackboard(const std::vector<hbn::BlackboardValue>& values) {
         }
     }
     return result;
+}
+
+std::string
+formatVehicle2DWheels(const std::vector<hbn::editor::EditorWheeledVehicle2DWheelSettings>& wheels) {
+    std::string result;
+    for (const auto& wheel : wheels) {
+        if (!result.empty()) {
+            result += " ; ";
+        }
+        result += std::to_string(wheel.wheel) + " " + formatFloat(wheel.anchorA.x) + " " +
+                  formatFloat(wheel.anchorA.y) + " " + formatFloat(wheel.anchorB.x) + " " +
+                  formatFloat(wheel.anchorB.y) + " " + formatFloat(wheel.axis.x) + " " +
+                  formatFloat(wheel.axis.y) + " " + formatFloat(wheel.frequency) + " " +
+                  formatFloat(wheel.damping) + " " + (wheel.enableLimit ? "1" : "0") + " " +
+                  formatFloat(wheel.minLimit) + " " + formatFloat(wheel.maxLimit) + " " +
+                  (wheel.enableMotor ? "1" : "0") + " " + formatFloat(wheel.maxMotorTorque) + " " +
+                  (wheel.drive ? "1" : "0");
+    }
+    return result;
+}
+
+bool parseVehicle2DWheels(std::string_view text,
+                          std::vector<hbn::editor::EditorWheeledVehicle2DWheelSettings>& wheels) {
+    wheels.clear();
+    bool any = false;
+    std::size_t begin = 0;
+    while (begin <= text.size()) {
+        const std::size_t end = text.find(';', begin);
+        const std::string_view raw =
+            end == std::string_view::npos ? text.substr(begin) : text.substr(begin, end - begin);
+        const std::size_t first = raw.find_first_not_of(" \t\r\n");
+        if (first != std::string_view::npos) {
+            const std::size_t split = raw.find_first_of(" \t\r\n", first);
+            if (split == std::string_view::npos) {
+                return false;
+            }
+            std::uint64_t wheelId = 0;
+            std::vector<float> values;
+            if (!parseIntegerText(raw.substr(first, split - first), wheelId) ||
+                !parseFloatList(raw.substr(split + 1), values) || values.size() != 14) {
+                return false;
+            }
+            hbn::editor::EditorWheeledVehicle2DWheelSettings wheel;
+            wheel.wheel = wheelId;
+            wheel.anchorA = {values[0], values[1]};
+            wheel.anchorB = {values[2], values[3]};
+            wheel.axis = {values[4], values[5]};
+            wheel.frequency = values[6];
+            wheel.damping = values[7];
+            wheel.enableLimit = values[8] != 0.0F;
+            wheel.minLimit = values[9];
+            wheel.maxLimit = values[10];
+            wheel.enableMotor = values[11] != 0.0F;
+            wheel.maxMotorTorque = values[12];
+            wheel.drive = values[13] != 0.0F;
+            wheels.push_back(wheel);
+            any = true;
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    return any;
 }
 
 std::string
@@ -2876,6 +3449,7 @@ int main(int argc, char** argv) {
     hbn::editor::EditorViewportCamera viewportCamera;
     GizmoMode gizmoMode = GizmoMode::Translate;
     GizmoSpace gizmoSpace = GizmoSpace::World;
+    bool showPhysics2DGizmos = true;
     bool multiSelectEnabled = false;
     bool additiveSelection = false;
     constexpr std::uint64_t kEditorPrimitiveIdBase = 1ull << 40;
@@ -3002,6 +3576,7 @@ int main(int argc, char** argv) {
 
     hbn::World editorWorld;
     hbn::plugin::PluginManager editorPlugins(editorWorld);
+    std::vector<std::unique_ptr<hbn::plugin::sandbox::SandboxPluginRuntime>> editorSandboxPlugins;
     std::string pluginStartupMessage;
     hbn::PersistentId rootId;
     hbn::PersistentId initialSelection;
@@ -3060,6 +3635,7 @@ int main(int argc, char** argv) {
 #if defined(HBN_EDITOR_HAS_NAV)
     std::unique_ptr<hbn::nav::NavMeshService> editorNavMesh;
     std::vector<hbn::Vec3> editorNavLines;
+    std::vector<hbn::nav::NavTileInfo> editorNavTiles;
     if (!options.navMeshFile.empty()) {
         std::string navError;
         const std::vector<std::byte> navBytes = readBinaryFile(options.navMeshFile, &navError);
@@ -3068,7 +3644,10 @@ int main(int argc, char** argv) {
             !editorNavMesh->debugLines(editorNavLines)) {
             editorNavMesh.reset();
             editorNavLines.clear();
+            editorNavTiles.clear();
             std::fprintf(stderr, "editor navmesh load failed: %s\n", navError.c_str());
+        } else {
+            editorNavTiles = editorNavMesh->tiles();
         }
     }
 #endif
@@ -3133,6 +3712,19 @@ int main(int argc, char** argv) {
     std::string worldCellStatus;
     std::unique_ptr<hbn::streaming::StreamingService> pieStreaming;
     std::unique_ptr<hbn::streaming::ICellSceneSource> pieCellSource;
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+    std::unique_ptr<hbn::vegetation::VegetationRuntime> pieVegetation;
+    std::string pieVegetationStatus;
+    hbn::vegetation::VegetationDensityEditor vegetationDensityEditor;
+    std::array<char, 512> vegetationDensityPath{};
+    std::array<char, 512> vegetationDensitySavePath{};
+    std::string vegetationDensityStatus;
+    int vegetationDensityLayer = 0;
+    int vegetationDensityWidth = 1024;
+    int vegetationDensityHeight = 1024;
+    float vegetationPaintU = 0.5f;
+    float vegetationPaintV = 0.5f;
+#endif
     hbn::scene::SceneLoader pieCellLoader;
     std::string pieStreamingStatus;
     std::string worldStreamingControlStatus;
@@ -3218,7 +3810,7 @@ int main(int argc, char** argv) {
         return "Unknown";
     };
     hbn::editor::EditorPluginActions pluginActions;
-    pluginActions.refresh = [&activePluginManager, &pluginStateName]() {
+    pluginActions.refresh = [&activePluginManager, &pluginStateName, &editorSandboxPlugins]() {
         std::vector<hbn::editor::EditorPluginView> views;
         for (const hbn::plugin::PluginStatus& status : activePluginManager().statuses()) {
             hbn::editor::EditorPluginView view;
@@ -3262,6 +3854,31 @@ int main(int argc, char** argv) {
                 !status.quarantined && (status.state == hbn::plugin::PluginState::Active ||
                                         status.state == hbn::plugin::PluginState::Suspended ||
                                         status.state == hbn::plugin::PluginState::Failed);
+            views.push_back(std::move(view));
+        }
+        for (const auto& runtime : editorSandboxPlugins) {
+            hbn::editor::EditorPluginView view;
+            view.name = runtime->pluginName();
+            view.path = runtime->pluginPath();
+            switch (runtime->state()) {
+            case hbn::plugin::sandbox::SandboxHostState::Stopped:
+                view.state = "Unloaded";
+                break;
+            case hbn::plugin::sandbox::SandboxHostState::Starting:
+            case hbn::plugin::sandbox::SandboxHostState::Running:
+                view.state = runtime->ready() ? "Active" : "Loading";
+                break;
+            case hbn::plugin::sandbox::SandboxHostState::Stopping:
+                view.state = "Quiescing";
+                break;
+            case hbn::plugin::sandbox::SandboxHostState::Failed:
+                view.state = "Failed";
+                break;
+            }
+            view.lastError = runtime->lastError();
+            view.assets = runtime->assetCount();
+            view.enabled = runtime->ready();
+            view.canReload = true;
             views.push_back(std::move(view));
         }
         return views;
@@ -3312,19 +3929,45 @@ int main(int argc, char** argv) {
     };
     pluginPanel.setActions(std::move(pluginActions));
     pluginPanel.refresh();
-    std::unique_ptr<hbn::script::ScriptUpdateSystem> pieScripts;
-    std::unique_ptr<hbn::physics::PhysicsWorld> piePhysics;
+    hbn::script::ScriptUpdateSystem* pieScripts = nullptr;
+#if defined(HBN_HAS_VIDEO)
+    std::unique_ptr<hbn::video::VideoSystem> pieVideo;
+#endif
+    hbn::physics::PhysicsWorld* piePhysics = nullptr;
 #if defined(HBN_HAS_PHYSICS2D)
-    std::unique_ptr<hbn::physics2d::Physics2DWorld> piePhysics2D;
+    hbn::physics2d::Physics2DWorld* piePhysics2D = nullptr;
 #endif
 #if defined(HBN_EDITOR_HAS_NAV)
     std::unique_ptr<hbn::nav::NavMeshService> pieNavMesh;
     std::unique_ptr<hbn::nav::NavAgentSystem> pieNavAgents;
+#if defined(HBN_EDITOR_HAS_STREAMING)
+    std::unique_ptr<PieNavCellProvider> pieNavCellProvider;
+#endif
 #endif
 #if defined(HBN_EDITOR_HAS_AI)
     std::unique_ptr<hbn::ai::BehaviorTreeService> pieBehaviorTrees;
 #endif
     if (serviceReady) {
+#if defined(HBN_HAS_VIDEO)
+        service.setVideoStatusCallback(
+            [&pieVideo, &pie](const hbn::PersistentId id, hbn::script::ScriptVideoStatus& status) {
+                if (!pieVideo || !pie.active() || pie.playWorld() == nullptr) {
+                    return false;
+                }
+                const entt::entity entity = pie.playWorld()->lookup(id);
+                if (entity == entt::null ||
+                    pie.playWorld()->registry().try_get<hbn::VideoPlayer>(entity) == nullptr) {
+                    return false;
+                }
+                const hbn::video::VideoPlayerStatus player = pieVideo->playerStatus(id);
+                status.time = player.time;
+                status.duration = player.duration;
+                status.playing = player.playing;
+                status.paused = player.paused;
+                status.ended = player.finished;
+                return true;
+            });
+#endif
         service.setPhysicsRaycastCallback([&piePhysics](const hbn::Vec3 origin,
                                                         const hbn::Vec3 direction,
                                                         const float maxDistance,
@@ -3423,6 +4066,55 @@ int main(int argc, char** argv) {
         service.setPhysics2DVelocityCallback(
             [&piePhysics2D](const hbn::PersistentId target, hbn::Vec2& velocity) {
                 return piePhysics2D && piePhysics2D->linearVelocity(target, velocity);
+            });
+        service.setPhysics2DLayerCollisionCallback([&piePhysics2D](const std::uint32_t layerA,
+                                                                   const std::uint32_t layerB,
+                                                                   const bool enabled) {
+            return piePhysics2D && piePhysics2D->setLayerCollision(layerA, layerB, enabled);
+        });
+        service.setPhysics2DLayerCollisionQueryCallback(
+            [&piePhysics2D](const std::uint32_t layerA, const std::uint32_t layerB) {
+                return piePhysics2D && piePhysics2D->layerCollision(layerA, layerB);
+            });
+        service.setPhysics2DVehicleCallback(
+            [&piePhysics2D](const hbn::PersistentId vehicle, const hbn::PersistentId chassis,
+                            const std::vector<hbn::script::ScriptPhysics2DVehicleWheel>& wheels,
+                            const float motorSpeed, const float maxMotorTorque,
+                            const hbn::script::ScriptPhysics2DVehicleOperation operation) {
+                if (!piePhysics2D) {
+                    return false;
+                }
+                switch (operation) {
+                case hbn::script::ScriptPhysics2DVehicleOperation::Create: {
+                    hbn::physics2d::Physics2DVehicleConfig config;
+                    config.motorSpeed = motorSpeed;
+                    config.wheels.reserve(wheels.size());
+                    for (const hbn::script::ScriptPhysics2DVehicleWheel& source : wheels) {
+                        hbn::physics2d::Physics2DVehicleWheel wheel;
+                        wheel.wheel = source.wheel;
+                        wheel.anchorA = source.anchorA;
+                        wheel.anchorB = source.anchorB;
+                        wheel.axis = source.axis;
+                        wheel.frequency = source.frequency;
+                        wheel.damping = source.damping;
+                        wheel.enableLimit = source.enableLimit;
+                        wheel.minLimit = source.minLimit;
+                        wheel.maxLimit = source.maxLimit;
+                        wheel.enableMotor = source.enableMotor;
+                        wheel.maxMotorTorque = source.maxMotorTorque;
+                        wheel.drive = source.drive;
+                        config.wheels.push_back(wheel);
+                    }
+                    return piePhysics2D->createVehicle(vehicle, chassis, config);
+                }
+                case hbn::script::ScriptPhysics2DVehicleOperation::SetMotor:
+                    return piePhysics2D->setVehicleMotor(vehicle, motorSpeed, maxMotorTorque);
+                case hbn::script::ScriptPhysics2DVehicleOperation::Has:
+                    return piePhysics2D->hasVehicle(vehicle);
+                case hbn::script::ScriptPhysics2DVehicleOperation::Destroy:
+                    return piePhysics2D->destroyVehicle(vehicle);
+                }
+                return false;
             });
         service.setPhysics2DJointCallback(
             [&piePhysics2D](const hbn::PersistentId joint, const hbn::PersistentId first,
@@ -3737,6 +4429,8 @@ int main(int argc, char** argv) {
     hbn::Vec3 assetDropPreviewPoint{};
     EditorPreviewAssets previewAssets;
     previewAssets.imageOffset = static_cast<std::uint32_t>(scene.images.size());
+    hbn::scene::PlanarLightResolveSystem previewPlanarLights;
+    bool previewPlanarErrorReported = false;
     hbn::asset::AssetService* previewAssetService = nullptr;
 #if defined(HBN_HAS_VFX)
     hbn::vfx::VfxSystem editorVfx;
@@ -3763,8 +4457,16 @@ int main(int argc, char** argv) {
     const auto syncEditorScene = [&]() {
         scene.objects.clear();
         scene.sprites.clear();
+        scene.planarLightStyles = {};
+        scene.planarLights.clear();
+        scene.planarLightVertices.clear();
+        scene.planarLightIndices.clear();
+        scene.planarShadowCasters.clear();
+        scene.planarShadowPoints.clear();
         previewEntityIds.clear();
         hbn::World& preview = pie.active() ? *pie.playWorld() : activeWorld();
+        std::string previewTransformError;
+        (void)hbn::render::updateLocalToWorld(preview.registry(), &previewTransformError);
         std::unordered_map<entt::entity, hbg::Mat4> worldMatrices;
         std::unordered_set<entt::entity> resolving;
         std::function<hbg::Mat4(entt::entity)> worldOf = [&](const entt::entity entity) {
@@ -3784,6 +4486,17 @@ int main(int argc, char** argv) {
             resolving.erase(entity);
             worldMatrices.emplace(entity, world);
             return world;
+        };
+        const auto appendDebugPoint = [&](const hbn::Vec3 point, const std::uint32_t meshIndex,
+                                          const float size, const char* name) {
+            hbg::render::RenderObject debugPoint;
+            debugPoint.name = name;
+            debugPoint.meshIndex = meshIndex;
+            debugPoint.world = editorPointMatrix(point, size);
+            debugPoint.prevWorld = debugPoint.world;
+            debugPoint.worldBounds =
+                hbg::transformBounds(debugPoint.world, scene.meshes[meshIndex].bounds);
+            scene.objects.push_back(debugPoint);
         };
         std::vector<hbg::Bounds> selectedBounds;
         for (const entt::entity entity : preview.registry().view<const hbn::LocalTransform>()) {
@@ -3809,6 +4522,17 @@ int main(int argc, char** argv) {
                     view->textureHeight > 0) {
                     const std::uint32_t imageIndex = view->imageIndex + previewAssets.imageOffset;
                     if (imageIndex < scene.images.size()) {
+                        const hbn::scene::SpriteLighting lighting =
+                            hbn::scene::resolveSpriteLighting(*view, *spriteRenderer);
+                        int normalImageIndex = -1;
+                        if (lighting.normalImageIndex >= 0) {
+                            const int offsetIndex = lighting.normalImageIndex +
+                                                    static_cast<int>(previewAssets.imageOffset);
+                            if (offsetIndex >= 0 &&
+                                static_cast<std::size_t>(offsetIndex) < scene.images.size()) {
+                                normalImageIndex = offsetIndex;
+                            }
+                        }
                         const hbn::scene::SpriteGeometry geometry =
                             hbn::scene::buildSpriteGeometry(*view, *spriteRenderer);
                         if (!geometry.quads.empty()) {
@@ -3843,6 +4567,10 @@ int main(int argc, char** argv) {
                                 sprite.alphaCutoff = spriteRenderer->alphaCutoff;
                                 sprite.customSortPosition = true;
                                 sprite.sortPosition = sortPosition;
+                                sprite.lit = lighting.lit;
+                                sprite.lightLayerMask = spriteRenderer->lightLayerMask;
+                                sprite.normalImageIndex = normalImageIndex;
+                                sprite.normalMapStrength = lighting.normalMapStrength;
 
                                 const float x0 = quad.rect.x;
                                 const float x1 = quad.rect.x + quad.rect.z;
@@ -3948,6 +4676,148 @@ int main(int argc, char** argv) {
                 selectedBounds.push_back(object.worldBounds);
             }
         }
+        if (previewAssetService != nullptr && previewAssets.registry.scene() != nullptr) {
+            std::string planarError;
+            if (!previewPlanarLights.update(preview, *previewAssetService, previewAssets.registry,
+                                            &planarError)) {
+                if (!planarError.empty() && !previewPlanarErrorReported) {
+                    previewPlanarErrorReported = true;
+                    std::fprintf(stderr, "editor planar light resolve failed: %s\n",
+                                 planarError.c_str());
+                }
+            } else {
+                previewPlanarErrorReported = false;
+            }
+            previewAssets.copyTo(scene);
+            previewAssets.copyPlanarTo(scene);
+        }
+        if (showPhysics2DGizmos) {
+            for (const entt::entity entity : preview.registry().view<const hbn::Joint2D>()) {
+                const auto* joint = preview.registry().try_get<hbn::Joint2D>(entity);
+                if (joint == nullptr || !joint->enabled || !joint->connected.valid() ||
+                    preview.lookup(joint->connected) == entt::null) {
+                    continue;
+                }
+                if (preview.registry().try_get<hbn::LocalTransform>(entity) == nullptr) {
+                    continue;
+                }
+                const entt::entity secondEntity = preview.lookup(joint->connected);
+                if (preview.registry().try_get<hbn::LocalTransform>(secondEntity) == nullptr) {
+                    continue;
+                }
+                const hbg::Mat4 firstWorld = worldOf(entity);
+                const hbg::Mat4 secondWorld = worldOf(secondEntity);
+                hbn::Vec3 start = hbg::transformPoint(
+                    firstWorld, hbg::Vec3{joint->anchorA.x, joint->anchorA.y, 0.0F});
+                hbn::Vec3 end = hbg::transformPoint(
+                    secondWorld, hbg::Vec3{joint->anchorB.x, joint->anchorB.y, 0.0F});
+                if (dot3({end.x - start.x, end.y - start.y, end.z - start.z},
+                         {end.x - start.x, end.y - start.y, end.z - start.z}) < 1.0e-6F) {
+                    const hbn::Vec3 localAxis{joint->axis.x, joint->axis.y, 0.0F};
+                    end = hbg::transformPoint(firstWorld,
+                                              hbg::Vec3{joint->anchorA.x + localAxis.x,
+                                                        joint->anchorA.y + localAxis.y, 0.0F});
+                }
+                const bool selectedJoint = hierarchy.isSelected(preview.persistentId(entity));
+                const std::uint32_t debugMesh = selectedJoint ? 1U : 4U;
+                hbg::render::RenderObject debugJoint;
+                debugJoint.name = "editor-joint2d";
+                debugJoint.meshIndex = debugMesh;
+                debugJoint.world = editorJointMatrix(start, end);
+                debugJoint.prevWorld = debugJoint.world;
+                debugJoint.worldBounds =
+                    hbg::transformBounds(debugJoint.world, scene.meshes[debugMesh].bounds);
+                scene.objects.push_back(debugJoint);
+                appendDebugPoint(start, debugMesh, 0.07F, "editor-joint2d-anchor-a");
+                appendDebugPoint(end, debugMesh, 0.07F, "editor-joint2d-anchor-b");
+            }
+        }
+        if (showPhysics2DGizmos) {
+            for (const entt::entity entity :
+                 preview.registry().view<const hbn::WheeledVehicle2D>()) {
+                const auto* vehicle = preview.registry().try_get<hbn::WheeledVehicle2D>(entity);
+                if (vehicle == nullptr || !vehicle->enabled ||
+                    preview.registry().try_get<hbn::LocalTransform>(entity) == nullptr) {
+                    continue;
+                }
+                const hbg::Mat4 chassisWorld = worldOf(entity);
+                for (const hbn::WheeledVehicle2DWheel& wheel : vehicle->wheels) {
+                    if (!wheel.wheel.valid()) {
+                        continue;
+                    }
+                    const entt::entity wheelEntity = preview.lookup(wheel.wheel);
+                    if (wheelEntity == entt::null ||
+                        preview.registry().try_get<hbn::LocalTransform>(wheelEntity) == nullptr) {
+                        continue;
+                    }
+                    const hbg::Mat4 wheelWorld = worldOf(wheelEntity);
+                    const hbn::Vec3 start = hbg::transformPoint(
+                        chassisWorld, hbg::Vec3{wheel.anchorA.x, wheel.anchorA.y, 0.0F});
+                    const hbn::Vec3 end = hbg::transformPoint(
+                        wheelWorld, hbg::Vec3{wheel.anchorB.x, wheel.anchorB.y, 0.0F});
+                    const bool selectedVehicle = hierarchy.isSelected(preview.persistentId(entity));
+                    const std::uint32_t debugMesh = selectedVehicle ? 1U : 4U;
+                    hbg::render::RenderObject debugWheel;
+                    debugWheel.name = "editor-wheeled-vehicle2d";
+                    debugWheel.meshIndex = debugMesh;
+                    debugWheel.world = editorJointMatrix(start, end, 0.025F);
+                    debugWheel.prevWorld = debugWheel.world;
+                    debugWheel.worldBounds =
+                        hbg::transformBounds(debugWheel.world, scene.meshes[debugMesh].bounds);
+                    scene.objects.push_back(debugWheel);
+                    appendDebugPoint(start, debugMesh, 0.05F, "editor-wheeled-vehicle2d-anchor");
+                    appendDebugPoint(end, debugMesh, 0.05F, "editor-wheeled-vehicle2d-wheel");
+
+                    const hbn::Vec3 axisEnd = hbg::transformPoint(
+                        chassisWorld, hbg::Vec3{wheel.anchorA.x + wheel.axis.x * 0.35F,
+                                                wheel.anchorA.y + wheel.axis.y * 0.35F, 0.0F});
+                    hbg::render::RenderObject debugAxis = debugWheel;
+                    debugAxis.name = "editor-wheeled-vehicle2d-axis";
+                    debugAxis.world = editorJointMatrix(start, axisEnd, 0.02F);
+                    debugAxis.prevWorld = debugAxis.world;
+                    debugAxis.worldBounds =
+                        hbg::transformBounds(debugAxis.world, scene.meshes[debugMesh].bounds);
+                    scene.objects.push_back(debugAxis);
+                }
+            }
+        }
+#if defined(HBN_HAS_PHYSICS2D)
+        if (showPhysics2DGizmos && pie.active() && piePhysics2D) {
+            for (const hbn::physics2d::Physics2DJointDebug& joint : piePhysics2D->joints()) {
+                if (!joint.runtime) {
+                    continue;
+                }
+                hbn::Vec3 start{joint.anchorA.x, joint.anchorA.y, 0.0F};
+                hbn::Vec3 end{joint.anchorB.x, joint.anchorB.y, 0.0F};
+                if (dot3({end.x - start.x, end.y - start.y, end.z - start.z},
+                         {end.x - start.x, end.y - start.y, end.z - start.z}) < 1.0e-6F) {
+                    hbn::Vec3 axis{joint.axis.x, joint.axis.y, 0.0F};
+                    const float axisLength = std::sqrt(axis.x * axis.x + axis.y * axis.y);
+                    if (!(axisLength > 1.0e-6F)) {
+                        axis = {1.0F, 0.0F, 0.0F};
+                    } else {
+                        axis.x /= axisLength;
+                        axis.y /= axisLength;
+                    }
+                    const float length = joint.length > 1.0e-4F ? joint.length : 0.35F;
+                    end = {start.x + axis.x * length, start.y + axis.y * length, 0.0F};
+                }
+                const bool selectedRuntime =
+                    hierarchy.isSelected(joint.first) || hierarchy.isSelected(joint.second);
+                const std::uint32_t debugMesh = selectedRuntime ? 1U : 2U;
+                hbg::render::RenderObject debugJoint;
+                debugJoint.name = "editor-joint2d-runtime";
+                debugJoint.meshIndex = debugMesh;
+                debugJoint.world = editorJointMatrix(start, end);
+                debugJoint.prevWorld = debugJoint.world;
+                debugJoint.worldBounds =
+                    hbg::transformBounds(debugJoint.world, scene.meshes[debugMesh].bounds);
+                scene.objects.push_back(debugJoint);
+                appendDebugPoint(start, debugMesh, 0.07F, "editor-joint2d-runtime-anchor-a");
+                appendDebugPoint(end, debugMesh, 0.07F, "editor-joint2d-runtime-anchor-b");
+            }
+        }
+#endif
         if (!pie.active()) {
             for (const hbg::Bounds& bounds : selectedBounds) {
                 appendEditorSelectionBounds(scene, scene.objects, bounds);
@@ -4115,6 +4985,40 @@ int main(int argc, char** argv) {
                        : "packaging not configured (--packager/--game-exe/--assets-root)");
     };
     refreshPackageStatus();
+
+    std::error_code localizationPathError;
+    const std::filesystem::path editorSourceRoot =
+        options.sourceRoot.empty() ? std::filesystem::current_path(localizationPathError)
+                                   : std::filesystem::path(options.sourceRoot);
+    const std::string localizationRoot = !options.localizationRoot.empty()
+                                             ? options.localizationRoot
+                                             : (editorSourceRoot / "localization").string();
+    const std::string localizationRmlRoot =
+        !options.sourceRoot.empty()
+            ? options.sourceRoot
+            : (!options.assetsRoot.empty()
+                   ? options.assetsRoot
+                   : std::filesystem::current_path(localizationPathError).string());
+    hbn::editor::LocalizationProject localizationProject;
+    hbn::editor::LocalizationPanelState localizationPanelState;
+    {
+        std::string localizationError;
+        if (!localizationProject.load(localizationRoot, &localizationError)) {
+            localizationPanelState.status = std::move(localizationError);
+        } else {
+            std::string scanError;
+            if (!localizationProject.scanRmlUsage(localizationRmlRoot, &scanError)) {
+                localizationPanelState.status = "loaded; " + scanError;
+            } else {
+                localizationPanelState.status = tr("localization loaded");
+            }
+        }
+    }
+    const hbn::editor::LocalizationPanelConfig localizationPanelConfig{
+        .localizationRoot = localizationRoot,
+        .rmlRoot = localizationRmlRoot,
+    };
+
     hbn::asset::AssetConfig assetConfig;
     assetConfig.root = options.assetsRoot;
     assetConfig.packageName = options.package;
@@ -4137,11 +5041,166 @@ int main(int argc, char** argv) {
                                  static_cast<std::uint32_t>(scene.materials.size()),
                                  static_cast<std::uint32_t>(scene.images.size()));
     }
+    if (!options.sandboxPluginPaths.empty()) {
+        std::vector<std::string> allowedAssetRoots = options.sandboxAssetRoots;
+        if (allowedAssetRoots.empty() && !options.assetsRoot.empty()) {
+            allowedAssetRoots.push_back(options.assetsRoot);
+        }
+        for (const std::string& sandboxPluginPath : options.sandboxPluginPaths) {
+            auto sandboxAssetHandles =
+                std::make_shared<std::unordered_map<std::uint64_t, hbn::asset::AssetHandle>>();
+            auto sandboxNextAssetId = std::make_shared<std::uint64_t>(1);
+            hbn::asset::AssetService* sandboxAssets = previewAssetService;
+
+            hbn::plugin::sandbox::SandboxPluginRuntimeConfig sandboxConfig;
+            sandboxConfig.hostExecutable =
+                options.sandboxHostPath.empty()
+                    ? (executableDirectory / "hbn_plugin_host.exe").string()
+                    : options.sandboxHostPath;
+            sandboxConfig.pluginPath = sandboxPluginPath;
+            sandboxConfig.allowedPluginRoots = options.sandboxPluginRoots;
+            sandboxConfig.security = options.sandboxAppContainer
+                                         ? hbn::platform::ChildProcessSecurity::AppContainer
+                                         : hbn::platform::ChildProcessSecurity::RestrictedToken;
+            sandboxConfig.networkCapabilities = options.sandboxNetworkCapabilities;
+            sandboxConfig.assetBridge.allowedRoots = allowedAssetRoots;
+            if (sandboxAssets != nullptr) {
+                sandboxConfig.assetBridge.backend.load =
+                    [sandboxAssets, assetRoot = options.assetsRoot, sandboxAssetHandles,
+                     sandboxNextAssetId](std::string_view location)
+                    -> hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord> {
+                    const std::optional<hbn::asset::AssetInfo> info = sandboxAssets->find(location);
+                    if (!info.has_value() || info->path.empty()) {
+                        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::failure(
+                            "sandbox asset is not in the mounted asset service");
+                    }
+                    std::filesystem::path resolved = std::filesystem::path(info->path);
+                    if (resolved.is_relative() && !assetRoot.empty()) {
+                        resolved = std::filesystem::path(assetRoot) / resolved;
+                    }
+                    const auto canonical =
+                        hbn::plugin::sandbox::canonicalizeSandboxFilePath(resolved.string());
+                    if (!canonical.hasValue()) {
+                        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::failure(
+                            canonical.error());
+                    }
+                    const hbn::asset::AssetHandle handle = sandboxAssets->load(location);
+                    if (!handle.valid()) {
+                        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::failure(
+                            "sandbox asset could not be loaded");
+                    }
+                    const std::uint64_t assetId = (*sandboxNextAssetId)++;
+                    (*sandboxAssetHandles)[assetId] = handle;
+                    return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::success(
+                        hbn::plugin::sandbox::SandboxAssetRecord{assetId, canonical.value()});
+                };
+                sandboxConfig.assetBridge.backend.release =
+                    [sandboxAssets, sandboxAssetHandles](std::uint64_t id) {
+                        const auto it = sandboxAssetHandles->find(id);
+                        if (it != sandboxAssetHandles->end()) {
+                            sandboxAssets->release(it->second);
+                            sandboxAssetHandles->erase(it);
+                        }
+                    };
+            }
+
+            auto sandboxRuntime = std::make_unique<hbn::plugin::sandbox::SandboxPluginRuntime>();
+            const auto sandboxStarted =
+                sandboxRuntime->start(editorWorld, std::move(sandboxConfig));
+            if (!sandboxStarted) {
+                const std::string message = "sandbox plugin load failed: " + sandboxPluginPath +
+                                            ": " + sandboxStarted.error();
+                std::fprintf(stderr, "%s\n", message.c_str());
+                pluginStartupMessage = message;
+                continue;
+            }
+            std::fprintf(stderr, "editor sandbox plugin loaded: %s pid=%u\n",
+                         sandboxPluginPath.c_str(), sandboxRuntime->processId());
+            editorSandboxPlugins.push_back(std::move(sandboxRuntime));
+        }
+    }
 #if defined(HBN_EDITOR_HAS_AI)
     std::unique_ptr<hbn::ai::BehaviorTreeService> editorBehaviorTree;
     std::vector<hbn::ai::BehaviorTreeDebugNode> editorBtNodes;
     hbn::PersistentId editorBtLoaded{};
     std::string editorBtStatus = "BT: select a BehaviorTreeAgent";
+#endif
+#if defined(HBN_EDITOR_HAS_NAV)
+    std::string editorNavBakeStatus = "NavMesh: no bake";
+    std::string editorNavBakeOutput = "navmesh.hbnnav";
+    std::uint64_t editorNavBakeHash = 0;
+    std::size_t editorNavBakeBytes = 0;
+    std::size_t editorNavBakeTiles = 0;
+    bool editorNavBakeSplit = false;
+    float editorNavBakeProgress = 0.0F;
+    EditorNavBakeJob editorNavBakeJob;
+    std::string editorNavBakePendingOutput;
+    bool editorNavBakePendingSplit = false;
+    bool editorNavShowMissingTiles = true;
+    const auto finishEditorNavBake = [&](EditorNavBakeResult result) {
+        editorNavBakeProgress = result.tiles.empty() ? 0.0F : 1.0F;
+        if (result.tiles.empty()) {
+            ui.setText("nav-bake-status", "NavMesh bake failed: " + result.error);
+            ui.setText("nav-bake-hash", "-");
+            return;
+        }
+        std::string writeError;
+        bool written = true;
+        if (editorNavBakePendingSplit) {
+            const std::filesystem::path directory(editorNavBakePendingOutput);
+            std::error_code fsError;
+            std::filesystem::create_directories(directory, fsError);
+            if (fsError) {
+                writeError = "output directory: " + fsError.message();
+                written = false;
+            }
+            for (const hbn::nav::NavMeshBuildResult& tile : result.tiles) {
+                if (!written) {
+                    break;
+                }
+                std::string name =
+                    "tile_" + std::to_string(tile.tileX) + "_" + std::to_string(tile.tileY);
+                if (tile.tileLayer != 0) {
+                    name += "_" + std::to_string(tile.tileLayer);
+                }
+                name += ".hbnnav";
+                written = writeBinaryFile((directory / name).string(), tile.bytes, &writeError);
+            }
+        } else {
+            written = writeBinaryFile(editorNavBakePendingOutput, result.tiles.front().bytes,
+                                      &writeError);
+        }
+        if (!written) {
+            editorNavBakeProgress = 0.0F;
+            ui.setText("nav-bake-status", "NavMesh write failed: " + writeError);
+            return;
+        }
+        editorNavMesh = std::make_unique<hbn::nav::NavMeshService>();
+        std::string loadError;
+        bool loaded = editorNavMesh->load(result.tiles.front().bytes, &loadError);
+        for (std::size_t index = 1; loaded && index < result.tiles.size(); ++index) {
+            loaded = editorNavMesh->addTile(result.tiles[index].bytes, &loadError);
+        }
+        editorNavLines.clear();
+        editorNavTiles.clear();
+        if (loaded) {
+            (void)editorNavMesh->debugLines(editorNavLines);
+            editorNavTiles = editorNavMesh->tiles();
+        } else {
+            editorNavMesh.reset();
+        }
+        editorNavBakeHash = result.sourceHash;
+        editorNavBakeBytes = result.bytes;
+        editorNavBakeTiles = result.tiles.size();
+        std::ostringstream status;
+        status << "NavMesh baked: " << editorNavBakeTiles << " tile(s), " << editorNavBakeBytes
+               << " bytes, sourceHash=" << std::hex << editorNavBakeHash;
+        ui.setText("nav-bake-status", status.str());
+        ui.setText("nav-bake-hash", status.str());
+        ui.setText("inspector-message", status.str());
+    };
+#endif
+#if defined(HBN_EDITOR_HAS_AI)
     if (previewAssetService != nullptr) {
         editorBehaviorTree = std::make_unique<hbn::ai::BehaviorTreeService>();
         std::string btError;
@@ -4846,6 +5905,9 @@ int main(int argc, char** argv) {
         ui.setValue("collider2-trigger", hasCollider2D && collider2DSettings.present
                                              ? (collider2DSettings.trigger ? "1" : "0")
                                              : "0");
+        ui.setValue("collider2-one-way", hasCollider2D && collider2DSettings.present
+                                             ? (collider2DSettings.oneWay ? "1" : "0")
+                                             : "0");
         ui.setValue("collider2-enabled", hasCollider2D && collider2DSettings.present
                                              ? (collider2DSettings.enabled ? "1" : "0")
                                              : "1");
@@ -4883,6 +5945,14 @@ int main(int argc, char** argv) {
         ui.setValue("joint2-enabled", hasJoint2D && joint2DSettings.present
                                           ? (joint2DSettings.enabled ? "1" : "0")
                                           : "1");
+        hbn::editor::EditorWheeledVehicle2DSettings vehicle2DSettings;
+        const bool hasVehicle2D = inspector.readWheeledVehicle2D(selected, vehicle2DSettings);
+        ui.setValue("vehicle2-present", hasVehicle2D && vehicle2DSettings.present ? "1" : "0");
+        ui.setValue("vehicle2-motor-speed", formatFloat(vehicle2DSettings.motorSpeed));
+        ui.setValue("vehicle2-enabled", hasVehicle2D && vehicle2DSettings.present
+                                            ? (vehicle2DSettings.enabled ? "1" : "0")
+                                            : "1");
+        ui.setValue("vehicle2-wheels", formatVehicle2DWheels(vehicle2DSettings.wheels));
         hbn::editor::EditorWheeledVehicleSettings vehicleSettings;
         const bool hasVehicle = inspector.readWheeledVehicle(selected, vehicleSettings);
         ui.setValue("vehicle-present", hasVehicle && vehicleSettings.present ? "1" : "0");
@@ -4973,6 +6043,16 @@ int main(int argc, char** argv) {
         ui.setValue("ik-lookat-clamp", formatFloat(ikSettings.lookAt.clampWeight));
         ui.setValue("ik-lookat-yaw", formatFloat(ikSettings.lookAt.maxYawDegrees));
         ui.setValue("ik-lookat-pitch", formatFloat(ikSettings.lookAt.maxPitchDegrees));
+        hbn::editor::EditorAnimationLODSettings lodSettings;
+        const bool hasLOD = inspector.readAnimationLOD(selected, lodSettings);
+        ui.setValue("lod-present", hasLOD && lodSettings.present ? "1" : "0");
+        ui.setValue("lod-enabled",
+                    hasLOD && lodSettings.present && lodSettings.lod.enabled ? "1" : "0");
+        ui.setValue("lod-full", formatFloat(lodSettings.lod.fullRateDistance));
+        ui.setValue("lod-half", formatFloat(lodSettings.lod.halfRateDistance));
+        ui.setValue("lod-low", formatFloat(lodSettings.lod.lowRateDistance));
+        ui.setValue("lod-cull", formatFloat(lodSettings.lod.cullDistance));
+        ui.setValue("lod-stride", std::to_string(lodSettings.lod.maxUpdateStride));
         hbn::editor::EditorMorphSettings morphSettings;
         const bool hasMorph = inspector.readMorph(selected, morphSettings);
         ui.setValue("morph-present", hasMorph && morphSettings.present ? "1" : "0");
@@ -5158,21 +6238,19 @@ int main(int argc, char** argv) {
     };
     refreshPieStatus();
     auto stopPie = [&]() {
+        previewPlanarLights.reset();
         if (piePlugins) {
             piePlugins->shutdown(true);
             piePlugins.reset();
         }
-        if (piePhysics) {
-            piePhysics->shutdown();
-            piePhysics.reset();
-        }
-#if defined(HBN_HAS_PHYSICS2D)
-        if (piePhysics2D) {
-            piePhysics2D->shutdown();
-            piePhysics2D.reset();
+#if defined(HBN_HAS_VIDEO)
+        if (pieVideo) {
+            pieVideo->setRenderDevice(nullptr);
+            pieVideo->setAssetService(nullptr);
+            pieVideo->reset();
+            pieVideo.reset();
         }
 #endif
-        pieScripts.reset();
 #if defined(HBN_EDITOR_HAS_AI)
         if (serviceReady) {
             service.setBehaviorTreeCallbacks({});
@@ -5184,15 +6262,18 @@ int main(int argc, char** argv) {
         pieBehaviorTrees.reset();
 #endif
 #if defined(HBN_EDITOR_HAS_NAV)
+#if defined(HBN_EDITOR_HAS_STREAMING)
+        if (pieStreaming && pieNavCellProvider) {
+            (void)pieStreaming->unregisterProvider("nav");
+        }
+        pieNavCellProvider.reset();
+#endif
         pieNavAgents.reset();
         if (pieNavMesh) {
             pieNavMesh->unload();
         }
         pieNavMesh.reset();
 #endif
-        if (serviceReady) {
-            service.setWorld(nullptr);
-        }
 #if defined(HBN_HAS_VFX)
         editorVfx.reset();
         previewAssets.clearSprites();
@@ -5210,6 +6291,14 @@ int main(int argc, char** argv) {
         worldPartitionPanel.clearRuntimeState();
 #endif
         pie.stop();
+        piePhysics = nullptr;
+#if defined(HBN_HAS_PHYSICS2D)
+        piePhysics2D = nullptr;
+#endif
+        pieScripts = nullptr;
+        if (serviceReady) {
+            service.setWorld(nullptr);
+        }
         editorPlugins.resumeAll();
         pluginPanel.refresh();
         pieScriptErrorReported = false;
@@ -5235,16 +6324,30 @@ int main(int argc, char** argv) {
             return;
         }
         std::string pieError;
+        previewPlanarLights.reset();
         if (options.pluginsEnabled) {
             editorPlugins.suspendAll();
         }
-        if (!pie.start(editorWorld, &pieError)) {
+        hbn::editor::EditorPieConfig pieConfig;
+        pieConfig.assetsRoot = options.assetsRoot;
+        pieConfig.assets = previewAssetService;
+        pieConfig.scripts = serviceReady ? &service : nullptr;
+        pieConfig.headless = options.pieCycles > 0;
+        pieConfig.realtime = !pieConfig.headless;
+        pieConfig.width = 640;
+        pieConfig.height = 360;
+        if (!pie.start(editorWorld, pieConfig, &pieError)) {
             if (options.pluginsEnabled) {
                 editorPlugins.resumeAll();
             }
             ui.setText("inspector-message", "PIE start failed: " + pieError);
             return;
         }
+        piePhysics = pie.physics();
+#if defined(HBN_HAS_PHYSICS2D)
+        piePhysics2D = pie.physics2D();
+#endif
+        pieScripts = pie.scriptSystem();
         if (options.pluginsEnabled) {
             const std::vector<std::string> pluginPaths = editorPlugins.enabledPaths();
             if (!pluginPaths.empty()) {
@@ -5254,9 +6357,7 @@ int main(int argc, char** argv) {
                     if (!loaded) {
                         piePlugins->shutdown(true);
                         piePlugins.reset();
-                        editorPlugins.resumeAll();
-                        pie.stop();
-                        syncEditorScene();
+                        stopPie();
                         std::fprintf(stderr, "PIE plugin load failed: %s\n",
                                      loaded.error().c_str());
                         ui.setText("inspector-message",
@@ -5271,32 +6372,12 @@ int main(int argc, char** argv) {
         editorVfx.reset();
         previewAssets.clearSprites();
 #endif
-        piePhysics = std::make_unique<hbn::physics::PhysicsWorld>();
-        hbn::physics::PhysicsConfig physicsConfig;
-        physicsConfig.workerThreads = 1;
-        if (!piePhysics->initialize(physicsConfig, &pieError)) {
-            piePhysics.reset();
-            stopPie();
-            syncEditorScene();
-            ui.setText("inspector-message", "PIE physics initialization failed: " + pieError);
-            return;
-        }
-#if defined(HBN_HAS_PHYSICS2D)
-        piePhysics2D = std::make_unique<hbn::physics2d::Physics2DWorld>();
-        if (!piePhysics2D->initialize(hbn::physics2d::Physics2DConfig{}, &pieError)) {
-            piePhysics2D.reset();
-            stopPie();
-            syncEditorScene();
-            ui.setText("inspector-message", "PIE physics2d initialization failed: " + pieError);
-            return;
-        }
-#endif
 #if defined(HBN_EDITOR_HAS_NAV)
+        pieNavMesh = std::make_unique<hbn::nav::NavMeshService>();
         if (!options.navMeshFile.empty()) {
             std::string navError;
             const std::vector<std::byte> navBytes = readBinaryFile(options.navMeshFile, &navError);
-            auto navMesh = std::make_unique<hbn::nav::NavMeshService>();
-            if (navBytes.empty() || !navMesh->load(navBytes, &navError)) {
+            if (navBytes.empty() || !pieNavMesh->load(navBytes, &navError)) {
                 pieNavMesh.reset();
                 pieNavAgents.reset();
                 stopPie();
@@ -5304,9 +6385,8 @@ int main(int argc, char** argv) {
                 ui.setText("inspector-message", "PIE navmesh load failed: " + navError);
                 return;
             }
-            pieNavMesh = std::move(navMesh);
-            pieNavAgents = std::make_unique<hbn::nav::NavAgentSystem>(*pieNavMesh);
         }
+        pieNavAgents = std::make_unique<hbn::nav::NavAgentSystem>(*pieNavMesh);
 #endif
 #if defined(HBN_EDITOR_HAS_AI)
         pieBehaviorTrees = std::make_unique<hbn::ai::BehaviorTreeService>();
@@ -5404,24 +6484,25 @@ int main(int argc, char** argv) {
                 }});
         }
 #endif
-        if (serviceReady) {
-            pieScripts = std::make_unique<hbn::script::ScriptUpdateSystem>(service);
-            std::string scriptError;
-            if (!pieScripts->update(*pie.playWorld(), 0.0F, 0, false, &scriptError)) {
-                pieScripts.reset();
-                service.setWorld(nullptr);
-                if (piePhysics) {
-                    piePhysics->shutdown();
-                    piePhysics.reset();
-                }
-                stopPie();
-                syncEditorScene();
-                std::fprintf(stderr, "PIE script start failed: %s\n", scriptError.c_str());
-                ui.setText("inspector-message", "PIE start failed: " + scriptError);
-                return;
-            }
+#if defined(HBN_HAS_VIDEO)
+        pieVideo = std::make_unique<hbn::video::VideoSystem>();
+        pieVideo->setAssetService(previewAssetService);
+        pieVideo->setRenderDevice(&device);
+#endif
+        if (!pie.initializeScripts(&pieError)) {
+            stopPie();
+            std::fprintf(stderr, "PIE script start failed: %s\n", pieError.c_str());
+            ui.setText("inspector-message", "PIE start failed: " + pieError);
+            return;
         }
 #if defined(HBN_EDITOR_HAS_STREAMING)
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+        if (pieVegetation && pie.playWorld() != nullptr) {
+            pieVegetation->shutdown(*pie.playWorld());
+        }
+        pieVegetation.reset();
+        pieVegetationStatus.clear();
+#endif
         pieStreaming.reset();
         pieCellSource.reset();
         pieStreamingStatus.clear();
@@ -5465,10 +6546,42 @@ int main(int argc, char** argv) {
             } else {
                 pieStreaming = std::move(streamService);
                 pieCellSource = std::move(cellSource);
+#if defined(HBN_EDITOR_HAS_NAV)
+                pieNavCellProvider = std::make_unique<PieNavCellProvider>(
+                    *pieNavMesh, worldSceneRoot(), previewAssetService);
+                if (!pieStreaming->registerProvider("nav", pieNavCellProvider.get())) {
+                    pieNavCellProvider.reset();
+                    pieStreamingStatus = "PIE navmesh cell provider registration failed";
+                } else {
+                    pieStreamingStatus = packagedCells ? "PIE streaming packaged cells"
+                                                       : "PIE streaming local cells";
+                }
+#else
                 pieStreamingStatus =
                     packagedCells ? "PIE streaming packaged cells" : "PIE streaming local cells";
+#endif
             }
         }
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+        pieVegetation.reset();
+        pieVegetationStatus.clear();
+        if (pieStreaming && pie.playWorld() != nullptr && previewAssetService != nullptr) {
+            pieVegetation = std::make_unique<hbn::vegetation::VegetationRuntime>();
+            hbn::vegetation::VegetationRuntimeConfig vegetationConfig;
+            vegetationConfig.densityWidth = 1024;
+            vegetationConfig.densityHeight = 1024;
+            vegetationConfig.render.maxVisibleInstances = 100'000;
+            std::string vegetationError;
+            if (pieVegetation->initialize(
+                    *pie.playWorld(), *previewAssetService, previewAssets.registry, *pieStreaming,
+                    [](float, float) { return 0.0f; }, vegetationConfig, &vegetationError)) {
+                pieVegetationStatus = "PIE vegetation ready";
+            } else {
+                pieVegetationStatus = "PIE vegetation unavailable: " + vegetationError;
+                pieVegetation.reset();
+            }
+        }
+#endif
 #endif
         refreshPieStatus();
         syncEditorScene();
@@ -5561,6 +6674,7 @@ int main(int argc, char** argv) {
         }
         history.clear();
         hierarchy.setFilter("");
+        previewPlanarLights.reset();
 #if defined(HBN_HAS_VFX)
         editorVfx.reset();
         previewAssets.clearSprites();
@@ -6965,6 +8079,20 @@ int main(int argc, char** argv) {
             }
         })) {
         std::fprintf(stderr, "editor C# animation IK handler failed\n");
+    }
+    if (!ui.onClick("apply-csharp-animation-lod", [&]() {
+            ui.setValue("lod-present", "1");
+            ui.setValue("lod-enabled", ui.value("csharp-lod-enabled"));
+            ui.setValue("lod-full", ui.value("csharp-lod-full"));
+            ui.setValue("lod-half", ui.value("csharp-lod-half"));
+            ui.setValue("lod-low", ui.value("csharp-lod-low"));
+            ui.setValue("lod-cull", ui.value("csharp-lod-cull"));
+            ui.setValue("lod-stride", ui.value("csharp-lod-stride"));
+            if (!ui.invoke("apply-animation-lod")) {
+                ui.setText("inspector-message", "C# animation LOD action unavailable");
+            }
+        })) {
+        std::fprintf(stderr, "editor C# animation LOD handler failed\n");
     }
     if (!ui.onClick("apply-csharp-rigidbody", [&]() {
             const std::string motion = ui.value("csharp-rb-motion-type");
@@ -8371,6 +9499,105 @@ int main(int argc, char** argv) {
         })) {
         std::fprintf(stderr, "editor navmesh volume handler failed\n");
     }
+#if defined(HBN_EDITOR_HAS_NAV)
+    if (!ui.onClick("nav-volume-create", [&]() {
+            if (pie.active()) {
+                ui.setText("nav-bake-status", "stop PIE before creating a NavMeshVolume");
+                return;
+            }
+            const std::vector<std::byte> before = captureScene();
+            const hbn::PersistentId id = entityOps.addEntity(hierarchy.selected(), "NavMeshVolume");
+            std::string volumeError;
+            if (!id.valid() || !inspector.addComponent(id, "NavMeshVolume", &volumeError)) {
+                ui.setText("nav-bake-status", "NavMeshVolume creation failed: " + volumeError);
+                return;
+            }
+            activeWorld().endFrame(0.0F);
+            (void)hierarchy.select(id);
+            (void)pushSceneSnapshot(before);
+            panelsDirty = true;
+            ui.setText("nav-bake-status", "NavMeshVolume created");
+            ui.setText("inspector-message", "NavMeshVolume created");
+        })) {
+        std::fprintf(stderr, "editor nav-volume-create handler failed\n");
+    }
+    if (!ui.onClick("nav-bake", [&]() {
+            if (editorNavBakeJob.running()) {
+                ui.setText("nav-bake-status", "NavMesh bake: already running");
+                return;
+            }
+            hbn::nav::NavMeshBuildSettings settings;
+            float gridSize = 20.0F;
+            if (!parseFloat(ui.value("nav-bake-agent-radius"), settings.agentRadius) ||
+                !parseFloat(ui.value("nav-bake-agent-height"), settings.agentHeight) ||
+                !parseFloat(ui.value("nav-bake-max-climb"), settings.maxClimb) ||
+                !parseFloat(ui.value("nav-bake-max-slope"), settings.maxSlopeDegrees) ||
+                !parseFloat(ui.value("nav-bake-cell-size"), settings.cellSize) ||
+                !parseFloat(ui.value("nav-bake-cell-height"), settings.cellHeight) ||
+                !parseFloat(ui.value("nav-bake-grid-size"), gridSize) ||
+                !parseFloat(ui.value("nav-bake-origin-x"), settings.gridOriginX) ||
+                !parseFloat(ui.value("nav-bake-origin-z"), settings.gridOriginZ)) {
+                ui.setText("nav-bake-status", "NavMesh bake: invalid settings");
+                return;
+            }
+            if (gridSize <= 0.0F) {
+                ui.setText("nav-bake-status", "NavMesh bake: grid size must be positive");
+                return;
+            }
+            if (editorNavBakeSplit) {
+                settings.gridTileWidth = gridSize;
+                settings.gridTileHeight = gridSize;
+            }
+            editorNavBakePendingOutput = ui.value("nav-bake-output");
+            if (editorNavBakePendingOutput.empty()) {
+                ui.setText("nav-bake-status", "NavMesh bake: output path is empty");
+                return;
+            }
+            editorNavBakePendingSplit = editorNavBakeSplit;
+            ui.setText("nav-bake-status", "NavMesh bake: collecting render/collision geometry...");
+            EditorNavBakeInput input;
+            input.settings = settings;
+            input.split = editorNavBakeSplit;
+            std::string collectError;
+            if (!collectEditorNavGeometry(activeWorld(), previewAssets, input.vertices,
+                                          input.indices, collectError)) {
+                ui.setText("nav-bake-status", "NavMesh bake failed: " + collectError);
+                return;
+            }
+            editorNavBakeProgress = 0.0F;
+            if (!editorNavBakeJob.start(std::move(input))) {
+                ui.setText("nav-bake-status", "NavMesh bake: failed to start worker");
+                return;
+            }
+            ui.setText("nav-bake-status", "NavMesh bake: running in background...");
+            ui.setText("nav-bake-hash", "-");
+        })) {
+        std::fprintf(stderr, "editor nav-bake handler failed\n");
+    }
+    if (!ui.onClick("nav-bake-cancel", [&]() {
+            if (!editorNavBakeJob.running()) {
+                return;
+            }
+            editorNavBakeJob.cancel();
+            ui.setText("nav-bake-status", "NavMesh bake: cancelling...");
+        })) {
+        std::fprintf(stderr, "editor nav-bake-cancel handler failed\n");
+    }
+    if (!ui.onClick("nav-clear", [&]() {
+            editorNavBakeJob.reset();
+            editorNavMesh.reset();
+            editorNavLines.clear();
+            editorNavTiles.clear();
+            editorNavBakeHash = 0;
+            editorNavBakeBytes = 0;
+            editorNavBakeTiles = 0;
+            editorNavBakeProgress = 0.0F;
+            ui.setText("nav-bake-status", "NavMesh cleared");
+            ui.setText("nav-bake-hash", "-");
+        })) {
+        std::fprintf(stderr, "editor nav-clear handler failed\n");
+    }
+#endif
 #if defined(HBN_EDITOR_HAS_AI)
     if (!ui.onClick("load-bt-debug", [&]() {
             const entt::entity entity = editorWorld.lookup(hierarchy.selected());
@@ -8417,9 +9644,13 @@ int main(int argc, char** argv) {
             bool present = false;
             bool enabled = false;
             float tickInterval = 0.1F;
+            hbn::asset::AssetGuid asset;
+            std::vector<hbn::BlackboardValue> blackboard;
             if (!parseBoolText(ui.value("bt-present"), present) ||
                 !parseBoolText(ui.value("bt-enabled"), enabled) ||
-                !parseFloat(ui.value("bt-tick"), tickInterval)) {
+                !parseFloat(ui.value("bt-tick"), tickInterval) ||
+                !parseAssetGuid(ui.value("bt-asset"), asset) ||
+                !parseBlackboardText(ui.value("bt-board"), blackboard)) {
                 ui.setText("inspector-message", "invalid BehaviorTree value");
                 return;
             }
@@ -8436,6 +9667,8 @@ int main(int argc, char** argv) {
                     existing != nullptr ? *existing : hbn::BehaviorTreeAgent{};
                 agent.tickInterval = tickInterval;
                 agent.enabled = enabled;
+                agent.asset = asset;
+                agent.blackboard = std::move(blackboard);
                 world->commands().withComponent(entity, [world, agent](const entt::entity target) {
                     world->registry().emplace_or_replace<hbn::BehaviorTreeAgent>(target, agent);
                 });
@@ -8527,6 +9760,7 @@ int main(int argc, char** argv) {
             int shape = 0;
             if (!parseBoolText(ui.value("collider2-present"), colliderSettings.present) ||
                 !parseBoolText(ui.value("collider2-trigger"), colliderSettings.trigger) ||
+                !parseBoolText(ui.value("collider2-one-way"), colliderSettings.oneWay) ||
                 !parseBoolText(ui.value("collider2-enabled"), colliderSettings.enabled) ||
                 !parseIntegerText(ui.value("collider2-shape"), shape) || shape < 0 ||
                 shape > static_cast<int>(hbn::Collider2DShape::Sprite) ||
@@ -8601,6 +9835,32 @@ int main(int argc, char** argv) {
             ui.setText("status", jointSettings.present ? "joint2d updated" : "joint2d removed");
         })) {
         std::fprintf(stderr, "editor joint2d handler failed\n");
+    }
+    if (!ui.onClick("apply-wheeled-vehicle2d", [&]() {
+            hbn::editor::EditorWheeledVehicle2DSettings vehicleSettings;
+            if (!parseBoolText(ui.value("vehicle2-present"), vehicleSettings.present) ||
+                !parseBoolText(ui.value("vehicle2-enabled"), vehicleSettings.enabled) ||
+                !parseFloat(ui.value("vehicle2-motor-speed"), vehicleSettings.motorSpeed) ||
+                (vehicleSettings.present &&
+                 !parseVehicle2DWheels(ui.value("vehicle2-wheels"), vehicleSettings.wheels))) {
+                ui.setText("inspector-message", "invalid WheeledVehicle2D value");
+                return;
+            }
+            const std::vector<std::byte> before = captureScene();
+            std::string vehicleError;
+            if (!inspector.applyWheeledVehicle2D(hierarchy.selected(), vehicleSettings,
+                                                 &vehicleError)) {
+                ui.setText("inspector-message", vehicleError);
+                return;
+            }
+            (void)pushSceneSnapshot(before);
+            panelsDirty = true;
+            ui.setText("inspector-message", vehicleSettings.present ? "WheeledVehicle2D updated"
+                                                                    : "WheeledVehicle2D removed");
+            ui.setText("status", vehicleSettings.present ? "wheeled vehicle 2d updated"
+                                                         : "wheeled vehicle 2d removed");
+        })) {
+        std::fprintf(stderr, "editor wheeled vehicle 2d handler failed\n");
     }
     if (!ui.onClick("apply-wheeled-vehicle", [&]() {
             hbn::editor::EditorWheeledVehicleSettings vehicleSettings;
@@ -8758,6 +10018,35 @@ int main(int argc, char** argv) {
                                                            : "animation blend tree removed");
         })) {
         std::fprintf(stderr, "editor animation blend tree handler failed\n");
+    }
+    if (!ui.onClick("apply-animation-lod", [&]() {
+            hbn::editor::EditorAnimationLODSettings lodSettings;
+            int stride = 0;
+            if (!parseBoolText(ui.value("lod-present"), lodSettings.present) ||
+                !parseBoolText(ui.value("lod-enabled"), lodSettings.lod.enabled) ||
+                !parseFloat(ui.value("lod-full"), lodSettings.lod.fullRateDistance) ||
+                !parseFloat(ui.value("lod-half"), lodSettings.lod.halfRateDistance) ||
+                !parseFloat(ui.value("lod-low"), lodSettings.lod.lowRateDistance) ||
+                !parseFloat(ui.value("lod-cull"), lodSettings.lod.cullDistance) ||
+                !parseIntegerText(ui.value("lod-stride"), stride) || stride < 0 || stride > 255) {
+                ui.setText("inspector-message", "invalid animation LOD value");
+                return;
+            }
+            lodSettings.lod.maxUpdateStride = static_cast<std::uint8_t>(stride);
+            const std::vector<std::byte> before = captureScene();
+            std::string lodError;
+            if (!inspector.applyAnimationLOD(hierarchy.selected(), lodSettings, &lodError)) {
+                ui.setText("inspector-message", lodError);
+                return;
+            }
+            (void)pushSceneSnapshot(before);
+            panelsDirty = true;
+            ui.setText("inspector-message",
+                       lodSettings.present ? "Animation LOD updated" : "Animation LOD removed");
+            ui.setText("status",
+                       lodSettings.present ? "animation LOD updated" : "animation LOD removed");
+        })) {
+        std::fprintf(stderr, "editor animation LOD handler failed\n");
     }
     if (!ui.onClick("apply-animation-ik", [&]() {
             hbn::editor::EditorAnimationIKSettings ik;
@@ -9235,6 +10524,10 @@ int main(int argc, char** argv) {
     float previousX = -1.0F;
     float previousY = -1.0F;
     int frame = 0;
+    hbn::profile::FrameProfiler editorProfiler;
+    hbn::profile::setActiveFrameProfiler(&editorProfiler);
+    hbn::editor::EditorProfilerModel editorProfilerModel(&editorProfiler);
+    hbn::editor::ProfilerWindow profilerWindow;
     auto lastFrame = std::chrono::steady_clock::now();
     std::uint16_t width = static_cast<std::uint16_t>(window.width());
     std::uint16_t height = static_cast<std::uint16_t>(window.height());
@@ -9629,6 +10922,7 @@ int main(int argc, char** argv) {
     bool editorResetLayoutRequested = false;
     bool showPanelsWindow = true;
     bool showInspectorWindow = true;
+    bool showProfilerWindow = true;
     bool showViewportWindow = true;
     bool showCSharpToolsWindow = true;
 #if defined(HBN_HAS_HBG)
@@ -9707,6 +11001,7 @@ int main(int argc, char** argv) {
         debugUi.setDockingEnabled(false);
         debugUi.setVisible(false);
         debugUi.setEditorPanel([&]() {
+            HBN_PROFILE_SCOPE("editor.ui", hbn::profile::ProfileCategory::Editor);
             const ImGuiWindowFlags toolbarFlags =
                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
                 ImGuiWindowFlags_NoDocking;
@@ -9788,7 +11083,9 @@ int main(int argc, char** argv) {
 #endif
                     ImGui::MenuItem(tr("Panels"), nullptr, &showPanelsWindow);
                     ImGui::MenuItem(tr("Inspector"), nullptr, &showInspectorWindow);
+                    ImGui::MenuItem(tr("Profiler"), nullptr, &showProfilerWindow);
                     ImGui::MenuItem(tr("C# Tools"), nullptr, &showCSharpToolsWindow);
+                    ImGui::MenuItem(tr("2D physics gizmos"), nullptr, &showPhysics2DGizmos);
                     ImGui::MenuItem(tr("Renderer debug (F1)"), nullptr, false, false);
                     ImGui::Separator();
                     if (ImGui::MenuItem(tr("Reset layout"))) {
@@ -9796,6 +11093,7 @@ int main(int argc, char** argv) {
                         showViewportWindow = true;
                         showPanelsWindow = true;
                         showInspectorWindow = true;
+                        showProfilerWindow = true;
                         showCSharpToolsWindow = true;
                     }
                     ImGui::EndMenu();
@@ -9867,6 +11165,7 @@ int main(int argc, char** argv) {
                 ImGui::DockBuilderDockWindow("Panels", rightId);
                 ImGui::DockBuilderDockWindow("C# Tools", rightId);
                 ImGui::DockBuilderDockWindow("Inspector", inspectorId);
+                ImGui::DockBuilderDockWindow("Profiler", inspectorId);
                 ImGui::DockBuilderFinish(dockspaceId);
                 editorLayoutInitialized = true;
                 editorResetLayoutRequested = false;
@@ -10190,6 +11489,11 @@ int main(int argc, char** argv) {
                             ImGui::EndChild();
                             ImGui::EndTabItem();
                         }
+                        if (ImGui::BeginTabItem(trId("Localization", "Localization").c_str())) {
+                            drawLocalizationPanel(localizationProject, localizationPanelState,
+                                                  localizationPanelConfig);
+                            ImGui::EndTabItem();
+                        }
                         if (ImGui::BeginTabItem(trId("Plugins", "Plugins").c_str())) {
                             pluginPanel.refresh();
                             ImGui::Text(tr("Mode: %s"),
@@ -10406,10 +11710,157 @@ int main(int argc, char** argv) {
                                         "inactive; start PIE with --world-file to collect stats"));
                                 }
                             }
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+                            ImGui::Separator();
+                            ImGui::TextUnformatted("Vegetation Density");
+                            ImGui::InputText("##vegetation-density-path",
+                                             vegetationDensityPath.data(),
+                                             vegetationDensityPath.size());
+                            ImGui::InputInt("layer", &vegetationDensityLayer);
+                            ImGui::InputInt("width", &vegetationDensityWidth);
+                            ImGui::InputInt("height", &vegetationDensityHeight);
+                            if (ImGui::Button("Load density")) {
+                                std::string densityError;
+                                if (vegetationDensityEditor.load(
+                                        vegetationDensityPath.data(),
+                                        static_cast<std::size_t>(
+                                            std::max(0, vegetationDensityLayer)),
+                                        static_cast<std::uint32_t>(
+                                            std::max(1, vegetationDensityWidth)),
+                                        static_cast<std::uint32_t>(
+                                            std::max(1, vegetationDensityHeight)),
+                                        &densityError)) {
+                                    vegetationDensityStatus = "density loaded";
+                                } else {
+                                    vegetationDensityStatus = densityError;
+                                }
+                            }
+                            hbn::vegetation::VegetationBrushSettings brush =
+                                vegetationDensityEditor.brush();
+                            ImGui::InputFloat("radius", &brush.radius);
+                            ImGui::InputFloat("strength", &brush.strength);
+                            ImGui::InputFloat("hardness", &brush.hardness);
+                            ImGui::InputFloat("density", &brush.density);
+                            vegetationDensityEditor.setBrush(brush);
+                            ImGui::InputFloat("u", &vegetationPaintU);
+                            ImGui::InputFloat("v", &vegetationPaintV);
+                            if (ImGui::Button("Paint")) {
+                                vegetationDensityEditor.beginStroke();
+                                (void)vegetationDensityEditor.paint(vegetationPaintU,
+                                                                    vegetationPaintV);
+                                vegetationDensityEditor.endStroke();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Erase")) {
+                                vegetationDensityEditor.beginStroke();
+                                (void)vegetationDensityEditor.erase(vegetationPaintU,
+                                                                    vegetationPaintV);
+                                vegetationDensityEditor.endStroke();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Undo")) {
+                                (void)vegetationDensityEditor.undo();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Redo")) {
+                                (void)vegetationDensityEditor.redo();
+                            }
+                            const auto& densityStats = vegetationDensityEditor.stats();
+                            ImGui::Text("dirty %d  min %.3f  max %.3f  mean %.3f  painted %zu",
+                                        densityStats.dirty ? 1 : 0, densityStats.min,
+                                        densityStats.max, densityStats.mean,
+                                        densityStats.paintedTexels);
+                            ImGui::InputText("##vegetation-density-save",
+                                             vegetationDensitySavePath.data(),
+                                             vegetationDensitySavePath.size());
+                            ImGui::SameLine();
+                            if (ImGui::Button("Save density")) {
+                                std::string densityError;
+                                if (vegetationDensitySavePath[0] == '\0') {
+                                    vegetationDensityStatus = "save path is empty";
+                                } else if (vegetationDensityEditor.save(
+                                               vegetationDensitySavePath.data(), &densityError)) {
+                                    vegetationDensityStatus = "density saved";
+                                } else {
+                                    vegetationDensityStatus = densityError;
+                                }
+                            }
+                            if (!vegetationDensityStatus.empty()) {
+                                ImGui::TextWrapped("%s", vegetationDensityStatus.c_str());
+                            }
+                            if (!pieVegetationStatus.empty()) {
+                                ImGui::TextWrapped("%s", pieVegetationStatus.c_str());
+                            }
+#endif
                             ImGui::EndTabItem();
                         }
 #endif
-                        ImGui::EndTabBar();
+#if defined(HBN_EDITOR_HAS_NAV)
+                        if (ImGui::BeginTabItem(trId("AI", "AI").c_str())) {
+                            ImGui::TextUnformatted(tr("NavMesh"));
+                            editorButton(ui, "nav-volume-create", "Create NavMeshVolume");
+                            ImGui::Separator();
+                            editorField(ui, "nav-bake-output", "output (.hbnnav or dir)", 260.0F);
+                            ImGui::Checkbox(tr("split grid"), &editorNavBakeSplit);
+                            editorField(ui, "nav-bake-agent-radius", "agent radius", 90.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "nav-bake-agent-height", "agent height", 90.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "nav-bake-max-climb", "max climb", 90.0F);
+                            editorField(ui, "nav-bake-max-slope", "max slope", 90.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "nav-bake-cell-size", "cell size", 90.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "nav-bake-cell-height", "cell height", 90.0F);
+                            if (editorNavBakeSplit) {
+                                editorField(ui, "nav-bake-grid-size", "grid size", 90.0F);
+                                ImGui::SameLine();
+                                editorField(ui, "nav-bake-origin-x", "origin x", 90.0F);
+                                ImGui::SameLine();
+                                editorField(ui, "nav-bake-origin-z", "origin z", 90.0F);
+                            }
+                            editorButton(ui, "nav-bake", "Bake");
+                            ImGui::SameLine();
+                            editorButton(ui, "nav-bake-cancel", "Cancel");
+                            ImGui::SameLine();
+                            editorButton(ui, "nav-clear", "Clear");
+                            ImGui::Checkbox(tr("missing tile heatmap"), &editorNavShowMissingTiles);
+                            ImGui::ProgressBar(editorNavBakeProgress, ImVec2(-1.0F, 0.0F));
+                            ImGui::TextWrapped("%s", ui.value("nav-bake-status").c_str());
+                            ImGui::TextWrapped("%s", ui.value("nav-bake-hash").c_str());
+                            if (!editorNavTiles.empty()) {
+                                ImGui::Text(tr("loaded tiles: %zu"), editorNavTiles.size());
+                                ImGui::BeginChild("##nav-tiles", ImVec2(0.0F, 120.0F),
+                                                  ImGuiChildFlags_Borders);
+                                for (const hbn::nav::NavTileInfo& tile : editorNavTiles) {
+                                    ImGui::Text(tr("tile %d,%d layer %u  polys %u  bytes %llu"),
+                                                tile.tileX, tile.tileY, tile.tileLayer,
+                                                tile.polygons,
+                                                static_cast<unsigned long long>(tile.bytes));
+                                }
+                                ImGui::EndChild();
+                            }
+                            const entt::entity navSelected =
+                                editorWorld.lookup(hierarchy.selected());
+                            if (editorNavMesh != nullptr && navSelected != entt::null) {
+                                const auto* transform =
+                                    editorWorld.registry().try_get<hbn::LocalTransform>(
+                                        navSelected);
+                                if (transform != nullptr) {
+                                    const hbn::nav::NavTileState state =
+                                        editorNavMesh->tileState(transform->position);
+                                    const char* stateText =
+                                        state == hbn::nav::NavTileState::Loaded
+                                            ? "Loaded"
+                                            : (state == hbn::nav::NavTileState::Missing
+                                                   ? "Missing"
+                                                   : "OutOfBounds");
+                                    ImGui::Text(tr("selected tile state: %s"), stateText);
+                                }
+                            }
+                            ImGui::EndTabItem();
+                        }
+#endif ImGui::EndTabBar();
                     }
                 }
                 ImGui::End();
@@ -10757,12 +12208,17 @@ int main(int argc, char** argv) {
                         componentRemoveButton("AudioSource", "AudioSource");
                     }
                     if (componentHeader("VideoPlayer", "VideoPlayer")) {
-                        row3("present/render/aspect", "video-present", "video-render-mode",
-                             "video-aspect-mode");
+                        editorField(ui, "video-present", "present (0/1)", 60.0F);
+                        editorField(ui, "video-render-mode",
+                                    "render mode (0=fullscreen, 1=surface)", 180.0F);
+                        editorField(ui, "video-aspect-mode", "aspect (0=fit, 1=cover, 2=stretch)",
+                                    180.0F);
                         editorField(ui, "video-asset-path", "video path", 280.0F);
                         editorField(ui, "video-subtitle-path", "subtitle path (optional)", 280.0F);
                         editorField(ui, "video-clip", "clip guid (optional)", 240.0F);
-                        row3("awake/paused/loop", "video-awake", "video-paused", "video-loop");
+                        editorField(ui, "video-awake", "play on awake (0/1)", 80.0F);
+                        editorField(ui, "video-paused", "paused (0/1)", 80.0F);
+                        editorField(ui, "video-loop", "loop (0/1)", 80.0F);
                         row3("muted/embed/subtitles", "video-muted", "video-mute-embedded",
                              "video-subtitles");
                         row2("volume/speed", "video-volume", "video-speed", 70.0F);
@@ -10896,7 +12352,8 @@ int main(int argc, char** argv) {
                     if (componentHeader("BehaviorTreeAgent", "BehaviorTree")) {
                         row2("present/enabled", "bt-present", "bt-enabled", 60.0F);
                         editorField(ui, "bt-tick", "tick interval", 80.0F);
-                        ImGui::TextWrapped(tr("blackboard: %s"), ui.value("bt-board").c_str());
+                        editorField(ui, "bt-asset", "asset guid", 260.0F);
+                        editorField(ui, "bt-board", "blackboard (name=value ; ...)", 360.0F);
                         ImGui::TextWrapped(tr("nodes: %s"), ui.value("bt-debug").c_str());
                         editorButton(ui, "load-bt-debug", "Load BT tree");
                         editorButton(ui, "apply-behavior-tree", "Apply BehaviorTree");
@@ -10932,9 +12389,9 @@ int main(int argc, char** argv) {
                         row2("offset x/y", "collider2-offset-x", "collider2-offset-y", 70.0F);
                         editorField(ui, "collider2-points", "points (x y ; ...)", 260.0F);
                         row2("trigger/friction", "collider2-trigger", "collider2-friction", 70.0F);
-                        row2("restitution/layer", "collider2-restitution", "collider2-layer",
+                        row2("one-way/restitution", "collider2-one-way", "collider2-restitution",
                              70.0F);
-                        editorField(ui, "collider2-mask", "mask", 90.0F);
+                        row2("layer/mask", "collider2-layer", "collider2-mask", 70.0F);
                         editorButton(ui, "apply-collider2d", "Apply Collider2D");
                         componentRemoveButton("Collider2D", "Collider2D");
                     }
@@ -10954,6 +12411,16 @@ int main(int argc, char** argv) {
                              70.0F);
                         editorButton(ui, "apply-joint2d", "Apply Joint2D");
                         componentRemoveButton("Joint2D", "Joint2D");
+                    }
+                    if (componentHeader("WheeledVehicle2D", "WheeledVehicle2D")) {
+                        row3("present/motor/enabled", "vehicle2-present", "vehicle2-motor-speed",
+                             "vehicle2-enabled");
+                        editorField(ui, "vehicle2-wheels",
+                                    "wheels (entity ax ay bx by axisX axisY freq damp limit min "
+                                    "max motor torque drive)",
+                                    440.0F);
+                        editorButton(ui, "apply-wheeled-vehicle2d", "Apply WheeledVehicle2D");
+                        componentRemoveButton("WheeledVehicle2D", "WheeledVehicle2D");
                     }
                     if (componentHeader("WheeledVehicle", "WheeledVehicle")) {
                         row2("present/chassis", "vehicle-present", "vehicle-chassis", 100.0F);
@@ -11042,6 +12509,13 @@ int main(int argc, char** argv) {
                         componentRemoveButton("AnimationLookAtIK", "AnimationLookAtIK");
                     }
                     editorButton(ui, "apply-animation-ik", "Apply Animation IK");
+                    if (componentHeader("AnimationLOD", "AnimationLOD")) {
+                        row3("present/enabled/stride", "lod-present", "lod-enabled", "lod-stride");
+                        row3("full/half/low", "lod-full", "lod-half", "lod-low");
+                        editorField(ui, "lod-cull", "cull distance", 100.0F);
+                        editorButton(ui, "apply-animation-lod", "Apply AnimationLOD");
+                        componentRemoveButton("AnimationLOD", "AnimationLOD");
+                    }
                     if (componentHeader("Morph", "MorphWeights")) {
                         editorField(ui, "morph-present", "present (0/1)", 60.0F);
                         editorField(ui, "morph-weights", "weights", 240.0F);
@@ -11102,6 +12576,7 @@ int main(int argc, char** argv) {
                                                                "SpriteRenderer",
                                                                "Script",
                                                                "AudioSource",
+                                                               "VideoPlayer",
                                                                "AudioListener",
                                                                "AudioReverbZone",
                                                                "Decal",
@@ -11115,10 +12590,12 @@ int main(int argc, char** argv) {
                                                                "RigidBody2D",
                                                                "Collider2D",
                                                                "Joint2D",
+                                                               "WheeledVehicle2D",
                                                                "WheeledVehicle",
                                                                "Ragdoll",
                                                                "AnimationPlayer",
                                                                "AnimationBlendTree",
+                                                               "AnimationLOD",
                                                                "AnimationRig",
                                                                "AnimationFootIK",
                                                                "AnimationHandIK",
@@ -11127,7 +12604,7 @@ int main(int argc, char** argv) {
                                                                "VfxEmitter"};
                         ImGui::TextUnformatted(tr("type"));
                         ImGui::SameLine();
-                        editorCombo(ui, "component-type", componentTypes, 29, 180.0F);
+                        editorCombo(ui, "component-type", componentTypes, 32, 180.0F);
                         editorButton(ui, "add-component", "Add component");
                         ImGui::SameLine();
                         editorButton(ui, "remove-component", "Remove component");
@@ -11135,6 +12612,10 @@ int main(int argc, char** argv) {
                     ImGui::EndChild();
                 }
                 ImGui::End();
+            }
+
+            if (showProfilerWindow) {
+                profilerWindow.draw(editorProfilerModel, &showProfilerWindow);
             }
 
             if (csharpUiReady) {
@@ -11247,6 +12728,10 @@ int main(int argc, char** argv) {
                             inspector.readAnimationIK(hierarchy.selected(), csharpIK) &&
                             (csharpIK.rigPresent || csharpIK.footPresent || csharpIK.handPresent ||
                              csharpIK.lookAtPresent);
+                        hbn::editor::EditorAnimationLODSettings csharpLOD;
+                        const bool csharpHasLOD =
+                            inspector.readAnimationLOD(hierarchy.selected(), csharpLOD) &&
+                            csharpLOD.present;
                         hbn::editor::EditorRigidBodySettings csharpBody;
                         const bool csharpHasBody =
                             inspector.readRigidBody(hierarchy.selected(), csharpBody) &&
@@ -11357,8 +12842,7 @@ int main(int argc, char** argv) {
                             csharpScriptPropertyNames.push_back(property.name);
                             csharpScriptPropertyTypes.push_back(
                                 scriptPropertyTypeName(property.type));
-                            csharpScriptPropertyValues.push_back(
-                                scriptPropertyValueText(property));
+                            csharpScriptPropertyValues.push_back(scriptPropertyValueText(property));
                         }
                         std::string context;
                         context.reserve(256 + listedEntityCount * 96);
@@ -11746,6 +13230,19 @@ int main(int argc, char** argv) {
                             formatFloat(csharpIK.lookAt.maxYawDegrees) +
                             "\",\"animationIKLookAtMaxPitch\":\"" +
                             formatFloat(csharpIK.lookAt.maxPitchDegrees) +
+                            "\",\"hasAnimationLOD\":" + (csharpHasLOD ? "true" : "false") +
+                            ",\"animationLODEnabled\":" +
+                            (csharpLOD.lod.enabled ? "true" : "false") +
+                            ",\"animationLODFullDistance\":\"" +
+                            formatFloat(csharpLOD.lod.fullRateDistance) +
+                            "\",\"animationLODHalfDistance\":\"" +
+                            formatFloat(csharpLOD.lod.halfRateDistance) +
+                            "\",\"animationLODLowDistance\":\"" +
+                            formatFloat(csharpLOD.lod.lowRateDistance) +
+                            "\",\"animationLODCullDistance\":\"" +
+                            formatFloat(csharpLOD.lod.cullDistance) +
+                            "\",\"animationLODStride\":\"" +
+                            std::to_string(csharpLOD.lod.maxUpdateStride) +
                             "\",\"hasRigidBody\":" + (csharpHasBody ? "true" : "false") +
                             ",\"rigidBodyMotionType\":\"" + motionTypeName(csharpBody.motionType) +
                             "\",\"rigidBodyMass\":\"" + formatFloat(csharpBody.mass) +
@@ -11975,6 +13472,8 @@ int main(int argc, char** argv) {
                             jsonEscape(formatCollider2DPoints(csharpCollider2D.points)) +
                             "\",\"collider2DTrigger\":" +
                             (csharpCollider2D.trigger ? "true" : "false") +
+                            ",\"collider2DOneWay\":" +
+                            (csharpCollider2D.oneWay ? "true" : "false") +
                             ",\"collider2DEnabled\":" +
                             (csharpCollider2D.enabled ? "true" : "false") +
                             ",\"collider2DFriction\":\"" + formatFloat(csharpCollider2D.friction) +
@@ -12058,6 +13557,62 @@ int main(int argc, char** argv) {
 
             ImDrawList* aiDraw = ImGui::GetForegroundDrawList();
 #if defined(HBN_EDITOR_HAS_NAV)
+            const auto drawNavTileOverlay = [&](const std::vector<hbn::nav::NavTileInfo>& tiles) {
+                std::set<std::tuple<int, int, unsigned>> loaded;
+                for (const hbn::nav::NavTileInfo& tile : tiles) {
+                    loaded.emplace(tile.tileX, tile.tileY, tile.tileLayer);
+                }
+                std::set<std::tuple<int, int, unsigned>> missing;
+                for (const hbn::nav::NavTileInfo& tile : tiles) {
+                    const float width = std::max(tile.max.x - tile.min.x, 0.01F);
+                    const float depth = std::max(tile.max.z - tile.min.z, 0.01F);
+                    const float heat =
+                        std::clamp(static_cast<float>(tile.bytes) / (512.0F * 1024.0F), 0.0F, 1.0F);
+                    hbg::Bounds bounds;
+                    bounds.min = tile.min;
+                    bounds.max = tile.max;
+                    float minX = 0.0F;
+                    float minY = 0.0F;
+                    float maxX = 0.0F;
+                    float maxY = 0.0F;
+                    if (projectBounds(bounds, minX, minY, maxX, maxY)) {
+                        const int red = static_cast<int>(80.0F + 175.0F * heat);
+                        const int green = static_cast<int>(190.0F - 95.0F * heat);
+                        aiDraw->AddRectFilled(ImVec2(minX, minY), ImVec2(maxX, maxY),
+                                              IM_COL32(red, green, 80, 38));
+                        aiDraw->AddRect(ImVec2(minX, minY), ImVec2(maxX, maxY),
+                                        IM_COL32(255, 190, 80, 190), 0.0F, 0, 1.0F);
+                    }
+                    if (!editorNavShowMissingTiles) {
+                        continue;
+                    }
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dz == 0) {
+                                continue;
+                            }
+                            const auto key =
+                                std::make_tuple(tile.tileX + dx, tile.tileY + dz, tile.tileLayer);
+                            if (loaded.contains(key) || missing.contains(key)) {
+                                continue;
+                            }
+                            missing.insert(key);
+                            hbg::Bounds missingBounds;
+                            missingBounds.min = {tile.min.x + static_cast<float>(dx) * width,
+                                                 tile.min.y,
+                                                 tile.min.z + static_cast<float>(dz) * depth};
+                            missingBounds.max = {missingBounds.min.x + width, tile.max.y,
+                                                 missingBounds.min.z + depth};
+                            if (projectBounds(missingBounds, minX, minY, maxX, maxY)) {
+                                aiDraw->AddRectFilled(ImVec2(minX, minY), ImVec2(maxX, maxY),
+                                                      IM_COL32(230, 70, 70, 28));
+                                aiDraw->AddRect(ImVec2(minX, minY), ImVec2(maxX, maxY),
+                                                IM_COL32(230, 80, 80, 180), 0.0F, 0, 1.0F);
+                            }
+                        }
+                    }
+                }
+            };
             if (editorNavMesh) {
                 for (std::size_t index = 0; index + 1 < editorNavLines.size(); index += 2) {
                     ImVec2 first;
@@ -12067,6 +13622,10 @@ int main(int argc, char** argv) {
                         aiDraw->AddLine(first, second, IM_COL32(70, 150, 255, 110), 1.0F);
                     }
                 }
+                drawNavTileOverlay(editorNavTiles);
+            }
+            if (pie.active() && pieNavMesh) {
+                drawNavTileOverlay(pieNavMesh->tiles());
             }
 #endif
             for (const entt::entity entity :
@@ -12170,7 +13729,18 @@ int main(int argc, char** argv) {
     bool screenshotRequested = false;
 
     while (window.pollEvents()) {
+#if defined(HBN_EDITOR_HAS_NAV)
+        if (editorNavBakeJob.running()) {
+            editorNavBakeProgress = editorNavBakeJob.progress();
+        } else if (editorNavBakeJob.finished()) {
+            EditorNavBakeResult result;
+            if (editorNavBakeJob.take(result)) {
+                finishEditorNavBake(std::move(result));
+            }
+        }
+#endif
         editorPlugins.beginFrame();
+        editorProfiler.beginFrame(static_cast<std::uint64_t>(frame));
         if (window.takeResize()) {
             width = static_cast<std::uint16_t>(window.width());
             height = static_cast<std::uint16_t>(window.height());
@@ -12538,6 +14108,17 @@ int main(int argc, char** argv) {
         const double deltaSeconds = std::chrono::duration<double>(now - lastFrame).count();
         lastFrame = now;
         editorVfxDeltaSeconds = std::clamp(static_cast<float>(deltaSeconds), 0.0F, 0.1F);
+        for (const auto& runtime : editorSandboxPlugins) {
+            if (!runtime->ready()) {
+                continue;
+            }
+            const auto ticked = runtime->beginFrame(editorVfxDeltaSeconds);
+            if (!ticked) {
+                std::fprintf(stderr, "editor sandbox plugin tick failed: %s: %s\n",
+                             runtime->pluginName().c_str(), ticked.error().c_str());
+                runtime->terminate();
+            }
+        }
 #if defined(HBN_EDITOR_HAS_AI) || defined(HBN_EDITOR_HAS_NAV)
         const float pieSimDeltaSeconds = static_cast<float>(std::clamp(deltaSeconds, 0.0, 0.1));
 #endif
@@ -12563,52 +14144,52 @@ int main(int argc, char** argv) {
             pieNavAgents->update(*pie.playWorld(), pieSimDeltaSeconds);
         }
 #endif
-        if (pie.active() && piePhysics && deltaSeconds > 0.0) {
-            std::string physicsError;
-            if (!piePhysics->step(*pie.playWorld(), static_cast<float>(deltaSeconds),
-                                  &physicsError) &&
-                !pieScriptErrorReported) {
-                pieScriptErrorReported = true;
-                std::fprintf(stderr, "PIE physics update failed: %s\n", physicsError.c_str());
-                ui.setText("inspector-message", "PIE physics error: " + physicsError);
+        if (pie.active()) {
+            if (piePlugins) {
+                piePlugins->beginFrame();
             }
-        }
-#if defined(HBN_HAS_PHYSICS2D)
-        if (pie.active() && piePhysics2D && deltaSeconds > 0.0) {
-            std::string physics2DError;
-            if (!piePhysics2D->step(*pie.playWorld(), static_cast<float>(deltaSeconds),
-                                    &physics2DError) &&
-                !pieScriptErrorReported) {
-                pieScriptErrorReported = true;
-                std::fprintf(stderr, "PIE physics2d update failed: %s\n", physics2DError.c_str());
-                ui.setText("inspector-message", "PIE physics2d error: " + physics2DError);
+            std::string runtimeError;
+            bool pieStepSucceeded = true;
+            {
+                HBN_PROFILE_SCOPE("PIE step", hbn::profile::ProfileCategory::Editor);
+                pieStepSucceeded = pie.step(static_cast<float>(deltaSeconds), &runtimeError);
             }
-        }
-#endif
-        if (pie.active() && pieScripts) {
-            std::string scriptError;
-            const bool updated =
-                pieScripts->update(*pie.playWorld(), static_cast<float>(deltaSeconds),
-                                   static_cast<std::uint64_t>(frame), false, &scriptError);
-            const bool lateUpdated =
-                pieScripts->update(*pie.playWorld(), static_cast<float>(deltaSeconds),
-                                   static_cast<std::uint64_t>(frame), true, &scriptError);
-            if ((!updated || !lateUpdated) && !pieScriptErrorReported) {
+            if (!pieStepSucceeded && !pieScriptErrorReported) {
                 pieScriptErrorReported = true;
-                std::fprintf(stderr, "PIE script update failed: %s\n", scriptError.c_str());
-                ui.setText("inspector-message", "PIE script error: " + scriptError);
+                std::fprintf(stderr, "PIE runtime update failed: %s\n", runtimeError.c_str());
+                ui.setText("inspector-message", "PIE runtime error: " + runtimeError);
+            } else {
+                const std::string lastError = pie.lastError();
+                if (!lastError.empty() && !pieScriptErrorReported) {
+                    pieScriptErrorReported = true;
+                    std::fprintf(stderr, "PIE runtime update failed: %s\n", lastError.c_str());
+                    ui.setText("inspector-message", "PIE runtime error: " + lastError);
+                }
+            }
+            if (piePlugins) {
+                piePlugins->endFrame();
             }
             refreshPieStatus();
         }
+#if defined(HBN_HAS_VIDEO)
+        if (pie.active() && pieVideo) {
+            std::string videoError;
+            if (!pieVideo->update(*pie.playWorld(), static_cast<float>(deltaSeconds),
+                                  &videoError) &&
+                !pieScriptErrorReported) {
+                pieScriptErrorReported = true;
+                std::fprintf(stderr, "PIE video update failed: %s\n", videoError.c_str());
+                ui.setText("inspector-message", "PIE video error: " + videoError);
+            }
+        }
+#endif
 #if defined(HBN_EDITOR_HAS_STREAMING)
         if (pie.active() && pieStreaming && pieCellSource) {
             std::string streamError;
             const bool streamed =
                 pieStreaming->updateAsync(*pie.playWorld(), pieCellLoader,
                                           viewportCamera.position(), *pieCellSource, &streamError);
-            if (!piePlugins) {
-                pie.playWorld()->endFrame();
-            }
+            pie.playWorld()->endFrame();
             worldPartitionPanel.refresh(*pieStreaming);
             if (!streamed) {
                 pieStreamingStatus = "PIE streaming error: " + streamError;
@@ -12625,11 +14206,6 @@ int main(int argc, char** argv) {
             }
         }
 #endif
-        if (pie.active() && piePlugins) {
-            piePlugins->beginFrame();
-            pie.playWorld()->runFrame(static_cast<float>(deltaSeconds));
-            piePlugins->endFrame();
-        }
         if (panel.watching()) {
             std::string watchError;
             if (panel.poll(&watchError)) {
@@ -12646,6 +14222,16 @@ int main(int argc, char** argv) {
         }
         assetBrowser.update(2.0);
         previewAssets.update(assetBrowser.assets(), scene);
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+        if (pieVegetation && pie.playWorld() != nullptr) {
+            std::string vegetationError;
+            if (!pieVegetation->update(*pie.playWorld(), viewportCamera.position(),
+                                       &vegetationError) &&
+                !vegetationError.empty()) {
+                pieVegetationStatus = "PIE vegetation error: " + vegetationError;
+            }
+        }
+#endif
         if (frame % 30 == 0) {
             refreshStats();
         }
@@ -12653,7 +14239,10 @@ int main(int argc, char** argv) {
             refreshPanels();
             panelsDirty = false;
         }
-        syncEditorScene();
+        {
+            HBN_PROFILE_SCOPE("syncEditorScene", hbn::profile::ProfileCategory::Editor);
+            syncEditorScene();
+        }
         if (!options.spriteEditorScreenshot.empty() && !screenshotRequested && frame >= 1) {
             if (!device.requestScreenshot(options.spriteEditorScreenshot, &error)) {
                 std::fprintf(stderr, "editor sprite editor screenshot failed: %s\n", error.c_str());
@@ -12661,7 +14250,13 @@ int main(int argc, char** argv) {
             }
             screenshotRequested = true;
         }
-        if (!device.render(scene, width, height, static_cast<float>(frame) / 60.0F, &error)) {
+        bool renderSucceeded = true;
+        {
+            HBN_PROFILE_SCOPE("device.render", hbn::profile::ProfileCategory::Render);
+            renderSucceeded =
+                device.render(scene, width, height, static_cast<float>(frame) / 60.0F, &error);
+        }
+        if (!renderSucceeded) {
             std::fprintf(stderr, "editor render failed: %s\n", error.c_str());
             break;
         }
@@ -12683,6 +14278,24 @@ int main(int argc, char** argv) {
                 pickPending = false;
                 pickViewportCpu(pickPendingX, pickPendingY);
             }
+        }
+        if (editorProfiler.enabled()) {
+            hbn::profile::FrameExternalStats externalStats;
+            const hbn::render::RenderFrameStats& renderStats = device.lastFrameStats();
+            externalStats.gpuFrameMs = renderStats.gpuFrameMs;
+            externalStats.drawCalls = renderStats.drawCalls;
+            externalStats.computeCalls = renderStats.computeCalls;
+            externalStats.textureBytes = renderStats.textureMemoryBytes;
+            externalStats.renderTargetBytes = renderStats.renderTargetMemoryBytes;
+            externalStats.processWorkingSetBytes =
+                hbn::platform::processMemoryStats().workingSetBytes;
+            externalStats.assetHandles =
+                previewAssetService != nullptr ? previewAssetService->handleCount() : 0;
+            hbn::World& profiledWorld =
+                pie.active() && pie.playWorld() != nullptr ? *pie.playWorld() : activeWorld();
+            externalStats.entityCount =
+                profiledWorld.registry().view<const hbn::PersistentId>().size();
+            editorProfiler.endFrame(externalStats);
         }
         ++frame;
         if (options.frames > 0 && frame >= options.frames) {
@@ -12715,10 +14328,22 @@ int main(int argc, char** argv) {
     }
     panel.stopWatch();
     stopPie();
+    for (const auto& runtime : editorSandboxPlugins) {
+        if (!runtime->ready()) {
+            continue;
+        }
+        const auto stopped = runtime->stop();
+        if (!stopped) {
+            std::fprintf(stderr, "editor sandbox plugin stop failed: %s: %s\n",
+                         runtime->pluginName().c_str(), stopped.error().c_str());
+        }
+    }
+    editorSandboxPlugins.clear();
 #if defined(HBN_HAS_VFX)
     viewportVfxPreview.reset();
     editorVfx.reset();
 #endif
+    previewPlanarLights.reset();
     editorPlugins.shutdown(false);
     hbn::plugin::PluginLibraryCache::instance().clear();
     previewAssets.release(assetBrowser.assets());

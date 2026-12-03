@@ -1,4 +1,4 @@
-﻿# 13 路线图（单人，12 个月 beta）
+# 13 路线图（单人，12 个月 beta）
 
 月份按 4 周计；每月末有验收门。任何里程碑超期 2 周触发 `docs/15-risks.md` 的砍线规则。
 
@@ -294,7 +294,7 @@ GPU 场景点选已接入；动态动画驱动的 skin/morph 权重已在 M5 接
   metadata v3、Prefab/deferred 与编辑器 Inspector；look-at 已接 body/eyes 权重与
   clampWeight，脚部已接 ground normal/target rotation 与 hipOffset；IK 增加
   `AnimationIKIssue`、ground query/miss 统计与 `setIKChainBudget()`；root-motion
-  回归覆盖 IK 不污染 raw previous pose；animator 组 41、scene 32 个用例通过。
+  回归覆盖 IK 不污染 raw previous pose；animator 组 44、scene 39 个用例通过。
 - 离线人形重定向第一批：新增 `hbn_anim_retarget`（`.ab`/`.anim` → 目标
   BoneLocal `.ab`），支持 1.35x 自动缩放、缺失目标骨回退、固定帧解码验证、
   目标 skeleton/manifest sidecar、`--validate` 复核与 CLI；`HBN_BUILD_ANIM_RETARGET`
@@ -302,7 +302,15 @@ GPU 场景点选已接入；动态动画驱动的 skin/morph 权重已在 M5 接
 - 离线动画压缩第一批：新增 `hbn_anim_compress`（`.abh` v1 + keyframe reduction、
   FNV-1a hash、epsilon 验证、decompress/info、可选 chunk 表），并接入
   `AnimationClip::decode` 自动识别/拼接；流式 LRU、异步 worker 与每帧安装预算
-  已接入，时间/TRS 量化仍待做。
+  已接入；verify 超差默认 0.9 倍 epsilon 重试（最多 4 次，`--no-adaptive-epsilon`
+  关闭），原始 Take001 默认 `--epsilon 0.001` 第 2 次成功。时间/TRS 量化仍待做。
+- 人形正式资产路径：`hobi_new_game` `AssetScene` 通过 `AssetService` 加载 Parcel
+  MeshAsset/MaterialAsset/TextureAsset，SceneAsset 走 `SceneLoader`，RawFile `.ab`
+  由 `AnimatorSystem` 按 GUID 驱动 `SkinBinding`，resolver 结果经 `EcsBridge` 绘制；
+  `--scene` 读 `.hbnscene`，`--scene-asset` 读 Parcel SceneAsset。新增
+  `hbn_sample_pack --humanoid` fixture 与 `hbn.integration.game_humanoid_assets`、
+  `game_humanoid_render/pixels`。实际 GLB 的 Parcel `AnimationClipAsset` → RawFile
+  `.ab` 转换与骨骼顺序重映射仍待做，render_smoke 的 `--humanoid-mesh` 仅保留为开发兜底。
 - Animator LRU 第一批：`setClipCacheBudget` 按 decoded memory/clip 数淘汰空闲
   Clip，`AnimationPlayer.clips` 引用会 pinning 驻留，新增
   `residentClips/streamingBytes/evictedClips/decodeMs` 统计；
@@ -310,6 +318,11 @@ GPU 场景点选已接入；动态动画驱动的 skin/morph 权重已在 M5 接
   decode worker future 队列与 update 轮询，AssetService RawFile ready 路径复用该
   队列，`setDecodeWorkerCount()` 可调整 worker 数，`setDecodeBudget()` 限制每次
   update 安装的完成结果数；跨系统引用计数仍待做。
+- 动画 LOD 第一批：新增 `AnimationLOD`（full/half/low/cull 距离、最大 stride）、
+  `AnimatorSystem::setViewPosition`，按距离节流采样并累计 `dt`，事件/根运动/morph
+  按累计区间推进，跳过帧保留上一帧 joint 姿态；reduced/skipped 不执行 IK，
+  统计 `lodFull/lodReduced/lodSkipped`。组件已接入 scene metadata v5、Prefab、
+  deferred 与实例化；原生编辑器 Inspector 与 C# Tools 面板已接，采样按实体相位错峰。
 
 ## M6 相机与时间线（5 - 5.5 月）
 
@@ -519,6 +532,41 @@ managed SpinScript、Parcel WAV 音频与 RmlUi HUD，并支持窗口与 GPU-fre
 
 - 修复、性能、文档、发布；不接新功能。
 
+## P2 次级运动/布料/软体/破坏（当前排期，2026-12-03 起）
+
+按 D052-D056 与 `docs/45-secondary-motion.md`、`docs/46-destruction.md` 实施；
+不改变已发布的 beta 门禁，排在 M11/M12 后的当前开发窗口，预计 16-20 人周。
+
+交付：
+
+- `hbn_secondary`：SpringBone（发饰/尾巴/饰品链）；Jolt SoftBody 旗帜/披风，
+  固定点与骨骼跟随，保留刚体碰撞、v1 无自碰撞；`.hbncloth` sidecar。
+- `hbn_destruction`：预碎片可破坏掩体；角色 Ragdoll + 独立非蒙皮可拆卸部件；
+  `FractureProvider` 预留运行时 Voronoi；破坏不存档。
+- `hbn_render`：后端无关 `DynamicMeshSink`；ecs-graphics 与 hdrp-bgfx 各跑
+  D3D11 + Vulkan 四组 golden；session 负责软体/碎块接线。
+- Scene metadata v6 + Prefab/`instantiateDeferred`/packager；v1 不改 Parcel schema。
+- v1 不做 Editor/C#/Console 调试入口。
+
+阶段：
+
+| 阶段 | 内容 | 周期 | 门禁 |
+|---|---|---|---|
+| SM0 | Jolt SoftBody + DynamicMeshSink 双后端双 API spike | 3 周 | 4 组出图；混合蒙皮角色+布料；go/no-go |
+| SM1 | SpringBone 组件/求解/碰撞/LOD/场景/Prefab | 2-3 周 | 100 角色 × 4 链 × 8 骨预算；动画 golden 0-diff |
+| SM2 | `.hbncloth`、SoftBody、骨骼跟随、动态网格 | 5-6 周 | 8 旗 + 4 披风；4 组 golden |
+| SM3 | 掩体破坏 + 角色 Ragdoll/可拆卸部件 | 4-5 周 | 32 碎块；角色 4 部件；场景/Prefab |
+| SM4 | 集成、打包、模块矩阵、性能、文档 | 2-3 周 | `-Mode secondary` 全绿；`hbn_min` 不回归 |
+
+砍线顺序：披风骨骼跟随 → HDRP 布料 → 角色可拆卸部件 → 软体/碎块规模；
+D3D11/Vulkan 双后端四组覆盖不砍。详见 `docs/45`/`docs/46` 的风险与任务表。
+
+## P0 性能与调试工具链（规划）
+
+按 D049 与 `docs/43-debug-tools.md` 规划 Profiler 窗口、Debug Draw、运行时
+CVar/Console、RenderDoc/PIX marker 与帧调试入口；任务按 `DBG-*` 分阶段落地，
+DBG-001..004 已完成，其余未实现。
+
 ## 后 Beta：大世界（规划）
 
 `docs/16` 第 3-6 项（地形、水、植被、HLOD/世界分区、场景流式）已开始规划，不改变
@@ -534,17 +582,24 @@ beta 里程碑。大世界渲染按 D031 在 ecs-graphics 与 hdrp-bgfx 双后�
 模块、数据格式、AI0-AI5 阶段、验收与待决项见 `docs/25-ai-navigation.md`。
 导航 tile 复用 `docs/23` 的 cell/slot 流式生命周期。
 
-当前进度（2026-12-02）：AI0 spike 完成（Recast/Detour、BehaviorTree.CPP、
+当前进度（2026-12-03）：AI0 spike 完成（Recast/Detour、BehaviorTree.CPP、
 Parcel 探针、CharacterController）；AI1 已落地 Parcel type 25-27、引擎
 `NavAgent`/`NavMeshVolume`/`BehaviorTreeAgent` 与 SceneLoader/SceneWriter/
-Prefab 往返；AI2 已落地 `hbn_nav` 单 tile 构建/查询、`NavMeshService` 与
-`NavAgentSystem`（5 用例/46 断言通过），独立 `hbn_nav_bake` CLI 已构建并
-通过 `--demo`，AI3 流式/DetourCrowd 仍待补；AI4 `hbn_ai` 已实现
-BehaviorTree.CPP XML/JSON、内置节点、黑板与输出队列（8 用例/49 断言通过）；
-AI5 已生成 C# `NavAgent`/`NavMeshVolume` 组件与 `Nav` helper，编辑器支持
-AI 组件 Add/Remove、字段编辑、`--navmesh` navmesh 边线与选中 agent 路径
-overlay，以及 BT 黑板/节点调试面板，`hobi_editor` 已编译并完成
-`--frames=2 --navmesh`、`--pie` 与 `--pie-cycles=10` 冒烟；`hbn_packager` 已校验 `.hbnnav`/`.hbnbt` 并新增 AI 资产集成测试，打包编辑器可加载 `.hbnnav` 与场景 `.hbnbt`；C# AI 黑板、ScriptAction 自定义节点与 Nav.SamplePosition/IsPathPending/Warp 已接入（host ABI v6）；新增 200/1000 agent、路径查询、600 帧 soak、1 km² 烘焙与峰值 working set 基准；NAV/AI 关闭矩阵 contract 与 `hbn_min` smoke 通过。
+Prefab 往返；AI2/AI3 已落地 `hbn_nav` 构建/查询/多 tile、`NavMeshService`、
+`NavAgentSystem`（24 用例/4226 断言通过）、DetourCrowd/Steering、路径预算/
+取消、area mask/区域代价、off-mesh link、alwaysLoaded pin 与直接移动回退；
+独立 `hbn_nav_bake` CLI 已构建并通过 `--demo`/grid 集成。AI4 `hbn_ai` 已实现
+BehaviorTree.CPP XML/JSON、内置节点、黑板与输出队列（8 用例/49 断言通过）。
+AI5 已生成 C# `NavAgent`/`NavMeshVolume` 组件与 `Nav` helper，编辑器支持 AI
+组件 Add/Remove、字段/资产 GUID/黑板编辑、`--navmesh` navmesh 边线/tile overlay
+与路径折线，以及 AI 页签后台 Bake/Cancel、参数/进度/结果/source hash、
+render/collision/heightfield 几何来源和缺失 tile 热力图；Door off-mesh 已接入
+`NavTraversalEvent`/动画事件。三平台 AI CI matrix、应用层感知示例与 30 分钟
+soak 手册已补充。`hbn_packager` 已校验
+`.hbnnav`/`.hbnbt` 并新增 AI 资产集成测试；C# AI 黑板、ScriptAction 自定义节点
+与 Nav.SamplePosition/IsPathPending/Warp 已接入（host ABI v7）；200/1000 agent、
+路径查询、600 帧 soak、1 km² 烘焙与峰值 working set 基准已通过；NAV/AI 关闭矩阵
+contract 与 `hbn_min` smoke 通过。
 
 ## 后 Beta：视频（V1-V3b 解码/音频/全屏+surface GPU）
 
@@ -554,7 +609,7 @@ D008/D038 规划，不改变 beta 里程碑。V1 直接做 ecs-graphics 与 hdrp
 vcpkg 默认动态库，运行时只允许 VP9/Opus/WebM。模块边界、阶段、补丁与验收
 见 `docs/27-video.md`；V0 骨架、V1 VP9 解码/AVIO/probe/帧队列/seek/loop/EOF、
 V2 Opus/PCM/A-V 同步、V3a fullscreen GPU YUV 与 V3b ecs/hdrp surface pass
-已落地，`HBN_ENABLE_VIDEO` 默认 OFF，surface/fullscreen golden、WebVTT/SRT 字幕/UI overlay、HBN.VideoTrack、Scene/Prefab 往返、编辑器 Inspector、C# Video API 与 raw 打包已落地。
+已落地，`HBN_ENABLE_VIDEO` 默认 OFF，surface/fullscreen golden、WebVTT/SRT 字幕/UI overlay、HBN.VideoTrack、Scene/Prefab 往返、编辑器 Inspector、C# Video API、raw 打包与 game/editor 状态接线已落地。
 
 ## 后 Beta：Sprite 深化（S1-S4B 核心已落地）
 
@@ -580,9 +635,32 @@ Point/Global、4 个 blend style、Sprite/Point cookie、2D 法线贴图、投�
 按 D046，新增 `hobi_cli`（JSON/JSONL、`schema --json`）、`hbn_editor::SceneDocument`/
 `EditorCommandService` 与 `hbn_session` 运行时组合层；`hobi_new_game`、编辑器 PIE、
 `hobi_cli run` 共用完整场景运行时，并接入完整 Parcel import/pack 与 `package`/
-`release` 流水线。规划、任务清单与验收见 `docs/32-cli-and-ai.md`；P0/P1 先交付
-2 周纵切（项目创建、批量场景编辑、脚本构建、运行截图），P2-P4 再补全运行时、
-资产、打包发布和编辑器 Console。
+`release` 流水线。规划、任务清单与验收见 `docs/32-cli-and-ai.md`；P0/P1 已交付
+2 周纵切（项目创建、批量场景编辑、脚本构建、运行截图与 CLI demo）；P2 的 SESSION-004
+可选运行时服务（audio/timeline/UI/VFX/nav/AI/streaming）、SESSION-005
+`hobi_new_game --scene-runtime`（源码/包内场景、场景脚本、`--report-json`）、
+SESSION-006 编辑器 PIE RuntimeSystems 迁移（复用脚本服务、2D 物理、10 次启停回归）与
+P2c 默认入口切换（普通 `--scene` 走 session，高级技术演示参数保留 legacy）已接入，
+后续补资产、打包发布和编辑器 Console。
+
+## 后 Beta：资产管线（规划）
+
+按 D050/D051 实施导入设置、源码依赖图、重导入/热重载、`.hbnmaterial` 材质源与实例、
+运行时 per-asset 变体 + group、per-entity 材质参数覆盖，以及静态/蒙皮/morph 自动 LOD。
+范围包括 Parcel `.parcelmeta` v2、`ImportDB` variant、variant-aware pack、MeshAsset v3
+LOD 和双后端 material override；`hbn_asset_import` 为可选模块，不进入 `hbn_min`。
+分期、任务 ID、schema、验收与砍线顺序见 `docs/44-asset-pipeline.md`；AIP-000/010/020/030
+已完成（模块骨架、ProjectConfig 资产字段、source 扫描/meta 状态），后续按
+AIP-035..AIP-670 逐项推进。
+
+## 后 Beta：输入系统 2.0（规划）
+
+当前 `hbn_input` 只使用 insys 的三个硬编码动作（`Move/Jump/Fire`），并关闭
+Raw Input/XInput/HID；insys 本身已具备动作资产、重绑定、控制方案、原始输入与
+输入资产编辑器。按 `docs/42-input-system-v2.md` 分阶段落地动作资产、手柄/原始输入、
+重绑定与覆盖持久化、C# API、编辑器 Input 面板，以及 `hobi_cli input *` 和
+`run --input-plan` 确定性输入计划。不改变 beta 里程碑；实现前按该文档
+`IN2-*` 任务逐项验收。
 
 ## 物理基础（已完成，进阶后置）
 

@@ -1,4 +1,5 @@
 #include "hbn/world/system_scheduler.hpp"
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/profile.hpp>
 
 #include <tracy/Tracy.hpp>
@@ -171,13 +172,14 @@ void SystemScheduler::run(FramePhase phase, World& world, float dt) {
     snapshot.reserve(phases_[index].size());
     for (const auto& entry : phases_[index]) {
         if (entry->active) {
-            snapshot.emplace_back(entry->id, entry->fn);
+            snapshot.push_back(RunEntry{entry->id, &entry->name, entry->fn});
         }
     }
 
-    for (const auto& [id, fn] : snapshot) {
-        if (contains(id)) {
-            fn(world, dt);
+    for (const auto& entry : snapshot) {
+        if (contains(entry.id)) {
+            HBN_PROFILE_SCOPE(entry.name->c_str(), hbn::profile::ProfileCategory::World);
+            entry.fn(world, dt);
         }
     }
 }

@@ -1,0 +1,17 @@
+find_package(doctest CONFIG REQUIRED)
+include("${doctest_DIR}/doctest.cmake")
+
+add_executable(hbn_vegetation_tests test_vegetation.cpp)
+target_link_libraries(hbn_vegetation_tests PRIVATE hbn_vegetation doctest::doctest)
+if(TARGET parcel_assets)
+    target_compile_definitions(hbn_vegetation_tests PRIVATE HBN_VEGETATION_TEST_HAS_PARCEL=1)
+endif()
+if(TARGET parcel_pack)
+    target_link_libraries(hbn_vegetation_tests PRIVATE parcel_pack parcel_serialize parcel_assets)
+    target_compile_definitions(hbn_vegetation_tests PRIVATE HBN_VEGETATION_TEST_HAS_PACK=1)
+endif()
+hbn_set_engine_warnings(hbn_vegetation_tests)
+hbn_set_runtime_library(hbn_vegetation_tests)
+set_target_properties(hbn_vegetation_tests PROPERTIES FOLDER "tests")
+
+doctest_discover_tests(hbn_vegetation_tests TEST_PREFIX "hbn.vegetation.")

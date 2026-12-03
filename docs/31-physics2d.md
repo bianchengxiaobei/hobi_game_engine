@@ -7,21 +7,47 @@ S4B 采用独立的 Box2D 3.1.1 模块，而不是继续扩展 Jolt 的 planar `
 
 - `HBN_ENABLE_PHYSICS2D`（默认 ON）与 `hbn_physics2d` 模块；关闭时引擎不链接
   Box2D，保留原 Jolt planar 路径作为兼容 fallback。
-- `RigidBody2D`、`Collider2D`、`Joint2D` 组件；Parcel 场景组件类型 29/30/31。
+- `RigidBody2D`、`Collider2D`、`Joint2D`、`WheeledVehicle2D` 组件；Parcel
+  场景组件类型 29/30/31/32。
 - 场景/Prefab 往返和 `Joint2D.connected` 重映射。
 - Box2D 固定步长、Transform 写回、层掩码、sensor 接触、射线查询和
   Distance/Revolute/Prismatic/Weld/Wheel 关节。
 - `Collider2DShape::Sprite` 与“只有 RigidBody2D + SpriteRenderer”的自动
   sprite 碰撞烘焙；烘焙结果复用运行时 `MeshCollision`。
-- 编辑器 Inspector 的 `RigidBody2D`/`Collider2D`/`Joint2D` 读写、增删和 ImGui
+- 编辑器 Inspector 的 `RigidBody2D`/`Collider2D`/`Joint2D`/`WheeledVehicle2D`
+  读写、增删和 ImGui
   字段；按 polygon points 文本编辑，Undo/Apply 走现有快照路径。
 - C# `Physics2D` 的 raycast、force/impulse/linear velocity 读写、运行时
   Distance/Revolute/Prismatic/Weld/Wheel joint、持续 contact 和 Begin/Stay/End 事件；
   `Character2D` capsule mover 和运动平台携带；game 与 editor PIE 都接线到独立
   Box2D world。
+- 动态刚体的单向平台：`Collider2D.oneWay` 只允许从局部 +Y 侧进入，动态刚体
+  从下方或侧面穿过；静态/运动平台均可使用，旋转平台按局部 Y 轴判定。
+- 运行时 32×32 层碰撞矩阵：`setLayerCollision`/`layerCollision` 维护对称的
+  layer 关系，和组件 `mask` 叠加后写入 Box2D filter；修改后原地更新受影响
+  shape 的 filter，旧项目默认全层互通。
+- 运行时 2D 车辆装配：`createVehicle` 把 chassis + wheel 列表装配为 Wheel
+  joints，`setVehicleMotor` 控制驱动轮电机，`hasVehicle`/`destroyVehicle`
+  管理句柄；`WheeledVehicle2D` 场景/Prefab 组件在 step 时自动装配，编辑器
+  Inspector 可编辑 wheel 引用/锚点/悬挂/限位/电机参数；编辑器视口绘制 wheel
+  连接线和悬挂轴。
+- 2D joint 调试快照：`Physics2DWorld::joints()` 返回运行时/组件 joint 的
+  world anchor、world axis、kind 和 length；编辑器 viewport 绘制 `Joint2D`
+  anchor 连线、anchor 手柄和选中高亮，PIE 下绘制 runtime joint（红色），
+  并可通过 View → 2D physics gizmos 开关。
+- Sprite 自动碰撞形状：`inspectSpritePhysicsShape` 报告规范化点数量、三角形
+  数量、合并后的凸部分数量（`convexPartCount`）、凹凸状态和建议上限；运行时
+  先合并相邻三角形为凸 polygon fixture，再按剩余三角形/凸块生成 Box2D shape。Sprite Editor 显示 `凸部分/上限/建议` 和凹凸警告；点上限
+  4096，建议不超过 256。编辑器可从 `SpriteRenderer` rect 内的 alpha 通道生成
+  physics shape：默认 alpha 阈值 128、简化容差 0.5 px、最多 256 点；
+  4 连通 alpha 分量按像素数排序，`componentIndex=0` 取最大分量，可切换其他
+  分量并保留其外轮廓（洞仍忽略）；生成结果进入现有 Undo/Apply 路径。离线检查/分解可用
+  `py -3 tools/sprite_shape_decomposer.py --input=shape.json`，输出每个凸部分
+  （相邻凸三角形会合并，优先选择周长增量最小的合并）、`triangleCount`、
+  `partCount` 和警告。
 
-首版未包含：完整车辆装配、单向平台和完整层碰撞矩阵、连续碰撞调参面板、
-2D 关节编辑器可视化、离线 sprite 凹凸分解工具。它们不影响现有的 3D Jolt 路径。
+首版未包含：连续碰撞调参面板和 2D 关节编辑器可视化；它们不影响现有的 3D
+Jolt 路径。
 
 ## 2. 依赖、单位与构建
 
@@ -59,6 +85,7 @@ struct Collider2D {
     float restitution;
     std::uint32_t layer;
     std::uint32_t mask;
+    bool oneWay;
 };
 
 struct Joint2D {
@@ -87,12 +114,15 @@ struct Joint2D {
 - Box：`size` 为全尺寸，Box2D half extents；支持 `offset`。
 - Circle：`radius`；支持 `offset`。
 - Capsule：沿局部 Y 轴，`radius` 为半径，`size.y` 控制两圆心的距离。
-- Polygon：`points` 为局部坐标，先用 `b2ComputeHull` 取凸包；有效顶点上限
-  由 Box2D 固定为 8；退化或不足 3 点回退为 Box。
-- Edge：取前两个 `points` 作为静态线段；无质量。
+- Polygon：`points` 为局部坐标；简单多边形先做耳切三角化，再把相邻三角形
+  合并为最多 8 顶点的凸块，支持凹形和超过 8 个点；无效/退化或不足 3 点回退
+  到凸包/Box。
+- Edge：按 `points` 顺序创建静态折线，每对相邻点生成一个线段 fixture；
+  不自动闭合；无质量。
 - Sprite：优先使用 `MeshCollision` 的三角形列表（由
-  `SpriteResolveSystem` 从 `SpriteView::physicsShape` 烘焙），每个三角形
-  生成一个凸多边形 fixture；缺失时回退整张 rect。
+  `SpriteResolveSystem` 从 `SpriteView::physicsShape` 烘焙）；相邻三角形在
+  运行时合并为最多 8 顶点的凸多边形 fixture，减少 fixture 数量，无法合并时
+  保留三角形；缺失时回退整张 rect。
 - 只有 `RigidBody2D`、没有 `Collider2D` 的 SpriteRenderer 会自动触发
   同一 `MeshCollision` 烘焙；有显式 `Collider2D` 时以显式形状为准。
 
@@ -110,8 +140,9 @@ MeshRenderer/CompoundCollider，并且满足以下之一：
 每个 `Physics2DWorld::step`：
 
 1. 扫描 `LocalTransform + (RigidBody2D | Collider2D)`。
-2. 以组件配置、polygon 点和 `MeshCollision` revision/vertices/indices 计算
-   hash；配置变化时销毁并重建 body/fixture。
+2. 分别计算 body 配置 hash 和 collider shape/mesh hash；body 配置变化时销毁并
+   重建 body，shape（尺寸、points、材料、mask、`MeshCollision` 等）变化时在同一
+   body 上重建 fixture 并唤醒 body，保留动态刚体的线速度/角速度。
 3. 新建 body 时写入用户 data（实体 `PersistentId.value`），创建全部 fixture；
    Dynamic body 按 `RigidBody2D.mass` 重标定总质量。
 4. 外部修改 `LocalTransform` 时通过 `b2Body_SetTransform` 同步；Dynamic 模拟
@@ -120,17 +151,27 @@ MeshRenderer/CompoundCollider，并且满足以下之一：
 6. 移除已删除组件/实体对应的 body 和 joint。
 
 `Collider2D.layer` 映射到 Box2D 64-bit category 的低位（`1 << (layer & 63)`），
-`mask` 映射到 32-bit mask；查询使用 `layerMask` 作为查询 mask。sensor 仍可
-产生 `Physics2DContact.sensor=true`，但不产生实体碰撞响应。
+`mask` 映射到 32-bit mask；查询使用 `layerMask` 作为查询 mask。世界级
+`setLayerCollision`/`layerCollision` 维护对称 32×32 矩阵，最终 shape mask 为
+`collider.mask & layerMasks[collider.layer]`；矩阵变更时原地调用
+`b2Shape_SetFilter` 更新受影响 body 的 shape，不销毁 body/joint。sensor 仍可
+产生 `Physics2DContact.sensor=true`，但不产生实体碰撞响应。`createVehicle`
+要求 chassis/wheel body 已完成一次 step，wheel 配置的本地锚点、悬挂轴、
+spring/limit/motor 和 `drive` 会生成独立 Wheel joints；`setVehicleMotor`
+只更新 `drive` 轮，`destroyVehicle` 删除全部装配 joint。
 
 ### 5.1 C# API
 
 `Hobi.Scripting.Physics2D` 暴露 `Raycast`、`AddForce`、`AddImpulse`、
-`SetLinearVelocity`、`TryGetLinearVelocity`、`CreateJoint`/`DestroyJoint`/
-`HasJoint` 和 `ContactCount`/`TryGetContact`。C# 组件桥还支持
-`RigidBody2D`、`Collider2D`、`Joint2D` 的 `Entity.Get/TryGet/Set/Has`；
-`Collider2D` 通过固定 256 点的 `PointCount` + `GetPoint/SetPoint` 访问 polygon
-点；`Joint2D.Connected` 是 `PersistentId`（`ulong`）。
+`SetLinearVelocity`、`TryGetLinearVelocity`、`SetLayerCollision`/
+`GetLayerCollision`、`CreateVehicle`/`SetVehicleMotor`/`HasVehicle`/
+`DestroyVehicle`、`CreateJoint`/`DestroyJoint`/`HasJoint` 和
+`ContactCount`/`TryGetContact`。C# 组件桥还支持
+`RigidBody2D`、`Collider2D`、`Joint2D`、`WheeledVehicle2D` 的
+`Entity.Get/TryGet/Set/Has`；`Collider2D` 通过固定 256 点的 `PointCount` +
+`GetPoint/SetPoint` 访问 polygon 点；`WheeledVehicle2D` 通过 `WheelCount` +
+`GetWheel/SetWheel` 访问最多 32 个 wheel；`Joint2D.Connected` 是
+`PersistentId`（`ulong`）。
 - `Character2D.Move` 使用 Box2D capsule mover 查询，处理重力、地面法线、陡坡和
   `b2World_CastMover` 防穿透；站在运动平台上时把平台速度叠加到角色位移。
   `Character2D.Teleport` 清除角色速度缓存。角色实体需要有 `LocalTransform`，
@@ -155,11 +196,14 @@ solid contact 的 `normalImpulse` 是当前 step manifold 各接触点
   - 29 `RigidBody2DComponent`
   - 30 `Collider2DComponent`
   - 31 `Joint2DComponent`
+  - 32 `WheeledVehicle2DComponent`
 - `SpriteRendererComponent` 的 S4A extension v2 不受影响。
 - `Collider2DComponent.points` 上限 256；编码时校验，解码时检查 payload
   长度和上限。
-- 场景/Prefab 的 `Joint2D.connected` 通过 `PersistentId` 重映射；旧场景没有
-  这些类型时行为不变。
+- `Collider2DComponent.one_way` 追加在组件 payload 末尾；解码旧 payload 时缺省
+  为 false，因此旧场景/Prefab 不需要迁移。
+- 场景/Prefab 的 `Joint2D.connected` 和 `WheeledVehicle2D.wheels[].wheel`
+  通过 `PersistentId` 重映射；旧场景没有这些类型时行为不变。
 
 ## 7. 测试
 
@@ -167,26 +211,53 @@ solid contact 的 `normalImpulse` 是当前 step manifold 各接触点
 - Hobi `hbn.physics2d.*`：
   - 动态 Box 落到静态地面、统计、layer raycast、solid Begin/Stay 和法线冲量；
   - layer mask 穿透、sensor 接触及 Begin/Stay/End 事件；
-  - Polygon 碰撞、Distance 关节；
-  - 无 `Collider2D` 时使用烘焙 `MeshCollision`。
+  - 单向平台从上方阻挡、从下方穿过；
+  - 层碰撞矩阵关闭/开启后的穿透、filter 更新与默认全互通；
+  - Polygon 碰撞、Distance 关节；凹 L 形 Polygon 分解为 2 个凸块且不填充缺口，
+    10 顶点凸多边形分解为多个不超过 8 顶点的 fixture；7 顶点凹多边形按最小
+    周长增量合并为 2 个凸块；Edge 折线按相邻点创建多个 segment fixture。
+  - 无 `Collider2D` 时使用烘焙 `MeshCollision`；正方形两个三角形合并为单个
+    fixture，凹 L 形保持 2 个凸块而不合并非凸并集；mesh revision/顶点变化或
+    Collider2D shape 参数变化时保留 body 速度并重建 fixture。
 - Hobi scene：`scene/prefab round-trips 2d physics components` 覆盖场景与
-  Prefab 往返、字段和 `connected` 重映射。
+  Prefab 往返、字段、wheel 引用和 `connected` 重映射；
+  `sprite physics shape reports convex parts and point limits` 覆盖三角形/凸部分
+  数量、凹形警告、空形状 fallback、4096 点上限和归一化校验；
+  `sprite physics shape ignores duplicate contour points` 覆盖闭合/重复点清理后
+  的三角化索引与 MeshCollision 顶点一致性；
+  `sprite alpha contour ...` 覆盖最大/指定分量、凹形轮廓、点预算和空 alpha 错误。
 - Hobi editor：`editor inspector round-trips 2d physics components` 覆盖 2D
-  Inspector 读写、polygon 点校验与组件增删。
+  Inspector 读写、polygon 点校验与组件增删；
+  `sprite editor generates a physics shape from alpha` 覆盖编辑器从纹理像素生成
+  physics shape 及 Undo。
 - Hobi script：`script physics2d api delegates raycast and body operations`
   覆盖 C# `Physics2D` raycast、force/impulse/velocity、runtime joint、
   contact/contact event 和 host callback 参数；
   `managed entity APIs read/write transforms and queue destruction` 覆盖
-  `RigidBody2D`/`Collider2D`/`Joint2D`
-  组件桥和 `Collider2D` 固定点读写。
+  `RigidBody2D`/`Collider2D`/`Joint2D`/`WheeledVehicle2D` 组件桥、
+  `Collider2D` 固定点读写和 `WheeledVehicle2D` wheel 数组读写；C# 层矩阵调用
+  覆盖设置/查询/越界拒绝，C# 车辆调用覆盖 wheel 参数、Create/Has/SetMotor/
+  Destroy 操作。
+- Hobi `physics2d runtime joint api creates queries and destroys` 额外覆盖
+  `Physics2DWorld::joints()` 的 world anchor/kind/runtime 快照；editor viewport
+  在 `syncEditorScene` 中用 `Joint2D` 绘制调试连线。
 - Hobi `physics2d runtime joint api creates queries and destroys` 覆盖原生
-  runtime joint 的创建、查询、重复创建拒绝、step 保留和销毁。
+  runtime joint 的创建、查询、重复创建拒绝、step 保留和销毁，以及
+  `joints()` 的 world debug 快照。
 - Hobi `physics2d wheel joint drives a dynamic wheel` 覆盖 Wheel 关节创建、
   垂直悬挂轴、motor 驱动、旋转写回和销毁。
 - Hobi `physics2d kinematic character moves and lands` 覆盖 capsule mover
   水平移动、重力落地、ground normal、jump 离开地面和 `Character2D` state。
 - Hobi `physics2d kinematic platform carries character` 覆盖 Kinematic 平台
   transform 写回、角色地面速度携带和 `GroundVelocity` state。
+- Hobi `physics2d one-way platform blocks from above and passes from below`
+  覆盖动态刚体在单向平台上的落地和下方穿越。
+- Hobi `physics2d layer matrix filters collisions and updates filters` 覆盖
+  `setLayerCollision`/`layerCollision`、对称性、矩阵关闭后穿透和恢复后落地。
+- Hobi `physics2d vehicle assembly drives wheel joints` 覆盖 chassis/wheel
+  body 校验、Wheel joints 装配、驱动电机、joint 统计和销毁；
+  `physics2d vehicle component assembles and removes wheel joints` 覆盖
+  `WheeledVehicle2D` 组件自动装配和移除。
 - `game --headless --frames=3 --no-audio` 验证 `game.physics2d` FixedUpdate
   初始化与退出。
 - `hobi_editor --pie --frames=2` 验证 PIE 的 3D/2D physics world 初始化、step
@@ -197,6 +268,5 @@ solid contact 的 `normalImpulse` 是当前 step manifold 各接触点
 
 ## 8. 后续
 
-1. 车辆装配、单向平台和更完整的层碰撞矩阵。
-2. 2D joint 可视化。
-3. 为 sprite 自动形状增加凹凸分解的显式限制提示和离线工具。
+1. 当前可逐个选择 alpha 分量生成单形状；后续可评估一次生成多个 collider，以及
+   更高质量的近似凸分解。

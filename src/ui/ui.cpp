@@ -1,3 +1,4 @@
+#include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/profile.hpp>
 #include <hbn/ui/ui_service.hpp>
 
@@ -5,6 +6,10 @@
 #include <hbn/input/input.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/ui_renderer.hpp>
+
+#if defined(HBN_UI_HAS_ASSET)
+#include <hbn/asset/asset.hpp>
+#endif
 
 #include <tracy/Tracy.hpp>
 
@@ -38,6 +43,7 @@
 #include <RmlUi/Core/Elements/ElementFormControlInput.h>
 #include <RmlUi/Core/Elements/ElementFormControlTextArea.h>
 #include <RmlUi/Core/EventListener.h>
+#include <RmlUi/Core/Factory.h>
 #include <RmlUi/Core/FileInterface.h>
 #include <RmlUi/Core/Input.h>
 #include <RmlUi/Core/RenderInterface.h>
@@ -415,24 +421,45 @@ Rml::Input::KeyIdentifier toRmlKey(UiKey key) {
 }
 
 class UiFileInterface final : public Rml::FileInterface {
+    struct OpenFile {
+        std::unique_ptr<std::ifstream> stream;
+#if defined(HBN_UI_HAS_ASSET)
+        std::unique_ptr<hbn::asset::RawAssetReader> reader;
+#endif
+        std::uint64_t position = 0;
+    };
+
   public:
     void setRoot(std::filesystem::path root) { root_ = std::move(root); }
+    void setAssetService(hbn::asset::AssetService* service) noexcept { assetService_ = service; }
 
     Rml::FileHandle Open(const Rml::String& path) override {
-        std::filesystem::path resolved(path);
+        const std::filesystem::path requested(path);
+#if defined(HBN_UI_HAS_ASSET)
+        if (requested.is_relative() && assetService_ != nullptr) {
+            auto reader = assetService_->openRaw(std::string_view(path.data(), path.size()));
+            if (reader != nullptr && reader->valid()) {
+                auto file = std::make_unique<OpenFile>();
+                file->reader = std::move(reader);
+                return reinterpret_cast<Rml::FileHandle>(file.release());
+            }
+        }
+#endif
+        std::filesystem::path resolved = requested;
         if (resolved.is_relative() && !root_.empty()) {
             resolved = root_ / resolved;
         }
-        auto stream = std::make_unique<std::ifstream>(resolved, std::ios::binary);
-        if (!stream->is_open()) {
+        auto file = std::make_unique<OpenFile>();
+        file->stream = std::make_unique<std::ifstream>(resolved, std::ios::binary);
+        if (!file->stream->is_open()) {
             return 0;
         }
-        return reinterpret_cast<Rml::FileHandle>(stream.release());
+        return reinterpret_cast<Rml::FileHandle>(file.release());
     }
 
     void Close(Rml::FileHandle file) override {
         if (file != 0) {
-            delete reinterpret_cast<std::ifstream*>(file);
+            delete reinterpret_cast<OpenFile*>(file);
         }
     }
 
@@ -440,37 +467,91 @@ class UiFileInterface final : public Rml::FileInterface {
         if (file == 0) {
             return 0;
         }
-        auto* stream = reinterpret_cast<std::ifstream*>(file);
-        stream->read(static_cast<char*>(buffer), static_cast<std::streamsize>(size));
-        return static_cast<std::size_t>(stream->gcount());
+        auto* open = reinterpret_cast<OpenFile*>(file);
+        if (open->stream != nullptr) {
+            open->stream->read(static_cast<char*>(buffer), static_cast<std::streamsize>(size));
+            return static_cast<std::size_t>(open->stream->gcount());
+        }
+#if defined(HBN_UI_HAS_ASSET)
+        if (open->reader != nullptr) {
+            const std::uint64_t total = open->reader->size();
+            if (open->position >= total) {
+                return 0;
+            }
+            const std::size_t remaining = static_cast<std::size_t>(total - open->position);
+            const std::size_t count = std::min(size, remaining);
+            if (count == 0) {
+                return 0;
+            }
+            std::string error;
+            if (!open->reader->read(open->position,
+                                    std::span<std::byte>(static_cast<std::byte*>(buffer), count),
+                                    &error)) {
+                return 0;
+            }
+            open->position += count;
+            return count;
+        }
+#endif
+        return 0;
     }
 
     bool Seek(Rml::FileHandle file, long offset, int origin) override {
         if (file == 0) {
             return false;
         }
-        auto* stream = reinterpret_cast<std::ifstream*>(file);
-        stream->clear();
-        std::ios_base::seekdir direction = std::ios_base::beg;
-        if (origin == SEEK_CUR) {
-            direction = std::ios_base::cur;
-        } else if (origin == SEEK_END) {
-            direction = std::ios_base::end;
+        auto* open = reinterpret_cast<OpenFile*>(file);
+        if (open->stream != nullptr) {
+            open->stream->clear();
+            std::ios_base::seekdir direction = std::ios_base::beg;
+            if (origin == SEEK_CUR) {
+                direction = std::ios_base::cur;
+            } else if (origin == SEEK_END) {
+                direction = std::ios_base::end;
+            }
+            open->stream->seekg(static_cast<std::streamoff>(offset), direction);
+            return static_cast<bool>(*open->stream);
         }
-        stream->seekg(static_cast<std::streamoff>(offset), direction);
-        return static_cast<bool>(*stream);
+#if defined(HBN_UI_HAS_ASSET)
+        if (open->reader != nullptr) {
+            std::int64_t base = 0;
+            if (origin == SEEK_CUR) {
+                base = static_cast<std::int64_t>(open->position);
+            } else if (origin == SEEK_END) {
+                base = static_cast<std::int64_t>(open->reader->size());
+            }
+            const std::int64_t target = base + static_cast<std::int64_t>(offset);
+            const std::int64_t end = static_cast<std::int64_t>(open->reader->size());
+            if (target < 0 || target > end) {
+                return false;
+            }
+            open->position = static_cast<std::uint64_t>(target);
+            return true;
+        }
+#endif
+        return false;
     }
 
     std::size_t Tell(Rml::FileHandle file) override {
         if (file == 0) {
             return 0;
         }
-        const auto position = reinterpret_cast<std::ifstream*>(file)->tellg();
-        return position < 0 ? 0 : static_cast<std::size_t>(position);
+        auto* open = reinterpret_cast<OpenFile*>(file);
+        if (open->stream != nullptr) {
+            const auto position = open->stream->tellg();
+            return position < 0 ? 0 : static_cast<std::size_t>(position);
+        }
+#if defined(HBN_UI_HAS_ASSET)
+        if (open->reader != nullptr) {
+            return static_cast<std::size_t>(open->position);
+        }
+#endif
+        return 0;
     }
 
   private:
     std::filesystem::path root_;
+    hbn::asset::AssetService* assetService_ = nullptr;
 };
 
 struct UiGeometry {
@@ -917,6 +998,16 @@ class UiClickDelegatedListener final : public Rml::EventListener {
 
 } // namespace
 
+struct UiLoadedDocument {
+    UiDocumentHandle handle = 0;
+    void* document = nullptr;
+    bool fromMemory = false;
+    bool show = true;
+    std::string path;
+    std::string rml;
+    std::string source;
+};
+
 struct UiService::Impl {
     bool initialized = false;
     UiConfig config;
@@ -927,7 +1018,9 @@ struct UiService::Impl {
     std::unordered_map<std::string, std::string> strings;
     mutable std::unordered_set<std::string> missingStrings;
     hbn::l10n::LocalizationService* localization = nullptr;
-    std::vector<std::pair<UiDocumentHandle, void*>> documents;
+    hbn::asset::AssetService* assetService = nullptr;
+    std::vector<UiLoadedDocument> documents;
+    std::vector<std::string> loadedFonts;
     hbn::InputService* input = nullptr;
     std::array<bool, kUiKeyCount> lastKeys{};
     std::uint8_t lastButtons = 0;
@@ -1173,6 +1266,7 @@ struct UiService::Impl {
     }
 
     void renderFrame(std::uint16_t frameWidth, std::uint16_t frameHeight) {
+        HBN_PROFILE_SCOPE("UiService::render", hbn::profile::ProfileCategory::UI);
         if (context == nullptr || uiRenderer == nullptr) {
             return;
         }
@@ -1181,15 +1275,55 @@ struct UiService::Impl {
         uiRenderer->endFrame();
     }
 
-    Rml::ElementDocument* findDocument(const UiDocumentHandle handle) const {
-        for (const auto& entry : documents) {
-            if (entry.first == handle) {
-                return static_cast<Rml::ElementDocument*>(entry.second);
+    UiLoadedDocument* findRecord(const UiDocumentHandle handle) {
+        for (UiLoadedDocument& entry : documents) {
+            if (entry.handle == handle) {
+                return &entry;
             }
         }
         return nullptr;
     }
+
+    const UiLoadedDocument* findRecord(const UiDocumentHandle handle) const {
+        for (const UiLoadedDocument& entry : documents) {
+            if (entry.handle == handle) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    Rml::ElementDocument* findDocument(const UiDocumentHandle handle) const {
+        const UiLoadedDocument* record = findRecord(handle);
+        return record == nullptr ? nullptr : static_cast<Rml::ElementDocument*>(record->document);
+    }
 #endif
+
+    bool loadFontFile(std::string_view path, std::string_view family, bool fallbackFace) {
+#if defined(HBN_HAS_RMLUI)
+        if (path.empty()) {
+            return false;
+        }
+        const Rml::String rmlPath(path.data(), path.size());
+        const bool loaded =
+            family.empty() ? Rml::LoadFontFace(rmlPath, fallbackFace)
+                           : Rml::LoadFontFace(rmlPath, Rml::String(family.data(), family.size()),
+                                               Rml::Style::FontStyle::Normal,
+                                               Rml::Style::FontWeight::Normal, fallbackFace);
+        if (loaded) {
+            const std::string key(path);
+            if (std::find(loadedFonts.begin(), loadedFonts.end(), key) == loadedFonts.end()) {
+                loadedFonts.push_back(key);
+            }
+        }
+        return loaded;
+#else
+        (void)path;
+        (void)family;
+        (void)fallbackFace;
+        return false;
+#endif
+    }
 
     bool canAutoLocalize() const noexcept {
         if (!strings.empty()) {
@@ -1230,6 +1364,7 @@ struct UiService::Impl {
 
         files = std::make_unique<UiFileInterface>();
         files->setRoot(config.root);
+        files->setAssetService(assetService);
         system = std::make_unique<UiSystemInterface>();
         renderer = std::make_unique<UiRenderInterface>();
         Rml::SetFileInterface(files.get());
@@ -1246,16 +1381,18 @@ struct UiService::Impl {
         }
         rmlInitialized = true;
 
-        if (!config.font.empty() && !Rml::LoadFontFace(toRml(config.font), toRml(config.fontFamily),
-                                                       Rml::Style::FontStyle::Normal,
-                                                       Rml::Style::FontWeight::Normal, true)) {
+        loadedFonts.clear();
+        if (!config.font.empty() && !loadFontFile(config.font, config.fontFamily, true)) {
             HBN_LOG_WARN(kCategory) << "failed to load UI font: " << config.font;
         }
         if (!config.fallbackFont.empty() &&
-            !Rml::LoadFontFace(toRml(config.fallbackFont), toRml(config.fallbackFamily),
-                               Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal,
-                               true)) {
+            !loadFontFile(config.fallbackFont, config.fallbackFamily, true)) {
             HBN_LOG_WARN(kCategory) << "failed to load UI fallback font: " << config.fallbackFont;
+        }
+        for (const std::string& path : config.fonts) {
+            if (!path.empty() && !loadFontFile(path, {}, true)) {
+                HBN_LOG_WARN(kCategory) << "failed to load UI font list entry: " << path;
+            }
         }
 
         context = Rml::CreateContext("hbn.ui", Rml::Vector2i(width, height));
@@ -1299,17 +1436,17 @@ struct UiService::Impl {
         if (renderer != nullptr) {
             renderer->setTarget(nullptr);
         }
-#endif
         if (renderDevice != nullptr) {
             renderDevice->setOverlayCallback({});
         }
         renderDevice = nullptr;
         uiRenderer = nullptr;
+#endif
     }
 
     void shutdown() {
-        detachInput();
 #if defined(HBN_HAS_RMLUI)
+        detachInput();
         documents.clear();
         dataValues.clear();
         dataModelHandle = {};
@@ -1328,6 +1465,7 @@ struct UiService::Impl {
             Rml::SetSystemInterface(nullptr);
             Rml::SetRenderInterface(nullptr);
         }
+        clickListeners.clear();
         detachRenderDevice();
         files.reset();
         system.reset();
@@ -1338,7 +1476,9 @@ struct UiService::Impl {
 #endif
         strings.clear();
         missingStrings.clear();
+        loadedFonts.clear();
         localization = nullptr;
+        assetService = nullptr;
         nextDocument = 1;
         elapsed = 0.0;
         initialized = false;
@@ -1386,6 +1526,10 @@ bool UiService::attachRenderDevice(hbn::render::RenderDevice& device, std::strin
 
 void UiService::detachRenderDevice() { impl_->detachRenderDevice(); }
 
+UiDocumentHandle UiService::latestDocument() const noexcept {
+    return impl_->documents.empty() ? 0 : impl_->documents.back().handle;
+}
+
 UiDocumentHandle UiService::loadDocument(std::string_view path, bool show, std::string* error) {
 #if !defined(HBN_HAS_RMLUI)
     (void)path;
@@ -1411,7 +1555,12 @@ UiDocumentHandle UiService::loadDocument(std::string_view path, bool show, std::
         document->Show(Rml::ModalFlag::None, Rml::FocusFlag::Auto, Rml::ScrollFlag::None);
     }
     const UiDocumentHandle handle = impl_->nextDocument++;
-    impl_->documents.emplace_back(handle, document);
+    UiLoadedDocument record;
+    record.handle = handle;
+    record.document = document;
+    record.show = show;
+    record.path = std::string(path);
+    impl_->documents.push_back(std::move(record));
     if (impl_->canAutoLocalize()) {
         applyLocalization(handle);
     }
@@ -1445,7 +1594,14 @@ UiDocumentHandle UiService::loadDocumentFromMemory(std::string_view rml, std::st
         document->Show(Rml::ModalFlag::None, Rml::FocusFlag::Auto, Rml::ScrollFlag::None);
     }
     const UiDocumentHandle handle = impl_->nextDocument++;
-    impl_->documents.emplace_back(handle, document);
+    UiLoadedDocument record;
+    record.handle = handle;
+    record.document = document;
+    record.fromMemory = true;
+    record.show = show;
+    record.rml = std::string(rml);
+    record.source = std::string(source);
+    impl_->documents.push_back(std::move(record));
     if (impl_->canAutoLocalize()) {
         applyLocalization(handle);
     }
@@ -1466,15 +1622,21 @@ void UiService::unloadDocument(UiDocumentHandle document) {
         impl_->context->UnloadDocument(value);
     }
 #endif
-    impl_->documents.erase(
-        std::remove_if(impl_->documents.begin(), impl_->documents.end(),
-                       [document](const auto& entry) { return entry.first == document; }),
-        impl_->documents.end());
+    impl_->documents.erase(std::remove_if(impl_->documents.begin(), impl_->documents.end(),
+                                          [document](const UiLoadedDocument& entry) {
+                                              return entry.handle == document;
+                                          }),
+                           impl_->documents.end());
 }
 
 void UiService::setVisible(UiDocumentHandle document, bool visible) {
 #if defined(HBN_HAS_RMLUI)
-    Rml::ElementDocument* value = impl_->findDocument(document);
+    UiLoadedDocument* record = impl_->findRecord(document);
+    if (record == nullptr) {
+        return;
+    }
+    record->show = visible;
+    auto* value = static_cast<Rml::ElementDocument*>(record->document);
     if (value == nullptr) {
         return;
     }
@@ -1488,6 +1650,128 @@ void UiService::setVisible(UiDocumentHandle document, bool visible) {
     (void)visible;
 #endif
 }
+
+bool UiService::reloadDocuments(std::string* error) {
+#if !defined(HBN_HAS_RMLUI)
+    impl_->fail(error, "RmlUi is unavailable");
+    return false;
+#else
+    if (!impl_->initialized || impl_->context == nullptr) {
+        impl_->fail(error, "UiService is not initialized");
+        return false;
+    }
+
+    const std::vector<UiLoadedDocument> sources = impl_->documents;
+    impl_->releaseFrameInput();
+    for (const UiLoadedDocument& entry : impl_->documents) {
+        auto* document = static_cast<Rml::ElementDocument*>(entry.document);
+        if (document != nullptr) {
+            impl_->context->UnloadDocument(document);
+        }
+    }
+    impl_->documents.clear();
+    impl_->context->Update();
+    impl_->clickListeners.clear();
+    if (impl_->renderer != nullptr) {
+        Rml::ReleaseTextures(impl_->renderer.get());
+        Rml::ReleaseCompiledGeometry(impl_->renderer.get());
+    }
+    Rml::Factory::ClearStyleSheetCache();
+    Rml::Factory::ClearTemplateCache();
+
+    std::vector<UiLoadedDocument> loaded;
+    loaded.reserve(sources.size());
+    std::string firstError;
+    for (const UiLoadedDocument& source : sources) {
+        Rml::ElementDocument* document = nullptr;
+        if (source.fromMemory) {
+            document = impl_->context->LoadDocumentFromMemory(Rml::String(source.rml),
+                                                              Rml::String(source.source));
+        } else {
+            document = impl_->context->LoadDocument(Rml::String(source.path));
+        }
+        if (document == nullptr) {
+            if (firstError.empty()) {
+                const std::string& name = source.fromMemory ? source.source : source.path;
+                firstError = "RmlUi failed to reload document: " + name;
+            }
+            continue;
+        }
+        if (source.show) {
+            document->Show(Rml::ModalFlag::None, Rml::FocusFlag::Auto, Rml::ScrollFlag::None);
+        } else {
+            document->Hide();
+        }
+        UiLoadedDocument record = source;
+        record.document = document;
+        loaded.push_back(std::move(record));
+    }
+    impl_->documents = std::move(loaded);
+    if (impl_->canAutoLocalize()) {
+        for (const UiLoadedDocument& entry : impl_->documents) {
+            if (!applyLocalization(entry.handle)) {
+                if (firstError.empty()) {
+                    firstError = "failed to apply localization while reloading UI";
+                }
+                break;
+            }
+        }
+    }
+    impl_->context->Update();
+
+    if (!firstError.empty()) {
+        impl_->fail(error, std::move(firstError));
+        return false;
+    }
+    if (impl_->config.onLocaleChanged) {
+        impl_->config.onLocaleChanged();
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+#endif
+}
+
+bool UiService::loadFonts(std::span<const std::string> fontPaths, std::string* error) {
+#if !defined(HBN_HAS_RMLUI)
+    (void)fontPaths;
+    impl_->fail(error, "RmlUi is unavailable");
+    return false;
+#else
+    if (!impl_->initialized || impl_->context == nullptr) {
+        impl_->fail(error, "UiService is not initialized");
+        return false;
+    }
+    bool loaded = true;
+    std::string firstError;
+    for (const std::string& path : fontPaths) {
+        if (path.empty()) {
+            continue;
+        }
+        if (std::find(impl_->loadedFonts.begin(), impl_->loadedFonts.end(), path) !=
+            impl_->loadedFonts.end()) {
+            continue;
+        }
+        if (!impl_->loadFontFile(path, {}, true)) {
+            loaded = false;
+            if (firstError.empty()) {
+                firstError = "failed to load UI font: " + path;
+            }
+        }
+    }
+    if (!loaded) {
+        impl_->fail(error, std::move(firstError));
+        return false;
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+#endif
+}
+
+std::vector<std::string> UiService::loadedFonts() const { return impl_->loadedFonts; }
 
 bool UiService::onClick(UiDocumentHandle document, std::string_view elementId,
                         std::function<void()> callback) {
@@ -1579,6 +1863,7 @@ void UiService::setScale(float scale) {
 
 void UiService::update(double deltaSeconds) {
     ZoneNamedN(hbnUiUpdateZone, "UiService::update", hbn::profile::tracyEnabled());
+    HBN_PROFILE_SCOPE("UiService::update", hbn::profile::ProfileCategory::UI);
     impl_->elapsed += std::max(deltaSeconds, 0.0);
 #if defined(HBN_HAS_RMLUI)
     if (impl_->system != nullptr) {
@@ -1625,14 +1910,20 @@ bool UiService::dispatchInput(const UiInputEvent& event) {
 }
 
 void UiService::attachInput(hbn::InputService& input) {
+#if defined(HBN_HAS_RMLUI)
     if (impl_->input == &input) {
         return;
     }
     impl_->detachInput();
+#endif
     impl_->input = &input;
 }
 
-void UiService::detachInput() { impl_->detachInput(); }
+void UiService::detachInput() {
+#if defined(HBN_HAS_RMLUI)
+    impl_->detachInput();
+#endif
+}
 
 bool UiService::pollInput() {
 #if !defined(HBN_HAS_RMLUI)
@@ -1677,6 +1968,13 @@ bool UiService::textInputFocused() const {
 }
 
 bool UiService::loadLocalization(std::string_view json, std::string* error) {
+#if !defined(HBN_HAS_RMLUI)
+    (void)json;
+    if (error != nullptr) {
+        *error = "RmlUi is unavailable";
+    }
+    return false;
+#else
     std::unordered_map<std::string, std::string> parsed;
     if (!parseLocalization(json, parsed, error)) {
         return false;
@@ -1687,6 +1985,7 @@ bool UiService::loadLocalization(std::string_view json, std::string* error) {
         error->clear();
     }
     return true;
+#endif
 }
 
 std::string UiService::localize(std::string_view key) const {
@@ -1816,6 +2115,30 @@ bool UiService::applyLocalization(UiDocumentHandle document) {
 #endif
 }
 
+bool UiService::attachAssetService(hbn::asset::AssetService& service) {
+#if !defined(HBN_UI_HAS_ASSET)
+    (void)service;
+    return false;
+#else
+    impl_->assetService = &service;
+#if defined(HBN_HAS_RMLUI)
+    if (impl_->files != nullptr) {
+        impl_->files->setAssetService(impl_->assetService);
+    }
+#endif
+    return true;
+#endif
+}
+
+void UiService::detachAssetService() {
+    impl_->assetService = nullptr;
+#if defined(HBN_HAS_RMLUI)
+    if (impl_->files != nullptr) {
+        impl_->files->setAssetService(nullptr);
+    }
+#endif
+}
+
 bool UiService::attachLocalization(hbn::l10n::LocalizationService& service) {
 #if !defined(HBN_UI_HAS_L10N)
     (void)service;
@@ -1838,8 +2161,8 @@ bool UiService::refreshLocalization() {
     if (!impl_->canAutoLocalize()) {
         return true;
     }
-    for (const auto& entry : impl_->documents) {
-        if (!applyLocalization(entry.first)) {
+    for (const UiLoadedDocument& entry : impl_->documents) {
+        if (!applyLocalization(entry.handle)) {
             return false;
         }
     }

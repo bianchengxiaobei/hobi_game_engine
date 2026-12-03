@@ -276,6 +276,7 @@ struct EditorCollider2DSettings {
     float restitution = 0.0F;
     std::uint32_t layer = 0;
     std::uint32_t mask = 0xffffffffU;
+    bool oneWay = false;
     bool present = false;
 };
 
@@ -295,6 +296,28 @@ struct EditorJoint2DSettings {
     float frequency = 0.0F;
     float damping = 0.0F;
     bool collideConnected = false;
+    bool enabled = true;
+    bool present = false;
+};
+
+struct EditorWheeledVehicle2DWheelSettings {
+    std::uint64_t wheel = 0;
+    hbn::Vec2 anchorA{};
+    hbn::Vec2 anchorB{};
+    hbn::Vec2 axis{0.0F, 1.0F};
+    float frequency = 4.0F;
+    float damping = 0.7F;
+    bool enableLimit = false;
+    float minLimit = -1.0F;
+    float maxLimit = 1.0F;
+    bool enableMotor = true;
+    float maxMotorTorque = 1000.0F;
+    bool drive = true;
+};
+
+struct EditorWheeledVehicle2DSettings {
+    std::vector<EditorWheeledVehicle2DWheelSettings> wheels;
+    float motorSpeed = 0.0F;
     bool enabled = true;
     bool present = false;
 };
@@ -372,6 +395,11 @@ struct EditorAnimationBlendTreeSettings {
     float parameterY = 0.0F;
     bool enabled = false;
     bool synchronizePhase = true;
+    bool present = false;
+};
+
+struct EditorAnimationLODSettings {
+    hbn::AnimationLOD lod;
     bool present = false;
 };
 
@@ -527,6 +555,9 @@ class EditorInspector {
     bool readWheeledVehicle(hbn::PersistentId id, EditorWheeledVehicleSettings& vehicle) const;
     bool applyWheeledVehicle(hbn::PersistentId id, const EditorWheeledVehicleSettings& vehicle,
                              std::string* error = nullptr);
+    bool readWheeledVehicle2D(hbn::PersistentId id, EditorWheeledVehicle2DSettings& vehicle) const;
+    bool applyWheeledVehicle2D(hbn::PersistentId id, const EditorWheeledVehicle2DSettings& vehicle,
+                               std::string* error = nullptr);
     bool readRagdoll(hbn::PersistentId id, EditorRagdollSettings& ragdoll) const;
     bool applyRagdoll(hbn::PersistentId id, const EditorRagdollSettings& ragdoll,
                       std::string* error = nullptr);
@@ -539,6 +570,9 @@ class EditorInspector {
     bool applyAnimationBlendTree(hbn::PersistentId id,
                                  const EditorAnimationBlendTreeSettings& blendTree,
                                  std::string* error = nullptr);
+    bool readAnimationLOD(hbn::PersistentId id, EditorAnimationLODSettings& lod) const;
+    bool applyAnimationLOD(hbn::PersistentId id, const EditorAnimationLODSettings& lod,
+                           std::string* error = nullptr);
     bool readAnimationIK(hbn::PersistentId id, EditorAnimationIKSettings& ik) const;
     bool applyAnimationIK(hbn::PersistentId id, const EditorAnimationIKSettings& ik,
                           std::string* error = nullptr);

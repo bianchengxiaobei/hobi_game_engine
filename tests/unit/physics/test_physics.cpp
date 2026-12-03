@@ -448,6 +448,7 @@ TEST_CASE("physics compound collider overrides a single collider on the same bod
     capsulePart.size = {0.6F, 1.2F, 0.6F};
     const hbn::PersistentId body =
         createCompoundBody(world, false, {0.0F, 0.0F, 0.0F}, {boxPart, spherePart, capsulePart});
+    world.commands().flush(world.registry());
     const entt::entity entity = world.lookup(body);
     hbn::Collider collider;
     collider.shape = hbn::ColliderShape::Box;

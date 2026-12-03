@@ -105,6 +105,11 @@ bool runScriptBuild(const ScriptBuildRequest& request, ScriptBuildProcessResult&
         widen(request.configuration.empty() ? std::string("Release") : request.configuration));
     commandLine += L" --output ";
     commandLine += quoteArgument(std::filesystem::path(request.outputDirectory).wstring());
+    if (!request.scriptingAssemblyPath.empty()) {
+        commandLine += L" -p:HobiScriptingPath=";
+        commandLine +=
+            quoteArgument(std::filesystem::path(request.scriptingAssemblyPath).wstring());
+    }
     commandLine += L" --nologo";
 
     STARTUPINFOW startup{};

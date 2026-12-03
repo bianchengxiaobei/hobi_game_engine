@@ -54,6 +54,7 @@ bool ScriptCompiler::build(const ScriptCompileConfig& config, ScriptCompileResul
     request.outputDirectory = outputDirectory.string();
     request.configuration = config.configuration;
     request.dotnetExecutable = config.dotnetExecutable;
+    request.scriptingAssemblyPath = config.scriptingAssemblyPath;
 
     detail::ScriptBuildProcessResult process;
     if (!detail::runScriptBuild(request, process, error)) {

@@ -1,10 +1,14 @@
 ﻿#pragma once
 
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/sprite_geometry.hpp>
+#include <hbn/scene/sprite_skin.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace hbn::scene {
 
@@ -27,5 +31,20 @@ struct SpriteMaskRange {
 [[nodiscard]] std::uint8_t spriteMaskDepthFor(std::span<const SpriteMaskRange> masks,
                                               std::int32_t sortingLayer,
                                               std::int32_t sortingOrder) noexcept;
+
+struct SpriteMaskSourceQuad {
+    Vec4 rect{};
+    Vec4 uvRect{};
+    Vec3 boundsMin{};
+    Vec3 boundsMax{};
+    SpriteSkinQuad vertices{};
+    bool skinned = false;
+};
+
+[[nodiscard]] bool buildSpriteMaskSourceQuads(const SpriteGeometry& geometry,
+                                              const Mat4& worldMatrix,
+                                              std::span<const SpriteSkinQuad> skinnedQuads,
+                                              std::vector<SpriteMaskSourceQuad>& out,
+                                              std::string* error = nullptr);
 
 } // namespace hbn::scene

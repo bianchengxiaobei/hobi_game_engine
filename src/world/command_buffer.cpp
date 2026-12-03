@@ -153,6 +153,20 @@ void CommandBuffer::withComponent(PersistentId id, std::function<void(entt::enti
     });
 }
 
+void CommandBuffer::withComponent(PersistentId id,
+                                  std::function<void(entt::registry&, entt::entity)> fn) {
+    if (!fn || !id.valid()) {
+        return;
+    }
+    commands_.emplace_back([id, fn = std::move(fn)](entt::registry& registry) {
+        PersistentIdIndex& index = ensureIndex(registry);
+        const entt::entity entity = index.lookup(id);
+        if (entity != entt::null) {
+            fn(registry, entity);
+        }
+    });
+}
+
 void CommandBuffer::flush(entt::registry& registry) {
     std::vector<Command> pending = std::move(commands_);
     commands_.clear();

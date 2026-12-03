@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Hobi.Editor.UI;
 
 string context = """
@@ -37,6 +37,8 @@ string context = """
   "hasAnimation": true,
   "hasAnimationBlendTree": true,
   "hasAnimationIK": true,
+  "hasAnimationLOD": true,
+  "animationLODEnabled": true,
   "hasAnimationRig": true,
   "hasAnimationFootIK": true,
   "hasAnimationHandIK": true,
@@ -83,7 +85,7 @@ string[] expectedSections =
     "Selection", "Actions", "Entity", "Transform", "Script", "MeshRenderer",
     "SpriteRenderer", "SpriteMask", "Camera", "Light", "AudioSource",
     "AudioListener", "AudioReverbZone", "VideoPlayer", "Decal", "ReflectionProbe",
-    "LocalFog", "Morph", "Animation", "Animation BlendTree", "Animation IK",
+    "LocalFog", "Morph", "Animation", "Animation BlendTree", "Animation IK", "Animation LOD",
     "RigidBody", "Collider", "CompoundCollider", "Joint", "CharacterController",
     "NavAgent", "NavMeshVolume", "BehaviorTree", "WheeledVehicle", "Ragdoll",
     "VfxEmitter", "RigidBody2D", "Collider2D", "Joint2D", "Components",
@@ -101,7 +103,7 @@ string[] expectedActions =
     "apply-csharp-audio-listener", "apply-csharp-audio-reverb",
     "apply-csharp-decal", "apply-csharp-reflection-probe",
     "apply-csharp-local-fog", "apply-csharp-morph", "apply-csharp-animation",
-    "apply-csharp-blend-tree", "apply-csharp-animation-ik",
+    "apply-csharp-blend-tree", "apply-csharp-animation-ik", "apply-csharp-animation-lod",
     "apply-csharp-rigidbody", "apply-csharp-collider", "apply-csharp-compound",
     "apply-csharp-joint", "apply-csharp-character-controller",
     "apply-csharp-navagent", "apply-csharp-navvolume",
@@ -114,7 +116,7 @@ string[] expectedActions =
 
 string[] requiredRows =
 [
-    "csharp-script-prop-0", "csharp-ik-rig-present", "csharp-ragdoll-bone-count",
+    "csharp-script-prop-0", "csharp-ik-rig-present", "csharp-lod-enabled", "csharp-ragdoll-bone-count",
 ];
 
 bool failed = false;

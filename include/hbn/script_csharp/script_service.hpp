@@ -114,6 +114,10 @@ using ScriptPhysics2DRaycastCallback =
 using ScriptPhysics2DApplyCallback =
     std::function<bool(PersistentId target, ScriptPhysics2DOperation operation, Vec2 value)>;
 using ScriptPhysics2DVelocityCallback = std::function<bool(PersistentId target, Vec2& velocity)>;
+using ScriptPhysics2DLayerCollisionCallback =
+    std::function<bool(std::uint32_t layerA, std::uint32_t layerB, bool enabled)>;
+using ScriptPhysics2DLayerCollisionQueryCallback =
+    std::function<bool(std::uint32_t layerA, std::uint32_t layerB)>;
 
 enum class ScriptPhysics2DJointOperation : std::uint32_t {
     Create = 0,
@@ -202,6 +206,33 @@ using ScriptPhysics2DCharacterCallback =
     std::function<bool(PersistentId target, ScriptPhysics2DCharacterOperation operation, Vec2 value,
                        float deltaSeconds, const ScriptPhysics2DCharacterSettings& settings,
                        ScriptPhysics2DCharacterState& state)>;
+
+enum class ScriptPhysics2DVehicleOperation : std::uint32_t {
+    Create = 0,
+    SetMotor,
+    Has,
+    Destroy,
+};
+
+struct ScriptPhysics2DVehicleWheel {
+    PersistentId wheel{};
+    Vec2 anchorA{};
+    Vec2 anchorB{};
+    Vec2 axis{0.0F, 1.0F};
+    float frequency = 4.0F;
+    float damping = 0.7F;
+    bool enableLimit = false;
+    float minLimit = -1.0F;
+    float maxLimit = 1.0F;
+    bool enableMotor = true;
+    float maxMotorTorque = 1000.0F;
+    bool drive = true;
+};
+
+using ScriptPhysics2DVehicleCallback =
+    std::function<bool(PersistentId vehicle, PersistentId chassis,
+                       const std::vector<ScriptPhysics2DVehicleWheel>& wheels, float motorSpeed,
+                       float maxMotorTorque, ScriptPhysics2DVehicleOperation operation)>;
 
 enum class ScriptJointType : std::uint32_t {
     Fixed = 0,
@@ -333,6 +364,32 @@ struct ScriptVideoStatus {
 };
 using ScriptVideoStatusCallback = std::function<bool(PersistentId, ScriptVideoStatus&)>;
 
+using ScriptEntityCreateCallback =
+    std::function<bool(std::string_view name, PersistentId parent, Vec3 position, Quat rotation,
+                       Vec3 scale, PersistentId& entity)>;
+using ScriptComponentAddCallback = std::function<bool(PersistentId entity, std::uint32_t type,
+                                                      std::span<const std::uint8_t> data)>;
+using ScriptComponentRemoveCallback = std::function<bool(PersistentId entity, std::uint32_t type)>;
+using ScriptEntityNameGetCallback = std::function<bool(PersistentId entity, std::string& name)>;
+using ScriptEntityNameSetCallback = std::function<bool(PersistentId entity, std::string_view name)>;
+using ScriptEntityFindByNameCallback =
+    std::function<bool(std::string_view name, PersistentId& entity)>;
+using ScriptComponentCountCallback = std::function<std::size_t(std::uint32_t type)>;
+using ScriptComponentQueryCallback =
+    std::function<std::size_t(std::uint32_t type, PersistentId* entities, std::size_t capacity)>;
+using ScriptEntityParentGetCallback =
+    std::function<bool(PersistentId entity, PersistentId& parent)>;
+using ScriptEntityParentSetCallback =
+    std::function<bool(PersistentId child, PersistentId parent, bool keepWorld)>;
+using ScriptEntityChildrenGetCallback =
+    std::function<std::size_t(PersistentId entity, PersistentId* children, std::size_t capacity)>;
+using ScriptAttachCallback = std::function<bool(PersistentId entity, std::string_view className)>;
+using ScriptDetachCallback = std::function<bool(PersistentId entity)>;
+using ScriptPrefabExistsCallback = std::function<bool(std::string_view address)>;
+using ScriptPrefabInstantiateCallback =
+    std::function<bool(std::string_view address, PersistentId parent, Vec3 position, Quat rotation,
+                       Vec3 scale, PersistentId& root)>;
+
 enum class ScriptFieldType : std::uint8_t {
     Bool,
     Int,
@@ -379,6 +436,21 @@ class ScriptService {
     void setSceneLoadCallback(std::function<bool(std::string_view, std::string*)> callback);
     void setAssetExistsCallback(std::function<bool(std::string_view)> callback);
     void setAudioPlayCallback(std::function<bool(std::string_view, bool)> callback);
+    void setEntityCreateCallback(ScriptEntityCreateCallback callback);
+    void setComponentAddCallback(ScriptComponentAddCallback callback);
+    void setComponentRemoveCallback(ScriptComponentRemoveCallback callback);
+    void setEntityNameGetCallback(ScriptEntityNameGetCallback callback);
+    void setEntityNameSetCallback(ScriptEntityNameSetCallback callback);
+    void setEntityFindByNameCallback(ScriptEntityFindByNameCallback callback);
+    void setComponentCountCallback(ScriptComponentCountCallback callback);
+    void setComponentQueryCallback(ScriptComponentQueryCallback callback);
+    void setEntityParentGetCallback(ScriptEntityParentGetCallback callback);
+    void setEntityParentSetCallback(ScriptEntityParentSetCallback callback);
+    void setEntityChildrenGetCallback(ScriptEntityChildrenGetCallback callback);
+    void setScriptAttachCallback(ScriptAttachCallback callback);
+    void setScriptDetachCallback(ScriptDetachCallback callback);
+    void setPrefabExistsCallback(ScriptPrefabExistsCallback callback);
+    void setPrefabInstantiateCallback(ScriptPrefabInstantiateCallback callback);
     void setVideoStatusCallback(ScriptVideoStatusCallback callback);
     void setUiSetTextCallback(std::function<bool(std::string_view, std::string_view)> callback);
     void setUiSetVisibleCallback(std::function<bool(std::string_view, bool)> callback);
@@ -388,12 +460,16 @@ class ScriptService {
     void setPhysics2DRaycastCallback(ScriptPhysics2DRaycastCallback callback);
     void setPhysics2DApplyCallback(ScriptPhysics2DApplyCallback callback);
     void setPhysics2DVelocityCallback(ScriptPhysics2DVelocityCallback callback);
+    void setPhysics2DLayerCollisionCallback(ScriptPhysics2DLayerCollisionCallback callback);
+    void
+    setPhysics2DLayerCollisionQueryCallback(ScriptPhysics2DLayerCollisionQueryCallback callback);
     void setPhysics2DJointCallback(ScriptPhysics2DJointCallback callback);
     void setPhysics2DContactCountCallback(ScriptPhysics2DContactCountCallback callback);
     void setPhysics2DContactCallback(ScriptPhysics2DContactCallback callback);
     void setPhysics2DContactEventCountCallback(ScriptPhysics2DContactEventCountCallback callback);
     void setPhysics2DContactEventCallback(ScriptPhysics2DContactEventCallback callback);
     void setPhysics2DCharacterCallback(ScriptPhysics2DCharacterCallback callback);
+    void setPhysics2DVehicleCallback(ScriptPhysics2DVehicleCallback callback);
     void setJointCallback(ScriptJointCallback callback);
     void setRagdollCallback(ScriptRagdollCallback callback);
     void setVehicleCallback(ScriptVehicleCallback callback);

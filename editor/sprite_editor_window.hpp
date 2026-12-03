@@ -35,6 +35,7 @@ class EditorSpriteEditorWindow {
         OutlineVertex,
         PhysicsVertex,
         BoneHead,
+        SkinWeight,
     };
     enum class GridMode { CellSize, CellCount };
 
@@ -82,6 +83,7 @@ class EditorSpriteEditorWindow {
 
     bool visible_ = false;
     bool showGrid_ = true;
+    bool showSkinHeatmap_ = false;
     bool fitRequested_ = true;
     int tool_ = 0;
     int gridMode_ = 1;
@@ -94,6 +96,11 @@ class EditorSpriteEditorWindow {
     float offsetX_ = 0.0F;
     float offsetY_ = 0.0F;
     float gridStep_ = 4.0F;
+    int alphaThreshold_ = 128;
+    float contourTolerance_ = 0.5F;
+    int alphaComponent_ = 0;
+    float skinBrushRadius_ = 8.0F;
+    float skinBrushWeight_ = 1.0F;
     float zoom_ = 8.0F;
     float panX_ = 0.0F;
     float panY_ = 0.0F;

@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <hbn/core/result.hpp>
@@ -39,6 +41,41 @@ enum class ChildProcessTransport : std::uint8_t {
     NamedPipe,
 };
 
+// AppContainer capability allowlist. Only these names are ever forwarded to
+// Windows; unknown or free-form capability strings are not accepted.
+enum class ChildProcessNetworkCapability : std::uint8_t {
+    InternetClient,
+    InternetClientServer,
+    PrivateNetworkClientServer,
+};
+
+inline const char*
+childProcessNetworkCapabilityName(ChildProcessNetworkCapability capability) noexcept {
+    switch (capability) {
+    case ChildProcessNetworkCapability::InternetClient:
+        return "internetClient";
+    case ChildProcessNetworkCapability::InternetClientServer:
+        return "internetClientServer";
+    case ChildProcessNetworkCapability::PrivateNetworkClientServer:
+        return "privateNetworkClientServer";
+    }
+    return "";
+}
+
+inline std::optional<ChildProcessNetworkCapability>
+parseChildProcessNetworkCapability(std::string_view name) noexcept {
+    if (name == "internetClient") {
+        return ChildProcessNetworkCapability::InternetClient;
+    }
+    if (name == "internetClientServer") {
+        return ChildProcessNetworkCapability::InternetClientServer;
+    }
+    if (name == "privateNetworkClientServer") {
+        return ChildProcessNetworkCapability::PrivateNetworkClientServer;
+    }
+    return std::nullopt;
+}
+
 struct ChildProcessDesc {
     std::string executable;
     std::string arguments;
@@ -52,6 +89,7 @@ struct ChildProcessDesc {
     std::string childSharedMemoryName;
     std::size_t childSharedMemoryBytes = 0;
     std::string appContainerName;
+    std::vector<ChildProcessNetworkCapability> networkCapabilities;
 };
 
 class IChildProcess {

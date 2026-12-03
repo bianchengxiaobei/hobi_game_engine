@@ -1,0 +1,71 @@
+if(NOT DEFINED CLI OR NOT EXISTS "${CLI}")
+    message(FATAL_ERROR "hobi_cli executable is missing: ${CLI}")
+endif()
+if(NOT DEFINED WORK_DIR)
+    message(FATAL_ERROR "WORK_DIR is required")
+endif()
+
+file(REMOVE_RECURSE "${WORK_DIR}")
+file(MAKE_DIRECTORY "${WORK_DIR}")
+set(project "${WORK_DIR}/Demo")
+
+function(run_cli output_variable)
+    execute_process(
+        COMMAND "${CLI}" ${ARGN}
+        RESULT_VARIABLE result
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE error
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_STRIP_TRAILING_WHITESPACE)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "hobi_cli failed (${result}): ${ARGN}\n${output}\n${error}")
+    endif()
+    set("${output_variable}" "${output}" PARENT_SCOPE)
+endfunction()
+
+run_cli(new_output project new "${project}" --name Demo --json)
+if(NOT new_output MATCHES "\"created\":true")
+    message(FATAL_ERROR "project new did not create the demo project: ${new_output}")
+endif()
+if(NOT EXISTS "${project}/plans/main.jsonl")
+    message(FATAL_ERROR "project new did not create the demo batch plan")
+endif()
+if(NOT EXISTS "${project}/build/windows/Demo/0.1.0/manifest.bytes")
+    message(FATAL_ERROR "project new did not create the demo asset package")
+endif()
+
+run_cli(batch_output batch "${project}/plans/main.jsonl" --project "${project}" --json)
+if(NOT batch_output MATCHES "\"saved\":true")
+    message(FATAL_ERROR "demo batch plan did not save: ${batch_output}")
+endif()
+if(NOT batch_output MATCHES "\"applied\":1")
+    message(FATAL_ERROR "demo batch plan did not apply one command: ${batch_output}")
+endif()
+run_cli(list_output entity list --project "${project}" --json)
+if(NOT list_output MATCHES "BatchMarker")
+    message(FATAL_ERROR "demo batch entity is missing: ${list_output}")
+endif()
+
+run_cli(script_build_output script build --project "${project}" --json)
+if(NOT script_build_output MATCHES "\"success\":true")
+    message(FATAL_ERROR "demo script build failed: ${script_build_output}")
+endif()
+if(NOT EXISTS "${project}/build/scripts/Game.Scripts.dll")
+    message(FATAL_ERROR "demo script build did not produce Game.Scripts.dll")
+endif()
+
+run_cli(run_output run --project "${project}" --frames=2 --headless --json)
+if(NOT run_output MATCHES "\"errors\":\\[\\]")
+    message(FATAL_ERROR "demo headless run contains errors: ${run_output}")
+endif()
+if(NOT run_output MATCHES "\"active\":2")
+    message(FATAL_ERROR "demo scripts were not active: ${run_output}")
+endif()
+if(NOT run_output MATCHES "\"objects\":1")
+    message(FATAL_ERROR "demo cube was not resolved for rendering: ${run_output}")
+endif()
+if(NOT EXISTS "${project}/build/hobi_cli/run.json")
+    message(FATAL_ERROR "demo headless run did not write run.json")
+endif()
+
+message(STATUS "cli demo setup passed: ${project}")
