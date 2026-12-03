@@ -309,6 +309,7 @@ p95 8.30ms，`blend-samples=2000`；CTest 使用 8.0ms 门限。
   中位约 0.05ms（Release 预算 1.5ms）。托管 `Hobi.Scripting` 程序集由 CMake
   `dotnet build` 生成；dotnet/nethost 不可用时 `hbn_script_csharp` 仍以空后端构建，
   脚本测试不注册。
+- C# Tools 契约：`hbn.editor.csharp_ui_contract` 通过 `dotnet run` 校验 C# 模型包含全部组件 section、`apply-csharp-*` action、Script 动态属性行与 IK hidden 行。
 - 1M 静态基准：`hbn.render.bench_static_d3d11` / `hbn.render.bench_static_vulkan`
   在 Release 跑 60 帧、Debug 跑 20 帧；Release 创建 1M 实体、前 100k 组成可见网格，
   Debug 降为 200k。场景与 `ecs_render_smoke --ecs-bench` 对齐：lit default 材质、
