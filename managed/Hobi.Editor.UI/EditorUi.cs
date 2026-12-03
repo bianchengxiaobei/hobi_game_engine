@@ -46,6 +46,7 @@ public sealed class EditorContext
     public bool SpriteFlipY { get; set; }
     public bool SpriteAlphaClip { get; set; }
     public string SpriteAlphaCutoff { get; set; } = string.Empty;
+    public string SpriteMaskInteraction { get; set; } = string.Empty;
     public string SpriteSortingLayer { get; set; } = string.Empty;
     public string SpriteSortingOrder { get; set; } = string.Empty;
     public string SpriteRendererPriority { get; set; } = string.Empty;
@@ -285,6 +286,29 @@ public sealed class EditorContext
     public string CharacterMaxSlope { get; set; } = string.Empty;
     public string CharacterMask { get; set; } = string.Empty;
     public bool CharacterUseGravity { get; set; }
+    public bool HasNavAgent { get; set; }
+    public string NavAgentType { get; set; } = string.Empty;
+    public string NavAgentRadius { get; set; } = string.Empty;
+    public string NavAgentHeight { get; set; } = string.Empty;
+    public string NavAgentSpeed { get; set; } = string.Empty;
+    public string NavAgentStoppingDistance { get; set; } = string.Empty;
+    public string NavAgentAvoidance { get; set; } = string.Empty;
+    public string NavAgentAreaMask { get; set; } = string.Empty;
+    public bool NavAgentEnabled { get; set; }
+    public bool HasNavMeshVolume { get; set; }
+    public string NavMeshCenterX { get; set; } = string.Empty;
+    public string NavMeshCenterY { get; set; } = string.Empty;
+    public string NavMeshCenterZ { get; set; } = string.Empty;
+    public string NavMeshExtentX { get; set; } = string.Empty;
+    public string NavMeshExtentY { get; set; } = string.Empty;
+    public string NavMeshExtentZ { get; set; } = string.Empty;
+    public string NavMeshArea { get; set; } = string.Empty;
+    public string NavMeshSource { get; set; } = string.Empty;
+    public bool NavMeshEnabled { get; set; }
+    public bool HasBehaviorTreeAgent { get; set; }
+    public bool BehaviorTreeEnabled { get; set; }
+    public string BehaviorTreeTickInterval { get; set; } = string.Empty;
+    public string BehaviorTreeBlackboard { get; set; } = string.Empty;
     public bool HasWheeledVehicle { get; set; }
     public string VehicleChassis { get; set; } = string.Empty;
     public string VehicleUpX { get; set; } = string.Empty;
@@ -818,6 +842,14 @@ public static class EditorUi
                         Id = "csharp-sprite-alpha-cutoff",
                         Label = "Alpha cutoff",
                         Value = context.SpriteAlphaCutoff,
+                    },
+                    new UiRow
+                    {
+                        Kind = "select",
+                        Id = "csharp-sprite-mask-interaction",
+                        Label = "Mask interaction",
+                        Value = context.SpriteMaskInteraction,
+                        Options = ["None", "Inside", "Outside"],
                     },
                     new UiRow
                     {
@@ -2497,6 +2529,174 @@ public static class EditorUi
                         Kind = "button",
                         Id = "apply-csharp-character-controller",
                         Label = "Apply CharacterController",
+                    },
+                ],
+            });
+        }
+        if (context.HasNavAgent)
+        {
+            panel.Sections.Add(new UiSection
+            {
+                Title = "NavAgent",
+                Rows =
+                [
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-nav-agent-type",
+                        Label = "Agent type",
+                        Value = context.NavAgentType,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-nav-agent-radius",
+                        Label = "Radius",
+                        Value = context.NavAgentRadius,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-nav-agent-height",
+                        Label = "Height",
+                        Value = context.NavAgentHeight,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-nav-agent-speed",
+                        Label = "Speed",
+                        Value = context.NavAgentSpeed,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-nav-agent-stopping",
+                        Label = "Stopping distance",
+                        Value = context.NavAgentStoppingDistance,
+                    },
+                    new UiRow
+                    {
+                        Kind = "select",
+                        Id = "csharp-nav-agent-avoidance",
+                        Label = "Avoidance",
+                        Value = context.NavAgentAvoidance,
+                        Options = ["None", "Steering", "Crowd"],
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-nav-agent-area-mask",
+                        Label = "Area mask",
+                        Value = context.NavAgentAreaMask,
+                    },
+                    new UiRow
+                    {
+                        Kind = "checkbox",
+                        Id = "csharp-nav-agent-enabled",
+                        Label = "Enabled",
+                        Checked = context.NavAgentEnabled,
+                    },
+                    new UiRow
+                    {
+                        Kind = "button",
+                        Id = "apply-csharp-navagent",
+                        Label = "Apply NavAgent",
+                    },
+                ],
+            });
+        }
+        if (context.HasNavMeshVolume)
+        {
+            panel.Sections.Add(new UiSection
+            {
+                Title = "NavMeshVolume",
+                Rows =
+                [
+                    new UiRow
+                    {
+                        Kind = "vec3",
+                        Label = "Center",
+                        IdX = "csharp-nav-volume-center-x",
+                        IdY = "csharp-nav-volume-center-y",
+                        IdZ = "csharp-nav-volume-center-z",
+                        X = context.NavMeshCenterX,
+                        Y = context.NavMeshCenterY,
+                        Z = context.NavMeshCenterZ,
+                    },
+                    new UiRow
+                    {
+                        Kind = "vec3",
+                        Label = "Extents",
+                        IdX = "csharp-nav-volume-extent-x",
+                        IdY = "csharp-nav-volume-extent-y",
+                        IdZ = "csharp-nav-volume-extent-z",
+                        X = context.NavMeshExtentX,
+                        Y = context.NavMeshExtentY,
+                        Z = context.NavMeshExtentZ,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-nav-volume-area",
+                        Label = "Area",
+                        Value = context.NavMeshArea,
+                    },
+                    new UiRow
+                    {
+                        Kind = "select",
+                        Id = "csharp-nav-volume-source",
+                        Label = "Source",
+                        Value = context.NavMeshSource,
+                        Options = ["Render", "Collision", "Both"],
+                    },
+                    new UiRow
+                    {
+                        Kind = "checkbox",
+                        Id = "csharp-nav-volume-enabled",
+                        Label = "Enabled",
+                        Checked = context.NavMeshEnabled,
+                    },
+                    new UiRow
+                    {
+                        Kind = "button",
+                        Id = "apply-csharp-navvolume",
+                        Label = "Apply NavMeshVolume",
+                    },
+                ],
+            });
+        }
+        if (context.HasBehaviorTreeAgent)
+        {
+            panel.Sections.Add(new UiSection
+            {
+                Title = "BehaviorTree",
+                Rows =
+                [
+                    new UiRow
+                    {
+                        Kind = "checkbox",
+                        Id = "csharp-behavior-tree-enabled",
+                        Label = "Enabled",
+                        Checked = context.BehaviorTreeEnabled,
+                    },
+                    new UiRow
+                    {
+                        Kind = "input",
+                        Id = "csharp-behavior-tree-tick",
+                        Label = "Tick interval",
+                        Value = context.BehaviorTreeTickInterval,
+                    },
+                    new UiRow
+                    {
+                        Kind = "text",
+                        Text = "Blackboard: " + context.BehaviorTreeBlackboard,
+                    },
+                    new UiRow
+                    {
+                        Kind = "button",
+                        Id = "apply-csharp-behavior-tree",
+                        Label = "Apply BehaviorTree",
                     },
                 ],
             });

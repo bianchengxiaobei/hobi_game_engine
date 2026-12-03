@@ -48,6 +48,14 @@ add_subdirectory(unit/script)
 add_subdirectory(unit/diagnostics)
 if(TARGET hbn_editor)
     add_subdirectory(unit/editor)
+    find_program(HBN_EDITOR_UI_CONTRACT_DOTNET dotnet)
+    if(HBN_EDITOR_UI_CONTRACT_DOTNET)
+        add_test(NAME hbn.editor.csharp_ui_contract
+            COMMAND "${HBN_EDITOR_UI_CONTRACT_DOTNET}" run
+                --project "${PROJECT_SOURCE_DIR}/tests/managed/editor_ui_contract/EditorUiContract.csproj"
+                -c Release --nologo)
+        set_tests_properties(hbn.editor.csharp_ui_contract PROPERTIES LABELS editor)
+    endif()
 endif()
 if(HBN_BUILD_PLUGIN_SAMPLES)
     add_subdirectory(unit/plugin)

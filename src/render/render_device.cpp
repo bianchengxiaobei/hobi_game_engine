@@ -373,9 +373,11 @@ void RenderDevice::shutdown() {
         }
 #if defined(HBN_HAS_HBG)
         impl_->renderer.setDrawSource(nullptr);
-        clearViewportRenderTarget();
 #endif
         impl_->renderer.shutdown(impl_->device.resources());
+#if defined(HBN_HAS_HBG)
+        clearViewportRenderTarget();
+#endif
         impl_->device.shutdown();
     }
 #endif

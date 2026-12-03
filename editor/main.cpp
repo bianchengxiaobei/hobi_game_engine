@@ -1620,6 +1620,30 @@ std::string animationBlendModeName(const hbn::AnimationBlendMode mode) {
     return "Linear 1D";
 }
 
+std::string navAgentAvoidanceName(const hbn::NavAgentAvoidance avoidance) {
+    switch (avoidance) {
+    case hbn::NavAgentAvoidance::None:
+        return "None";
+    case hbn::NavAgentAvoidance::Steering:
+        return "Steering";
+    case hbn::NavAgentAvoidance::Crowd:
+        return "Crowd";
+    }
+    return "Steering";
+}
+
+std::string navMeshVolumeSourceName(const hbn::NavMeshVolumeSource source) {
+    switch (source) {
+    case hbn::NavMeshVolumeSource::Render:
+        return "Render";
+    case hbn::NavMeshVolumeSource::Collision:
+        return "Collision";
+    case hbn::NavMeshVolumeSource::Both:
+        return "Both";
+    }
+    return "Both";
+}
+
 std::string motionTypeName(const hbn::MotionType type) {
     switch (type) {
     case hbn::MotionType::Static:
@@ -6599,6 +6623,7 @@ int main(int argc, char** argv) {
             ui.setValue("sprite-flip-y", ui.value("csharp-sprite-flip-y"));
             ui.setValue("sprite-alpha-clip", ui.value("csharp-sprite-alpha-clip"));
             ui.setValue("sprite-alpha-cutoff", ui.value("csharp-sprite-alpha-cutoff"));
+            ui.setValue("sprite-mask-interaction", ui.value("csharp-sprite-mask-interaction"));
             ui.setValue("sprite-sorting-layer", ui.value("csharp-sprite-sorting-layer"));
             ui.setValue("sprite-sorting-order", ui.value("csharp-sprite-sorting-order"));
             ui.setValue("sprite-renderer-priority", ui.value("csharp-sprite-renderer-priority"));
@@ -7042,6 +7067,53 @@ int main(int argc, char** argv) {
             }
         })) {
         std::fprintf(stderr, "editor C# character controller handler failed\n");
+    }
+    if (!ui.onClick("apply-csharp-navagent", [&]() {
+            const std::string avoidanceName = ui.value("csharp-nav-agent-avoidance");
+            const int avoidance = avoidanceName == "None" ? 0 : avoidanceName == "Crowd" ? 2 : 1;
+            ui.setValue("navagent-present", "1");
+            ui.setValue("navagent-type", ui.value("csharp-nav-agent-type"));
+            ui.setValue("navagent-radius", ui.value("csharp-nav-agent-radius"));
+            ui.setValue("navagent-height", ui.value("csharp-nav-agent-height"));
+            ui.setValue("navagent-speed", ui.value("csharp-nav-agent-speed"));
+            ui.setValue("navagent-stopping", ui.value("csharp-nav-agent-stopping"));
+            ui.setValue("navagent-avoidance", std::to_string(avoidance));
+            ui.setValue("navagent-area-mask", ui.value("csharp-nav-agent-area-mask"));
+            ui.setValue("navagent-enabled", ui.value("csharp-nav-agent-enabled"));
+            if (!ui.invoke("apply-navagent")) {
+                ui.setText("inspector-message", "C# nav agent action unavailable");
+            }
+        })) {
+        std::fprintf(stderr, "editor C# nav agent handler failed\n");
+    }
+    if (!ui.onClick("apply-csharp-navvolume", [&]() {
+            const std::string sourceName = ui.value("csharp-nav-volume-source");
+            const int source = sourceName == "Render" ? 0 : sourceName == "Collision" ? 1 : 2;
+            ui.setValue("navvolume-present", "1");
+            ui.setValue("navvolume-center-x", ui.value("csharp-nav-volume-center-x"));
+            ui.setValue("navvolume-center-y", ui.value("csharp-nav-volume-center-y"));
+            ui.setValue("navvolume-center-z", ui.value("csharp-nav-volume-center-z"));
+            ui.setValue("navvolume-extent-x", ui.value("csharp-nav-volume-extent-x"));
+            ui.setValue("navvolume-extent-y", ui.value("csharp-nav-volume-extent-y"));
+            ui.setValue("navvolume-extent-z", ui.value("csharp-nav-volume-extent-z"));
+            ui.setValue("navvolume-area", ui.value("csharp-nav-volume-area"));
+            ui.setValue("navvolume-source", std::to_string(source));
+            ui.setValue("navvolume-enabled", ui.value("csharp-nav-volume-enabled"));
+            if (!ui.invoke("apply-navvolume")) {
+                ui.setText("inspector-message", "C# navmesh volume action unavailable");
+            }
+        })) {
+        std::fprintf(stderr, "editor C# navmesh volume handler failed\n");
+    }
+    if (!ui.onClick("apply-csharp-behavior-tree", [&]() {
+            ui.setValue("bt-present", "1");
+            ui.setValue("bt-enabled", ui.value("csharp-behavior-tree-enabled"));
+            ui.setValue("bt-tick", ui.value("csharp-behavior-tree-tick"));
+            if (!ui.invoke("apply-behavior-tree")) {
+                ui.setText("inspector-message", "C# behavior tree action unavailable");
+            }
+        })) {
+        std::fprintf(stderr, "editor C# behavior tree handler failed\n");
     }
     if (!ui.onClick("apply-csharp-wheeled-vehicle", [&]() {
             ui.setValue("vehicle-present", "1");
@@ -11196,6 +11268,22 @@ int main(int argc, char** argv) {
                             inspector.readCharacterController(hierarchy.selected(),
                                                               csharpCharacter) &&
                             csharpCharacter.present;
+                        const entt::entity csharpNavEntity =
+                            editorWorld.lookup(hierarchy.selected());
+                        const auto* csharpNavAgent =
+                            csharpNavEntity != entt::null
+                                ? editorWorld.registry().try_get<hbn::NavAgent>(csharpNavEntity)
+                                : nullptr;
+                        const auto* csharpNavVolume =
+                            csharpNavEntity != entt::null
+                                ? editorWorld.registry().try_get<hbn::NavMeshVolume>(
+                                      csharpNavEntity)
+                                : nullptr;
+                        const auto* csharpBehaviorTree =
+                            csharpNavEntity != entt::null
+                                ? editorWorld.registry().try_get<hbn::BehaviorTreeAgent>(
+                                      csharpNavEntity)
+                                : nullptr;
                         hbn::editor::EditorWheeledVehicleSettings csharpVehicle;
                         const bool csharpHasVehicle =
                             inspector.readWheeledVehicle(hierarchy.selected(), csharpVehicle) &&
@@ -11350,6 +11438,10 @@ int main(int argc, char** argv) {
                             ",\"spriteAlphaCutoff\":\"" +
                             (csharpHasSpriteRenderer ? formatFloat(csharpSprite.alphaCutoff)
                                                      : std::string{}) +
+                            "\",\"spriteMaskInteraction\":\"" +
+                            (csharpHasSpriteRenderer
+                                 ? spriteMaskInteractionName(csharpSprite.maskInteraction)
+                                 : std::string{}) +
                             "\",\"spriteSortingLayer\":\"" +
                             std::to_string(csharpSprite.sortingLayer) +
                             "\",\"spriteSortingOrder\":\"" +
@@ -11716,7 +11808,73 @@ int main(int argc, char** argv) {
                             formatFloat(csharpCharacter.maxSlopeAngle) + "\",\"characterMask\":\"" +
                             std::to_string(csharpCharacter.mask) + "\",\"characterUseGravity\":" +
                             (csharpCharacter.useGravity ? "true" : "false") +
-                            ",\"hasWheeledVehicle\":" + (csharpHasVehicle ? "true" : "false") +
+                            ",\"hasNavAgent\":" + (csharpNavAgent != nullptr ? "true" : "false") +
+                            ",\"navAgentType\":\"" +
+                            std::to_string(csharpNavAgent != nullptr ? csharpNavAgent->agentType
+                                                                     : 0U) +
+                            "\",\"navAgentRadius\":\"" +
+                            formatFloat(csharpNavAgent != nullptr ? csharpNavAgent->radius : 0.4F) +
+                            "\",\"navAgentHeight\":\"" +
+                            formatFloat(csharpNavAgent != nullptr ? csharpNavAgent->height : 1.8F) +
+                            "\",\"navAgentSpeed\":\"" +
+                            formatFloat(csharpNavAgent != nullptr ? csharpNavAgent->speed : 3.5F) +
+                            "\",\"navAgentStoppingDistance\":\"" +
+                            formatFloat(csharpNavAgent != nullptr ? csharpNavAgent->stoppingDistance
+                                                                  : 0.5F) +
+                            "\",\"navAgentAvoidance\":\"" +
+                            navAgentAvoidanceName(csharpNavAgent != nullptr
+                                                      ? csharpNavAgent->avoidance
+                                                      : hbn::NavAgentAvoidance::Steering) +
+                            "\",\"navAgentAreaMask\":\"" +
+                            std::to_string(csharpNavAgent != nullptr ? csharpNavAgent->areaMask
+                                                                     : 0xffffffffU) +
+                            "\",\"navAgentEnabled\":" +
+                            (csharpNavAgent != nullptr && csharpNavAgent->enabled ? "true"
+                                                                                  : "false") +
+                            ",\"hasNavMeshVolume\":" +
+                            (csharpNavVolume != nullptr ? "true" : "false") +
+                            ",\"navMeshCenterX\":\"" +
+                            formatFloat(csharpNavVolume != nullptr ? csharpNavVolume->center.x
+                                                                   : 0.0F) +
+                            "\",\"navMeshCenterY\":\"" +
+                            formatFloat(csharpNavVolume != nullptr ? csharpNavVolume->center.y
+                                                                   : 0.0F) +
+                            "\",\"navMeshCenterZ\":\"" +
+                            formatFloat(csharpNavVolume != nullptr ? csharpNavVolume->center.z
+                                                                   : 0.0F) +
+                            "\",\"navMeshExtentX\":\"" +
+                            formatFloat(csharpNavVolume != nullptr ? csharpNavVolume->extents.x
+                                                                   : 8.0F) +
+                            "\",\"navMeshExtentY\":\"" +
+                            formatFloat(csharpNavVolume != nullptr ? csharpNavVolume->extents.y
+                                                                   : 4.0F) +
+                            "\",\"navMeshExtentZ\":\"" +
+                            formatFloat(csharpNavVolume != nullptr ? csharpNavVolume->extents.z
+                                                                   : 8.0F) +
+                            "\",\"navMeshArea\":\"" +
+                            std::to_string(csharpNavVolume != nullptr ? csharpNavVolume->area : 0) +
+                            "\",\"navMeshSource\":\"" +
+                            navMeshVolumeSourceName(csharpNavVolume != nullptr
+                                                        ? csharpNavVolume->source
+                                                        : hbn::NavMeshVolumeSource::Both) +
+                            "\",\"navMeshEnabled\":" +
+                            (csharpNavVolume != nullptr && csharpNavVolume->enabled ? "true"
+                                                                                    : "false") +
+                            ",\"hasBehaviorTreeAgent\":" +
+                            (csharpBehaviorTree != nullptr ? "true" : "false") +
+                            ",\"behaviorTreeEnabled\":" +
+                            (csharpBehaviorTree != nullptr && csharpBehaviorTree->enabled
+                                 ? "true"
+                                 : "false") +
+                            ",\"behaviorTreeTickInterval\":\"" +
+                            formatFloat(csharpBehaviorTree != nullptr
+                                            ? csharpBehaviorTree->tickInterval
+                                            : 0.1F) +
+                            "\",\"behaviorTreeBlackboard\":\"" +
+                            jsonEscape(csharpBehaviorTree != nullptr
+                                           ? formatBlackboard(csharpBehaviorTree->blackboard)
+                                           : std::string{}) +
+                            "\",\"hasWheeledVehicle\":" + (csharpHasVehicle ? "true" : "false") +
                             ",\"vehicleChassis\":\"" + std::to_string(csharpVehicle.chassis) +
                             "\",\"vehicleUpX\":\"" + formatFloat(csharpVehicle.up.x) +
                             "\",\"vehicleUpY\":\"" + formatFloat(csharpVehicle.up.y) +

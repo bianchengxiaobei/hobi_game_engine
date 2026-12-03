@@ -39,6 +39,8 @@ __pycache__/
 # C# intermediate outputs
 managed/**/obj/
 managed/**/bin/
+tests/managed/**/obj/
+tests/managed/**/bin/
 examples/**/obj/
 examples/**/bin/
 
