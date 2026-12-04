@@ -249,3 +249,8 @@ set(TIMELINE_BUILD_TESTS OFF)
 - 同帧蒙皮角色 + 布料在 ecs-graphics/hdrp-bgfx 的 D3D11 + Vulkan 出图。
 - `SkinVertices` 使用上一帧 joint world 的视觉延迟是否可接受。
 - 软体顶点/面数上限与全局 active soft body 上限。
+
+2026-12-04 更新：`SceneDestructibleRecord` 已使用 v6 预留 section 落地，
+Scene/Prefab/deferred/cell 往返与 detachableParts 重映射通过；角色破坏通过
+激活 Ragdoll、移除 AnimationPlayer/CharacterController 实现；`.hbnfracture`
+已接入 packager 校验。破坏 render golden 仍受外部渲染器构建阻塞。
