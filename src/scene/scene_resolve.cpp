@@ -3,25 +3,36 @@
 #include <hbn/asset/render_assets.hpp>
 #include <hbn/world/world.hpp>
 
+#include <unordered_set>
+
 #if defined(HBN_HAS_HBG)
 #include <hbn/components/render.hpp>
+#include <hbn/core/log.hpp>
 #include <hbn/scene/components.hpp>
 #include <render/scene/render_scene.h>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 #elif defined(HBN_HAS_HDRP)
+#include <hbn/core/log.hpp>
 #include <hbn/render/world_transform.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/skin.hpp>
 #include <render/scene/render_scene.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
 #include <limits>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <vector>
 #endif
 
@@ -134,6 +145,132 @@ void resolveMorphWeights(World& world, entt::registry& registry, const entt::ent
     world.commands().addComponent<MorphWeights>(entity, std::move(imported));
 }
 
+constexpr std::uint8_t kBaseColorPropertyBit = 1U << 0;
+constexpr std::uint8_t kEmissiveColorPropertyBit = 1U << 1;
+constexpr std::uint8_t kAlphaCutoffPropertyBit = 1U << 2;
+constexpr std::uint8_t kMetallicPropertyBit = 1U << 3;
+constexpr std::uint8_t kSmoothnessPropertyBit = 1U << 4;
+
+struct ResolvedMaterialPropertyBlock {
+    std::uint8_t mask = 0;
+};
+
+void removeResolvedMaterialProperties(World& world, const entt::entity entity,
+                                      const std::uint8_t mask) {
+    if ((mask & kBaseColorPropertyBit) != 0) {
+        world.commands().removeComponent<components::HDRPMaterialPropertyBaseColor>(entity);
+    }
+    if ((mask & kEmissiveColorPropertyBit) != 0) {
+        world.commands().removeComponent<components::HDRPMaterialPropertyEmissiveColor>(entity);
+    }
+    if ((mask & kAlphaCutoffPropertyBit) != 0) {
+        world.commands().removeComponent<components::HDRPMaterialPropertyAlphaCutoff>(entity);
+    }
+    if ((mask & kMetallicPropertyBit) != 0) {
+        world.commands().removeComponent<components::HDRPMaterialPropertyMetallic>(entity);
+    }
+    if ((mask & kSmoothnessPropertyBit) != 0) {
+        world.commands().removeComponent<components::HDRPMaterialPropertySmoothness>(entity);
+    }
+}
+
+void warnMaterialPropertyOnce(std::unordered_set<std::string>& warned, const std::string& name,
+                              const std::string& message) {
+    if (warned.insert(name).second) {
+        HBN_LOG_WARN("scene") << message;
+    }
+}
+
+bool finiteMaterialPropertyValues(const MaterialPropertyValue& property,
+                                  const std::uint8_t componentCount) {
+    for (std::uint8_t index = 0; index < componentCount; ++index) {
+        if (!std::isfinite(property.value[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void applyMaterialPropertyBlock(World& world, entt::registry& registry, const entt::entity entity,
+                                const MaterialPropertyBlock& block,
+                                std::unordered_set<std::string>& warned) {
+    std::uint8_t mask = 0;
+    for (const MaterialPropertyValue& property : block.properties) {
+        if (property.name == "_BaseColor" && property.components == 4 &&
+            finiteMaterialPropertyValues(property, 4)) {
+            world.commands().addComponent<components::HDRPMaterialPropertyBaseColor>(
+                entity,
+                components::HDRPMaterialPropertyBaseColor{hbg::Vec4{
+                    property.value[0], property.value[1], property.value[2], property.value[3]}});
+            mask |= kBaseColorPropertyBit;
+        } else if (property.name == "_EmissiveColor" &&
+                   (property.components == 3 || property.components == 4) &&
+                   finiteMaterialPropertyValues(property, property.components)) {
+            world.commands().addComponent<components::HDRPMaterialPropertyEmissiveColor>(
+                entity, components::HDRPMaterialPropertyEmissiveColor{
+                            hbg::Vec3{property.value[0], property.value[1], property.value[2]}});
+            mask |= kEmissiveColorPropertyBit;
+        } else if (property.name == "_AlphaCutoff" && property.components == 1 &&
+                   finiteMaterialPropertyValues(property, 1)) {
+            world.commands().addComponent<components::HDRPMaterialPropertyAlphaCutoff>(
+                entity, components::HDRPMaterialPropertyAlphaCutoff{property.value[0]});
+            mask |= kAlphaCutoffPropertyBit;
+        } else if (property.name == "_Metallic" && property.components == 1 &&
+                   finiteMaterialPropertyValues(property, 1)) {
+            world.commands().addComponent<components::HDRPMaterialPropertyMetallic>(
+                entity, components::HDRPMaterialPropertyMetallic{property.value[0]});
+            mask |= kMetallicPropertyBit;
+        } else if (property.name == "_Smoothness" && property.components == 1 &&
+                   finiteMaterialPropertyValues(property, 1)) {
+            world.commands().addComponent<components::HDRPMaterialPropertySmoothness>(
+                entity, components::HDRPMaterialPropertySmoothness{property.value[0]});
+            mask |= kSmoothnessPropertyBit;
+        } else {
+            warnMaterialPropertyOnce(warned, property.name,
+                                     "material property block ignores unsupported property '" +
+                                         property.name + "'");
+        }
+    }
+
+    const ResolvedMaterialPropertyBlock* resolved =
+        registry.try_get<ResolvedMaterialPropertyBlock>(entity);
+    const std::uint8_t previous = resolved != nullptr ? resolved->mask : 0;
+    removeResolvedMaterialProperties(world, entity, previous & ~mask);
+    if (mask != 0) {
+        if (resolved == nullptr || resolved->mask != mask) {
+            world.commands().addComponent<ResolvedMaterialPropertyBlock>(
+                entity, ResolvedMaterialPropertyBlock{mask});
+        }
+    } else if (resolved != nullptr) {
+        world.commands().removeComponent<ResolvedMaterialPropertyBlock>(entity);
+    }
+}
+
+void resolveMaterialPropertyBlocks(World& world, entt::registry& registry,
+                                   std::unordered_set<std::string>& warned) {
+    std::vector<entt::entity> stale;
+    for (const auto [entity, resolved] : registry.view<ResolvedMaterialPropertyBlock>().each()) {
+        (void)resolved;
+        if (registry.try_get<MaterialPropertyBlock>(entity) == nullptr ||
+            registry.try_get<MeshRenderer>(entity) == nullptr) {
+            stale.push_back(entity);
+        }
+    }
+    for (const entt::entity entity : stale) {
+        if (const auto* resolved = registry.try_get<ResolvedMaterialPropertyBlock>(entity);
+            resolved != nullptr) {
+            removeResolvedMaterialProperties(world, entity, resolved->mask);
+        }
+        world.commands().removeComponent<ResolvedMaterialPropertyBlock>(entity);
+    }
+
+    for (const auto [entity, block, renderer] :
+         registry.view<MaterialPropertyBlock, MeshRenderer>().each()) {
+        (void)renderer;
+        applyMaterialPropertyBlock(world, registry, entity, block, warned);
+    }
+}
+
 bool buildMeshCollision(const hbg::asset::Mesh& mesh, const asset::AssetGuid guid,
                         const std::uint64_t revision, const MeshCollisionSettings& settings,
                         MeshCollision& collision) {
@@ -158,6 +295,10 @@ bool buildMeshCollision(const hbg::asset::Mesh& mesh, const asset::AssetGuid gui
 
 struct SceneResolveSystem::Impl {
     SceneResolveStats stats;
+    std::unordered_set<std::string> warnedMaterialProperties;
+    std::unordered_map<std::string, std::uint32_t> materialVariants;
+    std::uint64_t materialVariantRevision = 0;
+    std::uint64_t nextMaterialVariantId = 0x8000000000000000ull;
 };
 
 SceneResolveSystem::SceneResolveSystem() : impl_(std::make_unique<Impl>()) {}
@@ -183,13 +324,14 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
     }
 
     entt::registry& registry = world.registry();
+    resolveMaterialPropertyBlocks(world, registry, impl_->warnedMaterialProperties);
     for (const entt::entity entity : registry.view<Collider>()) {
         const Collider& collider = registry.get<Collider>(entity);
         const MeshRenderer* renderer = registry.try_get<MeshRenderer>(entity);
         const MeshCollision* existing = registry.try_get<MeshCollision>(entity);
         const MeshCollisionSettings* settings = registry.try_get<MeshCollisionSettings>(entity);
-        const MeshCollisionSettings desiredSettings = settings != nullptr ? *settings
-                                                                          : MeshCollisionSettings{};
+        const MeshCollisionSettings desiredSettings =
+            settings != nullptr ? *settings : MeshCollisionSettings{};
         if (registry.try_get<CompoundCollider>(entity) != nullptr) {
             if (existing != nullptr) {
                 world.commands().removeComponent<MeshCollision>(entity);
@@ -218,8 +360,8 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
             continue;
         }
         MeshCollision collision;
-        if (buildMeshCollision(scene->meshes[*meshIndex], renderer->mesh, revision,
-                               desiredSettings, collision)) {
+        if (buildMeshCollision(scene->meshes[*meshIndex], renderer->mesh, revision, desiredSettings,
+                               collision)) {
             world.commands().addComponent<MeshCollision>(entity, std::move(collision));
         } else if (existing != nullptr) {
             world.commands().removeComponent<MeshCollision>(entity);
@@ -386,8 +528,8 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
             target.negativeFade = source.negativeFade;
             target.invertFade = source.invertFade;
             target.falloff = source.falloff == LocalFogFalloff::Exponential
-                                ? hbg::render::LocalFogFalloff::Exponential
-                                : hbg::render::LocalFogFalloff::Linear;
+                                 ? hbg::render::LocalFogFalloff::Exponential
+                                 : hbg::render::LocalFogFalloff::Linear;
             target.distanceFadeStart = source.distanceFadeStart;
             target.distanceFadeEnd = source.distanceFadeEnd;
             target.maskImage = imageIndex(source.mask);
@@ -412,6 +554,102 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
     }
     return true;
 #else
+    const auto finitePropertyValues = [](const MaterialPropertyValue& property,
+                                         const std::uint8_t count) {
+        for (std::uint8_t index = 0; index < count; ++index) {
+            if (!std::isfinite(property.value[index])) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const auto materialOverridesFromBlock =
+        [&finitePropertyValues](const MaterialPropertyBlock& block,
+                                std::unordered_set<std::string>& warned) {
+            hbg::render::MaterialPropertyOverrides overrides;
+            for (const MaterialPropertyValue& property : block.properties) {
+                const auto ignore = [&] {
+                    if (warned.insert(property.name).second) {
+                        HBN_LOG_WARN("scene")
+                            << "material property block ignores unsupported property '"
+                            << property.name << "'";
+                    }
+                };
+                if (property.name == "_BaseColor" && property.components == 4 &&
+                    finitePropertyValues(property, 4)) {
+                    overrides.baseColor = hbg::Vec4{property.value[0], property.value[1],
+                                                    property.value[2], property.value[3]};
+                    overrides.mask |= hbg::render::MaterialPropertyOverrides::BaseColor;
+                } else if (property.name == "_EmissiveColor" &&
+                           (property.components == 3 || property.components == 4) &&
+                           finitePropertyValues(property, property.components)) {
+                    overrides.emissiveColor =
+                        hbg::Vec3{property.value[0], property.value[1], property.value[2]};
+                    overrides.mask |= hbg::render::MaterialPropertyOverrides::EmissiveColor;
+                } else if (property.name == "_AlphaCutoff" && property.components == 1 &&
+                           finitePropertyValues(property, 1)) {
+                    overrides.alphaCutoff = property.value[0];
+                    overrides.mask |= hbg::render::MaterialPropertyOverrides::AlphaCutoff;
+                } else if (property.name == "_Metallic" && property.components == 1 &&
+                           finitePropertyValues(property, 1)) {
+                    overrides.metallic = property.value[0];
+                    overrides.mask |= hbg::render::MaterialPropertyOverrides::Metallic;
+                } else if (property.name == "_Smoothness" && property.components == 1 &&
+                           finitePropertyValues(property, 1)) {
+                    overrides.smoothness = property.value[0];
+                    overrides.mask |= hbg::render::MaterialPropertyOverrides::Smoothness;
+                } else {
+                    ignore();
+                }
+            }
+            return overrides;
+        };
+
+    const auto applyMaterialOverrides =
+        [](hbg::asset::Material& material,
+           const hbg::render::MaterialPropertyOverrides& overrides) {
+            if ((overrides.mask & hbg::render::MaterialPropertyOverrides::BaseColor) != 0) {
+                material.baseColorFactor = overrides.baseColor;
+            }
+            if ((overrides.mask & hbg::render::MaterialPropertyOverrides::EmissiveColor) != 0) {
+                material.emissiveFactor = overrides.emissiveColor;
+                material.emissiveStrength = 1.0f;
+            }
+            if ((overrides.mask & hbg::render::MaterialPropertyOverrides::AlphaCutoff) != 0) {
+                material.alphaCutoff = overrides.alphaCutoff;
+            }
+            if ((overrides.mask & hbg::render::MaterialPropertyOverrides::Metallic) != 0) {
+                material.metallic = overrides.metallic;
+            }
+            if ((overrides.mask & hbg::render::MaterialPropertyOverrides::Smoothness) != 0) {
+                material.roughness = 1.0f - overrides.smoothness;
+            }
+        };
+
+    const auto materialOverrideKey = [](const std::uint32_t baseMaterial,
+                                        const hbg::render::MaterialPropertyOverrides& overrides) {
+        std::string key;
+        const std::array<float, 10> values = {overrides.baseColor.x,     overrides.baseColor.y,
+                                              overrides.baseColor.z,     overrides.baseColor.w,
+                                              overrides.emissiveColor.x, overrides.emissiveColor.y,
+                                              overrides.emissiveColor.z, overrides.alphaCutoff,
+                                              overrides.metallic,        overrides.smoothness};
+        key.resize(sizeof(baseMaterial) + sizeof(overrides.mask) + sizeof(values));
+        std::size_t offset = 0;
+        std::memcpy(key.data() + offset, &baseMaterial, sizeof(baseMaterial));
+        offset += sizeof(baseMaterial);
+        std::memcpy(key.data() + offset, &overrides.mask, sizeof(overrides.mask));
+        offset += sizeof(overrides.mask);
+        std::memcpy(key.data() + offset, values.data(), sizeof(values));
+        return key;
+    };
+
+    if (impl_->materialVariantRevision != assets.revision()) {
+        impl_->materialVariants.clear();
+        impl_->materialVariantRevision = assets.revision();
+    }
+
     if (error != nullptr) {
         error->clear();
     }
@@ -437,11 +675,10 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
         hbg::Vec3 maximum(-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(),
                           -std::numeric_limits<float>::max());
         for (int corner = 0; corner < 8; ++corner) {
-            const hbg::Vec3 point =
-                hbg::transformPoint(world,
-                                    hbg::Vec3((corner & 1) != 0 ? local.max.x : local.min.x,
-                                              (corner & 2) != 0 ? local.max.y : local.min.y,
-                                              (corner & 4) != 0 ? local.max.z : local.min.z));
+            const hbg::Vec3 point = hbg::transformPoint(
+                world, hbg::Vec3((corner & 1) != 0 ? local.max.x : local.min.x,
+                                 (corner & 2) != 0 ? local.max.y : local.min.y,
+                                 (corner & 4) != 0 ? local.max.z : local.min.z));
             minimum.x = std::min(minimum.x, point.x);
             minimum.y = std::min(minimum.y, point.y);
             minimum.z = std::min(minimum.z, point.z);
@@ -513,8 +750,7 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
                 hbg::asset::Skin skin;
                 skin.inverseBindMatrices = binding->inverseBindMatrices;
                 skin.joints.reserve(jointEntities.size());
-                const std::uint32_t base =
-                    static_cast<std::uint32_t>(scene->nodes.size());
+                const std::uint32_t base = static_cast<std::uint32_t>(scene->nodes.size());
                 for (std::size_t index = 0; index < jointEntities.size(); ++index) {
                     const WorldTransform* jointWorld =
                         registry.try_get<WorldTransform>(jointEntities[index]);
@@ -552,6 +788,41 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
         if (const MorphWeights* morph = registry.try_get<MorphWeights>(entity);
             morph != nullptr && !morph->weights.empty()) {
             object.morphWeights = morph->weights;
+        }
+        if (const MaterialPropertyBlock* block = registry.try_get<MaterialPropertyBlock>(entity);
+            block != nullptr) {
+            const hbg::render::MaterialPropertyOverrides overrides =
+                materialOverridesFromBlock(*block, impl_->warnedMaterialProperties);
+            if (!overrides.empty()) {
+                object.materialOverrides = overrides;
+                object.materialIndices.reserve(mesh.submeshes.size());
+                for (const hbg::asset::SubMesh& submesh : mesh.submeshes) {
+                    const std::uint32_t baseMaterial = submesh.materialIndex;
+                    if (baseMaterial >= scene->materials.size()) {
+                        object.materialIndices.clear();
+                        break;
+                    }
+                    const std::string key = materialOverrideKey(baseMaterial, overrides);
+                    const auto cached = impl_->materialVariants.find(key);
+                    if (cached != impl_->materialVariants.end() &&
+                        cached->second < scene->materials.size()) {
+                        object.materialIndices.push_back(cached->second);
+                        continue;
+                    }
+                    hbg::asset::Material variant = scene->materials[baseMaterial];
+                    applyMaterialOverrides(variant, overrides);
+                    const std::uint32_t variantIndex =
+                        static_cast<std::uint32_t>(scene->materials.size());
+                    scene->materials.push_back(std::move(variant));
+                    scene->materialIds.resize(variantIndex);
+                    scene->materialIds.push_back(impl_->nextMaterialVariantId++);
+                    impl_->materialVariants.emplace(key, variantIndex);
+                    object.materialIndices.push_back(variantIndex);
+                }
+                if (object.materialIndices.size() != mesh.submeshes.size()) {
+                    object.materialIndices.clear();
+                }
+            }
         }
         object.staticShadowCaster = false;
         scene->objects.push_back(std::move(object));
@@ -613,9 +884,8 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
         const LocalFogVolume& source = registry.get<LocalFogVolume>(entity);
         hbg::render::LocalFogVolume target;
         target.enabled = source.enabled;
-        target.shape = source.shape == LocalFogShape::Sphere
-                           ? hbg::render::LocalFogShape::Sphere
-                           : hbg::render::LocalFogShape::Box;
+        target.shape = source.shape == LocalFogShape::Sphere ? hbg::render::LocalFogShape::Sphere
+                                                             : hbg::render::LocalFogShape::Box;
         target.center = source.center;
         target.rotation = source.rotation;
         target.size = source.size;
@@ -626,8 +896,8 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
         target.negativeFade = source.negativeFade;
         target.invertFade = source.invertFade;
         target.falloff = source.falloff == LocalFogFalloff::Exponential
-                            ? hbg::render::LocalFogFalloff::Exponential
-                            : hbg::render::LocalFogFalloff::Linear;
+                             ? hbg::render::LocalFogFalloff::Exponential
+                             : hbg::render::LocalFogFalloff::Linear;
         target.distanceFadeStart = source.distanceFadeStart;
         target.distanceFadeEnd = source.distanceFadeEnd;
         target.maskImage = imageIndex(source.mask);
@@ -657,6 +927,9 @@ bool SceneResolveSystem::update(World& world, asset::RenderAssetRegistry& assets
 
 const SceneResolveStats& SceneResolveSystem::stats() const noexcept { return impl_->stats; }
 
-void SceneResolveSystem::reset() noexcept { impl_->stats = {}; }
+void SceneResolveSystem::reset() noexcept {
+    impl_->stats = {};
+    impl_->warnedMaterialProperties.clear();
+}
 
 } // namespace hbn::scene

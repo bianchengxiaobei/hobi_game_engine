@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "channels": [
+    { "path": "Vfx.Emitter", "attribute": "rate", "pathName": "Vfx.Emitter", "attributeName": "rate" }
+  ]
+}

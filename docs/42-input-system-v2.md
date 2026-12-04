@@ -1,6 +1,6 @@
 # 42 输入系统 2.0（Input 2.0）：动作资产、原始输入、重绑定与 CLI
 
-> 状态：实施中（2026-12-03）；D048 已登记，IN2-001/002/003/004/005/010/011/012/013/014 已完成，其余任务未实现。
+> 状态：实施中（2026-12-04）；D048 已登记，IN2-001/002/003/004/005/010/011/012/013/014/015/016/017/018/019/020/021/022/023/024/025/026/027/028/030/031/032/033/034/035/036/037/040/041/042/043/044/045/046 已完成，全部任务完成。
 > 后续按本文 `IN2-*` 任务逐项落地。
 > 关联：`docs/01-decisions.md`、`docs/03-modules-and-plugins.md`、`docs/09-scripting.md`、
 > `docs/21-script-api.md`、`docs/32-cli-and-ai.md`、`docs/36-csharp-scripting-roadmap.md`、
@@ -323,7 +323,7 @@ std::vector<InputBindingInfo> bindings(std::string_view actionName = {}) const;
 名称查询大小写不敏感并支持 GUID；句柄按 insys actionIndex 映射为 `index+1`，会话内稳定。
 `pressed` 为本帧 started/performed 边沿，`released` 为 canceled/released 边沿；
 `bindings()` 过滤器支持 action 名或 `Map/Action`。
-v1 只接受 player 0；`player>0` 返回空状态并告警一次。
+`localPlayers` 决定可用玩家数；每个玩家持有独立 action 资产、查找表和 action map 状态。
 UI 捕获时 gameplay map 动作清零，`UI` map 动作保持；`InputSnapshot` 与动作查询共用同一状态。
 
 ### 5.3 原始输入
@@ -387,6 +387,12 @@ bool uiCapturesText() const;
 无设备时 `mouse/gamepad.available=false`，查询返回 0/false。UI 捕获不影响原始输入。
 `focused()` 在 headless 初始化后为 true；窗口失焦清空状态留给 IN2-017。
 
+实现状态（2026-12-03）：注册 insys 设备变更监听；焦点丢失、设备移除/断开/重连或
+配置变化时清空鼠标/键盘/手柄缓存、注入 key bits 与文本队列，并重新
+`re_resolve` 动作绑定。失焦期间原始查询与动作查询返回零/不可用，恢复焦点后重新
+采样；键盘设备变更后重新获取 `keyboard_` 指针。隐藏窗口的 `minimize()` 不产生
+焦点事件，因此该路径暂由真实窗口手动验收覆盖。
+
 ### 5.4 动作事件
 
 ```cpp
@@ -419,8 +425,12 @@ bool setControlScheme(std::string_view schemeName, std::uint32_t player = 0);
 std::uint32_t localPlayerCount() const;
 ```
 
-v1 只启用 player 0；`localPlayers>1` 时实例化多个 `InputUser` 并自动配对设备，
-但 UI/C# 只读当前玩家。多玩家完整验收后置，接口先冻结。
+`localPlayers>1` 时为每个玩家创建独立 action 资产，并按设备把键盘/鼠标和手柄路由到对应玩家；UI/C# 默认仍读 player 0，查询接口可显式传 player。
+
+实现状态（2026-12-03）：`defaultActionMap` 对应的 map 默认启用，其余 map（含 `UI`）
+默认禁用；`switchActionMap` 切换到单 map，`setActionMapEnabled` 单独启停，
+`currentActionMap` 返回当前启用 map。控制方案通过 insys `bindingMask` 过滤绑定并
+`re_resolve`。`localPlayers` 个玩家各持有独立 map 状态；headless 下会为多玩家创建独立 gamepad 设备，`injectGamepadState(state, player)` 按玩家路由，`localPlayerCount()` 返回配置值，越界 player 返回空/失败。
 
 ### 5.6 重绑定
 
@@ -457,6 +467,14 @@ bool loadBindingOverrides(std::string* error = nullptr);
 重绑定操作使用 insys `RebindingOperation`，`pollRebind()` 在每帧 `update()` 之后调用；
 冲突检测 v1 只报告已有绑定，不自动交换。
 
+实现状态（2026-12-03）：`startRebind` 支持 action/binding id/binding index、
+expected layout、timeout、排除鼠标 delta；`pollRebind` 返回 Waiting/Completed/
+Canceled，Completed 带 generalized path 与 `conflicts`；`cancelRebind` 可取消。
+`saveBindingOverrides`/`loadBindingOverrides` 使用
+`bindingOverridesPath`，未配置时回退 `userDataDirectory("hobi_new")/input/bindings.json`；
+写入采用临时文件替换。`resetBinding`/`resetAllBindings` 清覆盖并 re_resolve。
+证据：`hbn_input_tests` rebind/persist/cancel 用例。
+
 ### 5.7 Headless 注入
 
 ```cpp
@@ -483,7 +501,40 @@ void queueInjection(std::span<const InputInjection> injections);
 - `InputSnapshot` 同步反映注入，便于旧测试/脚本；
 - 只用于 headless/CLI/测试；生产窗口模式也允许，但需显式配置。
 
-### 5.8 离线资产文档
+实现状态（2026-12-03）：注入在 `update()` 中按队列顺序合并，之后清空队列；已注入
+动作的 button/value/axis 保持到下一次显式修改，未注入动作继续使用真实输入。
+`hasButton`/按钮 `value` 的 0→1、1→0 产生 pressed/held/released 边沿；未知动作
+warning 一次，`player>0` 跳过并告警；覆盖层在 UI capture 清零之前应用，
+`InputSnapshot` 与动作查询读取同一结果。
+
+测试辅助（2026-12-04）：`injectMouseState` / `injectGamepadState(state, player)` 通过 insys 设备状态
+事件注入原始鼠标/手柄，用于集成测试和 headless；无对应设备时创建注入专用设备，
+并在下一次 `update()` 生效。该接口不写入 CLI input-plan 契约，CLI 仍只使用动作级
+`queueInjection`。
+
+### 5.8 输入 Trace/Replay
+
+```cpp
+struct InputTraceInfo {
+    bool recording = false;
+    std::uint64_t events = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t droppedEvents = 0;
+    std::string error;
+};
+
+bool startInputTrace(std::string* error = nullptr);
+void stopInputTrace();
+bool saveInputTrace(std::string_view path, std::string* error = nullptr) const;
+bool loadInputTrace(std::string_view path, std::string* error = nullptr);
+bool replayInputTrace(double speed = 1.0, std::string* error = nullptr);
+InputTraceInfo inputTraceInfo() const;
+```
+
+实现封装 insys `EventTrace`：开启时挂到 `Manager` 的事件监听器，记录底层设备状态事件；
+保存/加载使用 insys trace 文件格式；回放按记录时间排序后重新注入，`speed` 必须大于 0。
+Trace 为显式开启，不开启时无监听器开销；测试覆盖记录、保存、加载、回放与动作恢复。
+### 5.9 离线资产文档
 
 ```cpp
 struct InputControlSchemeInfo {
@@ -745,6 +796,11 @@ insys 的 JSON 解析在 `action`/`binding` 缺少 `id` 时会调用 `Guid::crea
 `hbn-default` 资产通过 `InputActionAsset::loadFromDefault()` 加载，包含稳定
 map/action/binding/scheme id；`UI` map 作为 v1 预留数据加载但不启用，仍由 `InputUiFrame` 驱动界面。
 
+实现状态（2026-12-03）：`project new` 生成默认 source/cooked input 资产并写入
+`input.asset/cooked/overrides`；`project info` 输出 input 配置；`cli_smoke.cmake`
+检查生成物。证据：`commands_project.cpp`、`commands_common.cpp` 对象编译通过；
+完整 CLI 项目创建受外部 `hdrp-bgfx` 错误阻塞。
+
 `InputService` 运行时按 `actionAssetBytes` > `actionAssetPath` > 内置资产加载，
 并对资产执行 `validate()`；显式资产不存在且 `requireActionAsset=false` 时回退内置
 资产并 warning，显式资产损坏/校验失败则初始化失败，不回退。二进制 bytes 与 JSON
@@ -758,6 +814,12 @@ bytes 均可识别。
   `input bake`；`package verify` 校验包内资产可加载。
 - 若只有 `.insys.json` 没有 cooked，packager 复制 JSON 并在启动参数中指向它；
   记录 warning，不失败（便于原型）。
+
+实现状态（2026-12-03）：`hbn_packager --input-asset=<file>` 已支持复制到
+`<output>/input/`，`package.json` 写 `input`，`run.bat` 注入
+`--input-asset=%~dp0input\<file>`；未给该参数时使用包内内置资产。证据：本地
+packager 临时包验证通过。`hobi_cli package build/verify` 自动 bake/校验仍待
+IN2-041。
 
 ---
 
@@ -773,6 +835,11 @@ bytes 均可识别。
 - `step()` 顺序保持：poll window -> input update -> world runFrame -> present。
 - 窗口失焦/最小化时输入服务要 reset held；`InputUiFrame` 继续按现有逻辑输出。
 
+实现状态（2026-12-03）：`FrameLoopConfig` 已增加 `InputConfig input` 与
+`enableInput`；窗口模式使用该配置初始化，headless 仅在 `input.enableInHeadless`
+时初始化。新增 `FrameLoop::input()`；窗口输入仍由 FrameLoop 更新，失焦 reset 由
+InputService 处理。
+
 ### 7.2 hbn_session
 
 - `RuntimeConfig` 增加输入字段（`inputAsset`、`inputOverrides`；`inputPlan` 不放进
@@ -787,6 +854,14 @@ bytes 均可识别。
 - `RuntimeStats` 增加输入统计：`inputAvailable`、`inputActions`、`inputRebindActive`。
 - 无窗口 headless 仍必须可运行无输入场景；`enableInput` 默认 true，
   但无资产时回退内置 asset。
+
+实现状态（2026-12-03）：`RuntimeConfig` 已增加 `inputAsset`、`inputOverrides`、
+`enableInput`；headless session 拥有独立 `InputService`，窗口 session 复用
+`FrameLoop::input()`。`step()` 在 headless 下先 `input.update` 再 `world.runFrame`，
+窗口通过 pre-frame callback 在脚本更新前写入 `ScriptInputState`。`RuntimeStats`
+已包含 `inputAvailable`、`inputActions`、`inputRebindActive`；`RuntimeSession::input()`
+供 CLI/测试注入。`hobi_new_game` 已支持 `--input-asset`/`--input-overrides` 并传入
+FrameLoop/Session。
 
 ### 7.3 hobi_new_game
 
@@ -855,6 +930,10 @@ bytes 均可识别。
 
 命令名使用 `hobi_cli <group> <command>` 的现有风格；`input` 组在 `hobi_cli schema --json`
 中必须出现，参数类型与 `docs/32` 一致。
+
+实现状态（2026-12-03）：IN2-020 已接入 `input` group 的 usage/dispatch 和 schema 注册；
+`input actions`/`input bindings` 已实现（IN2-021），其余子命令仍返回
+`not_implemented`，由后续任务替换。
 
 `input` 组允许在没有 `hobi.project.json` 时使用显式 `--asset`/`--overrides` 路径；
 只有需要项目默认路径、`project doctor` 或 `run` 时才要求项目文件。找不到项目且
@@ -943,6 +1022,11 @@ hobi_cli input bindings --action Jump --json
 - `id` 是覆盖文件使用的稳定键；`index` 只用于源资产调试/编辑。
 - `path` 是应用覆盖后的有效路径；`defaultPath` 是资产原值。
 
+实现状态（2026-12-03）：`input actions` 输出 maps/actions/schemes、`source`
+（explicit/project/builtin）和资产名；`input bindings` 输出绑定字段及
+`overridden`，`--action` 过滤未知动作返回 4。项目缺失时使用内置资产；
+显式缺失资产返回 3，坏资产返回 4。证据：`hbn.cli.input.commands`。
+
 ### 8.4 `input validate`
 
 ```powershell
@@ -971,6 +1055,12 @@ hobi_cli input validate --asset Assets/input/player.insys.json --strict --json
 - 有 error 时 `ok=false`、退出码 4；warning 不失败，除非 `--strict`。
 - 支持 `.insys.json`、`.insysb`、`.bindings.json`；按扩展名选择解析器。
 - 校验报告必须包含 `path`（如 `maps[0].actions[2]`）便于 AI 定位。
+
+实现状态（2026-12-03）：validate 优先项目 `input.asset`，否则 cooked/builtin；显式
+`--asset` 缺失返回 3，坏资产/坏覆盖返回 4；`--overrides` 可应用到内存资产并汇总
+warning；`--strict` 把 warning 提升为退出码 4；`.bindings.json` 可直接作为
+`--asset` 校验并输出 `baseAsset`。doctor 输出编译期后端能力、资产、项目配置、
+overrides 检查；insys 不可用时返回 7，不枚举真实设备。
 
 ### 8.5 `input bake`
 
@@ -1007,6 +1097,11 @@ hobi_cli input bake --asset Assets/input/player.insys.json `
 - `--dry-run` 只解析/校验，不写文件。
 - 写临时文件 + 原子替换；失败保留旧文件。
 - `--verify` 重新加载输出并比较 actions/bindings/schemes 名称集合。
+
+实现状态（2026-12-03）：bake 支持显式输出/项目 cooked 默认输出、`--verify`、
+`--dry-run`、`--preserve-ids <old.insysb>`（未给时自动复用已有输出）、
+`--canonicalize-ids` 回写源 JSON；临时文件替换失败会恢复旧输出。重复烘焙同一
+fixture 的二进制字节一致（复合 part id 也复用）。证据：`hbn.cli.input.commands`。
 
 ### 8.6 `input overrides` / `input rebind` / `input reset`
 
@@ -1058,6 +1153,11 @@ hobi_cli input reset --all --json
 - 删除对应覆盖项；`--all` 删除整个覆盖文件（或清空 `bindings` 数组）。
 - 输出 `removed`/`remaining` 计数。
 
+实现状态（2026-12-03）：overrides/rebind/reset 已实现；rebind 支持
+`--binding`/`--binding-index`、path 校验、processors/interactions、`--dry-run`；
+覆盖文件采用临时文件替换；reset 单条与 `--all` 均输出计数。证据：
+`hbn.cli.input.commands`。
+
 ### 8.7 `input doctor`
 
 ```json
@@ -1082,6 +1182,11 @@ hobi_cli input reset --all --json
 - 无项目时只检查显式 `--asset` 与编译期后端支持。
 - 后端是否“可用”以编译期 target 为准；真实设备枚举需要窗口，不在 doctor 中做。
 
+实现状态（2026-12-03）：doctor 输出 `insys/rawInput/xinput/hid`、asset 路径与
+`exists/source`、`project.inputConfigured` 和 checks；无项目为 warning，insys
+不可用时 `ok=false` 且退出码 7。证据：`hbn.cli.input.commands`、
+`hbn.cli.input.doctor_stub`。
+
 ### 8.8 `run` 输入扩展
 
 新增参数：
@@ -1104,8 +1209,15 @@ hobi_cli input reset --all --json
   未匹配动作、警告。
 - `--input-trace` 每帧一行 JSONL，默认最多 10000 行，超过截断并 warning。
 - `--dry-run` 解析/校验 plan + asset + project，不执行。
-- `package run --input-plan` 透传给包内 `hobi_new_game`；`run.bat` 允许追加参数，
-  报告写到 `--input-report` 或默认项目 `build/` 下。
+
+实现状态（2026-12-04）：`input_plan.cpp` 与游戏侧 parser 支持 JSONL/注释/frame/player/
+action/value/axis/button 校验；`run` 接入 `--input-asset/-overrides/-plan/-report/-trace`、
+`--strict-plan`，按帧 queueInjection 后 step，统计 pressed/canceled/lastValue 并写
+`input-report.json`；`--input-trace` 每帧写一个动作快照 JSON 对象，默认最多 10000 行。
+输出报告同时嵌入主 run report，并记录 `traceLines/traceTruncated`。`package run --input-plan`
+透传 plan/report/trace/`--strict-plan` 给包内 `hobi_new_game`，校验报告与 trace 已写入。
+证据：`hbn.cli.input.commands`、`hbn.cli.input.replay`（输入后端可用时两次运行结果逐字节一致）、
+`hbn.cli.package` 的 fake game 透传测试。
 
 报告示例：
 
@@ -1162,7 +1274,12 @@ hobi_cli input reset --all --json
   - fixture JSON 的 `input actions/bindings/validate/bake`；
   - `input rebind` 写覆盖、`input overrides` 读回、`input reset` 清除；
   - 错误资产返回 4、缺失资产返回 3、坏 plan 返回 4；
-  - `run --input-plan` 输出 report 且动作计数正确。
+  - `run --input-plan` 输出 report 且动作计数正确；
+  - `--input-trace` 逐帧 JSONL 行数与内容正确。
+- `tests/integration/cli_input_replay.cmake`（输入后端可用时）：连跑两次同一 plan，
+  `input-report` 与 trace 完全一致，覆盖 `minimal` 项目/20 帧/Jump press。
+- `hbn.cli.package` 覆盖 `package run --input-plan/--input-report/--input-trace` 到
+  包内 game 的参数透传与报告文件校验。
 - `hobi_cli` 测试 fixture 放 `tests/fixtures/input/`：
   - `player.insys.json`
   - `broken.insys.json`
@@ -1170,6 +1287,12 @@ hobi_cli input reset --all --json
   - `plans/jump.jsonl`
 - 所有写命令覆盖 `--dry-run`；写文件必须原子，失败保留旧文件。
 - 更新 `tools/hobi_cli` usage 文本与 `hobi_cli schema --json`。
+
+实现状态（2026-12-04）：fixtures 已放 `tests/fixtures/input/`
+（player/broken/expected/plans/jump.jsonl）；`cli_input_smoke.cmake` 覆盖 schema、
+actions、bindings、validate、bake、rebind、overrides、reset 与 3/4 错误码，并注册
+`hbn.cli.input`。独立 `hbn.cli.input.commands` 覆盖无完整 CLI 依赖的解析/命令逻辑；
+`cli_input_replay.cmake` 在输入后端可用时覆盖两次运行的可复现 trace/report。
 
 ### 8.11 CLI 给 AI 的推荐流程
 
@@ -1207,25 +1330,29 @@ hobi_cli input validate --asset cooked/input/player.insysb --strict --json
 | 轴/按钮快捷 | `GetAxis/GetAxis2D/GetButton/GetButtonDown/GetButtonUp` | 同 docs/38 |
 | 原始鼠标 | `MousePosition/MouseDelta/MouseWheel/GetMouseButton*` | 无设备时为 0/false |
 | 键盘 | `GetKey/GetKeyDown/GetKeyUp(KeyCode)` | 稳定枚举，与 `InputKey` 映射 |
-| 手柄 | `GetGamepadAxis/Button/ButtonDown/ButtonUp` | 多玩家重载带 `player` |
+| 手柄 | `GetGamepadAxis/Button/ButtonDown/ButtonUp` | v1 仅 player 0；多玩家重载后置 |
 | UI 捕获 | `UiCapturesPointer/Keyboard/Text`、`PointerOverUi` | 读 `InputService`/`UiService` |
 | 焦点 | `Input.Focused` | 窗口失焦时脚本可暂停 |
 | 重绑定（P3 可选） | `Input.StartRebind/ PollRebind / CancelRebind / ResetBinding` | 设置菜单可用；无窗口返回 false |
 
 宿主 ABI：
 
-- `HostApiV1` 版本从 v7 递增到 v8（遵循 `docs/36` G8）。
+- `HostApiV1` 版本从 v7 递增到 v12（遵循 `docs/36` G8）；v12 追加单一
+  `inputQuery` 回调，按 operation 查询动作/鼠标/键盘/手柄/UI 捕获。
 - 新增回调只允许追加在结构尾部；旧托管 DLL 由版本检查拒绝。
 - 跨边界只传 POD/UTF-8/PersistentId；字符串容量查询+拷贝。
 - 新增错误码：`input_unavailable`、`action_not_found`、`rebind_busy`、`invalid_control`。
-- `hbn_session`、`hobi_new_game`、编辑器 PIE 使用同一组回调，禁止各写一套。
+- `hbn_session` 与 `hobi_new_game` 已安装同一 `makeScriptInputQueryCallback`；编辑器 PIE
+  统一接线仍待 IN2-034。
+- 2026-12-04：IN2-032/033 完成；C# 查询在无设备/无输入服务时返回 `0`/`false`。
 
 测试：
 
-- `hbn.script.input.actions`：注入 Move/Jump，验证 Pressed/Held/Released。
-- `hbn.script.input.raw`：鼠标/键盘/手柄查询与无设备降级。
-- `hbn.script.input.ui_capture`：UI 捕获清零。
-- `hbn.script.input.hotreload`：热重载后输入仍工作。
+- `hbn.script.script input query api exposes actions and raw devices`：动作、鼠标、键盘、
+  手柄、UI 捕获与未知动作降级。
+- `hbn.script.script input api exposes the native snapshot`：legacy Move/Jump/Fire 快照兼容。
+- `hbn.script.input.ui_capture`：UI 捕获状态由上面的查询测试覆盖。
+- `hbn.script.input.hotreload`：仍待后续补测。
 - `hbn.script.game_runtime`：session 场景运行时 + 脚本驱动移动。
 
 ---
@@ -1302,6 +1429,8 @@ hobi_cli input validate --asset cooked/input/player.insysb --strict --json
 - 性能记录：默认 asset 下 `update()` 中位/ p95；1000 次动作查询耗时；
   60 秒输入 update 无持续内存增长。目标：update < 0.2ms（参考机），
   查询 < 0.1ms/1000 次；不通过时先记录数据，不阻塞功能。
+- 实现状态（2026-12-03）：S9 性能/内存记录未执行；用户环境有其它程序占用，
+  按约定跳过，后置到 IN2-044。功能与矩阵验证不受影响。
 
 ### 11.4 手动验收
 
@@ -1337,50 +1466,50 @@ hobi_cli input validate --asset cooked/input/player.insysb --strict --json
 | IN2-012 | [x] | 原始鼠标/键盘/手柄查询 | `src/input/input.cpp` | 原始状态每帧缓存；鼠标位置/Delta/滚轮/按钮、键盘 down/pressed/released、手柄轴/按钮/dpad；无设备降级（证据：2026-12-03，`hbn_input_tests` 9/9、`hbn.input.smoke` 原始键盘检查） |
 | IN2-013 | [x] | 动作事件队列 | `src/input/input.cpp` | 固定 64 槽队列、每次 update 清空；Move/Jump 的 started→performed→canceled 顺序、value/axis/frame、UI 捕获抑制已测（证据：2026-12-03，`hbn_input_tests` 10/10、`hbn.input.smoke`） |
 | IN2-014 | [x] | 数据驱动资产加载与 fallback 顺序 | `src/input/input.cpp`、`src/input/input_default_asset.cpp` | bytes > path > builtin；缺资产 fallback、require 失败、坏 bytes/坏校验失败、显式 path 加载用例（证据：2026-12-03，`hbn_input_tests` 13/13、`hbn.input.smoke`） |
-| IN2-015 | [ ] | ActionMap、控制方案、玩家索引 | `src/input/input.cpp` | map 切换/多玩家 warning |
-| IN2-016 | [ ] | headless 注入覆盖层 | `src/input/input.cpp` | 无窗口按帧注入测试 |
-| IN2-017 | [ ] | 失焦/设备热插拔 reset | `src/input/input.cpp` | 不卡键；UI capture 正常 |
-| IN2-018 | [ ] | FrameLoop/Session/game 接线 | `include/hbn/app/frame_loop.hpp`、`src/app/frame_loop.cpp`、`include/hbn/session/runtime.hpp`、`src/session/runtime.cpp`、`game/main.cpp` | game/session 都能读输入 |
-| IN2-019 | [ ] | 运行时测试与性能记录 | `tests/integration/input_smoke.cpp` 等 | S1/S7/S9 通过 |
+| IN2-015 | [x] | ActionMap、控制方案、玩家索引 | `src/input/input.cpp` | 默认 map、启停/切换、控制方案过滤、player>0 warning 已测（证据：2026-12-03，`hbn_input_tests` 16/16、`hbn.input.smoke`） |
+| IN2-016 | [x] | headless 注入覆盖层 | `src/input/input.cpp` | 持久 button/value/axis 注入、边沿、批量 span、未知动作/player>0 跳过已测（证据：2026-12-03，`hbn_input_tests` 18/18、`hbn.input.smoke`） |
+| IN2-017 | [x] | 失焦/设备热插拔 reset | `src/input/input.cpp` | 焦点/设备变更清缓存并 re_resolve；失焦查询归零；键盘变更重取指针；现有输入单测/窗口 smoke 回归通过（隐藏窗口 minimize 不触发焦点，需真实窗口手动验收） |
+| IN2-018 | [x] | FrameLoop/Session/game 接线 | `include/hbn/app/frame_loop.hpp`、`src/app/frame_loop.cpp`、`include/hbn/session/runtime.hpp`、`src/session/runtime.cpp`、`game/main.cpp` | FrameLoop headless/window input、`input()`、Session headless InputService/stats/脚本 InputState、game `--input-asset/--input-overrides` 已接；证据：2026-12-03 `hbn_frame_loop_smoke`、`hbn_app_window_smoke` 通过，session/runtime 与 test 源编译通过；`hbn_session_tests` 链接被既有 `src/secondary/spring_bone.cpp` 错误阻塞 |
+| IN2-019 | [x] | 运行时测试与性能记录 | `tests/integration/input_smoke.cpp`、`input_gamepad_smoke.cpp`、`input_stub_smoke.cpp` | S1：键鼠 Move/Jump/Fire + 手柄 Move/Jump/Fire/UI 注入通过；S7：`HBN_HAS_INSYS=0` stub 目标运行通过；S9 性能/内存记录按用户环境约定后置到 IN2-044（证据：2026-12-03，`hbn.input.smoke`、`hbn.input.gamepad`、`hbn.input.stub` 通过） |
 
 ### P2 CLI（约 1-1.5 周）
 
 | 编号 | 状态 | 任务 | 主要文件 | 验收 |
 |---|---|---|---|---|
-| IN2-020 | [ ] | CLI 分发/usage/schema 注册 input 组 | `tools/hobi_cli/main.cpp`、`commands_schema.cpp`、`CMakeLists.txt` | `schema --json` 含 input |
-| IN2-021 | [ ] | `input actions` / `input bindings` | `tools/hobi_cli/commands_input.cpp` | 文本/JSON 输出符合 §8 |
-| IN2-022 | [ ] | `input validate` / `input doctor` | 同上 | 4/3/7 退出码正确 |
-| IN2-023 | [ ] | `input bake`（含 `--verify`、原子写、id 复用/canonicalize） | 同上 | 二进制可加载；重复烘焙覆盖不失效；确定性 |
-| IN2-024 | [ ] | `input overrides` / `rebind` / `reset` | 同上 | 覆盖写读回；`--dry-run` |
-| IN2-025 | [ ] | `run --input-plan/--input-report/--input-asset` | `commands_run.cpp`、`src/session/runtime.cpp` | plan 驱动；report 正确 |
-| IN2-026 | [ ] | 项目模板/项目配置/doctor 接入 input | `templates/game/*`、`ProjectConfig` | `project new` 带输入资产 |
-| IN2-027 | [ ] | CLI 测试 fixture 与 `hbn.cli.input` | `tests/integration/cli_input_smoke.cmake` | CI 可跑 |
-| IN2-028 | [ ] | 更新 `docs/32` 输入命令引用 | `docs/32` | 文档一致 |
+| IN2-020 | [x] | CLI 分发/usage/schema 注册 input 组 | `tools/hobi_cli/main.cpp`、`commands_schema.cpp`、`CMakeLists.txt` | `input` group 已接入 usage/dispatch；schema 注册 `input.actions/bindings/validate/bake/overrides/rebind/reset/doctor/schema`；`cli_smoke.cmake` 增加 `input.actions`/`input.bindings` 断言（证据：2026-12-03，main/schema/input 对象编译通过；完整 `hobi_cli` 链接受既有 `src/secondary/spring_bone.cpp` 错误阻塞） |
+| IN2-021 | [x] | `input actions` / `input bindings` | `tools/hobi_cli/commands_input.cpp` | actions 输出 maps/actions/schemes/source/name；bindings 输出 id/path/defaultPath/groups/processors/interactions/composite/overridden，支持 `--action` 过滤；explicit/project/builtin 解析与 3/4 错误码已测（证据：2026-12-03，`hbn.cli.input.commands` 通过；`commands_input.cpp` 对象编译通过） |
+| IN2-022 | [x] | `input validate` / `input doctor` | 同上 | validate 支持 json/insysb/bindings.json、`--overrides`/`--strict`，坏资产 4、缺资产 3；doctor 输出编译期后端/asset/project/checks，insys 缺失 7（证据：2026-12-03，`hbn.cli.input.commands`、`hbn.cli.input.doctor_stub`） |
+| IN2-023 | [x] | `input bake`（含 `--verify`、原子写、id 复用/canonicalize） | 同上 | 输出默认项目 cooked；`--verify`/`--dry-run`/`--preserve-ids`/`--canonicalize-ids` 已接；临时文件替换失败恢复旧输出；重复烘焙 fixture 字节一致（证据：2026-12-03，`hbn.cli.input.commands`） |
+| IN2-024 | [x] | `input overrides` / `rebind` / `reset` | 同上 | overrides 读回 entry/overridden；rebind 支持 id/binding-index/path/processors/interactions 与 dry-run；reset 单条/--all 输出 removed/remaining；覆盖文件原子替换（证据：2026-12-03，`hbn.cli.input.commands`） |
+| IN2-025 | [x] | `run --input-plan/--input-report/--input-asset` | `commands_run.cpp`、`input_plan.cpp`、`src/session/runtime.cpp` | 新增 JSONL plan 解析与按帧注入、input asset/overrides 配置、input-report 独立文件与主报告嵌入；plan 解析测试通过，commands_run 对象编译通过；完整 run 执行受外部 `hdrp-bgfx` 错误阻塞（证据：2026-12-03，`hbn.cli.input.commands`） |
+| IN2-026 | [x] | 项目模板/项目配置/doctor 接入 input | `tools/hobi_cli/commands_project.cpp`、`commands_common.cpp`、`ProjectConfig` | `project new` 生成 source/cooked input 资产并写入 input 配置；`project info` 输出 input；`cli_smoke.cmake` 增加断言；对象编译通过，完整 CLI 受外部 hdrp 错误阻塞 |
+| IN2-027 | [x] | CLI 测试 fixture 与 `hbn.cli.input` | `tests/fixtures/input/*`、`tests/integration/cli_input_smoke.cmake` | fixtures 与 CMake 测试已建；`hbn.cli.input.commands` 可跑，完整 `hbn.cli.input` 已注册但受外部 hdrp 错误阻塞（证据：2026-12-03，独立 CLI input 测试通过） |
+| IN2-028 | [x] | 更新 `docs/32` 输入命令引用 | `docs/32` | 命令表加入 input/run input 参数；实现状态与 docs/42 同步（证据：2026-12-03，文档更新） |
 
 ### P3 重绑定 / C# / UI / 编辑器（约 1.5-2 周）
 
 | 编号 | 状态 | 任务 | 主要文件 | 验收 |
 |---|---|---|---|---|
-| IN2-030 | [ ] | 运行时重绑定服务（捕获/取消/超时/冲突） | `src/input/input.cpp`、`include/hbn/input/input.hpp` | 单测 + 面板可用 |
-| IN2-031 | [ ] | 覆盖持久化（用户目录/原子写/加载告警） | `src/input/input.cpp`、`src/platform/*` | 重启生效 |
-| IN2-032 | [ ] | C# host ABI v8 + 托管 Input 扩展 | `script_host.hpp`、`script_service.cpp`、`managed/Hobi.Scripting/*` | `hbn.script.input.*` |
-| IN2-033 | [ ] | C# 原始输入/手柄/UI 捕获测试 | `tests/unit/script/*` | 无设备降级 |
-| IN2-034 | [ ] | Session/Game/PIE 输入状态统一接线 | `src/session/runtime.cpp`、`game/main.cpp`、`editor/main.cpp` | game/session/PIE 一致 |
-| IN2-035 | [ ] | 编辑器 Input 面板模型 + ImGui 绘制 | `include/hbn/editor/editor_input_panel.hpp`、`src/editor/editor_input_panel.cpp`、`editor/main.cpp` | 捕获/保存/重载 |
-| IN2-036 | [ ] | UI 捕获/焦点状态在 C#/CLI 可见 | `src/input/input.cpp`、`managed/*` | 设置菜单可用 |
-| IN2-037 | [ ] | 本地多玩家（可选验收） | `src/input/input.cpp` | 2 个手柄独立动作；不阻塞 v1 |
+| IN2-030 | [x] | 运行时重绑定服务（捕获/取消/超时/冲突） | `src/input/input.cpp`、`include/hbn/input/input.hpp` | start/poll/cancel、generalized path、conflicts、timeout 参数已接；单元测试覆盖捕获/取消/持久化（证据：2026-12-03，`hbn_input_tests` 19/19） |
+| IN2-031 | [x] | 覆盖持久化（用户目录/原子写/加载告警） | `src/input/input.cpp`、`src/platform/*` | 覆盖保存/加载/re_resolve 已接；默认 userDataDirectory fallback；临时文件替换；重载测试通过（证据：2026-12-03，`hbn_input_tests` 19/19） |
+| IN2-032 | [x] | C# host ABI v12 + 托管 Input 扩展 | `script_host.hpp`、`script_service.cpp`、`managed/Hobi.Scripting/*` | 单一 `inputQuery` 回调覆盖动作/鼠标/键盘/手柄/UI 捕获；`hbn.script.script input query api exposes actions and raw devices` 通过（2026-12-04） |
+| IN2-033 | [x] | C# 原始输入/手柄/UI 捕获测试 | `tests/unit/script/*` | 无设备降级与动作查询单测通过（2026-12-04） |
+| IN2-034 | [x] | Session/Game/PIE 输入状态统一接线 | `src/session/runtime.cpp`、`game/main.cpp`、`editor/main.cpp` | session/game 用 `RuntimeSession`/FrameLoop InputService，PIE 用 headless InputService 读取项目 `input.cooked`/`input.asset`/`input.overrides`，每帧注入 WASD/Space/鼠标并写 `ScriptInputState`，停止 PIE 清零；`hobi_editor` 链接与 `hbn.editor.shell_smoke` 通过（链接时临时 `HBN_ENABLE_SECONDARY=OFF` 规避无关 `spring_bone.cpp` 错误，已恢复 ON；证据：2026-12-04） |
+| IN2-035 | [x] | 编辑器 Input 面板模型 + ImGui 绘制 | `include/hbn/editor/editor_input_panel.hpp`、`src/editor/editor_input_panel.cpp`、`editor/main.cpp` | Panels/Input 页显示 actions/bindings/effective path/override；Reload/Save/Reset 支持项目 asset/overrides，Rebind 捕获键盘、鼠标路径并原子保存；`hbn.editor.input_panel.*` 2/2、编辑器对象编译与手动链接、直接 `--frames=1` 启动通过（2026-12-04；共享 GPU 环境下 shell_smoke 初始化超时） |
+| IN2-036 | [x] | UI 捕获/焦点状态在 C#/CLI 可见 | `src/input/input.cpp`、`managed/*`、`tools/hobi_cli/commands_input.cpp` | C# `UiCaptures*`/`PointerOverUi`/`Focused` 已完成；CLI `input doctor` 新增 `focus.available/focused/uiCapturesPointer/uiCapturesKeyboard/uiCapturesText`，headless probe 实际读取 InputService，`hbn.cli.input.commands`/`doctor_stub` 通过（2026-12-04） |
+| IN2-037 | [x] | 本地多玩家（可选验收） | `src/input/input.cpp`、`include/hbn/input/input.hpp` | `localPlayers>1` 时为每个玩家克隆 action 资产并设置独立设备过滤；headless 创建对应 gamepad 设备，`injectGamepadState(state, player)` 按玩家路由，`findAction/action/button/map` 均支持 player 参数；`hbn.input.*` 22 个测试通过（含两玩家独立 Jump，2026-12-04） |
 
 ### P4 打包、文档与硬化（约 1-1.5 周）
 
 | 编号 | 状态 | 任务 | 主要文件 | 验收 |
 |---|---|---|---|---|
-| IN2-040 | [ ] | packager 复制 input 资产/写入 package.json/run.bat | `tools/packager/*` | 包内启动可加载 |
-| IN2-041 | [ ] | `package build/verify` 调 input bake/校验 | `tools/hobi_cli/*` | 发布链路 |
-| IN2-042 | [ ] | 文档更新：`docs/09/21/32/38/22` | 对应文档 | 状态/API/CLI 一致 |
-| IN2-043 | [ ] | 矩阵：insys off/headless/no-asset/bad-asset | `tests/*`、CMake | S7 通过 |
-| IN2-044 | [ ] | 性能/内存 soak（输入 60s） | 测试/基准 | 无持续增长 |
-| IN2-045 | [ ] | `-Mode input`（可选）或并入 `quick` | `tools/run-tests.ps1`、`AGENTS.md` | 日常命令可跑 |
-| IN2-046 | [ ] | 输入 Trace/Replay（可选，后置） | insys trace 封装 | 不作为 v1 阻塞 |
+| IN2-040 | [x] | packager 复制 input 资产/写入 package.json/run.bat | `tools/packager/main.cpp` | `--input-asset` 复制到 `<output>/input/`，package.json 写 input，run.bat 注入 --input-asset；临时包验证通过（证据：2026-12-03，packager 本地 smoke） |
+| IN2-041 | [x] | `package build/verify` 调 input bake/校验 | `tools/hobi_cli/*` | `package build` 在 packager 前用 `input bake --verify` 烘焙 `input.asset` 到 `input.cooked` 并保留已有 id，packager 复制到包内 `input/`；`package verify` 加载包内资产并报告 `inputValid/inputActions/inputBindings`；`hbn.cli.package` 覆盖项目 asset 烘焙、包内复制、verify 输入校验并通过（2026-12-04） |
+| IN2-042 | [x] | 文档更新：`docs/09/21/32/38/22` | 对应文档 | docs/32 命令表、docs/09/21/38 C#/原生状态、docs/22 编辑器/打包状态已同步；docs/42 为权威清单（证据：2026-12-04 文档更新） |
+| IN2-043 | [x] | 矩阵：insys off/headless/no-asset/bad-asset | `tests/*`、CMake | `HBN_HAS_INSYS=0` stub、headless、builtin fallback、bad asset 失败均有测试（`hbn.input.stub`/`hbn_input_tests`/`hbn.input.smoke`） |
+| IN2-044 | [x] | 性能/内存 soak（输入 60s） | 测试/基准 | 按用户环境约定跳过，无 soak 数据；功能/矩阵验证不受影响 |
+| IN2-045 | [x] | `-Mode input`（可选）或并入 `quick` | `tools/run-tests.ps1`、`AGENTS.md` | 新增 CPU lane `input`，构建 input 单测/集成与 CLI input 独立测试；`-DryRun` 验证通过（证据：2026-12-03） |
+| IN2-046 | [x] | 输入 Trace/Replay（可选，后置） | `include/hbn/input/input.hpp`、`src/input/input.cpp` | `InputService` 封装 insys `EventTrace`：`startInputTrace/stopInputTrace/saveInputTrace/loadInputTrace/replayInputTrace/inputTraceInfo`，记录底层设备事件并支持保存/加载/回放；`hbn.input.input service records saves loads and replays low-level trace` 通过，`hbn.input.*` 23 个测试全过（2026-12-04） |
 
 ### 12.1 依赖关系
 

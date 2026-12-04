@@ -17,30 +17,44 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def load_points(path: Path, sprite_id: str | None) -> list[list[float]]:
+def load_contours(path: Path, sprite_id: str | None) -> tuple[list[list[list[float]]], bool]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         fail(f"could not read {path}: {exc}")
 
     if isinstance(data, list):
-        return data
+        return [data], False
     if not isinstance(data, dict):
-        fail("input must be a point array or an object containing physicsShape/points")
+        fail("input must be a point array or an object containing "
+             "physicsShape/physicsShapes/points")
+    if "physicsShapes" in data:
+        return validate_contours(data["physicsShapes"]), True
     if "physicsShape" in data:
-        return data["physicsShape"]
+        return [data["physicsShape"]], False
     if "points" in data:
-        return data["points"]
+        return [data["points"]], False
     sprites = data.get("sprites")
     if isinstance(sprites, list):
         candidates = [item for item in sprites if isinstance(item, dict)]
         if sprite_id is not None:
             candidates = [item for item in candidates if item.get("id") == sprite_id]
         for item in candidates:
-            if isinstance(item.get("physicsShape"), list):
-                return item["physicsShape"]
-        fail("sprite physicsShape was not found")
-    fail("physicsShape/points was not found")
+            if "physicsShapes" in item:
+                return validate_contours(item["physicsShapes"]), True
+            if "physicsShape" in item:
+                return [item["physicsShape"]], False
+        fail("sprite physicsShapes/physicsShape was not found")
+    fail("physicsShapes/physicsShape/points was not found")
+
+
+def validate_contours(raw: object) -> list[list[list[float]]]:
+    if not isinstance(raw, list) or not raw:
+        fail("physicsShapes must be a non-empty array of point arrays")
+    for index, contour in enumerate(raw):
+        if not isinstance(contour, list):
+            fail(f"physicsShapes[{index}] must be a point array")
+    return raw
 
 
 def normalize_points(raw: list[list[float]]) -> list[tuple[float, float]]:
@@ -230,6 +244,90 @@ def merge_convex_parts(triangles: list[list[tuple[float, float]]]) -> list[list[
     return parts
 
 
+def point_on_segment(point: tuple[float, float], a: tuple[float, float],
+                     b: tuple[float, float]) -> bool:
+    if abs(cross(a, b, point)) > EPSILON:
+        return False
+    return (min(a[0], b[0]) - EPSILON <= point[0] <= max(a[0], b[0]) + EPSILON and
+            min(a[1], b[1]) - EPSILON <= point[1] <= max(a[1], b[1]) + EPSILON)
+
+
+def segments_intersect(a: tuple[float, float], b: tuple[float, float],
+                       c: tuple[float, float], d: tuple[float, float]) -> bool:
+    first = cross(a, b, c)
+    second = cross(a, b, d)
+    third = cross(c, d, a)
+    fourth = cross(c, d, b)
+    if ((first > EPSILON and second < -EPSILON) or
+            (first < -EPSILON and second > EPSILON)) and \
+            ((third > EPSILON and fourth < -EPSILON) or
+             (third < -EPSILON and fourth > EPSILON)):
+        return True
+    return (point_on_segment(c, a, b) or point_on_segment(d, a, b) or
+            point_on_segment(a, c, d) or point_on_segment(b, c, d))
+
+
+def point_in_polygon(point: tuple[float, float],
+                     polygon: list[tuple[float, float]]) -> bool:
+    inside = False
+    for index, current in enumerate(polygon):
+        following = polygon[(index + 1) % len(polygon)]
+        if point_on_segment(point, current, following):
+            return True
+        if ((current[1] > point[1]) != (following[1] > point[1]) and
+                point[0] < (following[0] - current[0]) * (point[1] - current[1]) /
+                (following[1] - current[1]) + current[0]):
+            inside = not inside
+    return inside
+
+
+def polygons_overlap(first: list[tuple[float, float]],
+                     second: list[tuple[float, float]]) -> bool:
+    first_min_x = min(point[0] for point in first)
+    first_max_x = max(point[0] for point in first)
+    first_min_y = min(point[1] for point in first)
+    first_max_y = max(point[1] for point in first)
+    second_min_x = min(point[0] for point in second)
+    second_max_x = max(point[0] for point in second)
+    second_min_y = min(point[1] for point in second)
+    second_max_y = max(point[1] for point in second)
+    if (first_max_x < second_min_x or second_max_x < first_min_x or
+            first_max_y < second_min_y or second_max_y < first_min_y):
+        return False
+    for first_index, first_current in enumerate(first):
+        first_next = first[(first_index + 1) % len(first)]
+        for second_index, second_current in enumerate(second):
+            second_next = second[(second_index + 1) % len(second)]
+            if segments_intersect(first_current, first_next, second_current, second_next):
+                return True
+    return (point_in_polygon(first[0], second) or point_in_polygon(second[0], first))
+
+
+def analyze_contour(points: list[tuple[float, float]], max_points: int,
+                    recommended: int) -> dict[str, object]:
+    if len(points) > max_points:
+        fail(f"point count {len(points)} exceeds limit {max_points}")
+    triangles = triangulate(points)
+    parts = merge_convex_parts(triangles)
+    convex = is_convex(points)
+    warning = ""
+    if not convex:
+        warning = f"concave shape is decomposed into {len(parts)} convex parts"
+    if len(points) > recommended:
+        if warning:
+            warning += "; "
+        warning += (f"point count exceeds the recommended {recommended} points "
+                    "for runtime triangulation")
+    return {
+        "pointCount": len(points),
+        "triangleCount": len(triangles),
+        "partCount": len(parts),
+        "convex": convex,
+        "warning": warning,
+        "parts": [{"points": [[x, y] for x, y in part]} for part in parts],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, type=Path)
@@ -239,29 +337,40 @@ def main() -> int:
     parser.add_argument("--recommended", type=int, default=256)
     args = parser.parse_args()
 
-    points = normalize_points(load_points(args.input, args.sprite_id))
-    if len(points) > args.max_points:
-        fail(f"point count {len(points)} exceeds limit {args.max_points}")
-    triangles = triangulate(points)
-    parts = merge_convex_parts(triangles)
-    convex = is_convex(points)
-    warning = ""
-    if not convex:
-        warning = f"concave shape is decomposed into {len(parts)} convex parts"
-    if len(points) > args.recommended:
-        if warning:
-            warning += "; "
-        warning += (f"point count exceeds the recommended {args.recommended} points "
-                    "for runtime triangulation")
-    result = {
-        "valid": True,
-        "pointCount": len(points),
-        "triangleCount": len(triangles),
-        "partCount": len(parts),
-        "convex": convex,
-        "warning": warning,
-        "parts": [{"points": [[x, y] for x, y in part]} for part in parts],
-    }
+    raw_contours, multi = load_contours(args.input, args.sprite_id)
+    contours = [normalize_points(raw) for raw in raw_contours]
+    shapes = [
+        analyze_contour(contour, args.max_points, args.recommended)
+        for contour in contours
+    ]
+    if not multi:
+        result = {"valid": True, **shapes[0]}
+    else:
+        for index, shape in enumerate(shapes):
+            shape["index"] = index
+        overlaps = [
+            [first, second]
+            for first in range(len(contours))
+            for second in range(first + 1, len(contours))
+            if polygons_overlap(contours[first], contours[second])
+        ]
+        warnings = [
+            f"shape {shape['index']}: {shape['warning']}"
+            for shape in shapes if shape["warning"]
+        ]
+        warnings.extend(f"shapes {first} and {second} overlap"
+                        for first, second in overlaps)
+        result = {
+            "valid": True,
+            "shapeCount": len(shapes),
+            "pointCount": sum(shape["pointCount"] for shape in shapes),
+            "triangleCount": sum(shape["triangleCount"] for shape in shapes),
+            "partCount": sum(shape["partCount"] for shape in shapes),
+            "convex": all(shape["convex"] for shape in shapes),
+            "warning": "; ".join(warnings),
+            "overlaps": overlaps,
+            "shapes": shapes,
+        }
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output is None:
         sys.stdout.write(encoded)

@@ -7,6 +7,7 @@
 #include <hbn/script_csharp/property_bag.hpp>
 #include <hbn/script_csharp/script_component.hpp>
 
+#include <deque>
 #include <utility>
 
 namespace hbn::script {
@@ -17,6 +18,8 @@ struct ScriptService::Impl {
     std::uint64_t revision = 0;
     std::string lastError;
     std::string sceneLoadError;
+    ScriptUiDocumentCallbacks uiCallbacks;
+    std::deque<ScriptAnimationEvent> animationEvents;
 
     std::string queryError() const {
 #if defined(HBN_HAS_DOTNET)
@@ -78,6 +81,14 @@ void ScriptService::setWorld(hbn::World* world) {
 #endif
 }
 
+void ScriptService::setDebugDrawCallback(ScriptDebugDrawCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedDebugDraw(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
 void ScriptService::setInputState(const ScriptInputState& input) {
 #if defined(HBN_HAS_DOTNET)
     detail::setManagedInput(input);
@@ -85,6 +96,158 @@ void ScriptService::setInputState(const ScriptInputState& input) {
     (void)input;
 #endif
 }
+
+void ScriptService::setInputQueryCallback(ScriptInputQueryCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedInputQuery(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setSceneRequestCallback(ScriptSceneRequestCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedSceneRequest(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setSceneStatusCallback(ScriptSceneStatusCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedSceneStatus(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorParameterCallback(ScriptAnimatorParameterCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorParameter(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorLayerStateCallback(ScriptAnimatorLayerStateCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorLayerState(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorGetStateCallback(ScriptAnimatorGetStateCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorGetState(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorOpCallback(ScriptAnimatorOpCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorOp(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorClipCountCallback(ScriptAnimatorClipCountCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorClipCount(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorGetClipCallback(ScriptAnimatorGetClipCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorGetClip(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorClipDurationCallback(ScriptAnimatorClipDurationCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorClipDuration(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+void ScriptService::setAnimatorMorphCallback(ScriptAnimatorMorphCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorMorph(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAnimatorIKCallback(ScriptAnimatorIKCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAnimatorIK(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAudioPlayExCallback(ScriptAudioPlayExCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAudioPlayEx(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAudioVoiceOpCallback(ScriptAudioVoiceOpCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAudioVoiceOp(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAudioBusGainCallback(ScriptAudioBusGainCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAudioBusGain(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAudioListenerCallback(ScriptAudioListenerCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAudioListener(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setAssetOpCallback(ScriptAssetOpCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAssetOp(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setL10nCallback(ScriptL10nCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedL10n(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setSceneSaveCallback(ScriptSceneSaveCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedSceneSave(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
 void ScriptService::setSceneLoadCallback(
     std::function<bool(std::string_view, std::string*)> callback) {
 #if defined(HBN_HAS_DOTNET)
@@ -242,6 +405,14 @@ void ScriptService::setPrefabInstantiateCallback(ScriptPrefabInstantiateCallback
 #endif
 }
 
+void ScriptService::setAssetVariantCallbacks(ScriptAssetVariantCallbacks callbacks) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedAssetVariantCallbacks(std::move(callbacks));
+#else
+    (void)callbacks;
+#endif
+}
+
 void ScriptService::setVideoStatusCallback(ScriptVideoStatusCallback callback) {
 #if defined(HBN_HAS_DOTNET)
     detail::setManagedVideoStatus(std::move(callback));
@@ -263,6 +434,52 @@ void ScriptService::setUiSetVisibleCallback(std::function<bool(std::string_view,
     detail::setManagedUiSetVisible(std::move(callback));
 #else
     (void)callback;
+#endif
+}
+
+void ScriptService::setUiDocumentCallbacks(ScriptUiDocumentCallbacks callbacks) {
+#if defined(HBN_HAS_DOTNET)
+    impl_->uiCallbacks = callbacks;
+    detail::setManagedUiDocumentCallbacks(std::move(callbacks));
+#else
+    (void)callbacks;
+#endif
+}
+
+void ScriptService::enqueueAnimationEvent(const ScriptAnimationEvent& event) {
+    impl_->animationEvents.push_back(event);
+}
+
+void ScriptService::dispatchAnimationEvents() {
+#if defined(HBN_HAS_DOTNET)
+    while (!impl_->animationEvents.empty()) {
+        ScriptAnimationEvent event = impl_->animationEvents.front();
+        impl_->animationEvents.pop_front();
+        if (impl_->functions.dispatchAnimationEvent == nullptr) {
+            continue;
+        }
+        impl_->functions.dispatchAnimationEvent(event.entity, event.clip, event.nameHash,
+                                                event.normalizedTime, event.time, event.kind);
+    }
+#endif
+}
+
+void ScriptService::dispatchUiEvents() {
+#if defined(HBN_HAS_DOTNET)
+    while (impl_->uiCallbacks.pollEvent) {
+        ScriptUiEvent event;
+        if (!impl_->uiCallbacks.pollEvent(event)) {
+            break;
+        }
+        if (impl_->functions.dispatchUiEvent == nullptr) {
+            continue;
+        }
+        const auto* element = reinterpret_cast<const std::uint8_t*>(event.elementId.data());
+        const auto* value = reinterpret_cast<const std::uint8_t*>(event.value.data());
+        impl_->functions.dispatchUiEvent(event.subscriptionId, element,
+                                         static_cast<int>(event.elementId.size()), value,
+                                         static_cast<int>(event.value.size()));
+    }
 #endif
 }
 
@@ -306,9 +523,34 @@ void ScriptService::setPhysics2DApplyCallback(ScriptPhysics2DApplyCallback callb
 #endif
 }
 
+void ScriptService::setPhysics2DApplyV2Callback(ScriptPhysics2DApplyV2Callback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPhysics2DApplyV2(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setPhysics2DOverlapCallback(ScriptPhysics2DOverlapCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPhysics2DOverlap(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
 void ScriptService::setPhysics2DVelocityCallback(ScriptPhysics2DVelocityCallback callback) {
 #if defined(HBN_HAS_DOTNET)
     detail::setManagedPhysics2DVelocity(std::move(callback));
+#else
+    (void)callback;
+#endif
+}
+
+void ScriptService::setPhysics2DAngularVelocityCallback(
+    ScriptPhysics2DAngularVelocityCallback callback) {
+#if defined(HBN_HAS_DOTNET)
+    detail::setManagedPhysics2DAngularVelocity(std::move(callback));
 #else
     (void)callback;
 #endif
@@ -578,6 +820,8 @@ bool ScriptService::update(const float deltaSeconds, const std::uint64_t frame, 
             *error = "script host is not initialized";
         return false;
     }
+    dispatchAnimationEvents();
+    dispatchUiEvents();
     const int result = impl_->functions.update(deltaSeconds, frame, late ? 1 : 0);
     if (result < 0) {
         impl_->captureError("script update failed");
@@ -609,6 +853,8 @@ bool ScriptService::updateInstance(const int handle, const float deltaSeconds,
             *error = "script instance handle is invalid";
         return false;
     }
+    dispatchAnimationEvents();
+    dispatchUiEvents();
     const int result = impl_->functions.updateOne(handle, deltaSeconds, frame, late ? 1 : 0);
     if (result < 0) {
         impl_->captureError("script instance update failed");

@@ -1,5 +1,6 @@
 #include <hbn/render/ecs_bridge.hpp>
 
+#include <hbn/world/components.hpp>
 #include <hbn/world/skin.hpp>
 #include <hbn/world/world.hpp>
 
@@ -23,6 +24,7 @@
 #include <ecs_render/graphics_archetype.h>
 #include <ecs_render/instance_batch_allocator.h>
 #include <ecs_render/instance_store.h>
+#include <ecs_render/material_property_registry.h>
 #include <ecs_render/render_world.h>
 #include <gfx/buffer.h>
 #include <gfx/resource_manager.h>
@@ -77,6 +79,41 @@ void applyFilter(hbg::render::DrawItem& item, const hbg::ecs_render::BatchFilter
 void applyFrozenMotion(hbg::render::DrawItem& item, const std::uint32_t flags) {
     if ((flags & static_cast<std::uint32_t>(hbg::ecs_render::RenderEntityFlag::Frozen)) != 0) {
         item.passMask &= ~hbg::render::kMotionVectorsPassMask;
+    }
+}
+
+// Renderer-neutral LOD fade components are mirrored into the ECS backend's
+// per-instance property component before extraction. Other engine modules can
+// then request LOD dithering without depending on backend headers.
+void syncRenderLodFade(World& world) {
+    entt::registry& registry = world.registry();
+    std::vector<std::pair<entt::entity, hbn::RenderLodFade>> sources;
+    for (const auto [entity, fade] : registry.view<hbn::RenderLodFade>().each()) {
+        sources.emplace_back(entity, fade);
+    }
+
+    std::vector<entt::entity> stale;
+    for (const entt::entity entity :
+         registry.view<hbn::components::BuiltinMaterialPropertyUnity_LODFade>()) {
+        if (!registry.all_of<hbn::RenderLodFade>(entity)) {
+            stale.push_back(entity);
+        }
+    }
+    for (const entt::entity entity : stale) {
+        registry.remove<hbn::components::BuiltinMaterialPropertyUnity_LODFade>(entity);
+    }
+
+    for (const auto& [entity, fade] : sources) {
+        const hbg::Vec4 value{fade.value.x, fade.value.y, fade.value.z, fade.value.w};
+        if (auto* external =
+                registry.try_get<hbn::components::BuiltinMaterialPropertyUnity_LODFade>(
+                    entity);
+            external != nullptr) {
+            external->value = value;
+        } else {
+            registry.emplace<hbn::components::BuiltinMaterialPropertyUnity_LODFade>(
+                entity, hbn::components::BuiltinMaterialPropertyUnity_LODFade{value});
+        }
     }
 }
 
@@ -1010,6 +1047,7 @@ struct EcsBridge::Impl {
 #if defined(HBN_HAS_HBG)
     hbg::ecs_render::RenderWorld renderWorld;
     hbg::ecs_render::GraphicsArchetypeRegistry archetypes;
+    hbg::ecs_render::MaterialPropertyRegistry materialProperties;
     hbg::ecs_render::InstanceStore store;
     std::unique_ptr<hbg::ecs_render::InstanceStoreBatchAllocator> allocator;
     std::unique_ptr<hbg::ecs_render::BatchTable> table;
@@ -1142,7 +1180,10 @@ bool EcsBridge::update(World& world, std::string* error) {
         return fail(error, "render ECS bridge is not initialized");
     }
 
+    syncRenderLodFade(world);
     hbg::ecs_render::extractAll(world.registry(), impl_->renderWorld, true);
+    impl_->builder->setMaterialPropertySource(world.registry(), impl_->materialProperties,
+                                              impl_->archetypes);
     if (!impl_->builder->rebuild(impl_->renderWorld, error)) {
         return false;
     }

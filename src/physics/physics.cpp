@@ -33,6 +33,9 @@
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
+#include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
+#include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
 #include <Jolt/Physics/Constraints/Constraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
@@ -66,6 +69,26 @@ namespace {
 constexpr float kMinExtent = 0.001F;
 constexpr float kPoseEpsilon = 1.0e-5F;
 constexpr std::size_t kMaxHullVertices = 256;
+
+bool fail(std::string* error, std::string message) {
+    if (error != nullptr) {
+        *error = std::move(message);
+    }
+    return false;
+}
+
+Vec3 subVec3(const Vec3 lhs, const Vec3 rhs) noexcept {
+    return Vec3{lhs.x - rhs.x, lhs.y - rhs.y, lhs.z - rhs.z};
+}
+
+Vec3 crossVec3(const Vec3 lhs, const Vec3 rhs) noexcept {
+    return Vec3{lhs.y * rhs.z - lhs.z * rhs.y, lhs.z * rhs.x - lhs.x * rhs.z,
+                lhs.x * rhs.y - lhs.y * rhs.x};
+}
+
+float dotVec3(const Vec3 lhs, const Vec3 rhs) noexcept {
+    return lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z;
+}
 
 std::mutex gJoltMutex;
 std::uint32_t gJoltUsers = 0;
@@ -193,6 +216,17 @@ JPH::Quat toJolt(const Quat value) noexcept {
     return JPH::Quat(value.x, value.y, value.z, value.w);
 }
 
+JPH::Mat44 toJolt(const Mat4& value) noexcept {
+    return JPH::Mat44(JPH::Vec4(value.values[0], value.values[1], value.values[2],
+                                value.values[3]),
+                      JPH::Vec4(value.values[4], value.values[5], value.values[6],
+                                value.values[7]),
+                      JPH::Vec4(value.values[8], value.values[9], value.values[10],
+                                value.values[11]),
+                      JPH::Vec4(value.values[12], value.values[13], value.values[14],
+                                value.values[15]));
+}
+
 Vec3 fromJolt(const JPH::Vec3 value) noexcept {
     return Vec3{value.GetX(), value.GetY(), value.GetZ()};
 }
@@ -260,6 +294,14 @@ JPH::ObjectLayer toObjectLayer(const std::uint32_t layer, const std::uint32_t ma
 void hashCombine(std::size_t& seed, const std::size_t value) noexcept {
     seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6U) + (seed >> 2U);
 }
+
+struct SoftBodySettingsKeyHash {
+    std::size_t operator()(const SoftBodySettingsKey& key) const noexcept {
+        std::size_t seed = std::hash<std::uint64_t>{}(key.assetHash);
+        hashCombine(seed, static_cast<std::size_t>(key.topologyHash));
+        return seed;
+    }
+};
 
 void hashCombineQuat(std::size_t& seed, const Quat value) noexcept {
     hashCombine(seed, std::hash<float>{}(value.x));
@@ -386,6 +428,11 @@ struct BodyRecord {
     Pose lastWorld{};
 };
 
+struct SoftBodyRecord {
+    JPH::BodyID id;
+    JPH::Ref<JPH::SoftBodySharedSettings> settings;
+};
+
 struct CharacterRecord {
     JPH::Ref<JPH::CharacterVirtual> character;
     CharacterConfig config;
@@ -457,6 +504,167 @@ class QueryBodyFilter final : public JPH::BodyFilter {
     JPH::BodyID ignore_{};
 };
 
+constexpr std::size_t kMaxSoftBodyVertices = 65536;
+constexpr std::size_t kMaxSoftBodyFaces = 131072;
+
+bool validateSoftBodyConfig(const SoftBodyConfig& config, std::string* error) {
+    if (config.vertices.empty()) {
+        return fail(error, "soft body has no vertices");
+    }
+    if (config.vertices.size() > kMaxSoftBodyVertices) {
+        return fail(error, "soft body exceeds the vertex limit");
+    }
+    if (config.indices.empty() || config.indices.size() % 3U != 0U) {
+        return fail(error, "soft body indices must form triangles");
+    }
+    if (config.indices.size() / 3U > kMaxSoftBodyFaces) {
+        return fail(error, "soft body exceeds the face limit");
+    }
+    if (!std::isfinite(config.pressure) || !std::isfinite(config.friction) ||
+        !std::isfinite(config.restitution) || !std::isfinite(config.vertexRadius) ||
+        !std::isfinite(config.gravityFactor) || config.friction < 0.0F ||
+        config.restitution < 0.0F || config.vertexRadius < 0.0F || config.iterations == 0U ||
+        !finite(config.position) || !std::isfinite(config.rotation.x) ||
+        !std::isfinite(config.rotation.y) || !std::isfinite(config.rotation.z) ||
+        !std::isfinite(config.rotation.w)) {
+        return fail(error, "soft body contains an invalid material or solver value");
+    }
+    for (const Vec3& vertex : config.vertices) {
+        if (!finite(vertex)) {
+            return fail(error, "soft body contains a non-finite vertex");
+        }
+    }
+
+    std::unordered_map<std::uint64_t, std::uint32_t> edges;
+    edges.reserve(config.indices.size());
+    for (std::size_t index = 0; index < config.indices.size(); index += 3U) {
+        const std::uint32_t a = config.indices[index];
+        const std::uint32_t b = config.indices[index + 1U];
+        const std::uint32_t c = config.indices[index + 2U];
+        if (a >= config.vertices.size() || b >= config.vertices.size() ||
+            c >= config.vertices.size()) {
+            return fail(error, "soft body index is out of range");
+        }
+        if (a == b || a == c || b == c) {
+            return fail(error, "soft body contains a degenerate triangle");
+        }
+        const Vec3 ab = subVec3(config.vertices[b], config.vertices[a]);
+        const Vec3 ac = subVec3(config.vertices[c], config.vertices[a]);
+        const Vec3 normal = crossVec3(ab, ac);
+        if (dotVec3(normal, normal) <= 1.0e-12F) {
+            return fail(error, "soft body contains a degenerate triangle");
+        }
+        const std::uint32_t triangle[3] = {a, b, c};
+        for (std::uint32_t edge = 0; edge < 3; ++edge) {
+            const std::uint32_t first = triangle[edge];
+            const std::uint32_t second = triangle[(edge + 1U) % 3U];
+            const std::uint32_t low = std::min(first, second);
+            const std::uint32_t high = std::max(first, second);
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(low) << 32U) | static_cast<std::uint64_t>(high);
+            const std::uint32_t count = ++edges[key];
+            if (count > 2U) {
+                return fail(error, "soft body contains a non-manifold edge");
+            }
+        }
+    }
+
+    for (const std::uint32_t index : config.pinnedVertices) {
+        if (index >= config.vertices.size()) {
+            return fail(error, "soft body pinned vertex is out of range");
+        }
+    }
+    for (const SoftBodySkinBinding& binding : config.skinned) {
+        if (binding.vertex >= config.vertices.size() || binding.count > 4U ||
+            !std::isfinite(binding.maxDistance) || binding.maxDistance < 0.0F ||
+            !std::isfinite(binding.backStopDistance) ||
+            !std::isfinite(binding.backStopRadius) || binding.backStopRadius < 0.0F) {
+            return fail(error, "soft body skin binding is invalid");
+        }
+        float total = 0.0F;
+        for (std::uint8_t index = 0; index < binding.count; ++index) {
+            const SoftBodySkinWeight& weight = binding.weights[index];
+            if (!std::isfinite(weight.weight) || weight.weight < 0.0F) {
+                return fail(error, "soft body skin weight is invalid");
+            }
+            if (weight.weight > 0.0F && weight.bone.empty()) {
+                return fail(error, "soft body skin weight has no bone");
+            }
+            total += weight.weight;
+        }
+        if (binding.count > 0U && total <= 0.0F) {
+            return fail(error, "soft body skin binding has no positive weight");
+        }
+    }
+    return true;
+}
+
+JPH::Ref<JPH::SoftBodySharedSettings> buildSoftBodySettings(const SoftBodyConfig& config) {
+    JPH::Ref<JPH::SoftBodySharedSettings> settings = new JPH::SoftBodySharedSettings();
+    settings->mVertices.reserve(static_cast<JPH::uint>(config.vertices.size()));
+    std::vector<bool> pinned(config.vertices.size(), false);
+    for (const std::uint32_t index : config.pinnedVertices) {
+        pinned[index] = true;
+    }
+    for (std::size_t index = 0; index < config.vertices.size(); ++index) {
+        const Vec3& source = config.vertices[index];
+        const JPH::Float3 position(source.x, source.y, source.z);
+        const JPH::Float3 velocity(0.0F, 0.0F, 0.0F);
+        settings->mVertices.push_back(
+            JPH::SoftBodySharedSettings::Vertex(position, velocity, pinned[index] ? 0.0F : 1.0F));
+    }
+    for (std::size_t index = 0; index < config.indices.size(); index += 3U) {
+        settings->AddFace(JPH::SoftBodySharedSettings::Face(config.indices[index],
+                                                            config.indices[index + 1U],
+                                                            config.indices[index + 2U]));
+    }
+    std::vector<JPH::SoftBodySharedSettings::VertexAttributes> attributes(config.vertices.size());
+    settings->CreateConstraints(attributes.data(),
+                                static_cast<JPH::uint>(attributes.size()),
+                                JPH::SoftBodySharedSettings::EBendType::Distance);
+
+    if (!config.skinned.empty()) {
+        for (const SoftBodySkinBinding& binding : config.skinned) {
+            JPH::SoftBodySharedSettings::Skinned skinned(
+                binding.vertex, binding.maxDistance, binding.backStopDistance,
+                binding.backStopRadius);
+            JPH::uint slot = 0;
+            for (std::uint8_t index = 0; index < binding.count; ++index) {
+                const SoftBodySkinWeight& weight = binding.weights[index];
+                if (weight.weight <= 0.0F) {
+                    continue;
+                }
+                JPH::uint invBindIndex = 0;
+                bool found = false;
+                for (JPH::uint candidate = 0; candidate < settings->mInvBindMatrices.size();
+                     ++candidate) {
+                    if (settings->mInvBindMatrices[candidate].mJointIndex == weight.joint) {
+                        invBindIndex = candidate;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    invBindIndex =
+                        static_cast<JPH::uint>(settings->mInvBindMatrices.size());
+                    settings->mInvBindMatrices.push_back(JPH::SoftBodySharedSettings::InvBind(
+                        weight.joint, toJolt(weight.inverseBind)));
+                }
+                skinned.mWeights[slot++] = JPH::SoftBodySharedSettings::SkinWeight(
+                    invBindIndex, weight.weight);
+            }
+            if (slot > 0U) {
+                skinned.NormalizeWeights();
+                settings->mSkinnedConstraints.push_back(skinned);
+            }
+        }
+        settings->CalculateSkinnedConstraintNormals();
+    }
+
+    settings->Optimize();
+    return settings;
+}
+
 } // namespace
 
 struct PhysicsWorld::Impl final : JPH::ContactListener {
@@ -482,6 +690,18 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
                 system->RemoveConstraint(joint.constraint);
             }
             joints.clear();
+            for (auto& [key, record] : softBodies) {
+                (void)key;
+                if (record.id.IsInvalid()) {
+                    continue;
+                }
+                if (bodyInterface->IsAdded(record.id)) {
+                    bodyInterface->RemoveBody(record.id);
+                }
+                bodyInterface->DestroyBody(record.id);
+            }
+            softBodies.clear();
+            softBodySettings.clear();
             for (auto& [entity, record] : records) {
                 (void)entity;
                 if (record.id.IsInvalid()) {
@@ -494,6 +714,9 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
             }
         }
         records.clear();
+        softBodies.clear();
+        softBodySettings.clear();
+        softBodySettingsHits = 0;
         characters.clear();
         ragdolls.clear();
         bodyInterface = nullptr;
@@ -567,6 +790,10 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
     std::unique_ptr<JPH::JobSystemThreadPool> jobs;
     JPH::BodyInterface* bodyInterface = nullptr;
     std::unordered_map<entt::entity, BodyRecord> records;
+    std::unordered_map<std::uint64_t, SoftBodyRecord> softBodies;
+    std::unordered_map<SoftBodySettingsKey, JPH::Ref<JPH::SoftBodySharedSettings>,
+                       SoftBodySettingsKeyHash>
+        softBodySettings;
     std::unordered_map<std::uint64_t, CharacterRecord> characters;
     std::unordered_map<std::uint64_t, JointRecord> joints;
     std::unordered_map<std::uint64_t, VehicleRecord> vehicles;
@@ -576,6 +803,7 @@ struct PhysicsWorld::Impl final : JPH::ContactListener {
     std::mutex contactMutex;
     std::uint32_t collisionSteps = 1;
     std::uint32_t convexHullFallbacks = 0;
+    std::uint32_t softBodySettingsHits = 0;
     Vec3 gravity{0.0F, -9.81F, 0.0F};
     bool initialized = false;
     bool runtimeAcquired = false;
@@ -1529,6 +1757,36 @@ bool syncBodies(World& world, const float deltaSeconds, PhysicsWorld::Impl& impl
     return true;
 }
 
+void applyRigidBodyImpulses(World& world, PhysicsWorld::Impl& impl) {
+    entt::registry& registry = world.registry();
+    const auto view = registry.view<RigidBodyImpulse>();
+    for (const entt::entity entity : view) {
+        RigidBodyImpulse& impulse = view.get<RigidBodyImpulse>(entity);
+        if (impulse.applied) {
+            world.commands().removeComponent<RigidBodyImpulse>(entity);
+            continue;
+        }
+        const auto found = impl.records.find(entity);
+        if (found == impl.records.end()) {
+            continue;
+        }
+        if (found->second.motion != JPH::EMotionType::Dynamic ||
+            !finite(impulse.value) ||
+            (impulse.atWorldPoint && !finite(impulse.worldPoint))) {
+            impulse.applied = true;
+            world.commands().removeComponent<RigidBodyImpulse>(entity);
+            continue;
+        }
+        if (impulse.atWorldPoint) {
+            impl.bodyInterface->AddImpulse(found->second.id, toJolt(impulse.value),
+                                           toJoltR(impulse.worldPoint));
+        } else {
+            impl.bodyInterface->AddImpulse(found->second.id, toJolt(impulse.value));
+        }
+        impulse.applied = true;
+        world.commands().removeComponent<RigidBodyImpulse>(entity);
+    }
+}
 void writeBackBodies(World& world, PhysicsWorld::Impl& impl) {
     entt::registry& registry = world.registry();
     for (auto& [entity, record] : impl.records) {
@@ -1613,6 +1871,7 @@ bool PhysicsWorld::step(World& world, const float deltaSeconds, std::string* err
     if (!syncBodies(world, deltaSeconds, *impl_, error)) {
         return false;
     }
+    applyRigidBodyImpulses(world, *impl_);
     if (!syncCharacters(world, *impl_, error)) {
         return false;
     }
@@ -1968,6 +2227,192 @@ bool PhysicsWorld::characterState(const PersistentId target, CharacterState& sta
         record.character->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
     state.steepGround =
         record.character->GetGroundState() == JPH::CharacterBase::EGroundState::OnSteepGround;
+    return true;
+}
+
+bool PhysicsWorld::createSoftBody(const PersistentId target, const SoftBodyConfig& config,
+                                  std::string* error) {
+    if (!impl_->initialized || impl_->system == nullptr || impl_->bodyInterface == nullptr) {
+        return fail(error, "physics world is not initialized");
+    }
+    if (!target.valid()) {
+        return fail(error, "soft body target is invalid");
+    }
+    if (impl_->softBodies.contains(target.value)) {
+        return fail(error, "soft body already exists");
+    }
+    std::string validationError;
+    if (!validateSoftBodyConfig(config, &validationError)) {
+        return fail(error, validationError);
+    }
+
+    JPH::Ref<JPH::SoftBodySharedSettings> settings;
+    bool insertedSettings = false;
+    if (config.settingsKey.valid()) {
+        const auto found = impl_->softBodySettings.find(config.settingsKey);
+        if (found != impl_->softBodySettings.end()) {
+            settings = found->second;
+            ++impl_->softBodySettingsHits;
+        } else {
+            settings = buildSoftBodySettings(config);
+            impl_->softBodySettings.emplace(config.settingsKey, settings);
+            insertedSettings = true;
+        }
+    } else {
+        settings = buildSoftBodySettings(config);
+    }
+    JPH::SoftBodyCreationSettings creation(
+        settings.GetPtr(), toJoltR(config.position), toJolt(normalize(config.rotation)),
+        toObjectLayer(config.layer, config.mask));
+    creation.mUserData = target.value;
+    creation.mNumIterations = config.iterations;
+    creation.mFriction = config.friction;
+    creation.mRestitution = config.restitution;
+    creation.mPressure = config.pressure;
+    creation.mGravityFactor = config.gravityFactor;
+    creation.mVertexRadius = config.vertexRadius;
+    creation.mFacesDoubleSided = config.doubleSided;
+
+    const JPH::BodyID id =
+        impl_->bodyInterface->CreateAndAddSoftBody(creation, JPH::EActivation::Activate);
+    if (id.IsInvalid()) {
+        if (insertedSettings) {
+            impl_->softBodySettings.erase(config.settingsKey);
+        }
+        return fail(error, "failed to create soft body");
+    }
+    impl_->softBodies.emplace(target.value, SoftBodyRecord{id, settings});
+    return true;
+}
+
+bool PhysicsWorld::destroySoftBody(const PersistentId target) {
+    if (!impl_->initialized || impl_->bodyInterface == nullptr) {
+        return false;
+    }
+    const auto found = impl_->softBodies.find(target.value);
+    if (found == impl_->softBodies.end()) {
+        return false;
+    }
+    if (!found->second.id.IsInvalid()) {
+        if (impl_->bodyInterface->IsAdded(found->second.id)) {
+            impl_->bodyInterface->RemoveBody(found->second.id);
+        }
+        impl_->bodyInterface->DestroyBody(found->second.id);
+    }
+    impl_->softBodies.erase(found);
+    return true;
+}
+
+bool PhysicsWorld::hasSoftBody(const PersistentId target) const {
+    return impl_->initialized && target.valid() && impl_->softBodies.contains(target.value);
+}
+
+bool PhysicsWorld::softBodyVertices(const PersistentId target, std::vector<Vec3>& out) const {
+    out.clear();
+    if (!impl_->initialized || impl_->system == nullptr || !target.valid()) {
+        return false;
+    }
+    const auto found = impl_->softBodies.find(target.value);
+    if (found == impl_->softBodies.end()) {
+        return false;
+    }
+    JPH::Body* body = impl_->system->GetBodyLockInterface().TryGetBody(found->second.id);
+    if (body == nullptr || !body->IsSoftBody() || body->GetMotionProperties() == nullptr) {
+        return false;
+    }
+    const auto* motion =
+        static_cast<const JPH::SoftBodyMotionProperties*>(body->GetMotionProperties());
+    const auto& vertices = motion->GetVertices();
+    out.resize(vertices.size());
+    const JPH::RMat44 transform = body->GetCenterOfMassTransform();
+    for (std::size_t index = 0; index < vertices.size(); ++index) {
+        const JPH::RVec3 position = transform * vertices[index].mPosition;
+        out[index] = fromJolt(position);
+    }
+    return true;
+}
+
+bool PhysicsWorld::softBodyNormals(const PersistentId target, std::vector<Vec3>& out) const {
+    out.clear();
+    std::vector<Vec3> positions;
+    if (!softBodyVertices(target, positions)) {
+        return false;
+    }
+    if (!impl_->initialized || impl_->system == nullptr) {
+        return false;
+    }
+    const auto found = impl_->softBodies.find(target.value);
+    if (found == impl_->softBodies.end()) {
+        return false;
+    }
+    JPH::Body* body = impl_->system->GetBodyLockInterface().TryGetBody(found->second.id);
+    if (body == nullptr || body->GetMotionProperties() == nullptr) {
+        return false;
+    }
+    const auto* motion =
+        static_cast<const JPH::SoftBodyMotionProperties*>(body->GetMotionProperties());
+    const auto& faces = motion->GetFaces();
+    out.assign(positions.size(), Vec3{});
+    for (const JPH::SoftBodySharedSettings::Face& face : faces) {
+        const std::uint32_t a = face.mVertex[0];
+        const std::uint32_t b = face.mVertex[1];
+        const std::uint32_t c = face.mVertex[2];
+        if (a >= positions.size() || b >= positions.size() || c >= positions.size()) {
+            continue;
+        }
+        const Vec3 normal =
+            crossVec3(subVec3(positions[b], positions[a]), subVec3(positions[c], positions[a]));
+        const float squared = dotVec3(normal, normal);
+        if (squared <= 1.0e-12F) {
+            continue;
+        }
+        const float inverseLength = 1.0F / std::sqrt(squared);
+        for (const std::uint32_t index : {a, b, c}) {
+            out[index].x += normal.x * inverseLength;
+            out[index].y += normal.y * inverseLength;
+            out[index].z += normal.z * inverseLength;
+        }
+    }
+    for (Vec3& normal : out) {
+        const float squared = dotVec3(normal, normal);
+        if (squared > 1.0e-12F) {
+            const float inverseLength = 1.0F / std::sqrt(squared);
+            normal.x *= inverseLength;
+            normal.y *= inverseLength;
+            normal.z *= inverseLength;
+        } else {
+            normal = Vec3{0.0F, 1.0F, 0.0F};
+        }
+    }
+    return true;
+}
+
+bool PhysicsWorld::updateSoftBodySkin(const PersistentId target,
+                                      const std::span<const Mat4> jointWorldMatrices,
+                                      const bool hardSkinAll) {
+    if (!impl_->initialized || impl_->system == nullptr || impl_->tempAllocator == nullptr ||
+        !target.valid() || jointWorldMatrices.empty() ||
+        jointWorldMatrices.size() > std::numeric_limits<JPH::uint>::max()) {
+        return false;
+    }
+    const auto found = impl_->softBodies.find(target.value);
+    if (found == impl_->softBodies.end()) {
+        return false;
+    }
+    JPH::Body* body = impl_->system->GetBodyLockInterface().TryGetBody(found->second.id);
+    if (body == nullptr || !body->IsSoftBody() || body->GetMotionProperties() == nullptr) {
+        return false;
+    }
+    auto* motion = static_cast<JPH::SoftBodyMotionProperties*>(body->GetMotionProperties());
+    const JPH::Mat44 bodyTransform = body->GetCenterOfMassTransform().ToMat44();
+    const JPH::Mat44 inverseBody = bodyTransform.InversedRotationTranslation();
+    std::vector<JPH::Mat44> relative;
+    relative.reserve(jointWorldMatrices.size());
+    for (const Mat4& matrix : jointWorldMatrices) {
+        relative.push_back(inverseBody * toJolt(matrix));
+    }
+    motion->SkinVertices(bodyTransform, relative.data(), static_cast<JPH::uint>(relative.size()),
+                         hardSkinAll, *impl_->tempAllocator);
     return true;
 }
 
@@ -2578,6 +3023,18 @@ PhysicsStats PhysicsWorld::stats() const noexcept {
     result.joints = static_cast<std::uint32_t>(impl_->joints.size());
     result.vehicles = static_cast<std::uint32_t>(impl_->vehicles.size());
     result.ragdolls = static_cast<std::uint32_t>(impl_->ragdolls.size());
+    result.softBodies = static_cast<std::uint32_t>(impl_->softBodies.size());
+    result.softBodySharedSettings =
+        static_cast<std::uint32_t>(impl_->softBodySettings.size());
+    result.softBodySettingsHits = impl_->softBodySettingsHits;
+    for (const auto& [key, record] : impl_->softBodies) {
+        (void)key;
+        if (record.settings != nullptr) {
+            result.softBodyVertices +=
+                static_cast<std::uint32_t>(record.settings->mVertices.size());
+            result.softBodyFaces += static_cast<std::uint32_t>(record.settings->mFaces.size());
+        }
+    }
     result.convexHullFallbacks = impl_->convexHullFallbacks;
     result.activeBodies = impl_->system->GetNumActiveBodies(JPH::EBodyType::RigidBody);
     for (const auto& [entity, record] : impl_->records) {

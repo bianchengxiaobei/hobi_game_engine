@@ -662,8 +662,8 @@ TEST_CASE("door off-mesh links emit door traversal events") {
     world.registry().emplace<hbn::LocalTransform>(entity, transform);
     world.registry().emplace<hbn::NavAgent>(entity, hbn::NavAgent{});
     NavTraversalEventRecorder recorder;
-    world.events().sink<hbn::nav::NavTraversalEvent>().connect<
-        &NavTraversalEventRecorder::onEvent>(recorder);
+    world.events().sink<hbn::nav::NavTraversalEvent>().connect<&NavTraversalEventRecorder::onEvent>(
+        recorder);
     hbn::nav::NavAgentSystem system(service);
     hbn::nav::NavTraversalKind callbackKind = hbn::nav::NavTraversalKind::Jump;
     int callbackCount = 0;
@@ -742,31 +742,31 @@ TEST_CASE("nav collision geometry collects box heightfield and compound sources"
         world.registry().emplace<hbn::Collider>(entity, collider);
     });
     world.commands().create({}, [&world](const entt::entity entity) {
-            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
-            hbn::HeightFieldCollider heightField;
-            heightField.sampleCount = 5;
-            heightField.offset = {20.0f, 0.0f, -2.0f};
-            heightField.scale = {1.0f, 0.1f, 1.0f};
-            heightField.heights.assign(25, 0.0f);
-            world.registry().emplace<hbn::HeightFieldCollider>(entity, heightField);
-        });
+        world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        hbn::HeightFieldCollider heightField;
+        heightField.sampleCount = 5;
+        heightField.offset = {20.0f, 0.0f, -2.0f};
+        heightField.scale = {1.0f, 0.1f, 1.0f};
+        heightField.heights.assign(25, 0.0f);
+        world.registry().emplace<hbn::HeightFieldCollider>(entity, heightField);
+    });
     world.commands().create({}, [&world](const entt::entity entity) {
-            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
-            hbn::CompoundCollider compound;
-            hbn::CompoundPart part;
-            part.shape = hbn::CompoundPartShape::Box;
-            part.size = {4.0f, 1.0f, 4.0f};
-            part.center = {0.0f, -0.5f, 20.0f};
-            compound.parts.push_back(part);
-            world.registry().emplace<hbn::CompoundCollider>(entity, compound);
-        });
+        world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        hbn::CompoundCollider compound;
+        hbn::CompoundPart part;
+        part.shape = hbn::CompoundPartShape::Box;
+        part.size = {4.0f, 1.0f, 4.0f};
+        part.center = {0.0f, -0.5f, 20.0f};
+        compound.parts.push_back(part);
+        world.registry().emplace<hbn::CompoundCollider>(entity, compound);
+    });
     world.endFrame();
 
     std::vector<float> vertices;
     std::vector<std::int32_t> indices;
     std::string error;
-    REQUIRE_MESSAGE(
-        hbn::nav::collectNavCollisionGeometry(world, {}, vertices, indices, &error), error);
+    REQUIRE_MESSAGE(hbn::nav::collectNavCollisionGeometry(world, {}, vertices, indices, &error),
+                    error);
     CHECK(vertices.size() > 3 * 3 * 3);
     CHECK(indices.size() >= 3 * 8);
 
@@ -788,18 +788,88 @@ TEST_CASE("nav collision geometry collects box heightfield and compound sources"
     CHECK(path.complete);
 }
 
+TEST_CASE("nav collision convex hull triangulates the hull") {
+    hbn::World world;
+    world.commands().create({}, [&world](const entt::entity entity) {
+        world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        hbn::CompoundCollider compound;
+        hbn::CompoundPart part;
+        part.shape = hbn::CompoundPartShape::ConvexHull;
+        part.vertices = {
+            {0.0f, 0.0f, 0.0f},
+            {1.0f, 0.0f, 0.0f},
+            {0.0f, 1.0f, 0.0f},
+            {0.0f, 0.0f, 1.0f},
+        };
+        compound.parts.push_back(part);
+        hbn::CompoundPart octahedron;
+        octahedron.shape = hbn::CompoundPartShape::ConvexHull;
+        octahedron.center = {4.0f, 0.0f, 0.0f};
+        octahedron.vertices = {
+            {1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f},
+            {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, -1.0f},
+        };
+        compound.parts.push_back(octahedron);
+        hbn::CompoundPart cube;
+        cube.shape = hbn::CompoundPartShape::ConvexHull;
+        cube.center = {8.0f, 0.0f, 0.0f};
+        cube.vertices = {
+            {-1.0f, -1.0f, -1.0f}, {1.0f, -1.0f, -1.0f}, {1.0f, 1.0f, -1.0f}, {-1.0f, 1.0f, -1.0f},
+            {-1.0f, -1.0f, 1.0f},  {1.0f, -1.0f, 1.0f},  {1.0f, 1.0f, 1.0f},  {-1.0f, 1.0f, 1.0f},
+        };
+        compound.parts.push_back(cube);
+        world.registry().emplace<hbn::CompoundCollider>(entity, compound);
+    });
+    world.endFrame();
+
+    std::vector<float> vertices;
+    std::vector<std::int32_t> indices;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::nav::collectNavCollisionGeometry(world, {}, vertices, indices, &error),
+                    error);
+    CHECK(vertices.size() == (4U + 6U + 8U) * 3U);
+    CHECK(indices.size() == (4U + 8U + 12U) * 3U);
+}
+
+TEST_CASE("nav geometry clips triangles to volume bounds") {
+    std::vector<float> vertices = {
+        -2.0f, 0.0f,  -2.0f, 2.0f,  0.0f,  -2.0f, 2.0f,  0.0f,  2.0f, -2.0f, 0.0f,
+        2.0f,  10.0f, 0.0f,  10.0f, 11.0f, 0.0f,  10.0f, 10.0f, 0.0f, 11.0f,
+    };
+    std::vector<std::int32_t> indices = {0, 1, 2, 0, 2, 3, 4, 5, 6};
+    std::string error;
+    REQUIRE_MESSAGE(hbn::nav::clipNavGeometryToBounds(vertices, indices, {-1.0f, -1.0f, -1.0f},
+                                                      {1.0f, 1.0f, 1.0f}, &error),
+                    error);
+    REQUIRE_FALSE(indices.empty());
+    CHECK(indices.size() % 3 == 0);
+    for (std::size_t index = 0; index < vertices.size(); index += 3) {
+        CHECK(vertices[index] >= -1.0001f);
+        CHECK(vertices[index] <= 1.0001f);
+        CHECK(vertices[index + 1] >= -1.0001f);
+        CHECK(vertices[index + 1] <= 1.0001f);
+        CHECK(vertices[index + 2] >= -1.0001f);
+        CHECK(vertices[index + 2] <= 1.0001f);
+    }
+
+    std::vector<float> invalidVertices = {0.0f, 0.0f, 0.0f};
+    std::vector<std::int32_t> invalidIndices = {0, 0, 0};
+    CHECK_FALSE(hbn::nav::clipNavGeometryToBounds(invalidVertices, invalidIndices,
+                                                  {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 1.0f}, &error));
+    CHECK_FALSE(error.empty());
+}
+
 TEST_CASE("nav bake reports monotonic progress") {
     std::vector<float> steps;
     hbn::nav::NavMeshBuildResult result;
     std::string error;
     const std::vector<float> vertices = floorVertices();
     const std::vector<std::int32_t> indices = floorIndices();
-    REQUIRE_MESSAGE(hbn::nav::buildNavMesh(
-                        vertices, indices, {}, result, &error, {},
-                        [&steps](const float value) {
-                            steps.push_back(value);
-                            return true;
-                        }),
+    REQUIRE_MESSAGE(hbn::nav::buildNavMesh(vertices, indices, {}, result, &error, {},
+                                           [&steps](const float value) {
+                                               steps.push_back(value);
+                                               return true;
+                                           }),
                     error);
     REQUIRE(steps.size() >= 3);
     CHECK(steps.front() == 0.0F);
@@ -817,9 +887,8 @@ TEST_CASE("nav bake progress can cancel a split build") {
     settings.gridTileHeight = 10.0f;
     std::vector<hbn::nav::NavMeshBuildResult> tiles;
     std::string error;
-    CHECK_FALSE(hbn::nav::buildNavMeshTiles(
-        vertices, indices, settings, tiles, &error, {},
-        [](const float) { return false; }));
+    CHECK_FALSE(hbn::nav::buildNavMeshTiles(vertices, indices, settings, tiles, &error, {},
+                                            [](const float) { return false; }));
     CHECK(error.find("cancelled") != std::string::npos);
     CHECK(tiles.empty());
 }

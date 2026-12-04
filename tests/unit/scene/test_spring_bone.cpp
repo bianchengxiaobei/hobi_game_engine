@@ -6,6 +6,7 @@
 #include <hbn/core/cell_id.hpp>
 #include <hbn/core/ids.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/prefab.hpp>
 #include <hbn/scene/scene_loader.hpp>
 #include <hbn/scene/scene_writer.hpp>
 #include <hbn/world/world.hpp>
@@ -120,4 +121,47 @@ TEST_CASE("spring bone metadata round-trips through scene data") {
     REQUIRE(cellDeferredBone != nullptr);
     CHECK(cellDeferredBone->joints[0] == hbn::toCellEntityId(jointOne, 7));
     CHECK(cellDeferredBone->colliders.front().entity == hbn::toCellEntityId(root, 7));
+
+    hbn::asset::AssetGuid prefabGuid;
+    prefabGuid.bytes[0] = 0x71;
+    hbn::scene::Prefab prefab;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::create(decoded, root, prefabGuid, prefab, &error), error);
+    std::vector<std::byte> prefabBytes;
+    REQUIRE_MESSAGE(prefab.encode(prefabBytes, &error), error);
+    hbn::scene::Prefab loadedPrefab;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::decode(prefabBytes, loadedPrefab, &error), error);
+
+    hbn::World prefabTarget;
+    prefabTarget.commands().reserveIdsThrough(100);
+    hbn::PersistentId prefabRoot;
+    REQUIRE_MESSAGE(loadedPrefab.instantiate(prefabTarget, {}, hbn::LocalTransform{}, &error,
+                                             nullptr, &prefabRoot),
+                    error);
+    const auto* prefabBone =
+        prefabTarget.registry().try_get<hbn::SpringBone>(prefabTarget.lookup(prefabRoot));
+    REQUIRE(prefabBone != nullptr);
+    REQUIRE(prefabBone->joints.size() == 2);
+    CHECK(prefabBone->joints[0].value > 100);
+    CHECK(prefabBone->joints[1].value > 100);
+    CHECK_FALSE(isNull(prefabTarget.lookup(prefabBone->joints[0])));
+    CHECK_FALSE(isNull(prefabTarget.lookup(prefabBone->joints[1])));
+    CHECK_FALSE(isNull(prefabTarget.lookup(prefabBone->colliders.front().entity)));
+
+    hbn::World deferredPrefabTarget;
+    deferredPrefabTarget.commands().reserveIdsThrough(200);
+    hbn::PersistentId deferredPrefabRoot;
+    REQUIRE_MESSAGE(loadedPrefab.instantiateDeferred(
+                        deferredPrefabTarget, deferredPrefabTarget.commands(), {},
+                        hbn::LocalTransform{}, &error, nullptr, &deferredPrefabRoot),
+                    error);
+    deferredPrefabTarget.endFrame();
+    const auto* deferredPrefabBone = deferredPrefabTarget.registry().try_get<hbn::SpringBone>(
+        deferredPrefabTarget.lookup(deferredPrefabRoot));
+    REQUIRE(deferredPrefabBone != nullptr);
+    REQUIRE(deferredPrefabBone->joints.size() == 2);
+    CHECK(deferredPrefabBone->joints[0].value > 200);
+    CHECK(deferredPrefabBone->joints[1].value > 200);
+    CHECK_FALSE(isNull(deferredPrefabTarget.lookup(deferredPrefabBone->joints[0])));
+    CHECK_FALSE(isNull(deferredPrefabTarget.lookup(deferredPrefabBone->joints[1])));
+    CHECK_FALSE(isNull(deferredPrefabTarget.lookup(deferredPrefabBone->colliders.front().entity)));
 }

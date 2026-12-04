@@ -2,6 +2,9 @@
 
 #include <hbn/render/render_device.hpp>
 
+#include "debug_draw_pass.hpp"
+#include "frame_capture.hpp"
+#include "gpu_marker.hpp"
 #include "video_overlay.hpp"
 
 #include <functional>
@@ -20,13 +23,21 @@ struct RenderDevice::Impl {
     hbg::gfx::Device device;
     hbg::render::ForwardRenderer renderer;
     hbg::gfx::TextureHandle viewportTarget;
+    std::unique_ptr<DebugDrawPass> debugDrawPass;
 #endif
     std::unique_ptr<UiRenderer> uiRenderer;
     std::unique_ptr<VideoOverlay> videoOverlay;
+    std::unique_ptr<DynamicMeshSink> dynamicMeshSink;
+    std::unique_ptr<FrameCapture> frameCapture;
+    const DebugDraw* debugDraw = nullptr;
     std::function<void(std::uint16_t, std::uint16_t)> overlay;
     std::function<void(std::uint16_t, std::uint16_t)> debugOverlay;
     RenderFrameStats stats;
     RenderCapabilities capabilities;
+    PsoCacheStats psoCacheStats;
+    HdrOutputSettings hdrSettings;
+    UpscalerSettings upscalerSettings;
+    std::string psoCacheDirectory;
     std::string pendingScreenshot;
     RenderInitStage initStage = RenderInitStage::None;
     std::uint16_t width = 0;
@@ -43,7 +54,12 @@ struct RenderDevice::Impl {
     bool hdrpPickPending = false;
 #endif
     bool gpuDeformationEnabled = true;
+    bool debugDrawEnabled = true;
+    bool hdrActive = false;
+    GpuMarker gpuMarker;
+    bool debugPassRegistered = false;
     bool initialized = false;
+    std::string debugView = "none";
 };
 
 } // namespace hbn::render

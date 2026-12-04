@@ -13,6 +13,7 @@
 #include <utility>
 
 #if defined(HBN_HAS_PARCEL)
+#include <parcel/assets/animation_clip_asset.hpp>
 #include <parcel/assets/raw_file_asset.hpp>
 #include <parcel/runtime/asset_system.hpp>
 #include <parcel/runtime/asset_types.hpp>
@@ -116,9 +117,21 @@ struct AssetService::Impl {
         shutdown();
         updateStats = {};
         config_ = {};
-        if (config.packageName.empty() || config.root.empty()) {
+        if (config.packageName.empty()) {
             if (error != nullptr) {
-                *error = "asset package name and root are required";
+                *error = "asset package name is required";
+            }
+            return false;
+        }
+        if (config.playMode == AssetPlayMode::Package && config.root.empty()) {
+            if (error != nullptr) {
+                *error = "asset package root is required";
+            }
+            return false;
+        }
+        if (config.playMode == AssetPlayMode::EditorSimulate && config.simulateRoot.empty()) {
+            if (error != nullptr) {
+                *error = "editor simulate root is required";
             }
             return false;
         }
@@ -140,7 +153,8 @@ struct AssetService::Impl {
 
         config_ = config;
         system_ = std::move(system);
-        package_ = createPackage(config_.packageName, config_.root, error);
+        package_ = createPackage(config_.packageName, config_.root,
+                                 config_.playMode == AssetPlayMode::EditorSimulate, error);
         if (package_ == nullptr) {
             system_->Shutdown();
             system_.reset();
@@ -156,7 +170,7 @@ struct AssetService::Impl {
     }
 
     parcel::runtime::ResourcePackage* createPackage(std::string_view name, std::string_view root,
-                                                    std::string* error) {
+                                                    bool editorSimulate, std::string* error) {
         if (system_ == nullptr) {
             if (error != nullptr) {
                 *error = "asset system is not initialized";
@@ -165,7 +179,13 @@ struct AssetService::Impl {
         }
         parcel::runtime::ResourcePackageOptions packageOptions;
         packageOptions.package_name = std::string(name);
-        packageOptions.builtin_root = std::string(root);
+        if (editorSimulate) {
+            packageOptions.play_mode = parcel::runtime::PlayMode::EditorSimulate;
+            packageOptions.simulate_root = config_.simulateRoot;
+            packageOptions.simulate_manifest = config_.simulateManifest;
+        } else {
+            packageOptions.builtin_root = std::string(root);
+        }
         packageOptions.verify_bundle_on_load = config_.verifyBundleOnLoad;
         packageOptions.auto_unload_bundle_when_unused = false;
         auto packageResult = system_->CreatePackage(packageOptions);
@@ -177,6 +197,37 @@ struct AssetService::Impl {
         }
         return packageResult.Value();
     }
+
+    bool reloadManifest(std::string* error) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        if (!initialized_ || package_ == nullptr) {
+            if (error != nullptr) {
+                *error = "asset service is not initialized";
+            }
+            return false;
+        }
+        if (config_.playMode == AssetPlayMode::EditorSimulate) {
+            auto rescanned = package_->RescanSimulateAssets();
+            if (!rescanned) {
+                if (error != nullptr) {
+                    *error = rescanned.GetError().ToString();
+                }
+                return false;
+            }
+        }
+        auto reloaded = package_->ReloadManifest();
+        if (!reloaded) {
+            if (error != nullptr) {
+                *error = reloaded.GetError().ToString();
+            }
+            return false;
+        }
+        return true;
+    }
+
+    AssetPlayMode playMode() const noexcept { return config_.playMode; }
 
     void shutdown() noexcept {
         for (Entry& entry : entries_) {
@@ -332,6 +383,9 @@ struct AssetService::Impl {
         case AssetKind::Sprite:
             type = parcel::assets::kSpriteAssetType;
             break;
+        case AssetKind::AnimationClip:
+            type = parcel::assets::kAnimationClipAssetType;
+            break;
         case AssetKind::Raw:
             break;
         }
@@ -419,6 +473,75 @@ struct AssetService::Impl {
             return raw->data;
         }
         return entry->handle.Data();
+    }
+
+    bool readAnimationClip(AssetHandle handle, AnimationClipData& out, std::string* error) const {
+        out = {};
+        const Entry* entry = findEntry(handle);
+        if (entry == nullptr ||
+            entry->handle.Status() != parcel::core::OperationStatus::Succeeded) {
+            if (error != nullptr) {
+                *error = "animation clip asset is not ready";
+            }
+            return false;
+        }
+        const auto* clip = entry->handle.Get<parcel::assets::AnimationClipAsset>();
+        if (clip == nullptr) {
+            if (error != nullptr) {
+                *error = "asset is not an AnimationClipAsset";
+            }
+            return false;
+        }
+        out.name = clip->name;
+        out.duration = clip->duration;
+        out.channels.reserve(clip->channels.size());
+        for (const parcel::assets::AnimationChannel& source : clip->channels) {
+            if (source.values.size() != source.times.size()) {
+                if (error != nullptr) {
+                    *error = "animation channel key/value counts do not match";
+                }
+                out = {};
+                return false;
+            }
+            AnimationChannelData channel;
+            channel.target = source.target.value;
+            switch (source.path) {
+            case parcel::assets::AnimationPath::Translation:
+                channel.path = AnimationChannelPath::Translation;
+                break;
+            case parcel::assets::AnimationPath::Rotation:
+                channel.path = AnimationChannelPath::Rotation;
+                break;
+            case parcel::assets::AnimationPath::Scale:
+                channel.path = AnimationChannelPath::Scale;
+                break;
+            case parcel::assets::AnimationPath::Weights:
+                channel.path = AnimationChannelPath::Weights;
+                break;
+            }
+            channel.step = source.interpolation == parcel::assets::AnimationInterpolation::Step;
+            channel.cubic =
+                source.interpolation == parcel::assets::AnimationInterpolation::CubicSpline;
+            channel.times = source.times;
+            channel.values.reserve(source.values.size());
+            for (const parcel::Vec4& value : source.values) {
+                channel.values.push_back({value.x, value.y, value.z, value.w});
+            }
+            const auto copyTangents = [](const std::vector<parcel::Vec4>& sourceTangents,
+                                         std::vector<std::array<float, 4>>& targetTangents) {
+                targetTangents.reserve(sourceTangents.size());
+                for (const parcel::Vec4& tangent : sourceTangents) {
+                    targetTangents.push_back({tangent.x, tangent.y, tangent.z, tangent.w});
+                }
+            };
+            copyTangents(source.in_tangents, channel.inTangents);
+            copyTangents(source.out_tangents, channel.outTangents);
+            out.channels.push_back(std::move(channel));
+        }
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
     }
 
     void release(AssetHandle handle) noexcept {
@@ -571,7 +694,8 @@ struct AssetService::Impl {
                 return false;
             }
         }
-        parcel::runtime::ResourcePackage* package = createPackage(mount.name, mount.root, error);
+        parcel::runtime::ResourcePackage* package =
+            createPackage(mount.name, mount.root, false, error);
         if (package == nullptr) {
             return false;
         }
@@ -727,12 +851,24 @@ struct AssetService::Impl {
         }
         return false;
     }
-
+    bool reloadManifest(std::string* error) {
+        if (error != nullptr) {
+            *error = "Parcel asset runtime is unavailable";
+        }
+        return false;
+    }
+    AssetPlayMode playMode() const noexcept { return AssetPlayMode::Package; }
     void shutdown() noexcept { updateStats = {}; }
     void update(double) {}
     AssetHandle load(std::string_view, AssetKind, int) { return {}; }
     AssetState state(AssetHandle) const noexcept { return AssetState::Invalid; }
     std::span<const std::byte> bytes(AssetHandle) const noexcept { return {}; }
+    bool readAnimationClip(AssetHandle, AnimationClipData&, std::string* error) const {
+        if (error != nullptr) {
+            *error = "Parcel asset runtime is unavailable";
+        }
+        return false;
+    }
     void release(AssetHandle) noexcept {}
     std::vector<AssetInfo> assets() const { return {}; }
     std::vector<AssetDependency> dependencies(std::string_view) const { return {}; }
@@ -775,6 +911,10 @@ bool AssetService::initialize(const AssetConfig& config, std::string* error) {
 void AssetService::shutdown() { impl_->shutdown(); }
 
 bool AssetService::initialized() const noexcept { return impl_->initialized_; }
+
+AssetPlayMode AssetService::playMode() const noexcept { return impl_->playMode(); }
+
+bool AssetService::reloadManifest(std::string* error) { return impl_->reloadManifest(error); }
 
 void AssetService::update(double budgetMs) { impl_->update(budgetMs); }
 
@@ -886,6 +1026,11 @@ bool AssetService::ready(AssetHandle handle) const noexcept {
 
 std::span<const std::byte> AssetService::bytes(AssetHandle handle) const noexcept {
     return impl_->bytes(handle);
+}
+
+bool AssetService::readAnimationClip(AssetHandle handle, AnimationClipData& out,
+                                     std::string* error) const {
+    return impl_->readAnimationClip(handle, out, error);
 }
 
 void AssetService::release(AssetHandle handle) noexcept { impl_->release(handle); }

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -126,7 +127,10 @@ struct SpriteView {
     // Normalized sprite-local contours in [0, 1], origin top-left,
     // x-right/y-down. Closed from the last point to the first.
     std::vector<Vec2> outline;
+    // Primary contour retained for older data. physicsShapes, when non-empty,
+    // holds the authoritative set of disconnected collision contours.
     std::vector<Vec2> physicsShape;
+    std::vector<std::vector<Vec2>> physicsShapes;
     // Optional named shader-bound textures resolved to scene image indices.
     std::vector<SpriteSecondaryTextureView> secondaryTextures;
     // Rest-pose skeleton and CPU skin lattice; empty skin keeps the static path.
@@ -151,6 +155,10 @@ class RenderAssetRegistry {
     bool addMesh(AssetService& service, AssetHandle handle,
                  std::span<const AssetGuid> submeshMaterials = {}, std::string* error = nullptr);
     bool addMeshObject(AssetGuid guid, std::string* error = nullptr);
+    // Logical GUIDs are resolved before every registry lookup. The resolver
+    // must return a valid physical GUID; invalid results fall back to logical.
+    void setVariantResolver(std::function<AssetGuid(AssetGuid)> resolver);
+    [[nodiscard]] AssetGuid resolveGuid(AssetGuid logical) const noexcept;
     bool addTexture(AssetService& service, AssetHandle handle, std::string* error = nullptr);
     bool addIesProfile(AssetService& service, AssetHandle handle, std::string* error = nullptr);
     bool addMaterial(AssetService& service, AssetHandle handle, std::string* error = nullptr);
@@ -158,6 +166,11 @@ class RenderAssetRegistry {
                           std::string* error = nullptr);
     bool addSpriteAsync(AssetService& service, AssetHandle handle, int priority = 0,
                         std::string* error = nullptr);
+    // Replaces registered data from a fresh ready handle while keeping the
+    // registry index and stable id. Failed reloads leave the previous entry intact.
+    bool reloadTexture(AssetService& service, AssetHandle handle, std::string* error = nullptr);
+    bool reloadMaterial(AssetService& service, AssetHandle handle, std::string* error = nullptr);
+    bool reloadSprite(AssetService& service, AssetHandle handle, std::string* error = nullptr);
     bool addProceduralMaterial(AssetGuid guid, const ProceduralMaterialDesc& desc,
                                std::string* error = nullptr);
     bool addProceduralMesh(AssetGuid guid, const ProceduralMeshDesc& desc,
@@ -167,8 +180,16 @@ class RenderAssetRegistry {
     bool copyMesh(AssetGuid guid, std::vector<ProceduralVertex>& vertices,
                   std::vector<std::uint32_t>& indices, std::string* error = nullptr) const;
     // Removes an unreferenced mesh and compacts the render scene. The next
-    // renderer asset update releases its GPU buffers.
+    // renderer asset update releases its GPU buffers. `removeMesh` is the
+    // physical-GUID removal entry point used by variant switches.
+    bool removeMesh(AssetGuid physical, std::string* error = nullptr);
     bool removeProceduralMesh(AssetGuid guid, std::string* error = nullptr);
+    bool removeMaterial(AssetGuid physical, std::string* error = nullptr);
+    bool removeImage(AssetGuid physical, std::string* error = nullptr);
+    bool removeSprite(AssetGuid physical, std::string* error = nullptr);
+    // Marks the render scene dirty after an alias switch that reuses an
+    // already-registered physical asset.
+    void bumpRevision() noexcept;
     // Defers removal until update() observes the mesh unreferenced. Re-adding
     // the mesh before then cancels the request.
     bool queueProceduralMeshRemoval(AssetGuid guid, std::string* error = nullptr);
@@ -184,6 +205,10 @@ class RenderAssetRegistry {
     void clear();
 
     std::size_t pendingCount() const noexcept;
+    bool hasPending(AssetGuid physical) const noexcept;
+    // Cancels a pending material/sprite registration and releases its texture
+    // handles. The caller still owns the material/sprite handle.
+    bool cancelPending(AssetGuid physical);
     std::size_t deferredMeshRemovalCount() const noexcept;
 
     std::size_t meshCount() const noexcept;
@@ -193,6 +218,12 @@ class RenderAssetRegistry {
     std::uint64_t meshId(AssetGuid guid) const noexcept;
     std::uint64_t materialId(AssetGuid guid) const noexcept;
     std::uint64_t imageId(AssetGuid guid) const noexcept;
+    // Physical image GUIDs referenced by a registered material, deduplicated in
+    // baseColor/metallicRoughness/normal/occlusion/emissive order.
+    std::vector<AssetGuid> materialTextures(AssetGuid guid) const;
+    // Changes the residency usage of an already registered texture while
+    // preserving its cell and importance.
+    bool setTextureUsage(AssetGuid guid, TextureUsage usage, std::string* error = nullptr);
     std::optional<std::uint32_t> meshIndex(AssetGuid guid) const noexcept;
     std::optional<std::uint32_t> materialIndex(AssetGuid guid) const noexcept;
     std::optional<std::uint32_t> imageIndex(AssetGuid guid) const noexcept;

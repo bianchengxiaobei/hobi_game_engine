@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,11 @@ struct PhysicsStats {
     std::uint32_t joints = 0;
     std::uint32_t vehicles = 0;
     std::uint32_t ragdolls = 0;
+    std::uint32_t softBodies = 0;
+    std::uint32_t softBodyVertices = 0;
+    std::uint32_t softBodyFaces = 0;
+    std::uint32_t softBodySharedSettings = 0;
+    std::uint32_t softBodySettingsHits = 0;
     std::uint32_t convexHullFallbacks = 0;
 };
 
@@ -55,6 +62,51 @@ struct CharacterState {
     Vec3 groundVelocity{};
     bool grounded = false;
     bool steepGround = false;
+};
+
+struct SoftBodySkinWeight {
+    std::string bone;
+    float weight = 0.0F;
+    std::uint32_t joint = 0;
+    Mat4 inverseBind = Mat4::identity();
+};
+
+struct SoftBodySkinBinding {
+    std::uint32_t vertex = 0;
+    std::array<SoftBodySkinWeight, 4> weights{};
+    std::uint8_t count = 0;
+    float maxDistance = 0.25F;
+    float backStopDistance = 1.0e30F;
+    float backStopRadius = 40.0F;
+};
+
+struct SoftBodySettingsKey {
+    std::uint64_t assetHash = 0;
+    std::uint64_t topologyHash = 0;
+
+    [[nodiscard]] bool valid() const noexcept { return assetHash != 0; }
+
+    friend bool operator==(const SoftBodySettingsKey&, const SoftBodySettingsKey&) = default;
+};
+
+struct SoftBodyConfig {
+    std::vector<Vec3> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> pinnedVertices;
+    std::vector<SoftBodySkinBinding> skinned;
+    float pressure = 0.0F;
+    float friction = 0.2F;
+    float restitution = 0.0F;
+    float vertexRadius = 0.01F;
+    std::uint32_t iterations = 5;
+    float gravityFactor = 1.0F;
+    bool doubleSided = true;
+    std::uint32_t layer = 0;
+    std::uint32_t mask = 0xffffffffU;
+    // Non-empty keys share immutable Jolt settings for identical geometry.
+    SoftBodySettingsKey settingsKey{};
+    Vec3 position{};
+    Quat rotation{};
 };
 
 struct PhysicsRaycastHit {
@@ -183,6 +235,17 @@ class PhysicsWorld {
     Vec3 angularVelocity(PersistentId target) const;
     bool tryLinearVelocity(PersistentId target, Vec3& velocity) const;
     bool tryAngularVelocity(PersistentId target, Vec3& velocity) const;
+
+    bool createSoftBody(PersistentId target, const SoftBodyConfig& config,
+                        std::string* error = nullptr);
+    bool destroySoftBody(PersistentId target);
+    bool hasSoftBody(PersistentId target) const;
+    bool softBodyVertices(PersistentId target, std::vector<Vec3>& out) const;
+    bool softBodyNormals(PersistentId target, std::vector<Vec3>& out) const;
+    // Joint matrices are world-space; the physics body transform is removed
+    // before passing them to Jolt. Call before the next physics step.
+    bool updateSoftBodySkin(PersistentId target, std::span<const Mat4> jointWorldMatrices,
+                            bool hardSkinAll = false);
 
     bool createCharacter(PersistentId target, Vec3 position, Quat rotation,
                          const CharacterConfig& config = {}, std::string* error = nullptr);

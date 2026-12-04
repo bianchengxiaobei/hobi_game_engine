@@ -1,5 +1,7 @@
 ﻿#include "commands.hpp"
 
+#include <hbn/asset_import/asset_import.hpp>
+#include <hbn/input/input_actions.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/world.hpp>
 
@@ -13,8 +15,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -24,6 +28,22 @@
 
 namespace hobi::cli {
 namespace {
+
+std::string environmentValue(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr) {
+        return {};
+    }
+    std::string result(value);
+    std::free(value);
+    return result;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string{};
+#endif
+}
 
 std::filesystem::path absolutePath(const std::filesystem::path& path) {
     std::error_code error;
@@ -52,18 +72,201 @@ JsonValue doctorJson(const hbn::editor::ProjectDoctorReport& report) {
     return result;
 }
 
-bool writePackFile(const std::filesystem::path& path, Response& error) {
-    std::error_code code;
-    if (std::filesystem::exists(path, code)) {
-        return true;
+bool isRegularFile(const std::filesystem::path& path) {
+    std::error_code error;
+    return std::filesystem::is_regular_file(path, error) && !error;
+}
+
+std::optional<std::string> findOnPath(const std::string_view name) {
+    const std::filesystem::path requested{std::string(name)};
+    if (requested.has_parent_path()) {
+        return isRegularFile(requested) ? std::optional<std::string>(requested.string())
+                                        : std::nullopt;
     }
+
+    std::vector<std::string> names{std::string(name)};
+#if defined(_WIN32)
+    if (requested.extension().empty()) {
+        names.push_back(std::string(name) + ".exe");
+        names.push_back(std::string(name) + ".cmd");
+        names.push_back(std::string(name) + ".bat");
+    }
+    constexpr char delimiter = ';';
+#else
+    constexpr char delimiter = ':';
+#endif
+
+    const std::string pathValue = environmentValue("PATH");
+    if (pathValue.empty()) {
+        return std::nullopt;
+    }
+    const std::string_view path(pathValue);
+    std::size_t begin = 0;
+    while (begin <= path.size()) {
+        const std::size_t end = path.find(delimiter, begin);
+        const std::string_view segment =
+            path.substr(begin, end == std::string_view::npos ? path.size() - begin : end - begin);
+        if (!segment.empty()) {
+            for (const std::string& candidate : names) {
+                const std::filesystem::path file =
+                    std::filesystem::path(std::string(segment)) / candidate;
+                if (isRegularFile(file)) {
+                    return absolutePath(file).string();
+                }
+            }
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    return std::nullopt;
+}
+
+std::string findFirstFile(const std::vector<std::filesystem::path>& candidates) {
+    for (const std::filesystem::path& candidate : candidates) {
+        if (!candidate.empty() && isRegularFile(candidate)) {
+            return absolutePath(candidate).string();
+        }
+    }
+    return {};
+}
+
+struct DoctorToolsReport {
+    JsonValue tools;
+    bool requiredOk = true;
+};
+
+DoctorToolsReport collectDoctorTools(const Options& options,
+                                     const hbn::editor::ProjectConfig& project,
+                                     const hbn::editor::ToolchainConfig& toolchain,
+                                     const bool toolchainLoaded) {
+    DoctorToolsReport report;
+    report.tools = makeArray();
+    const auto addTool = [&](std::string name, const bool ok, const bool required, std::string path,
+                             std::string message) {
+        JsonValue item = makeObject();
+        addMember(item, "name", makeString(std::move(name)));
+        addMember(item, "ok", makeBool(ok));
+        addMember(item, "required", makeBool(required));
+        addMember(item, "path", makeString(std::move(path)));
+        addMember(item, "message", makeString(std::move(message)));
+        addElement(report.tools, std::move(item));
+        if (required && !ok) {
+            report.requiredOk = false;
+        }
+    };
+
+    std::string dotnet = findOnPath("dotnet").value_or("");
+    if (dotnet.empty()) {
+        if (const std::string root = environmentValue("DOTNET_ROOT"); !root.empty()) {
+            dotnet = findFirstFile({std::filesystem::path(root) / "dotnet.exe",
+                                    std::filesystem::path(root) / "dotnet"});
+        }
+    }
+    addTool("dotnet", !dotnet.empty(), false, dotnet,
+            dotnet.empty() ? "dotnet not found on PATH or DOTNET_ROOT" : "dotnet found");
+
+    std::vector<std::filesystem::path> nethostCandidates;
+    if (const std::string value = environmentValue("HBN_SCRIPTING_NETHOST_DLL"); !value.empty()) {
+        nethostCandidates.emplace_back(value);
+    }
+    if (!options.executable.empty()) {
+        const std::filesystem::path cliDir = absolutePath(options.executable).parent_path();
+        nethostCandidates.push_back(cliDir / "nethost.dll");
+        nethostCandidates.push_back(cliDir / "libnethost.so");
+    }
+    if (toolchainLoaded && !toolchain.buildDir.empty()) {
+        nethostCandidates.push_back(std::filesystem::path(toolchain.buildDir) / "nethost.dll");
+    }
+    if (toolchainLoaded && !toolchain.game.empty()) {
+        nethostCandidates.push_back(std::filesystem::path(toolchain.game).parent_path() /
+                                    "nethost.dll");
+    }
+    const std::string nethost = findFirstFile(nethostCandidates);
+    addTool("nethost", !nethost.empty(), false, nethost,
+            nethost.empty() ? "nethost runtime not found next to the CLI or in buildDir"
+                            : "nethost runtime found");
+
+    std::string packager = toolchainLoaded ? toolchain.packager : std::string{};
+    if (packager.empty() && !options.executable.empty()) {
+        const std::filesystem::path cliDir = absolutePath(options.executable).parent_path();
+        packager = findFirstFile({cliDir / "hbn_packager.exe", cliDir / "hbn_packager"});
+    }
+    addTool("packager", !packager.empty() && isRegularFile(packager), toolchainLoaded, packager,
+            packager.empty()
+                ? "packager not configured or not found"
+                : (isRegularFile(packager) ? "packager found" : "packager path does not exist"));
+
+    const std::string renderer = toolchainLoaded ? toolchain.renderer : std::string{};
+    const bool rendererKnown =
+        !toolchainLoaded || renderer == "ecs" || renderer == "hdrp" || renderer == "stub";
+    addTool("renderer", rendererKnown, toolchainLoaded, renderer,
+            toolchainLoaded
+                ? (rendererKnown ? "renderer recognized" : "unsupported renderer: " + renderer)
+                : "toolchain not loaded; renderer not checked");
+
+    bool parcelOk = false;
+    std::string parcelMessage;
+#if defined(HBN_CLI_HAS_ASSET_IMPORT)
+    const hbn::asset_import::Capabilities capabilities = hbn::asset_import::capabilities();
+    parcelOk = capabilities.parcel && capabilities.sourceImport && capabilities.pack;
+    parcelMessage =
+        parcelOk ? "Parcel import/pack available" : "Parcel import/pack backend is incomplete";
+#else
+    parcelMessage = "asset import support was not built";
+#endif
+    addTool("parcel_import", parcelOk, false, {}, std::move(parcelMessage));
+
+    const std::string python = findOnPath("python3").value_or(
+        findOnPath("python").value_or(findOnPath("py").value_or("")));
+    const std::string shaderManifest =
+        project.parcel.importConfig.shaderManifest.empty()
+            ? std::string{}
+            : project.resolve(project.parcel.importConfig.shaderManifest);
+    const bool shaderManifestOk = shaderManifest.empty() || isRegularFile(shaderManifest);
+    addTool(
+        "shader_tools", shaderManifestOk, false, shaderManifest.empty() ? python : shaderManifest,
+        shaderManifest.empty()
+            ? (python.empty() ? "Python/shaderc tools not found; required only for shader builds"
+                              : "Python found; shaderc/bgfx tools are checked by import")
+            : (shaderManifestOk ? "shader manifest found"
+                                : "shader manifest not found: " + shaderManifest));
+
+    const std::string assimp = findOnPath("assimp").value_or("");
+    addTool("fbx", !assimp.empty(), false, assimp,
+            assimp.empty() ? "assimp not found; FBX import may be unavailable" : "assimp found");
+
+    return report;
+}
+
+bool writePackFile(const std::filesystem::path& path, const std::string& packageName,
+                   const std::string& version, Response& error) {
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (!stream) {
         error = failure("project.new", "io_error", "cannot create " + path.string(),
                         static_cast<int>(ExitCode::Runtime));
         return false;
     }
-    stream << "{\n  \"schema\": 1\n}\n";
+    std::string text = "{\n";
+    text += "  \"package\": \"" + packageName + "\",\n";
+    text += "  \"version\": \"" + version + "\",\n";
+    text += "  \"target\": \"windows\",\n";
+    text += "  \"source\": \"Assets\",\n";
+    text += "  \"cooked\": \"cooked\",\n";
+    text += "  \"output\": \"build\",\n";
+    text += "  \"compression\": \"lz4\",\n";
+    text += "  \"collectors\": [\n";
+    text += "    {\n";
+    text += "      \"name\": \"main\",\n";
+    text += "      \"type\": \"main\",\n";
+    text += "      \"path\": \"\",\n";
+    text += "      \"recursive\": true,\n";
+    text += "      \"addressRule\": \"assetPath\"\n";
+    text += "    }\n";
+    text += "  ]\n";
+    text += "}\n";
+    stream << text;
     if (!stream) {
         error = failure("project.new", "io_error", "failed to write " + path.string(),
                         static_cast<int>(ExitCode::Runtime));
@@ -122,31 +325,61 @@ bool writeBytes(const std::filesystem::path& path, const std::span<const std::by
     return true;
 }
 
-bool copyTemplateFiles(const std::filesystem::path& root, std::string& error) {
-#if !defined(HBN_CLI_TEMPLATE_DIR)
+bool copyTemplateFiles(const std::filesystem::path& root, const std::string& templateName,
+                       std::string& error) {
+#if !defined(HBN_CLI_TEMPLATE_ROOT) && !defined(HBN_CLI_TEMPLATE_DIR)
     (void)root;
+    (void)templateName;
     error = "project templates are not configured in this build";
     return false;
 #else
-    const std::filesystem::path templateRoot = HBN_CLI_TEMPLATE_DIR;
-    constexpr std::array<std::string_view, 5> files{"AGENTS.md", ".gitignore", "plans/main.jsonl",
-                                                    "scripts/Game.Scripts.csproj",
-                                                    "scripts/SpinScript.cs"};
-    for (const std::string_view relative : files) {
-        const std::filesystem::path source = templateRoot / std::filesystem::path(relative);
-        const std::filesystem::path destination = root / std::filesystem::path(relative);
-        std::error_code filesystemError;
+    const std::filesystem::path templateRoot =
+#if defined(HBN_CLI_TEMPLATE_ROOT)
+        std::filesystem::path(HBN_CLI_TEMPLATE_ROOT) / templateName;
+#else
+        templateName == "game" ? std::filesystem::path(HBN_CLI_TEMPLATE_DIR)
+                               : std::filesystem::path{};
+#endif
+    std::error_code filesystemError;
+    if (templateRoot.empty() || !std::filesystem::is_directory(templateRoot, filesystemError)) {
+        error = "project template is not available: " + templateName;
+        return false;
+    }
+
+    for (std::filesystem::recursive_directory_iterator iterator(
+             templateRoot, std::filesystem::directory_options::skip_permission_denied,
+             filesystemError);
+         iterator != std::filesystem::recursive_directory_iterator(); ++iterator) {
+        if (filesystemError) {
+            error = "cannot inspect project template: " + filesystemError.message();
+            return false;
+        }
+        if (!iterator->is_regular_file(filesystemError)) {
+            if (filesystemError) {
+                error = "cannot inspect project template file: " + filesystemError.message();
+                return false;
+            }
+            continue;
+        }
+        const std::filesystem::path relative =
+            std::filesystem::relative(iterator->path(), templateRoot, filesystemError);
+        if (filesystemError || relative.empty()) {
+            error = "cannot resolve project template file: " +
+                    (filesystemError ? filesystemError.message() : iterator->path().string());
+            return false;
+        }
+        const std::filesystem::path destination = root / relative;
         std::filesystem::create_directories(destination.parent_path(), filesystemError);
         if (filesystemError) {
             error = "cannot create template directory: " + filesystemError.message();
             return false;
         }
-        std::filesystem::copy_file(source, destination,
+        std::filesystem::copy_file(iterator->path(), destination,
                                    std::filesystem::copy_options::overwrite_existing,
                                    filesystemError);
         if (filesystemError) {
-            error =
-                "cannot copy template " + std::string(relative) + ": " + filesystemError.message();
+            error = "cannot copy template " + relative.generic_string() + ": " +
+                    filesystemError.message();
             return false;
         }
     }
@@ -154,8 +387,112 @@ bool copyTemplateFiles(const std::filesystem::path& root, std::string& error) {
 #endif
 }
 
+#if defined(HBN_CLI_HAS_ASSET_IMPORT)
+bool parseEngineGuid(const std::string_view text, hbn::asset::AssetGuid& guid, std::string& error) {
+    const auto parsed = parcel::core::Guid128::FromHex(text);
+    if (!parsed) {
+        error = parsed.GetError().ToString();
+        return false;
+    }
+    guid = toEngineGuid(parsed.Value());
+    return true;
+}
+
+bool createImportedTemplateAssets(const std::filesystem::path& root, const std::string& packageName,
+                                  const std::string& version, TemplateAssets& assets,
+                                  std::string& error) {
+    (void)packageName;
+    (void)version;
+
+    hbn::asset_import::ImportOptions importOptions;
+    importOptions.projectRoot = utf8Path(root);
+    importOptions.sourceRoot = "Assets";
+    importOptions.outputRoot = "cooked";
+    importOptions.database = "import.db";
+    importOptions.target = "windows";
+    importOptions.jobs = 1;
+
+    const hbn::asset_import::ImportSummary imported = hbn::asset_import::runImport(importOptions);
+    if (!imported.ok()) {
+        error = imported.error.empty()
+                    ? std::to_string(imported.failed) + " template source(s) failed to import"
+                    : imported.error;
+        return false;
+    }
+
+    const std::filesystem::path metaPath =
+        root / "Assets" / "Models" / "template_cube.gltf.parcelmeta";
+    const hbn::asset_import::MetaDocument meta =
+        hbn::asset_import::readMetaFile(utf8Path(metaPath));
+    if (!meta.summary.valid) {
+        error =
+            meta.summary.error.empty() ? "template source metadata is invalid" : meta.summary.error;
+        return false;
+    }
+
+    bool foundMesh = false;
+    bool foundMaterial = false;
+    for (const hbn::asset_import::MetaAsset& asset : meta.summary.assets) {
+        if (asset.role == "mesh") {
+            if (!parseEngineGuid(asset.guid, assets.mesh, error)) {
+                return false;
+            }
+            foundMesh = true;
+        } else if (asset.role == "material") {
+            if (!parseEngineGuid(asset.guid, assets.material, error)) {
+                return false;
+            }
+            foundMaterial = true;
+        }
+    }
+    if (!foundMesh || !foundMaterial) {
+        error = "template source did not produce a mesh and material";
+        return false;
+    }
+
+    hbn::asset_import::PackOptions packOptions;
+    packOptions.projectRoot = utf8Path(root);
+    packOptions.configPath = "pack.json";
+    packOptions.jobs = 1;
+    const hbn::asset_import::PackSummary packed = hbn::asset_import::runPack(packOptions);
+    if (!packed.ok()) {
+        error = packed.error.empty() ? "template pack failed" : packed.error;
+        return false;
+    }
+
+    std::error_code filesystemError;
+    const std::filesystem::path relative =
+        std::filesystem::relative(packed.outputDirectory, root, filesystemError);
+    if (filesystemError) {
+        error = "cannot resolve package root: " + filesystemError.message();
+        return false;
+    }
+    assets.packageRoot = relative.generic_string();
+    return true;
+}
+#endif
+
+bool createProgrammaticTemplateAssets(const std::filesystem::path& root,
+                                      const std::string& packageName, const std::string& version,
+                                      TemplateAssets& assets, std::string& error);
+
 bool createTemplateAssets(const std::filesystem::path& root, const std::string& packageName,
-                          const std::string& version, TemplateAssets& assets, std::string& error) {
+                          const std::string& version, const bool preferImported,
+                          TemplateAssets& assets, std::string& error) {
+#if defined(HBN_CLI_HAS_ASSET_IMPORT)
+    if (preferImported && hbn::asset_import::capabilities().sourceImport &&
+        hbn::asset_import::capabilities().pack) {
+        return createImportedTemplateAssets(root, packageName, version, assets, error);
+    }
+#else
+    (void)preferImported;
+#endif
+    return createProgrammaticTemplateAssets(root, packageName, version, assets, error);
+}
+
+bool createProgrammaticTemplateAssets(const std::filesystem::path& root,
+                                      const std::string& packageName, const std::string& version,
+                                      TemplateAssets& assets, std::string& error) {
     parcel::assets::TypeRegistry registry;
     const auto serializers = parcel::assets::RegisterStandardAssetSerializers(registry);
     if (!serializers) {
@@ -256,7 +593,7 @@ bool createTemplateAssets(const std::filesystem::path& root, const std::string& 
 }
 
 bool writeTemplateScene(const std::filesystem::path& root, const TemplateAssets& assets,
-                        std::string& error) {
+                        const bool includeScript, std::string& error) {
     hbn::editor::SceneDocument document;
     document.createNew();
     hbn::World& world = document.world();
@@ -293,7 +630,7 @@ bool writeTemplateScene(const std::filesystem::path& root, const TemplateAssets&
         world.registry().emplace<hbn::Light>(entity, light);
     });
 
-    world.commands().create(sceneRoot, [&world, &assets](const entt::entity entity) {
+    world.commands().create(sceneRoot, [&world, &assets, includeScript](const entt::entity entity) {
         world.registry().emplace<hbn::Name>(entity, hbn::Name{"Cube"});
         hbn::LocalTransform transform;
         transform.scale = {1.5F, 1.5F, 1.5F};
@@ -302,12 +639,14 @@ bool writeTemplateScene(const std::filesystem::path& root, const TemplateAssets&
         renderer.mesh = assets.mesh;
         renderer.materials = {assets.material};
         world.registry().emplace<hbn::MeshRenderer>(entity, renderer);
-        hbn::Script script;
-        script.className = "Game.Scripts.SpinScript";
-        world.registry().emplace<hbn::Script>(entity, script);
+        if (includeScript) {
+            hbn::Script script;
+            script.className = "Game.Scripts.SpinScript";
+            world.registry().emplace<hbn::Script>(entity, script);
+        }
     });
 
-    if (player.valid() && world.lookup(player) != entt::null) {
+    if (includeScript && player.valid() && world.lookup(player) != entt::null) {
         const entt::entity entity = world.lookup(player);
         hbn::Script script;
         script.className = "Game.Scripts.SpinScript";
@@ -346,11 +685,12 @@ Response projectNew(const Options& options) {
     if (templateName.empty()) {
         templateName = "game";
     }
-    if (templateName != "game") {
+    if (templateName != "game" && templateName != "minimal") {
         return failure("project.new", "unsupported_argument",
                        "unsupported project template: " + templateName,
                        static_cast<int>(ExitCode::Usage));
     }
+    const bool includeScript = templateName == "game";
 
     std::error_code code;
     if (std::filesystem::exists(root, code)) {
@@ -371,6 +711,10 @@ Response projectNew(const Options& options) {
     addMember(planned, "projectFile", makeString((root / "hobi.project.json").string()));
     addMember(planned, "scene", makeString((root / "scenes" / "main.hbnscene").string()));
     addMember(planned, "plan", makeString((root / "plans" / "main.jsonl").string()));
+    addMember(planned, "inputAsset",
+              makeString((root / "Assets" / "input" / "player.insys.json").string()));
+    addMember(planned, "inputCooked",
+              makeString((root / "cooked" / "input" / "player.insysb").string()));
     addMember(planned, "name", makeString(name));
     addMember(planned, "template", makeString(templateName));
     addMember(planned, "dryRun", makeBool(options.dryRun()));
@@ -386,19 +730,40 @@ Response projectNew(const Options& options) {
                        static_cast<int>(ExitCode::Runtime));
     }
     std::filesystem::create_directories(root / "cooked", code);
+    std::filesystem::create_directories(root / "Assets" / "input", code);
+    std::filesystem::create_directories(root / "cooked" / "input", code);
+    std::filesystem::create_directories(root / "user" / "input", code);
     std::filesystem::create_directories(root / "scripts", code);
     std::filesystem::create_directories(root / "scenes", code);
     std::filesystem::create_directories(root / "build", code);
 
     std::string message;
-    if (!copyTemplateFiles(root, message)) {
+    hbn::InputActionAsset inputAsset;
+    if (!hbn::InputActionAsset::loadFromDefault(inputAsset, &message)) {
+        return failure("project.new", "input_failed",
+                       "failed to load built-in input asset: " + message,
+                       static_cast<int>(ExitCode::Runtime));
+    }
+    if (!inputAsset.saveJson((root / "Assets" / "input" / "player.insys.json").string(),
+                             &message) ||
+        !inputAsset.saveBinary((root / "cooked" / "input" / "player.insysb").string(), &message)) {
+        return failure("project.new", "input_failed",
+                       "failed to write default input asset: " + message,
+                       static_cast<int>(ExitCode::Runtime));
+    }
+    if (!copyTemplateFiles(root, templateName, message)) {
         return failure("project.new", "template_failed",
                        "failed to copy project template: " + message,
                        static_cast<int>(ExitCode::Runtime));
     }
 
+    Response packError;
+    if (!writePackFile(root / "pack.json", name, "0.1.0", packError)) {
+        return packError;
+    }
+
     TemplateAssets assets;
-    if (!createTemplateAssets(root, name, "0.1.0", assets, message)) {
+    if (!createTemplateAssets(root, name, "0.1.0", includeScript, assets, message)) {
         return failure("project.new", "asset_failed",
                        "failed to create template cube assets: " + message,
                        static_cast<int>(ExitCode::Runtime));
@@ -412,9 +777,14 @@ Response projectNew(const Options& options) {
     project.assets.package = name;
     project.assets.version = project.version;
     project.assets.root = assets.packageRoot;
-    project.scripts.project = "scripts/Game.Scripts.csproj";
-    project.scripts.output = "build/scripts";
-    project.scripts.assembly = "build/scripts/Game.Scripts.dll";
+    project.input.asset = "Assets/input/player.insys.json";
+    project.input.cooked = "cooked/input/player.insysb";
+    project.input.overrides = "user/input/bindings.json";
+    if (includeScript) {
+        project.scripts.project = "scripts/Game.Scripts.csproj";
+        project.scripts.output = "build/scripts";
+        project.scripts.assembly = "build/scripts/Game.Scripts.dll";
+    }
 
     const std::filesystem::path projectFile = root / "hobi.project.json";
     if (!project.save(projectFile.string(), &message)) {
@@ -422,12 +792,8 @@ Response projectNew(const Options& options) {
                        "failed to write " + projectFile.string() + ": " + message,
                        static_cast<int>(ExitCode::Runtime));
     }
-    Response packError;
-    if (!writePackFile(root / "pack.json", packError)) {
-        return packError;
-    }
 
-    if (!writeTemplateScene(root, assets, message)) {
+    if (!writeTemplateScene(root, assets, includeScript, message)) {
         return failure("project.new", "save_failed",
                        "failed to write " + (root / "scenes" / "main.hbnscene").string() + ": " +
                            message,
@@ -437,7 +803,9 @@ Response projectNew(const Options& options) {
     JsonValue result = std::move(planned);
     addMember(result, "created", makeBool(true));
     addMember(result, "assetsRoot", makeString(assets.packageRoot));
-    addMember(result, "scriptsProject", makeString("scripts/Game.Scripts.csproj"));
+    if (includeScript) {
+        addMember(result, "scriptsProject", makeString("scripts/Game.Scripts.csproj"));
+    }
     return success("project.new", std::move(result), "created project " + root.string());
 }
 
@@ -552,15 +920,18 @@ Response projectDoctor(const Options& options) {
     }
     const hbn::editor::ProjectDoctorReport report =
         project.doctor(toolchainLoaded ? &toolchain : nullptr);
+    DoctorToolsReport tools = collectDoctorTools(options, project, toolchain, toolchainLoaded);
 
     JsonValue result = doctorJson(report);
     addMember(result, "toolchainLoaded", makeBool(toolchainLoaded));
     if (toolchainLoaded) {
         addMember(result, "toolchainFile", makeString(toolchain.toolchainFile));
     }
+    addMember(result, "tools", std::move(tools.tools));
+    const bool ok = report.ok() && tools.requiredOk;
     Response response = success("project.doctor", std::move(result),
-                                report.ok() ? "doctor checks passed" : "doctor found problems");
-    if (!report.ok()) {
+                                ok ? "doctor checks passed" : "doctor found problems");
+    if (!ok) {
         markFailure(response, "validation_failed", "doctor found problems",
                     static_cast<int>(ExitCode::Invalid));
     }

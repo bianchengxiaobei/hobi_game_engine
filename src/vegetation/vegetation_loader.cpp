@@ -553,6 +553,9 @@ bool buildVegetationPrototypes(asset::RenderAssetRegistry& assets, const Vegetat
             if (!species.material.empty() && parseGuid(species.material, material)) {
                 prototype.material = material;
             }
+            prototype.lodDistances = species.lodDistances;
+            prototype.windStrengthScale = species.wind.strength;
+            prototype.windSpeedScale = species.wind.speed;
             result[layerIndex][speciesIndex] = std::move(prototype);
         }
     }

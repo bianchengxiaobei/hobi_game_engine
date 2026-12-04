@@ -385,6 +385,100 @@ parcel::scene::SpriteRendererComponent toParcel(const SpriteRenderer& source) {
     return result;
 }
 
+parcel::scene::PlanarLightStyle toParcel(const PlanarLightStyle& source) {
+    parcel::scene::PlanarLightStyle result;
+    result.enabled = source.enabled;
+    result.blend_mode = static_cast<parcel::scene::PlanarLightBlendMode>(source.blendMode);
+    result.mask_channel = static_cast<parcel::scene::PlanarLightMaskChannel>(source.maskChannel);
+    return result;
+}
+
+parcel::scene::PlanarLightComponent toParcel(const PlanarLight& source) {
+    parcel::scene::PlanarLightComponent result;
+    result.shape = static_cast<parcel::scene::PlanarLightShape>(source.shape);
+    result.color = toParcel(source.color);
+    result.intensity = source.intensity;
+    result.falloff_intensity = source.falloffIntensity;
+    result.falloff_distance = source.falloffDistance;
+    result.point_inner_radius = source.pointInnerRadius;
+    result.point_outer_radius = source.pointOuterRadius;
+    result.point_inner_angle = source.pointInnerAngle;
+    result.point_outer_angle = source.pointOuterAngle;
+    result.shape_path.reserve(source.shapePath.size());
+    for (const Vec2& point : source.shapePath) {
+        result.shape_path.push_back(toParcel(point));
+    }
+    result.cookie = toParcel(source.cookie);
+    result.blend_style = source.blendStyle;
+    result.light_order = source.lightOrder;
+    result.overlap_operation =
+        static_cast<parcel::scene::PlanarLightOverlapOperation>(source.overlapOperation);
+    result.use_normal_map = source.useNormalMap;
+    result.normal_map_distance = source.normalMapDistance;
+    result.shadows_enabled = source.shadowsEnabled;
+    result.shadow_intensity = source.shadowIntensity;
+    result.shadow_softness = source.shadowSoftness;
+    result.shadow_softness_falloff = source.shadowSoftnessFalloff;
+    result.volumetric_enabled = source.volumetricEnabled;
+    result.volume_intensity = source.volumeIntensity;
+    result.volumetric_shadows = source.volumetricShadows;
+    result.shadow_volume_intensity = source.shadowVolumeIntensity;
+    const std::size_t targetCount = std::min(
+        static_cast<std::size_t>(source.targetSortingLayerCount), kMaxPlanarTargetSortingLayers);
+    result.target_sorting_layers.assign(source.targetSortingLayers.begin(),
+                                        source.targetSortingLayers.begin() + targetCount);
+    result.light_layer_mask = source.lightLayerMask;
+    result.enabled = source.enabled;
+    return result;
+}
+
+parcel::scene::PlanarShadowCasterComponent toParcel(const PlanarShadowCaster& source) {
+    parcel::scene::PlanarShadowCasterComponent result;
+    result.sprite = toParcel(source.sprite);
+    result.shape_path.reserve(source.shapePath.size());
+    for (const Vec2& point : source.shapePath) {
+        result.shape_path.push_back(toParcel(point));
+    }
+    result.alpha_cutoff = source.alphaCutoff;
+    result.casts_shadows = source.castsShadows;
+    result.self_shadows = source.selfShadows;
+    const std::size_t targetCount = std::min(
+        static_cast<std::size_t>(source.targetSortingLayerCount), kMaxPlanarTargetSortingLayers);
+    result.target_sorting_layers.assign(source.targetSortingLayers.begin(),
+                                        source.targetSortingLayers.begin() + targetCount);
+    result.light_layer_mask = source.lightLayerMask;
+    result.enabled = source.enabled;
+    return result;
+}
+
+parcel::scene::PlanarLightSettingsComponent toParcel(const PlanarLightSettings& source) {
+    parcel::scene::PlanarLightSettingsComponent result;
+    for (std::size_t index = 0; index < result.styles.size(); ++index) {
+        result.styles[index] = toParcel(source.styles[index]);
+    }
+    return result;
+}
+
+bool validatePlanarLimits(const PlanarLight& source, std::string* error) {
+    if (source.shapePath.size() > kMaxPlanarShapePoints) {
+        return fail(error, "PlanarLight shape path exceeds 256 points");
+    }
+    if (source.targetSortingLayerCount > kMaxPlanarTargetSortingLayers) {
+        return fail(error, "PlanarLight target sorting layer count exceeds 16");
+    }
+    return true;
+}
+
+bool validatePlanarLimits(const PlanarShadowCaster& source, std::string* error) {
+    if (source.shapePath.size() > kMaxPlanarShapePoints) {
+        return fail(error, "PlanarShadowCaster shape path exceeds 256 points");
+    }
+    if (source.targetSortingLayerCount > kMaxPlanarTargetSortingLayers) {
+        return fail(error, "PlanarShadowCaster target sorting layer count exceeds 16");
+    }
+    return true;
+}
+
 parcel::scene::SpriteMaskComponent toParcel(const SpriteMask& source) {
     parcel::scene::SpriteMaskComponent result;
     result.sprite = toParcel(source.sprite);
@@ -618,6 +712,7 @@ parcel::scene::RigidBody2DComponent toParcel(const RigidBody2D& source) {
     result.angular_damping = source.angularDamping;
     result.fixed_rotation = source.fixedRotation;
     result.enabled = source.enabled;
+    result.continuous = source.continuous;
     return result;
 }
 
@@ -1113,6 +1208,23 @@ bool SceneWriter::write(const World& world, const SceneSettingsReferences& setti
                 return false;
             }
         }
+        if (const PlanarLight* component = registry.try_get<PlanarLight>(entity)) {
+            if (!validatePlanarLimits(*component, error) ||
+                !addChunk(native, entry.id, toParcel(*component), saveStats, error)) {
+                return false;
+            }
+        }
+        if (const PlanarShadowCaster* component = registry.try_get<PlanarShadowCaster>(entity)) {
+            if (!validatePlanarLimits(*component, error) ||
+                !addChunk(native, entry.id, toParcel(*component), saveStats, error)) {
+                return false;
+            }
+        }
+        if (const PlanarLightSettings* component = registry.try_get<PlanarLightSettings>(entity)) {
+            if (!addChunk(native, entry.id, toParcel(*component), saveStats, error)) {
+                return false;
+            }
+        }
         if (const Decal* component = registry.try_get<Decal>(entity)) {
             if (!addChunk(native, entry.id, toParcel(*component), saveStats, error)) {
                 return false;
@@ -1280,6 +1392,20 @@ bool SceneWriter::write(const World& world, const SceneSettingsReferences& setti
     saveStats.components += vfxEmitters.size();
     out.setVfxEmitters(std::move(vfxEmitters));
 
+    std::vector<SceneMaterialPropertyBlockRecord> materialPropertyBlocks;
+    for (const auto [entity, block] : registry.view<const MaterialPropertyBlock>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (entityId.valid()) {
+            materialPropertyBlocks.push_back(SceneMaterialPropertyBlockRecord{entityId, block});
+        }
+    }
+    std::sort(
+        materialPropertyBlocks.begin(), materialPropertyBlocks.end(),
+        [](const SceneMaterialPropertyBlockRecord& left,
+           const SceneMaterialPropertyBlockRecord& right) { return left.entity < right.entity; });
+    saveStats.components += materialPropertyBlocks.size();
+    out.setMaterialPropertyBlocks(std::move(materialPropertyBlocks));
+
     std::vector<SceneAnimationBlendTreeRecord> animationBlendTrees;
     for (const auto [entity, blendTree] : registry.view<const AnimationBlendTree>().each()) {
         const PersistentId entityId = world.persistentId(entity);
@@ -1294,6 +1420,35 @@ bool SceneWriter::write(const World& world, const SceneSettingsReferences& setti
         });
     saveStats.components += animationBlendTrees.size();
     out.setAnimationBlendTrees(std::move(animationBlendTrees));
+
+    std::vector<SceneAnimationGraphRecord> animationGraphs;
+    for (const auto [entity, graph] : registry.view<const AnimationGraph>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (entityId.valid()) {
+            animationGraphs.push_back(SceneAnimationGraphRecord{entityId, graph});
+        }
+    }
+    std::sort(animationGraphs.begin(), animationGraphs.end(),
+              [](const SceneAnimationGraphRecord& left, const SceneAnimationGraphRecord& right) {
+                  return left.entity < right.entity;
+              });
+    saveStats.components += animationGraphs.size();
+    out.setAnimationGraphs(std::move(animationGraphs));
+
+    std::vector<SceneAnimatorControllerRecord> animatorControllers;
+    for (const auto [entity, controller] : registry.view<const AnimatorController>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (entityId.valid()) {
+            animatorControllers.push_back(SceneAnimatorControllerRecord{entityId, controller});
+        }
+    }
+    std::sort(
+        animatorControllers.begin(), animatorControllers.end(),
+        [](const SceneAnimatorControllerRecord& left, const SceneAnimatorControllerRecord& right) {
+            return left.entity < right.entity;
+        });
+    saveStats.components += animatorControllers.size();
+    out.setAnimatorControllers(std::move(animatorControllers));
 
     std::unordered_map<entt::entity, SceneAnimationIKRecord> animationIKs;
     const auto collectIK = [&](const entt::entity entity) -> SceneAnimationIKRecord& {
@@ -1366,6 +1521,34 @@ bool SceneWriter::write(const World& world, const SceneSettingsReferences& setti
     saveStats.components += springBones.size();
     out.setSpringBones(std::move(springBones));
 
+    std::vector<SceneSoftBodyRecord> softBodies;
+    for (const auto [entity, softBody] : registry.view<const SoftBody>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (entityId.valid()) {
+            softBodies.push_back(SceneSoftBodyRecord{entityId, softBody});
+        }
+    }
+    std::sort(softBodies.begin(), softBodies.end(),
+              [](const SceneSoftBodyRecord& left, const SceneSoftBodyRecord& right) {
+                  return left.entity < right.entity;
+              });
+    saveStats.components += softBodies.size();
+    out.setSoftBodies(std::move(softBodies));
+
+    std::vector<SceneDestructibleRecord> destructibles;
+    for (const auto [entity, destructible] : registry.view<const Destructible>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (entityId.valid()) {
+            destructibles.push_back(SceneDestructibleRecord{entityId, destructible});
+        }
+    }
+    std::sort(destructibles.begin(), destructibles.end(),
+              [](const SceneDestructibleRecord& left, const SceneDestructibleRecord& right) {
+                  return left.entity < right.entity;
+              });
+    saveStats.components += destructibles.size();
+    out.setDestructibles(std::move(destructibles));
+
     std::vector<SceneVideoPlayerRecord> videoPlayers;
     for (const auto [entity, player] : registry.view<const VideoPlayer>().each()) {
         const PersistentId entityId = world.persistentId(entity);
@@ -1384,6 +1567,21 @@ bool SceneWriter::write(const World& world, const SceneSettingsReferences& setti
               });
     saveStats.components += videoPlayers.size();
     out.setVideoPlayers(std::move(videoPlayers));
+
+    std::vector<SceneTimelinePlayerConfigRecord> timelineConfigs;
+    for (const auto [entity, config] : registry.view<const TimelinePlayerConfig>().each()) {
+        const PersistentId entityId = world.persistentId(entity);
+        if (!entityId.valid()) {
+            continue;
+        }
+        timelineConfigs.push_back(SceneTimelinePlayerConfigRecord{entityId, config});
+    }
+    std::sort(
+        timelineConfigs.begin(), timelineConfigs.end(),
+        [](const SceneTimelinePlayerConfigRecord& left,
+           const SceneTimelinePlayerConfigRecord& right) { return left.entity < right.entity; });
+    saveStats.components += timelineConfigs.size();
+    out.setTimelinePlayerConfigs(std::move(timelineConfigs));
 
     *static_cast<parcel::scene::SceneData*>(out.nativeScene()) = std::move(native);
     saveStats.entities = entries.size();
@@ -1476,6 +1674,10 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
         copy(MeshRenderer{});
         copy(SpriteRenderer{});
         copy(SpriteMask{});
+        copy(MaterialPropertyBlock{});
+        copy(PlanarLight{});
+        copy(PlanarShadowCaster{});
+        copy(PlanarLightSettings{});
         copy(Decal{});
         copy(ReflectionProbe{});
         copy(LocalFogVolume{});
@@ -1493,7 +1695,10 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
         copy(BehaviorTreeAgent{});
         copy(AnimationPlayer{});
         copy(AnimationBlendTree{});
+        copy(AnimationGraph{});
+        copy(AnimatorController{});
         copy(SpringBone{});
+        copy(SoftBody{});
         copy(MorphWeights{});
         copy(SkinBinding{});
         copy(Joint{});
@@ -1503,7 +1708,9 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
         copy(WheeledVehicle{});
         copy(WheeledVehicle2D{});
         copy(Ragdoll{});
+        copy(Destructible{});
         copy(PrefabSource{});
+        copy(TimelinePlayerConfig{});
         copy(vfx::VfxEmitter{});
     }
 
@@ -1592,6 +1799,13 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
                 }
             }
         }
+        if (Destructible* destructible = targetRegistry.try_get<Destructible>(targetEntity)) {
+            for (PersistentId& part : destructible->detachableParts) {
+                if (!remap(part, error, "destructible part")) {
+                    return false;
+                }
+            }
+        }
         if (SpringBone* springBone = targetRegistry.try_get<SpringBone>(targetEntity)) {
             for (PersistentId& joint : springBone->joints) {
                 if (!remap(joint, error, "spring bone")) {
@@ -1600,6 +1814,14 @@ bool SceneWriter::writeCell(const World& world, std::uint16_t cellSlot,
             }
             for (SpringBoneCollider& collider : springBone->colliders) {
                 if (!remap(collider.entity, error, "spring bone collider")) {
+                    return false;
+                }
+            }
+        }
+        if (TimelinePlayerConfig* config =
+                targetRegistry.try_get<TimelinePlayerConfig>(targetEntity)) {
+            for (PersistentId& binding : config->bindings) {
+                if (!remap(binding, error, "timeline binding")) {
                     return false;
                 }
             }
@@ -1626,7 +1848,15 @@ bool SceneWriter::encode(const SceneData& scene, std::vector<std::byte>& out, st
     }
     const std::vector<std::byte> metadata = detail::encodeSceneMetadata(
         scene.prefabSources(), scene.vfxEmitters(), scene.animationBlendTrees(),
-        scene.animationIKs(), scene.animationLODs(), scene.springBones(), scene.videoPlayers());
+        scene.animationIKs(), scene.animationLODs(), scene.springBones(), scene.softBodies(),
+        scene.destructibles(), scene.videoPlayers(), scene.timelinePlayerConfigs(),
+        scene.animationGraphs(), scene.animatorControllers(), scene.materialPropertyBlocks());
+    if (metadata.empty() &&
+        (!scene.animationGraphs().empty() || !scene.animatorControllers().empty() ||
+         !scene.softBodies().empty() || !scene.destructibles().empty() ||
+         !scene.materialPropertyBlocks().empty())) {
+        return fail(error, "scene metadata encoding failed");
+    }
     out = detail::wrapScenePayload(encoded.Value(), metadata);
     if (out.empty()) {
         return fail(error, "scene payload is too large");
@@ -1666,11 +1896,16 @@ bool SceneWriter::encodeAsset(const SceneData& scene, std::string_view name,
 
 bool SceneWriter::encodeMetadata(const SceneData& scene, std::vector<std::byte>& out,
                                  std::string* error) {
-    (void)error;
-    out = detail::encodeSceneMetadata(scene.prefabSources(), scene.vfxEmitters(),
-                                      scene.animationBlendTrees(), scene.animationIKs(),
-                                      scene.animationLODs(), scene.springBones(),
-                                      scene.videoPlayers());
+    out = detail::encodeSceneMetadata(
+        scene.prefabSources(), scene.vfxEmitters(), scene.animationBlendTrees(),
+        scene.animationIKs(), scene.animationLODs(), scene.springBones(), scene.softBodies(),
+        scene.destructibles(), scene.videoPlayers(), scene.timelinePlayerConfigs(),
+        scene.animationGraphs(), scene.animatorControllers(), scene.materialPropertyBlocks());
+    if (out.empty() && (!scene.animationGraphs().empty() || !scene.animatorControllers().empty() ||
+                        !scene.softBodies().empty() || !scene.destructibles().empty() ||
+                        !scene.materialPropertyBlocks().empty())) {
+        return fail(error, "scene metadata encoding failed");
+    }
     return true;
 }
 

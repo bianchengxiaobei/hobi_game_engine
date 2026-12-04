@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <hbn/input/ui_input_frame.hpp>
@@ -179,11 +180,19 @@ class UiService {
     /// Returns the most recently loaded document that is still alive, or 0.
     UiDocumentHandle latestDocument() const noexcept;
 
+    /// Finds a live document by its file path or in-memory source string.
+    UiDocumentHandle findDocument(std::string_view path) const noexcept;
+
+    /// Returns true when the handle refers to a live document.
+    bool documentExists(UiDocumentHandle document) const noexcept;
+    /// Returns false for invalid handles; otherwise the last requested visibility.
+    bool documentVisible(UiDocumentHandle document, bool& visible) const noexcept;
+
     /// Reloads every document from its original path or memory source, keeping
     /// document handles stable. Lists/rows and listeners created at runtime are
-    /// discarded; UiConfig::onLocaleChanged is called after the reload so the
-    /// caller can rebuild them. Releases RmlUi texture/geometry caches first so
-    /// images are re-read from the active language pack.
+    /// discarded; UiConfig::onLocaleChanged (or setOnLocaleChanged) is called after
+    /// the reload so the caller can rebuild click/value listeners. Releases RmlUi texture/geometry
+    /// caches first so images are re-read from the active language pack.
     bool reloadDocuments(std::string* error = nullptr);
 
     /// Loads additional fallback font faces after UiService::initialize().
@@ -203,6 +212,27 @@ class UiService {
     /// RML is replaced, so callers may rebuild rows after selection.
     bool onClickDelegated(UiDocumentHandle document, std::string_view containerId,
                           std::function<void(std::string)> callback);
+
+    /// Reports the new form-control value when a change event is emitted.
+    /// The listener stays attached until the document is unloaded or reloaded.
+    bool onValueChanged(UiDocumentHandle document, std::string_view elementId,
+                        std::function<void(std::string)> callback);
+
+    /// Registers a script-facing event listener and keeps it removable by id.
+    /// kind: 0=click, 1=delegated click, 2=value changed.
+    bool subscribeEvent(UiDocumentHandle document, std::string_view elementId, int kind,
+                        int subscriptionId, std::function<void(std::string, std::string)> callback);
+    bool unsubscribeEvent(UiDocumentHandle document, int subscriptionId);
+
+    /// Returns true when the document is alive and contains the element id.
+    bool elementExists(UiDocumentHandle document, std::string_view elementId) const;
+
+    /// Document handles in load order; handles stay stable across reloadDocuments.
+    std::size_t documentCount() const noexcept;
+    UiDocumentHandle documentAt(std::size_t index) const noexcept;
+
+    /// Replaces the callback invoked after reloadDocuments() reloads documents.
+    void setOnLocaleChanged(std::function<void()> callback);
 
     /// Returns the nearest non-empty element id under a window-space point.
     std::string elementIdAtPoint(float x, float y) const;

@@ -176,4 +176,89 @@ TEST_CASE("localization project saves stable files and scans RML usage") {
     std::filesystem::remove_all(root, fsError);
 }
 
+#if defined(HBN_EDITOR_TEST_HAS_L10N) && defined(HBN_EDITOR_HAS_PARCEL_JSON)
+TEST_CASE("localization project loads and saves resources") {
+    const std::filesystem::path root = temporaryProjectRoot();
+    const std::filesystem::path localization = root / "localization";
+    writeFile(localization / "catalog.json", R"json({
+      "default": "en",
+      "locales": [
+        {"tag": "en", "name": "English"},
+        {"tag": "zh-Hans", "name": "Chinese"}
+      ]
+    })json");
+    writeFile(localization / "en.json", "{}");
+    writeFile(localization / "zh-Hans.json", "{}");
+    writeFile(root / "Assets" / "en" / "logo.png", "png");
+    writeFile(root / "Assets" / "zh-Hans" / "logo.png", "png");
+    writeFile(root / "Assets" / "en" / "vo.ogg", "ogg");
+    writeFile(root / "Assets" / "en" / "font.ttf", "font");
+    writeFile(root / "Assets" / "en" / "cutscene.json", "{}");
+    writeFile(localization / "resources.json", R"json({
+      "schema": 1,
+      "resources": [
+        {"address": "ui/logo", "type": "image", "sources": {
+          "en": "Assets/en/logo.png", "zh-Hans": "Assets/zh-Hans/logo.png"}},
+        {"address": "audio/vo", "type": "audio", "sources": {
+          "en": "Assets/en/vo.ogg"}},
+        {"address": "timelines/cutscene", "type": "timeline", "sources": {
+          "en": "Assets/en/cutscene.json", "zh-Hans": "Assets/zh-Hans/missing.json"}},
+        {"address": "fonts/main", "type": "font", "sources": {
+          "en": "Assets/en/font.ttf"}}
+      ]
+    })json");
+
+    hbn::editor::LocalizationProject project;
+    std::string error;
+    REQUIRE(project.load(localization.string(), &error));
+    REQUIRE(project.loadResources(root.string(), &error));
+    CHECK(project.resourcesLoaded());
+    REQUIRE(project.resources().size() == 4U);
+    CHECK(project.resources()[0].address == "ui/logo");
+    CHECK(project.resources()[0].defaultSource == "Assets/en/logo.png");
+    CHECK(project.resources()[0].statuses[0] == hbn::editor::LocalizationResourceStatus::Ok);
+    CHECK(project.resources()[0].statuses[1] == hbn::editor::LocalizationResourceStatus::Ok);
+
+    hbn::editor::LocalizationResourceValidation validation;
+    REQUIRE(project.validateResources(validation));
+    CHECK(validation.missingDefaults == 0U);
+    CHECK(validation.missingSources == 1U);
+    CHECK(validation.fallbackSources == 2U);
+    CHECK(validation.unknownTypes == 0U);
+    CHECK(validation.missingAddresses == 0U);
+    REQUIRE(project.validateResources(
+        validation, [](std::string_view address) { return address != "timelines/cutscene"; }));
+    CHECK(validation.missingAddresses == 1U);
+
+    const hbn::editor::LocalizationBuildOptions options{
+        .toolPath = "hbn_lang_pack",
+        .basePackage = "build/base",
+        .outputRoot = "build/languages",
+        .name = "English",
+        .force = true,
+    };
+    const std::string command = project.buildCommand("en", options, &error);
+    CHECK(error.empty());
+    CHECK(command.find("hbn_lang_pack") != std::string::npos);
+    CHECK(command.find("--base-package=") != std::string::npos);
+    CHECK(command.find("--resources=") != std::string::npos);
+    CHECK(command.find("--locale=en") != std::string::npos);
+    CHECK(command.find("--output=") != std::string::npos);
+    CHECK(command.find("--force") != std::string::npos);
+    hbn::editor::LocalizationBuildOptions invalid = options;
+    invalid.outputRoot.clear();
+    CHECK(project.buildCommand("en", invalid, &error).empty());
+    CHECK_FALSE(error.empty());
+
+    REQUIRE(project.saveResources(&error));
+    hbn::editor::LocalizationProject reloaded;
+    REQUIRE(reloaded.load(localization.string(), &error));
+    REQUIRE(reloaded.loadResources(root.string(), &error));
+    REQUIRE(reloaded.resources().size() == 4U);
+    CHECK(reloaded.resources()[1].sources[1].empty());
+
+    std::error_code fsError;
+    std::filesystem::remove_all(root, fsError);
+}
+#endif
 #endif

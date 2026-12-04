@@ -579,6 +579,14 @@ bool parseToolchain(const JsonValue& root, ToolchainConfig& config, std::string*
         !readString(root, "renderer", config.renderer, false, "renderer", error)) {
         return false;
     }
+    if (config.renderer.empty()) {
+        config.renderer = "ecs";
+    }
+    if (config.renderer != "ecs" && config.renderer != "hdrp" && config.renderer != "stub") {
+        setError(error, "unsupported toolchain renderer '" + config.renderer +
+                            "'; expected ecs, hdrp, or stub");
+        return false;
+    }
 
     const JsonValue* scripting = nullptr;
     if (!readObject(root, "scripting", scripting, false, "scripting", error)) {
@@ -589,6 +597,11 @@ bool parseToolchain(const JsonValue& root, ToolchainConfig& config, std::string*
                      "scripting.bootstrap", error) ||
          !readString(*scripting, "runtimeConfig", config.scripting.runtimeConfig, false,
                      "scripting.runtimeConfig", error))) {
+        return false;
+    }
+    if (config.scripting.bootstrap.empty() != config.scripting.runtimeConfig.empty()) {
+        setError(error, "scripting.bootstrap and scripting.runtimeConfig must be configured "
+                        "together");
         return false;
     }
     return true;
@@ -736,7 +749,12 @@ bool ProjectConfig::load(const std::string_view path, platform::IFileSystem& fil
         setError(error, "project file path is empty");
         return false;
     }
-    auto bytes = files.readFile(path);
+    std::filesystem::path projectPath{std::string(path)};
+    std::error_code fsError;
+    if (std::filesystem::is_directory(projectPath, fsError)) {
+        projectPath /= "hobi.project.json";
+    }
+    auto bytes = files.readFile(projectPath.string());
     if (!bytes) {
         setError(error, bytes.error());
         return false;
@@ -751,7 +769,7 @@ bool ProjectConfig::load(const std::string_view path, platform::IFileSystem& fil
     if (!parseProject(parsed.Value(), candidate, error)) {
         return false;
     }
-    candidate.projectFile = absolutePath(path);
+    candidate.projectFile = absolutePath(projectPath.string());
     candidate.projectRoot =
         std::filesystem::path(candidate.projectFile).parent_path().lexically_normal().string();
     *this = std::move(candidate);

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "events": [
+    { "normalizedTime": 0.25, "name": "Footstep" },
+    { "normalizedTime": 0.75, "name": "Footstep" }
+  ]
+}

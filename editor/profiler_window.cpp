@@ -1,6 +1,7 @@
 #include "profiler_window.hpp"
 
 #include <hbn/editor/editor_localization.hpp>
+#include <hbn/render/render_device.hpp>
 
 #include <imgui.h>
 
@@ -87,10 +88,14 @@ void drawSeries(const char* id, const std::vector<float>& values, const float ma
 
 } // namespace
 
-void ProfilerWindow::draw(EditorProfilerModel& model, bool* open) {
+void ProfilerWindow::draw(EditorProfilerModel& model, bool* open,
+                          hbn::render::RenderDevice* renderDevice, std::string* captureStatus) {
     if (open == nullptr || !*open) {
         return;
     }
+
+    std::string localCaptureStatus;
+    std::string& captureStatusText = captureStatus != nullptr ? *captureStatus : localCaptureStatus;
 
     model.refresh();
     ImGui::SetNextWindowSize(ImVec2(760.0F, 560.0F), ImGuiCond_FirstUseEver);
@@ -116,15 +121,30 @@ void ProfilerWindow::draw(EditorProfilerModel& model, bool* open) {
     ImGui::SetNextItemWidth(90.0F);
     ImGui::InputFloat(tr("Frame budget (ms)"), &frameBudgetMs_, 0.1F, 1.0F, "%.1f");
     ImGui::SameLine();
+    const bool captureAvailable = renderDevice != nullptr && renderDevice->initialized() &&
+                                  renderDevice->gpuCaptureAvailable();
+    ImGui::BeginDisabled(!captureAvailable);
     if (ImGui::Button(tr("Capture GPU frame"))) {
-        captureStatus_ = tr("Use Tracy to capture a GPU frame.");
+        std::string captureError;
+        if (renderDevice != nullptr && renderDevice->requestGpuCapture(&captureError)) {
+            captureStatusText = tr("GPU capture requested for the next frame.");
+        } else {
+            captureStatusText = tr("GPU capture failed: ");
+            captureStatusText += captureError.empty()
+                                     ? std::string(tr("RenderDoc is not available."))
+                                     : captureError;
+        }
+    }
+    ImGui::EndDisabled();
+    if (!captureAvailable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("RenderDoc is not available."));
     }
     ImGui::SameLine();
     if (ImGui::Button(tr("Open Tracy"))) {
-        captureStatus_ = tr("Start Tracy and connect to the editor process.");
+        captureStatusText = tr("Start Tracy and connect to the editor process.");
     }
-    if (!captureStatus_.empty()) {
-        ImGui::TextWrapped("%s", captureStatus_.c_str());
+    if (!captureStatusText.empty()) {
+        ImGui::TextWrapped("%s", captureStatusText.c_str());
     }
 
     if (ImGui::Button(tr("Fit"))) {

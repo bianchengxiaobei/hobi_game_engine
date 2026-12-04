@@ -10,6 +10,7 @@
 #include <render/scene/light.h>
 #include <render/scene/render_scene.h>
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -62,7 +63,8 @@ bool checkCamera(hbn::World& world) {
         return fail("camera was not synced");
     }
     const hbg::render::Camera& camera = scene.cameras.front();
-    if (camera.name != "Main" || camera.projection != hbg::render::Camera::Projection::Perspective ||
+    if (camera.name != "Main" ||
+        camera.projection != hbg::render::Camera::Projection::Perspective ||
         !nearly(camera.yfov, 0.9f) || !nearly(camera.aspect, 1.5f) ||
         !nearly(camera.nearClip, 0.2f) || !nearly(camera.farClip, 250.0f) ||
         !nearly(camera.world.values[12], 1.0f) || !nearly(camera.world.values[13], 2.0f) ||
@@ -110,11 +112,101 @@ bool checkLight(hbn::World& world) {
     const hbg::render::Light& light = scene.lights.front();
     if (light.name != "Sun" || light.type != hbg::render::LightType::Directional ||
         !nearly(light.color.x, 0.9f) || !nearly(light.color.y, 0.8f) ||
-        !nearly(light.color.z, 0.7f) || !nearly(light.intensity, 2.5f) ||
-        light.castShadows || light.lightLayerMask != 0x00ffU ||
-        !nearly(light.world.values[12], 4.0f) || !nearly(light.world.values[13], 5.0f) ||
-        !nearly(light.world.values[14], 6.0f)) {
+        !nearly(light.color.z, 0.7f) || !nearly(light.intensity, 2.5f) || light.castShadows ||
+        light.lightLayerMask != 0x00ffU || !nearly(light.world.values[12], 4.0f) ||
+        !nearly(light.world.values[13], 5.0f) || !nearly(light.world.values[14], 6.0f)) {
         return fail("light fields were not mapped");
+    }
+    return true;
+}
+
+bool checkMaterialOverrides() {
+    hbn::asset::RenderAssetRegistry assets;
+    if (assets.scene() == nullptr) {
+        return true;
+    }
+
+    const hbn::asset::AssetGuid materialGuid{
+        {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}};
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "material.override.base";
+    material.baseColor = hbn::Vec4(0.8f, 0.2f, 0.1f, 1.0f);
+    material.metallic = 0.1f;
+    material.roughness = 0.9f;
+    std::string error;
+    if (!assets.addProceduralMaterial(materialGuid, material, &error)) {
+        return fail(error.c_str());
+    }
+
+    const std::array<hbn::asset::ProceduralVertex, 3> vertices = {
+        hbn::asset::ProceduralVertex{{-1.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
+        hbn::asset::ProceduralVertex{{1.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
+        hbn::asset::ProceduralVertex{{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.5f, 1.0f}},
+    };
+    const std::array<std::uint32_t, 3> indices = {0, 1, 2};
+    hbn::asset::ProceduralMeshDesc mesh;
+    mesh.name = "mesh.override";
+    mesh.vertices = vertices;
+    mesh.indices = indices;
+    mesh.material = materialGuid;
+    const hbn::asset::AssetGuid meshGuid{{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}};
+    if (!assets.addProceduralMesh(meshGuid, mesh, &error)) {
+        return fail(error.c_str());
+    }
+
+    hbn::World world;
+    entt::registry& registry = world.registry();
+    const entt::entity entity = registry.create();
+    registry.emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+    hbn::MeshRenderer renderer;
+    renderer.mesh = meshGuid;
+    registry.emplace<hbn::MeshRenderer>(entity, renderer);
+    if (!hbn::render::updateLocalToWorld(registry, &error)) {
+        return fail(error.c_str());
+    }
+
+    hbn::MaterialPropertyBlock block;
+    block.properties.push_back(
+        hbn::MaterialPropertyValue{"_BaseColor", {0.1F, 0.7F, 0.2F, 1.0F}, 4});
+    block.properties.push_back(
+        hbn::MaterialPropertyValue{"_Metallic", {0.6F, 0.0F, 0.0F, 0.0F}, 1});
+    block.properties.push_back(
+        hbn::MaterialPropertyValue{"_Smoothness", {0.8F, 0.0F, 0.0F, 0.0F}, 1});
+    registry.emplace<hbn::MaterialPropertyBlock>(entity, block);
+
+    hbn::scene::SceneResolveSystem resolver;
+    if (!resolver.update(world, assets, &error)) {
+        return fail(error.c_str());
+    }
+    const hbg::render::RenderScene* scene = assets.scene();
+    if (scene == nullptr || scene->objects.size() != 1) {
+        return fail("material override object was not resolved");
+    }
+    const hbg::render::RenderObject& object = scene->objects.front();
+    if (object.materialOverrides.mask != (hbg::render::MaterialPropertyOverrides::BaseColor |
+                                          hbg::render::MaterialPropertyOverrides::Metallic |
+                                          hbg::render::MaterialPropertyOverrides::Smoothness) ||
+        object.materialIndices.size() != 1 || object.materialIndices.front() == 0) {
+        return fail("material override variant was not assigned");
+    }
+    const std::uint32_t variantIndex = object.materialIndices.front();
+    if (variantIndex >= scene->materials.size()) {
+        return fail("material override variant is out of range");
+    }
+    const hbg::asset::Material& variant = scene->materials[variantIndex];
+    if (!nearly(variant.baseColorFactor.x, 0.1f) || !nearly(variant.baseColorFactor.y, 0.7f) ||
+        !nearly(variant.baseColorFactor.z, 0.2f) || !nearly(variant.metallic, 0.6f) ||
+        !nearly(variant.roughness, 0.2f)) {
+        return fail("material override values were not applied");
+    }
+
+    registry.remove<hbn::MaterialPropertyBlock>(entity);
+    if (!resolver.update(world, assets, &error)) {
+        return fail(error.c_str());
+    }
+    if (scene->objects.size() != 1 || !scene->objects.front().materialIndices.empty() ||
+        scene->objects.front().materialOverrides.mask != 0) {
+        return fail("material override variant was not cleared");
     }
     return true;
 }
@@ -220,6 +312,9 @@ int main() {
     if (!checkRenderFeatures()) {
         return 1;
     }
-    std::printf("hdrp scene sync: camera+light+features ok\n");
+    if (!checkMaterialOverrides()) {
+        return 1;
+    }
+    std::printf("hdrp scene sync: camera+light+features+material ok\n");
     return 0;
 }

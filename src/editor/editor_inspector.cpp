@@ -337,6 +337,17 @@ bool EditorInspector::addComponent(const hbn::PersistentId id, const std::string
             addComponentIfMissing<hbn::SpriteRenderer>(*world_, entity, "SpriteRenderer", error);
     } else if (type == "SpriteMask" || type == "Sprite Mask") {
         added = addComponentIfMissing<hbn::SpriteMask>(*world_, entity, "SpriteMask", error);
+    } else if (type == "PlanarLight" || type == "Planar Light" ||
+               type == "2D/Planar Light") {
+        added = addComponentIfMissing<hbn::PlanarLight>(*world_, entity, "PlanarLight", error);
+    } else if (type == "PlanarShadowCaster" || type == "Planar Shadow Caster" ||
+               type == "2D/Planar Shadow Caster") {
+        added = addComponentIfMissing<hbn::PlanarShadowCaster>(*world_, entity,
+                                                               "PlanarShadowCaster", error);
+    } else if (type == "PlanarLightSettings" || type == "Planar Light Settings" ||
+               type == "2D/Planar Light Settings") {
+        added = addComponentIfMissing<hbn::PlanarLightSettings>(*world_, entity,
+                                                                "PlanarLightSettings", error);
     } else if (type == "Script") {
         added = addComponentIfMissing<hbn::Script>(*world_, entity, type, error);
     } else if (type == "AudioSource") {
@@ -482,6 +493,17 @@ bool EditorInspector::removeComponent(const hbn::PersistentId id, const std::str
             removeComponentIfPresent<hbn::SpriteRenderer>(*world_, entity, "SpriteRenderer", error);
     } else if (type == "SpriteMask" || type == "Sprite Mask") {
         removed = removeComponentIfPresent<hbn::SpriteMask>(*world_, entity, "SpriteMask", error);
+    } else if (type == "PlanarLight" || type == "Planar Light" ||
+               type == "2D/Planar Light") {
+        removed = removeComponentIfPresent<hbn::PlanarLight>(*world_, entity, "PlanarLight", error);
+    } else if (type == "PlanarShadowCaster" || type == "Planar Shadow Caster" ||
+               type == "2D/Planar Shadow Caster") {
+        removed = removeComponentIfPresent<hbn::PlanarShadowCaster>(*world_, entity,
+                                                                    "PlanarShadowCaster", error);
+    } else if (type == "PlanarLightSettings" || type == "Planar Light Settings" ||
+               type == "2D/Planar Light Settings") {
+        removed = removeComponentIfPresent<hbn::PlanarLightSettings>(*world_, entity,
+                                                                     "PlanarLightSettings", error);
     } else if (type == "Script") {
         removed = removeComponentIfPresent<hbn::Script>(*world_, entity, type, error);
     } else if (type == "AudioSource") {
@@ -1048,6 +1070,290 @@ bool EditorInspector::applySpriteMask(const hbn::PersistentId id,
     return true;
 }
 
+bool EditorInspector::readPlanarLight(const hbn::PersistentId id,
+                                      EditorPlanarLightSettings& light) const {
+    if (world_ == nullptr || !id.valid()) {
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        return false;
+    }
+    light = {};
+    const auto* component = world_->registry().try_get<hbn::PlanarLight>(entity);
+    if (component == nullptr) {
+        return true;
+    }
+    light.present = true;
+    light.shape = component->shape;
+    light.color = component->color;
+    light.intensity = component->intensity;
+    light.falloffIntensity = component->falloffIntensity;
+    light.falloffDistance = component->falloffDistance;
+    light.pointInnerRadius = component->pointInnerRadius;
+    light.pointOuterRadius = component->pointOuterRadius;
+    light.pointInnerAngle = component->pointInnerAngle;
+    light.pointOuterAngle = component->pointOuterAngle;
+    light.shapePath = component->shapePath;
+    light.cookie = component->cookie;
+    light.blendStyle = component->blendStyle;
+    light.lightOrder = component->lightOrder;
+    light.overlapOperation = component->overlapOperation;
+    light.useNormalMap = component->useNormalMap;
+    light.normalMapDistance = component->normalMapDistance;
+    light.shadowsEnabled = component->shadowsEnabled;
+    light.shadowIntensity = component->shadowIntensity;
+    light.shadowSoftness = component->shadowSoftness;
+    light.shadowSoftnessFalloff = component->shadowSoftnessFalloff;
+    light.volumetricEnabled = component->volumetricEnabled;
+    light.volumeIntensity = component->volumeIntensity;
+    light.volumetricShadows = component->volumetricShadows;
+    light.shadowVolumeIntensity = component->shadowVolumeIntensity;
+    const std::size_t layerCount = std::min<std::size_t>(
+        component->targetSortingLayerCount, component->targetSortingLayers.size());
+    light.targetSortingLayers.assign(component->targetSortingLayers.begin(),
+                                     component->targetSortingLayers.begin() + layerCount);
+    light.lightLayerMask = component->lightLayerMask;
+    light.enabled = component->enabled;
+    return true;
+}
+
+bool EditorInspector::applyPlanarLight(const hbn::PersistentId id,
+                                       const EditorPlanarLightSettings& light,
+                                       std::string* error) {
+    if (world_ == nullptr || !id.valid()) {
+        setError(error, "no selection");
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        setError(error, "entity is not in the editor world");
+        return false;
+    }
+    const auto validPath = [](const std::vector<hbn::Vec2>& path) {
+        return std::all_of(path.begin(), path.end(), [](const hbn::Vec2& point) {
+            return std::isfinite(point.x) && std::isfinite(point.y);
+        });
+    };
+    if (light.shapePath.size() > hbn::kMaxPlanarShapePoints ||
+        light.targetSortingLayers.size() > hbn::kMaxPlanarTargetSortingLayers ||
+        !finite(light.color) || !validPath(light.shapePath) ||
+        !std::isfinite(light.intensity) || light.intensity < 0.0F ||
+        !std::isfinite(light.falloffIntensity) || light.falloffIntensity < 0.0F ||
+        light.falloffIntensity > 1.0F || !std::isfinite(light.falloffDistance) ||
+        light.falloffDistance < 0.0F || !std::isfinite(light.pointInnerRadius) ||
+        light.pointInnerRadius < 0.0F || !std::isfinite(light.pointOuterRadius) ||
+        light.pointOuterRadius < light.pointInnerRadius ||
+        !std::isfinite(light.pointInnerAngle) || !std::isfinite(light.pointOuterAngle) ||
+        light.pointInnerAngle < 0.0F || light.pointOuterAngle < light.pointInnerAngle ||
+        light.pointOuterAngle > 360.0F || light.blendStyle < 0 ||
+        light.blendStyle >= static_cast<std::int32_t>(hbn::kMaxPlanarLightStyles) ||
+        !std::isfinite(light.normalMapDistance) || light.normalMapDistance < 0.0F ||
+        !std::isfinite(light.shadowIntensity) || light.shadowIntensity < 0.0F ||
+        light.shadowIntensity > 1.0F || !std::isfinite(light.shadowSoftness) ||
+        light.shadowSoftness < 0.0F || light.shadowSoftness > 1.0F ||
+        !std::isfinite(light.shadowSoftnessFalloff) || light.shadowSoftnessFalloff < 0.0F ||
+        light.shadowSoftnessFalloff > 1.0F || !std::isfinite(light.volumeIntensity) ||
+        light.volumeIntensity < 0.0F || !std::isfinite(light.shadowVolumeIntensity) ||
+        light.shadowVolumeIntensity < 0.0F || light.shadowVolumeIntensity > 1.0F) {
+        setError(error, "planar light contains an invalid value");
+        return false;
+    }
+    hbn::World* world = world_;
+    world_->commands().withComponent(entity, [world, light](const entt::entity target) {
+        auto& registry = world->registry();
+        if (!light.present) {
+            registry.remove<hbn::PlanarLight>(target);
+            return;
+        }
+        hbn::PlanarLight component = registry.try_get<hbn::PlanarLight>(target) != nullptr
+                                         ? registry.get<hbn::PlanarLight>(target)
+                                         : hbn::PlanarLight{};
+        component.shape = light.shape;
+        component.color = light.color;
+        component.intensity = light.intensity;
+        component.falloffIntensity = light.falloffIntensity;
+        component.falloffDistance = light.falloffDistance;
+        component.pointInnerRadius = light.pointInnerRadius;
+        component.pointOuterRadius = light.pointOuterRadius;
+        component.pointInnerAngle = light.pointInnerAngle;
+        component.pointOuterAngle = light.pointOuterAngle;
+        component.shapePath = light.shapePath;
+        component.cookie = light.cookie;
+        component.blendStyle = light.blendStyle;
+        component.lightOrder = light.lightOrder;
+        component.overlapOperation = light.overlapOperation;
+        component.useNormalMap = light.useNormalMap;
+        component.normalMapDistance = light.normalMapDistance;
+        component.shadowsEnabled = light.shadowsEnabled;
+        component.shadowIntensity = light.shadowIntensity;
+        component.shadowSoftness = light.shadowSoftness;
+        component.shadowSoftnessFalloff = light.shadowSoftnessFalloff;
+        component.volumetricEnabled = light.volumetricEnabled;
+        component.volumeIntensity = light.volumeIntensity;
+        component.volumetricShadows = light.volumetricShadows;
+        component.shadowVolumeIntensity = light.shadowVolumeIntensity;
+        component.targetSortingLayers.fill(0);
+        std::copy(light.targetSortingLayers.begin(), light.targetSortingLayers.end(),
+                  component.targetSortingLayers.begin());
+        component.targetSortingLayerCount =
+            static_cast<std::uint8_t>(light.targetSortingLayers.size());
+        component.lightLayerMask = light.lightLayerMask;
+        component.enabled = light.enabled;
+        registry.emplace_or_replace<hbn::PlanarLight>(target, component);
+    });
+    world_->endFrame(0.0F);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool EditorInspector::readPlanarShadowCaster(const hbn::PersistentId id,
+                                             EditorPlanarShadowCasterSettings& caster) const {
+    if (world_ == nullptr || !id.valid()) {
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        return false;
+    }
+    caster = {};
+    const auto* component = world_->registry().try_get<hbn::PlanarShadowCaster>(entity);
+    if (component == nullptr) {
+        return true;
+    }
+    caster.present = true;
+    caster.sprite = component->sprite;
+    caster.shapePath = component->shapePath;
+    caster.alphaCutoff = component->alphaCutoff;
+    caster.castsShadows = component->castsShadows;
+    caster.selfShadows = component->selfShadows;
+    const std::size_t layerCount = std::min<std::size_t>(
+        component->targetSortingLayerCount, component->targetSortingLayers.size());
+    caster.targetSortingLayers.assign(component->targetSortingLayers.begin(),
+                                      component->targetSortingLayers.begin() + layerCount);
+    caster.lightLayerMask = component->lightLayerMask;
+    caster.enabled = component->enabled;
+    return true;
+}
+
+bool EditorInspector::applyPlanarShadowCaster(const hbn::PersistentId id,
+                                              const EditorPlanarShadowCasterSettings& caster,
+                                              std::string* error) {
+    if (world_ == nullptr || !id.valid()) {
+        setError(error, "no selection");
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        setError(error, "entity is not in the editor world");
+        return false;
+    }
+    const auto validPath = [](const std::vector<hbn::Vec2>& path) {
+        return std::all_of(path.begin(), path.end(), [](const hbn::Vec2& point) {
+            return std::isfinite(point.x) && std::isfinite(point.y);
+        });
+    };
+    if (caster.shapePath.size() > hbn::kMaxPlanarShapePoints ||
+        caster.targetSortingLayers.size() > hbn::kMaxPlanarTargetSortingLayers ||
+        !std::isfinite(caster.alphaCutoff) || caster.alphaCutoff < 0.0F ||
+        caster.alphaCutoff > 1.0F || !validPath(caster.shapePath)) {
+        setError(error, "planar shadow caster contains an invalid value");
+        return false;
+    }
+    hbn::World* world = world_;
+    world_->commands().withComponent(entity, [world, caster](const entt::entity target) {
+        auto& registry = world->registry();
+        if (!caster.present) {
+            registry.remove<hbn::PlanarShadowCaster>(target);
+            return;
+        }
+        hbn::PlanarShadowCaster component =
+            registry.try_get<hbn::PlanarShadowCaster>(target) != nullptr
+                ? registry.get<hbn::PlanarShadowCaster>(target)
+                : hbn::PlanarShadowCaster{};
+        component.sprite = caster.sprite;
+        component.shapePath = caster.shapePath;
+        component.alphaCutoff = caster.alphaCutoff;
+        component.castsShadows = caster.castsShadows;
+        component.selfShadows = caster.selfShadows;
+        component.targetSortingLayers.fill(0);
+        std::copy(caster.targetSortingLayers.begin(), caster.targetSortingLayers.end(),
+                  component.targetSortingLayers.begin());
+        component.targetSortingLayerCount =
+            static_cast<std::uint8_t>(caster.targetSortingLayers.size());
+        component.lightLayerMask = caster.lightLayerMask;
+        component.enabled = caster.enabled;
+        registry.emplace_or_replace<hbn::PlanarShadowCaster>(target, component);
+    });
+    world_->endFrame(0.0F);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool EditorInspector::readPlanarStyles(const hbn::PersistentId id,
+                                       EditorPlanarStylesSettings& styles) const {
+    if (world_ == nullptr || !id.valid()) {
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        return false;
+    }
+    styles = {};
+    const auto* component = world_->registry().try_get<hbn::PlanarLightSettings>(entity);
+    if (component == nullptr) {
+        return true;
+    }
+    styles.present = true;
+    for (std::size_t index = 0; index < styles.styles.size(); ++index) {
+        styles.styles[index].enabled = component->styles[index].enabled;
+        styles.styles[index].blendMode = component->styles[index].blendMode;
+        styles.styles[index].maskChannel = component->styles[index].maskChannel;
+    }
+    return true;
+}
+
+bool EditorInspector::applyPlanarStyles(const hbn::PersistentId id,
+                                        const EditorPlanarStylesSettings& styles,
+                                        std::string* error) {
+    if (world_ == nullptr || !id.valid()) {
+        setError(error, "no selection");
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        setError(error, "entity is not in the editor world");
+        return false;
+    }
+    hbn::World* world = world_;
+    world_->commands().withComponent(entity, [world, styles](const entt::entity target) {
+        auto& registry = world->registry();
+        if (!styles.present) {
+            registry.remove<hbn::PlanarLightSettings>(target);
+            return;
+        }
+        hbn::PlanarLightSettings component =
+            registry.try_get<hbn::PlanarLightSettings>(target) != nullptr
+                ? registry.get<hbn::PlanarLightSettings>(target)
+                : hbn::PlanarLightSettings{};
+        for (std::size_t index = 0; index < component.styles.size(); ++index) {
+            component.styles[index].enabled = styles.styles[index].enabled;
+            component.styles[index].blendMode = styles.styles[index].blendMode;
+            component.styles[index].maskChannel = styles.styles[index].maskChannel;
+        }
+        registry.emplace_or_replace<hbn::PlanarLightSettings>(target, component);
+    });
+    world_->endFrame(0.0F);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
 bool EditorInspector::readCamera(const hbn::PersistentId id, EditorCameraSettings& camera) const {
     if (world_ == nullptr || !id.valid()) {
         return false;
@@ -1384,6 +1690,71 @@ bool EditorInspector::applyVideoPlayer(const hbn::PersistentId id,
         component.sortingOrder = player.sortingOrder;
         component.rendererPriority = player.rendererPriority;
         registry.emplace_or_replace<hbn::VideoPlayer>(target, component);
+    });
+    world_->endFrame(0.0F);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool EditorInspector::readTimelinePlayer(const hbn::PersistentId id,
+                                         EditorTimelinePlayerSettings& player) const {
+    if (world_ == nullptr || !id.valid()) {
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        return false;
+    }
+    player = {};
+    const auto* component = world_->registry().try_get<hbn::TimelinePlayerConfig>(entity);
+    if (component == nullptr) {
+        return true;
+    }
+    player.present = true;
+    player.asset = component->asset;
+    player.loop = component->loop;
+    player.speed = component->speed;
+    player.bindings = component->bindings;
+    player.startTime = component->startTime;
+    return true;
+}
+
+bool EditorInspector::applyTimelinePlayer(const hbn::PersistentId id,
+                                          const EditorTimelinePlayerSettings& player,
+                                          std::string* error) {
+    if (world_ == nullptr || !id.valid()) {
+        setError(error, "no selection");
+        return false;
+    }
+    if (!std::isfinite(player.speed) || player.speed <= 0.0F ||
+        !std::isfinite(player.startTime) || player.startTime < 0.0) {
+        setError(error, "timeline player speed/start time is invalid");
+        return false;
+    }
+    const entt::entity entity = world_->lookup(id);
+    if (entity == entt::null) {
+        setError(error, "entity is not in the editor world");
+        return false;
+    }
+    hbn::World* world = world_;
+    world_->commands().withComponent(entity, [world, player](const entt::entity target) {
+        auto& registry = world->registry();
+        if (!player.present) {
+            registry.remove<hbn::TimelinePlayerConfig>(target);
+            return;
+        }
+        hbn::TimelinePlayerConfig component;
+        if (const auto* existing = registry.try_get<hbn::TimelinePlayerConfig>(target)) {
+            component = *existing;
+        }
+        component.asset = player.asset;
+        component.loop = player.loop;
+        component.speed = player.speed;
+        component.bindings = player.bindings;
+        component.startTime = player.startTime;
+        registry.emplace_or_replace<hbn::TimelinePlayerConfig>(target, std::move(component));
     });
     world_->endFrame(0.0F);
     if (error != nullptr) {
@@ -2080,6 +2451,7 @@ bool EditorInspector::readRigidBody2D(const hbn::PersistentId id,
     body.angularDamping = component->angularDamping;
     body.fixedRotation = component->fixedRotation;
     body.enabled = component->enabled;
+    body.continuous = component->continuous;
     return true;
 }
 
@@ -2118,6 +2490,7 @@ bool EditorInspector::applyRigidBody2D(const hbn::PersistentId id,
         component.angularDamping = body.angularDamping;
         component.fixedRotation = body.fixedRotation;
         component.enabled = body.enabled;
+        component.continuous = body.continuous;
         registry.emplace_or_replace<hbn::RigidBody2D>(target, component);
     });
     world_->endFrame(0.0F);

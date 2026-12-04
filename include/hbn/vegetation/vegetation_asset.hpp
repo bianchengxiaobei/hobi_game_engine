@@ -33,6 +33,12 @@ struct VegetationGameplay {
     float friction = 0.6f;
 };
 
+struct VegetationWind {
+    // Multipliers applied to VegetationRenderConfig::windStrength/windSpeed.
+    float strength = 1.0f;
+    float speed = 1.0f;
+};
+
 struct VegetationSpecies {
     std::string mesh;
     std::string material;
@@ -42,6 +48,7 @@ struct VegetationSpecies {
     Vec2 heightRange{0.0f, 250.0f};
     std::vector<float> lodDistances{40.0f, 120.0f};
     VegetationGameplay gameplay;
+    VegetationWind wind;
 };
 
 struct VegetationLayer {

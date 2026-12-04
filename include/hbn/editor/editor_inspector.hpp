@@ -4,9 +4,11 @@
 #include <hbn/core/ids.hpp>
 #include <hbn/core/math.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/timeline_config.hpp>
 #include <hbn/scene/vfx_components.hpp>
 #include <hbn/scene/video_components.hpp>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -81,6 +83,66 @@ struct EditorSpriteMaskSettings {
     std::int32_t frontRange = 0;
     std::int32_t backRange = 0;
     bool enabled = true;
+    bool present = false;
+};
+
+struct EditorPlanarLightStyleSettings {
+    bool enabled = true;
+    hbn::PlanarLightBlendMode blendMode = hbn::PlanarLightBlendMode::Additive;
+    hbn::PlanarLightMaskChannel maskChannel = hbn::PlanarLightMaskChannel::None;
+};
+
+struct EditorPlanarLightSettings {
+    hbn::PlanarLightShape shape = hbn::PlanarLightShape::Point;
+    hbn::Vec4 color{1.0F, 1.0F, 1.0F, 1.0F};
+    float intensity = 1.0F;
+    float falloffIntensity = 0.5F;
+    float falloffDistance = 0.5F;
+    float pointInnerRadius = 0.0F;
+    float pointOuterRadius = 1.0F;
+    float pointInnerAngle = 0.0F;
+    float pointOuterAngle = 360.0F;
+    std::vector<hbn::Vec2> shapePath;
+    hbn::asset::AssetGuid cookie{};
+    std::int32_t blendStyle = 0;
+    std::int32_t lightOrder = 0;
+    hbn::PlanarLightOverlapOperation overlapOperation =
+        hbn::PlanarLightOverlapOperation::Additive;
+    bool useNormalMap = false;
+    float normalMapDistance = 3.0F;
+    bool shadowsEnabled = true;
+    float shadowIntensity = 0.75F;
+    float shadowSoftness = 0.3F;
+    float shadowSoftnessFalloff = 0.5F;
+    bool volumetricEnabled = false;
+    float volumeIntensity = 1.0F;
+    bool volumetricShadows = false;
+    float shadowVolumeIntensity = 0.75F;
+    std::vector<std::int32_t> targetSortingLayers;
+    std::uint16_t lightLayerMask = 0xffffU;
+    bool enabled = true;
+    bool present = false;
+};
+
+struct EditorPlanarShadowCasterSettings {
+    hbn::asset::AssetGuid sprite{};
+    std::vector<hbn::Vec2> shapePath;
+    float alphaCutoff = 0.1F;
+    bool castsShadows = true;
+    bool selfShadows = false;
+    std::vector<std::int32_t> targetSortingLayers;
+    std::uint16_t lightLayerMask = 0xffffU;
+    bool enabled = true;
+    bool present = false;
+};
+
+struct EditorPlanarStylesSettings {
+    std::array<EditorPlanarLightStyleSettings, hbn::kMaxPlanarLightStyles> styles{{
+        {true, hbn::PlanarLightBlendMode::Additive, hbn::PlanarLightMaskChannel::None},
+        {true, hbn::PlanarLightBlendMode::Multiply, hbn::PlanarLightMaskChannel::None},
+        {true, hbn::PlanarLightBlendMode::Subtractive, hbn::PlanarLightMaskChannel::None},
+        {true, hbn::PlanarLightBlendMode::Additive, hbn::PlanarLightMaskChannel::None},
+    }};
     bool present = false;
 };
 
@@ -261,6 +323,7 @@ struct EditorRigidBody2DSettings {
     float angularDamping = 0.05F;
     bool fixedRotation = false;
     bool enabled = true;
+    bool continuous = false;
     bool present = false;
 };
 
@@ -372,6 +435,15 @@ struct EditorRagdollSettings {
     std::uint32_t mask = 0xffffffffU;
     bool useGravity = true;
     bool active = true;
+    bool present = false;
+};
+
+struct EditorTimelinePlayerSettings {
+    hbn::asset::AssetGuid asset{};
+    bool loop = false;
+    float speed = 1.0F;
+    std::vector<hbn::PersistentId> bindings;
+    double startTime = 0.0;
     bool present = false;
 };
 
@@ -505,6 +577,17 @@ class EditorInspector {
     bool readSpriteMask(hbn::PersistentId id, EditorSpriteMaskSettings& mask) const;
     bool applySpriteMask(hbn::PersistentId id, const EditorSpriteMaskSettings& mask,
                          std::string* error = nullptr);
+    bool readPlanarLight(hbn::PersistentId id, EditorPlanarLightSettings& light) const;
+    bool applyPlanarLight(hbn::PersistentId id, const EditorPlanarLightSettings& light,
+                          std::string* error = nullptr);
+    bool readPlanarShadowCaster(hbn::PersistentId id,
+                                EditorPlanarShadowCasterSettings& caster) const;
+    bool applyPlanarShadowCaster(hbn::PersistentId id,
+                                 const EditorPlanarShadowCasterSettings& caster,
+                                 std::string* error = nullptr);
+    bool readPlanarStyles(hbn::PersistentId id, EditorPlanarStylesSettings& styles) const;
+    bool applyPlanarStyles(hbn::PersistentId id, const EditorPlanarStylesSettings& styles,
+                           std::string* error = nullptr);
     bool readCamera(hbn::PersistentId id, EditorCameraSettings& camera) const;
     bool applyCamera(hbn::PersistentId id, const EditorCameraSettings& camera,
                      std::string* error = nullptr);
@@ -517,6 +600,9 @@ class EditorInspector {
     bool readVideoPlayer(hbn::PersistentId id, EditorVideoPlayerSettings& player) const;
     bool applyVideoPlayer(hbn::PersistentId id, const EditorVideoPlayerSettings& player,
                           std::string* error = nullptr);
+    bool readTimelinePlayer(hbn::PersistentId id, EditorTimelinePlayerSettings& player) const;
+    bool applyTimelinePlayer(hbn::PersistentId id, const EditorTimelinePlayerSettings& player,
+                             std::string* error = nullptr);
     bool readDecal(hbn::PersistentId id, EditorDecalSettings& decal) const;
     bool applyDecal(hbn::PersistentId id, const EditorDecalSettings& decal,
                     std::string* error = nullptr);

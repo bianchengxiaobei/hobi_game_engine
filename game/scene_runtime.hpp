@@ -14,6 +14,16 @@ struct SceneRuntimeOptions {
     std::string scriptBootstrap;
     std::string screenshot;
     std::string reportJson;
+    std::string inputAsset;
+    std::string inputOverrides;
+    std::string inputPlan;
+    std::string inputReport;
+    std::string inputTrace;
+    bool strictPlan = false;
+    std::string language;
+    std::string languageSettings;
+    std::string languagesRoot;
+    std::string defaultLocale;
 
     bool headless = true;
     bool realtime = false;

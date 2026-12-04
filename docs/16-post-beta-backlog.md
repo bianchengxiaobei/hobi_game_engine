@@ -9,6 +9,9 @@
 > `docs/24-animation-advanced.md`。
 > AI 与导航（Recast/Detour、NavAgent、BehaviorTree.CPP 行为树）的规划见
 > `docs/25-ai-navigation.md`；感知归应用层，不进引擎（D035）。
+> 2D 光照已按 D047 落地（PlanarLight/ShadowCaster/Settings、双后端 run、cookie/
+> normal/shadow/volume、Parcel/Scene/Prefab/Editor/C#/打包链路）；实现与剩余性能基线见
+> `docs/34-planar-light.md`，cross-fork 改动见 `patches/0010-planar-light.md`。
 
 ## 1. VFX 运行时与编辑器（4-6 周）
 
@@ -140,14 +143,16 @@
 - 风险：动态障碍、流式导航网格、Parcel 修改与依赖接入。
 - 详细规划见 `docs/25-ai-navigation.md`。
 
-## 12. 渲染现代化（4-6 周）
+## 12. 渲染现代化（P2，按 `docs/50-rendering-modernization.md` 实施）
 
-- 纹理流送 + GPU 内存预算。完整 per-mip IO/虚拟纹理仍在本文；
-  大世界的轻量 mip 驻留已由 D032 提前到 `docs/23-large-world.md` LW3。
-- 超分：FSR2 优先，DLSS 可选。
-- PSO 缓存与首次编译卡顿治理。
-- 多相机/RT/分屏。
-- HDR 输出与色彩管理。
+- 状态（2026-12-04）：D065-D070 已登记；W0 进行中（RM-000 文档已写；RM-010 本地冻结 `3d689b2`/`d7cdbb1`，origin 推送待做；RM-020/030 契约与双端 smoke 完成；RM-100/110/120 PSO 缓存、D3D11 warmup、CVar 与冷/热/坏文件测试完成）；双端同批、16 周压缩排期。
+- PSO 缓存：Vulkan bgfx pipeline cache 落盘（`PsoCacheConfig` + `BgfxCallback`，40 字节头/checksum/原子替换）；D3D11 只做启动预热/统计（D066）。
+- 纹理流送/VT：Parcel 标准材质接入 `.hbnvt` + RawFile 页 blob，磁盘页 + GPU
+  page table/physical cache；不移植 ShaderGraph（D067）。
+- HDR：HDR10（PQ/BT.2020）+ SDR 回退；UI/视频/截图按 SDR 内容映射（D068）。
+- 超分：Vulkan FSR2 2.2.1；D3D11 TAAU；DLSS 仅接口、默认 OFF（D069）。
+- 多相机：游戏 RenderTarget + 2 人分屏；UI/HUD 共用、单音频 listener（D070）。
+- 详细任务、门禁、性能预算与砍线见 `docs/50-rendering-modernization.md`。
 
 ## 13. 完整资产编辑流水线（分阶段，规划）
 
@@ -183,6 +188,10 @@
 - 文档站、教程、示例合集、issue/PR 模板、贡献指南。
 - 安装器、符号服务器、崩溃聚合、遥测（可选）。
 - Mod 沙箱与插件市场（长期）。
+- CLI 化第一批已落地：`hobi_cli` 的 `schema`/`project`/`scene`/`entity`/`component`/
+  `batch`/`script`/`run`/`package`/`release`，以及 `project doctor` 工具诊断、
+  `--audit-log` JSONL 审计与 `tools/hobi.ps1` 路径校验；编辑器 `--project` 与
+  Console 命令/JSONL batch 已接入同一命令层。剩余 CLI-014..018 见 `docs/32`。
 
 ## 18. 次级运动/布料/软体/破坏（P2，16-20 周）
 
@@ -194,6 +203,36 @@
   ecs-graphics 与 hdrp-bgfx 各跑 D3D11 + Vulkan。
 - 模块：`hbn_secondary`、`hbn_destruction`，均不在 `hbn_min`。
 - 进入条件：beta 发布硬化完成；SM0 双后端 softbody/dynamic mesh spike 通过。
+- 当前状态：次级运动基础路径已落地（2026-12-04）——SpringBone、SoftBody、
+  `.hbncloth`、场景/Prefab/deferred/cell、packager、session 插值、ECS/HDRP
+  `DynamicMeshSink` 与真实 Jolt cloth golden 均通过；v1 不增加 Editor/C#/Console
+  入口。`hbn_destruction` 已完成 DES-010..100 的模块骨架、组件、provider 接口、
+  `.hbnfracture` 解析/校验/缓存、掩体流程/碎块刚体/冲量、角色 Ragdoll/可拆卸部件、
+  Scene/Prefab/deferred/cell metadata 与 packager 校验；DES-110 的 CPU 单测和
+  `hbn.destruction.bench_fracture` 已接入，4 组 destruction render golden 待外部
+  渲染器恢复。session 已把 SoftBody 源 MeshRenderer 的材质 GUID 与
+  cast/receive shadow 转发到 `DynamicMeshDesc`；材质着色绑定、dynamic shadow/
+  motion vector 仍待渲染器实现。
 - 风险：Jolt SoftBody 仍属 development、双后端动态顶点、Ragdoll 与 Animator 冲突。
 - 规划与任务见 `docs/45-secondary-motion.md`、`docs/46-destruction.md`；
   决策 D052-D056。
+
+## 19. 动画/过场编辑器（P1，3 人并行 30-38 周）
+
+- 内容：多层动画图（每层独立状态机/时间/过渡/BlendTree）；bool/float/trigger 参数、
+  any-state、exit time、任意过渡打断；Controller 资产热重载 + baked fallback；
+  BoneLocal/Property/Morph/Humanoid Clip 编辑与事件；Humanoid Avatar + Bake；
+  AvatarMask；原生 Timeline 全量（嵌套/Control/录制/波形/Match/插件）；
+  C#/CLI 参数驱动；任意注册属性曲线。
+- 依赖：AnimancerCpp encodeClip、scene metadata v7、hbn_scene TimelinePlayerConfig、
+  TimelineCpp Host 补齐、Parcel JSON、属性注册表。
+- 要点：旧 AnimationStateMachine/BlendTree/Layer 保持 legacy；Graph 模式取代旧 base 选择；
+  TimelinePlayerConfig 放 hbn_scene，避免 scene→timeline 反向依赖；
+  `.ab` 只写 markers，事件/属性名称走 sidecar；`.abh` 保存保留容器。
+- 模块：`hbn_animation`、`hbn_scene`、`hbn_timeline`、`hbn_editor`、`hbn_script_csharp`；
+  不新增第三方依赖。
+- 进入条件：D061–D064 评审通过；W0–W2 契约冻结；现有 animator/timeline 测试基线通过。
+- 风险：多层 Graph 重写 AnimatorSystem；Humanoid 长尾；原生 Timeline 全量 UI；
+  任意属性注册表覆盖；C# ABI/序列化版本。
+- 规划与任务见 `docs/47-animation-editor.md`、`docs/48-timeline-editor.md`、
+  `docs/49-animation-timeline-workplan.md`；决策 D061-D064。

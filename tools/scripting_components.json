@@ -92,6 +92,60 @@
         "Weld",
         "Wheel"
       ]
+    },
+    {
+      "name": "PlanarLightShape",
+      "underlying": "byte",
+      "values": [
+        {
+          "name": "Freeform",
+          "value": 1
+        },
+        {
+          "name": "Sprite",
+          "value": 2
+        },
+        {
+          "name": "Point",
+          "value": 3
+        },
+        {
+          "name": "Global",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "name": "PlanarLightBlendMode",
+      "underlying": "byte",
+      "values": [
+        "Additive",
+        "Multiply",
+        "Subtractive"
+      ]
+    },
+    {
+      "name": "PlanarLightMaskChannel",
+      "underlying": "byte",
+      "values": [
+        "None",
+        "R",
+        "G",
+        "B",
+        "A",
+        "OneMinusR",
+        "OneMinusG",
+        "OneMinusB",
+        "OneMinusA"
+      ]
+    },
+    {
+      "name": "PlanarLightOverlapOperation",
+      "underlying": "byte",
+      "values": [
+        "Additive",
+        "AlphaBlend"
+      ]
     }
   ],
   "components": [
@@ -416,6 +470,10 @@
         {
           "name": "Enabled",
           "type": "byte"
+        },
+        {
+          "name": "Continuous",
+          "type": "byte"
         }
       ]
     },
@@ -591,6 +649,308 @@
           "type": "byte",
           "nativeName": "enabled",
           "nativeBool": true
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "native": "hbn::PlanarLight",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "PlanarLight",
+      "bridge": true,
+      "fields": [
+        {
+          "name": "Shape",
+          "type": "PlanarLightShape",
+          "nativeName": "shape"
+        },
+        {
+          "name": "Color",
+          "type": "Vector4",
+          "nativeName": "color"
+        },
+        {
+          "name": "Intensity",
+          "type": "float",
+          "nativeName": "intensity"
+        },
+        {
+          "name": "FalloffIntensity",
+          "type": "float",
+          "nativeName": "falloffIntensity"
+        },
+        {
+          "name": "FalloffDistance",
+          "type": "float",
+          "nativeName": "falloffDistance"
+        },
+        {
+          "name": "PointInnerRadius",
+          "type": "float",
+          "nativeName": "pointInnerRadius"
+        },
+        {
+          "name": "PointOuterRadius",
+          "type": "float",
+          "nativeName": "pointOuterRadius"
+        },
+        {
+          "name": "PointInnerAngle",
+          "type": "float",
+          "nativeName": "pointInnerAngle"
+        },
+        {
+          "name": "PointOuterAngle",
+          "type": "float",
+          "nativeName": "pointOuterAngle"
+        },
+        {
+          "name": "ShapePointCount",
+          "type": "int"
+        },
+        {
+          "name": "ShapePath",
+          "type": "Vector2",
+          "fixed": 256,
+          "countField": "ShapePointCount",
+          "nativeName": "shapePath"
+        },
+        {
+          "name": "Cookie",
+          "type": "Guid128",
+          "nativeName": "cookie"
+        },
+        {
+          "name": "BlendStyle",
+          "type": "int",
+          "nativeName": "blendStyle"
+        },
+        {
+          "name": "LightOrder",
+          "type": "int",
+          "nativeName": "lightOrder"
+        },
+        {
+          "name": "OverlapOperation",
+          "type": "PlanarLightOverlapOperation",
+          "nativeName": "overlapOperation"
+        },
+        {
+          "name": "UseNormalMap",
+          "type": "byte",
+          "nativeName": "useNormalMap",
+          "nativeBool": true
+        },
+        {
+          "name": "NormalMapDistance",
+          "type": "float",
+          "nativeName": "normalMapDistance"
+        },
+        {
+          "name": "ShadowsEnabled",
+          "type": "byte",
+          "nativeName": "shadowsEnabled",
+          "nativeBool": true
+        },
+        {
+          "name": "ShadowIntensity",
+          "type": "float",
+          "nativeName": "shadowIntensity"
+        },
+        {
+          "name": "ShadowSoftness",
+          "type": "float",
+          "nativeName": "shadowSoftness"
+        },
+        {
+          "name": "ShadowSoftnessFalloff",
+          "type": "float",
+          "nativeName": "shadowSoftnessFalloff"
+        },
+        {
+          "name": "VolumetricEnabled",
+          "type": "byte",
+          "nativeName": "volumetricEnabled",
+          "nativeBool": true
+        },
+        {
+          "name": "VolumeIntensity",
+          "type": "float",
+          "nativeName": "volumeIntensity"
+        },
+        {
+          "name": "VolumetricShadows",
+          "type": "byte",
+          "nativeName": "volumetricShadows",
+          "nativeBool": true
+        },
+        {
+          "name": "ShadowVolumeIntensity",
+          "type": "float",
+          "nativeName": "shadowVolumeIntensity"
+        },
+        {
+          "name": "TargetSortingLayerCount",
+          "type": "int",
+          "nativeName": "targetSortingLayerCount"
+        },
+        {
+          "name": "TargetSortingLayers",
+          "type": "int",
+          "fixed": 16,
+          "countField": "TargetSortingLayerCount",
+          "nativeName": "targetSortingLayers",
+          "nativeArray": "array"
+        },
+        {
+          "name": "LightLayerMask",
+          "type": "ushort",
+          "nativeName": "lightLayerMask"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte",
+          "nativeName": "enabled",
+          "nativeBool": true
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "native": "hbn::PlanarShadowCaster",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "PlanarShadowCaster",
+      "bridge": true,
+      "fields": [
+        {
+          "name": "Sprite",
+          "type": "Guid128",
+          "nativeName": "sprite"
+        },
+        {
+          "name": "ShapePointCount",
+          "type": "int"
+        },
+        {
+          "name": "ShapePath",
+          "type": "Vector2",
+          "fixed": 256,
+          "countField": "ShapePointCount",
+          "nativeName": "shapePath"
+        },
+        {
+          "name": "AlphaCutoff",
+          "type": "float",
+          "nativeName": "alphaCutoff"
+        },
+        {
+          "name": "CastsShadows",
+          "type": "byte",
+          "nativeName": "castsShadows",
+          "nativeBool": true
+        },
+        {
+          "name": "SelfShadows",
+          "type": "byte",
+          "nativeName": "selfShadows",
+          "nativeBool": true
+        },
+        {
+          "name": "TargetSortingLayerCount",
+          "type": "int",
+          "nativeName": "targetSortingLayerCount"
+        },
+        {
+          "name": "TargetSortingLayers",
+          "type": "int",
+          "fixed": 16,
+          "countField": "TargetSortingLayerCount",
+          "nativeName": "targetSortingLayers",
+          "nativeArray": "array"
+        },
+        {
+          "name": "LightLayerMask",
+          "type": "ushort",
+          "nativeName": "lightLayerMask"
+        },
+        {
+          "name": "Enabled",
+          "type": "byte",
+          "nativeName": "enabled",
+          "nativeBool": true
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "native": "hbn::PlanarLightSettings",
+      "header": "hbn/scene/components.hpp",
+      "csharp": "PlanarLightSettings",
+      "bridge": true,
+      "fields": [
+        {
+          "name": "Style0Enabled",
+          "type": "byte",
+          "nativeName": "styles[0].enabled",
+          "nativeBool": true
+        },
+        {
+          "name": "Style0BlendMode",
+          "type": "PlanarLightBlendMode",
+          "nativeName": "styles[0].blendMode"
+        },
+        {
+          "name": "Style0MaskChannel",
+          "type": "PlanarLightMaskChannel",
+          "nativeName": "styles[0].maskChannel"
+        },
+        {
+          "name": "Style1Enabled",
+          "type": "byte",
+          "nativeName": "styles[1].enabled",
+          "nativeBool": true
+        },
+        {
+          "name": "Style1BlendMode",
+          "type": "PlanarLightBlendMode",
+          "nativeName": "styles[1].blendMode"
+        },
+        {
+          "name": "Style1MaskChannel",
+          "type": "PlanarLightMaskChannel",
+          "nativeName": "styles[1].maskChannel"
+        },
+        {
+          "name": "Style2Enabled",
+          "type": "byte",
+          "nativeName": "styles[2].enabled",
+          "nativeBool": true
+        },
+        {
+          "name": "Style2BlendMode",
+          "type": "PlanarLightBlendMode",
+          "nativeName": "styles[2].blendMode"
+        },
+        {
+          "name": "Style2MaskChannel",
+          "type": "PlanarLightMaskChannel",
+          "nativeName": "styles[2].maskChannel"
+        },
+        {
+          "name": "Style3Enabled",
+          "type": "byte",
+          "nativeName": "styles[3].enabled",
+          "nativeBool": true
+        },
+        {
+          "name": "Style3BlendMode",
+          "type": "PlanarLightBlendMode",
+          "nativeName": "styles[3].blendMode"
+        },
+        {
+          "name": "Style3MaskChannel",
+          "type": "PlanarLightMaskChannel",
+          "nativeName": "styles[3].maskChannel"
         }
       ]
     }

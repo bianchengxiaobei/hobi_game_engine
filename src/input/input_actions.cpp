@@ -299,6 +299,10 @@ bool InputActionAsset::toBinary(std::vector<std::uint8_t>& out, std::string* err
     }
 }
 
+std::string InputActionAsset::name() const {
+    return impl_ != nullptr && impl_->asset != nullptr ? impl_->asset->name : std::string{};
+}
+
 std::vector<InputActionInfo> InputActionAsset::actions() const {
     std::vector<InputActionInfo> result;
     if (!impl_ || !impl_->asset) {
@@ -505,6 +509,30 @@ bool InputActionAsset::setBindingOverride(std::string_view action, std::string_v
     }
     (void)map;
     binding->overridePath = std::string(path);
+    binding->overrideProcessors.clear();
+    binding->overrideInteractions.clear();
+    return true;
+}
+
+bool InputActionAsset::setBindingOverride(std::string_view action, std::string_view bindingId,
+                                          std::string_view path, std::string_view processors,
+                                          std::string_view interactions, std::string* error) {
+    if (!impl_ || !impl_->asset) {
+        return fail(error, "input action asset is empty");
+    }
+    if (!isControlPathValid(path)) {
+        return fail(error, "invalid binding override path '" + std::string(path) + "'");
+    }
+
+    insys::ActionMap* map = nullptr;
+    insys::Binding* binding = nullptr;
+    if (!findBinding(*impl_->asset, action, bindingId, map, binding, error)) {
+        return false;
+    }
+    (void)map;
+    binding->overridePath = std::string(path);
+    binding->overrideProcessors = std::string(processors);
+    binding->overrideInteractions = std::string(interactions);
     return true;
 }
 
@@ -548,6 +576,56 @@ bool InputActionAsset::loadOverrides(std::string_view json, std::vector<std::str
     } catch (const std::exception& exception) {
         return fail(error, exception.what());
     }
+}
+
+bool InputActionAsset::applyIdsFrom(const InputActionAsset& source, std::string* error) {
+    if (!impl_ || !impl_->asset) {
+        return fail(error, "input action asset is empty");
+    }
+    if (!source.impl_ || !source.impl_->asset) {
+        return fail(error, "source input action asset is empty");
+    }
+
+    insys::ActionAsset& target = *impl_->asset;
+    const insys::ActionAsset& old = *source.impl_->asset;
+    for (const insys::ActionMap& oldMap : old.maps) {
+        for (insys::ActionMap& targetMap : target.maps) {
+            if (targetMap.name != oldMap.name) {
+                continue;
+            }
+            targetMap.id = oldMap.id;
+            for (const insys::ActionDef& oldAction : oldMap.actions) {
+                for (insys::ActionDef& targetAction : targetMap.actions) {
+                    if (targetAction.name == oldAction.name) {
+                        targetAction.id = oldAction.id;
+                        break;
+                    }
+                }
+            }
+            for (const insys::Binding& oldBinding : oldMap.bindings) {
+                for (insys::Binding& targetBinding : targetMap.bindings) {
+                    if (targetBinding.action == oldBinding.action &&
+                        targetBinding.name == oldBinding.name &&
+                        targetBinding.path == oldBinding.path &&
+                        targetBinding.partIndex == oldBinding.partIndex) {
+                        targetBinding.id = oldBinding.id;
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    for (const insys::ControlScheme& oldScheme : old.controlSchemes) {
+        for (insys::ControlScheme& targetScheme : target.controlSchemes) {
+            if (targetScheme.name == oldScheme.name) {
+                targetScheme.id = oldScheme.id;
+                break;
+            }
+        }
+    }
+    return true;
 }
 
 #else
@@ -604,6 +682,8 @@ bool InputActionAsset::toBinary(std::vector<std::uint8_t>& out, std::string* err
     return unavailable(error);
 }
 
+std::string InputActionAsset::name() const { return {}; }
+
 std::vector<InputActionInfo> InputActionAsset::actions() const { return {}; }
 
 std::vector<InputBindingInfo> InputActionAsset::bindings(std::string_view action) const {
@@ -630,6 +710,17 @@ bool InputActionAsset::setBindingOverride(std::string_view action, std::string_v
     return unavailable(error);
 }
 
+bool InputActionAsset::setBindingOverride(std::string_view action, std::string_view bindingId,
+                                          std::string_view path, std::string_view processors,
+                                          std::string_view interactions, std::string* error) {
+    (void)action;
+    (void)bindingId;
+    (void)path;
+    (void)processors;
+    (void)interactions;
+    return unavailable(error);
+}
+
 bool InputActionAsset::resetBindingOverride(std::string_view action, std::string_view bindingId,
                                             std::string* error) {
     (void)action;
@@ -646,6 +737,11 @@ bool InputActionAsset::loadOverrides(std::string_view json, std::vector<std::str
                                      std::string* error) {
     (void)json;
     (void)warnings;
+    return unavailable(error);
+}
+
+bool InputActionAsset::applyIdsFrom(const InputActionAsset& source, std::string* error) {
+    (void)source;
     return unavailable(error);
 }
 

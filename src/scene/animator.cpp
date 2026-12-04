@@ -1,9 +1,11 @@
 #include <hbn/scene/animator.hpp>
 
+#include <hbn/animation/humanoid.hpp>
 #include <hbn/animation/ik.hpp>
 #include <hbn/asset/asset.hpp>
 #include <hbn/core/ids.hpp>
 #include <hbn/render/world_transform.hpp>
+#include <hbn/scene/animator_controller.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/world.hpp>
 
@@ -417,16 +419,15 @@ struct ClipTimeStep {
     bool looped = false;
 };
 
-ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float time, const float dt,
-                             const float speed, const bool playing) {
+ClipTimeStep advanceTimeForLength(const float duration, const float time, const float dt,
+                                  const float speed, const bool playing, const bool looping) {
     ClipTimeStep result;
     result.time = time;
     if (playing) {
         result.time += dt * speed;
     }
-    const float duration = clip.duration();
     if (duration > 0.0f) {
-        if (clip.looping()) {
+        if (looping) {
             result.looped = result.time < 0.0f || result.time >= duration;
             result.time = std::fmod(result.time, duration);
             if (result.time < 0.0f) {
@@ -445,6 +446,11 @@ ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float t
         result.time = 0.0f;
     }
     return result;
+}
+
+ClipTimeStep advanceClipTime(const animation::AnimationClip& clip, const float time, const float dt,
+                             const float speed, const bool playing, const bool looping) {
+    return advanceTimeForLength(clip.duration(), time, dt, speed, playing, looping);
 }
 
 float advanceLoopingTime(const float length, const float time, const float dt, const float speed,
@@ -750,8 +756,8 @@ bool extractLoopedRootMotion(const animation::AnimationClip& clip,
 
 void fireClipEvents(World& world, const entt::entity entity, const asset::AssetGuid& clipGuid,
                     const animation::AnimationClip& clip, float start, float end, float speed,
-                    bool includeStart, std::size_t& fired,
-                    std::vector<std::uint64_t>* firedMarkers) {
+                    bool includeStart, std::size_t& fired, std::vector<std::uint64_t>* firedMarkers,
+                    std::vector<AnimationEvent>* pendingEvents, const std::uint8_t layerIndex = 0) {
     const std::span<const animation::Event> markers = clip.events();
     const float duration = clip.duration();
     if (markers.empty() || duration <= 0.0f || speed == 0.0f || end == start) {
@@ -833,8 +839,14 @@ void fireClipEvents(World& world, const entt::entity entity, const asset::AssetG
                   return forward ? lhs.at < rhs.at : lhs.at > rhs.at;
               });
     for (const PendingEvent& marker : pending) {
-        world.events().enqueue(
-            AnimationEvent{entity, clipGuid, marker.name, marker.normalizedTime, marker.at});
+        const AnimationEvent event{entity,      clipGuid,
+                                   marker.name, marker.normalizedTime,
+                                   marker.at,   AnimationEventKind::Marker,
+                                   layerIndex};
+        world.events().enqueue(event);
+        if (pendingEvents != nullptr) {
+            pendingEvents->push_back(event);
+        }
         ++fired;
         if (firedMarkers != nullptr) {
             firedMarkers->push_back(marker.name);
@@ -856,6 +868,137 @@ const AnimationStateTransition* findStateTransition(const AnimationStateMachine&
         return &transition;
     }
     return nullptr;
+}
+
+void initializeGraphParameters(AnimationGraph& graph) {
+    const std::size_t count = graph.parameters.size();
+    if (graph.parameterValues.size() != count) {
+        std::vector<float> values(count, 0.0f);
+        for (std::size_t index = 0; index < count; ++index) {
+            const AnimationParameter& parameter = graph.parameters[index];
+            switch (parameter.type) {
+            case AnimationParameterType::Bool:
+                values[index] = parameter.defaultBool ? 1.0f : 0.0f;
+                break;
+            case AnimationParameterType::Float:
+                values[index] =
+                    std::isfinite(parameter.defaultValue) ? parameter.defaultValue : 0.0f;
+                break;
+            case AnimationParameterType::Trigger:
+                values[index] = 0.0f;
+                break;
+            }
+        }
+        const std::size_t preserved = std::min(graph.parameterValues.size(), count);
+        std::copy_n(graph.parameterValues.begin(), preserved, values.begin());
+        graph.parameterValues = std::move(values);
+    }
+    if (graph.parameterFlags.size() != count) {
+        graph.parameterFlags.assign(count, static_cast<std::uint8_t>(0));
+    }
+}
+
+int findGraphParameter(const AnimationGraph& graph, const std::string_view name) {
+    if (name.empty()) {
+        return -1;
+    }
+    for (std::size_t index = 0; index < graph.parameters.size(); ++index) {
+        if (graph.parameters[index].name == name) {
+            return static_cast<int>(index);
+        }
+    }
+    return -1;
+}
+
+bool graphConditionPasses(const AnimationGraph& graph,
+                          const AnimationTransitionCondition& condition) {
+    if (condition.parameter < 0 ||
+        static_cast<std::size_t>(condition.parameter) >= graph.parameterValues.size()) {
+        return false;
+    }
+    const float value = graph.parameterValues[static_cast<std::size_t>(condition.parameter)];
+    if (!std::isfinite(value)) {
+        return false;
+    }
+    const float threshold = std::isfinite(condition.threshold) ? condition.threshold : 0.0f;
+    switch (condition.op) {
+    case AnimationConditionOp::Greater:
+        return value > threshold;
+    case AnimationConditionOp::Less:
+        return value < threshold;
+    case AnimationConditionOp::Equals:
+        return std::abs(value - threshold) <= 1.0e-5f;
+    case AnimationConditionOp::NotEquals:
+        return std::abs(value - threshold) > 1.0e-5f;
+    case AnimationConditionOp::True:
+        return value > 0.5f;
+    case AnimationConditionOp::False:
+        return value <= 0.5f;
+    case AnimationConditionOp::Trigger:
+        return value > 0.5f;
+    }
+    return false;
+}
+
+bool graphConditionsPass(const AnimationGraph& graph, const AnimationGraphTransition& transition) {
+    for (const AnimationTransitionCondition& condition : transition.conditions) {
+        if (!graphConditionPasses(graph, condition)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const AnimationGraphTransition*
+findGraphTransition(const AnimationGraph& graph, const AnimationGraphLayer& layer,
+                    const std::int32_t currentState, const float normalizedTime,
+                    const bool reachedEnd, const bool anyState,
+                    const std::vector<std::uint64_t>& firedMarkers) {
+    for (const AnimationGraphTransition& transition : layer.transitions) {
+        if (anyState) {
+            if (transition.fromState != -1) {
+                continue;
+            }
+        } else if (transition.fromState != currentState) {
+            continue;
+        }
+        if (transition.toState < 0 ||
+            static_cast<std::size_t>(transition.toState) >= layer.states.size()) {
+            continue;
+        }
+        if (!graphConditionsPass(graph, transition)) {
+            continue;
+        }
+        const bool markerTriggered = transition.trigger == AnimationStateTrigger::Marker &&
+                                     std::find(firedMarkers.begin(), firedMarkers.end(),
+                                               transition.marker) != firedMarkers.end();
+        if (transition.trigger == AnimationStateTrigger::Marker && !markerTriggered) {
+            continue;
+        }
+        if (transition.hasExitTime) {
+            const float exitTime = std::isfinite(transition.exitTime)
+                                       ? std::clamp(transition.exitTime, 0.0f, 1.0f)
+                                       : 0.0f;
+            if (normalizedTime + 1.0e-5f < exitTime) {
+                continue;
+            }
+        } else if (transition.conditions.empty() && !reachedEnd && !markerTriggered) {
+            continue;
+        }
+        return &transition;
+    }
+    return nullptr;
+}
+
+void consumeGraphTriggers(AnimationGraph& graph, const AnimationGraphTransition& transition) {
+    for (const AnimationTransitionCondition& condition : transition.conditions) {
+        if (condition.op != AnimationConditionOp::Trigger || condition.parameter < 0 ||
+            static_cast<std::size_t>(condition.parameter) >= graph.parameterValues.size()) {
+            continue;
+        }
+        graph.parameterValues[static_cast<std::size_t>(condition.parameter)] = 0.0f;
+        graph.parameterFlags[static_cast<std::size_t>(condition.parameter)] = 0;
+    }
 }
 
 } // namespace
@@ -949,6 +1092,64 @@ bool resolveTargetPose(const AnimationIKTarget& target, World& world, const Vec3
     }
     poseTarget = rotateVec3(conjugateQuat(ownerRotation), subVec3(worldTarget, ownerPosition));
     return true;
+}
+
+const char* humanBoneRoleName(const AnimationBoneRole role) {
+    switch (role) {
+    case AnimationBoneRole::Hips:
+        return "Hips";
+    case AnimationBoneRole::Spine:
+        return "Spine";
+    case AnimationBoneRole::Chest:
+        return "Chest";
+    case AnimationBoneRole::Neck:
+        return "Neck";
+    case AnimationBoneRole::Head:
+        return "Head";
+    case AnimationBoneRole::LeftUpperArm:
+        return "LeftUpperArm";
+    case AnimationBoneRole::LeftLowerArm:
+        return "LeftLowerArm";
+    case AnimationBoneRole::LeftHand:
+        return "LeftHand";
+    case AnimationBoneRole::RightUpperArm:
+        return "RightUpperArm";
+    case AnimationBoneRole::RightLowerArm:
+        return "RightLowerArm";
+    case AnimationBoneRole::RightHand:
+        return "RightHand";
+    case AnimationBoneRole::LeftUpperLeg:
+        return "LeftUpperLeg";
+    case AnimationBoneRole::LeftLowerLeg:
+        return "LeftLowerLeg";
+    case AnimationBoneRole::LeftFoot:
+        return "LeftFoot";
+    case AnimationBoneRole::RightUpperLeg:
+        return "RightUpperLeg";
+    case AnimationBoneRole::RightLowerLeg:
+        return "RightLowerLeg";
+    case AnimationBoneRole::RightFoot:
+        return "RightFoot";
+    case AnimationBoneRole::LeftEye:
+        return "LeftEye";
+    case AnimationBoneRole::RightEye:
+        return "RightEye";
+    }
+    return "";
+}
+
+bool buildRigAvatar(const animation::Skeleton& skeleton, const AnimationRig& rig,
+                    animation::HumanoidAvatar& avatar, std::string* error) {
+    animation::HumanoidAvatarDesc desc;
+    desc.bones.reserve(rig.bones.size());
+    for (const AnimationBoneBinding& binding : rig.bones) {
+        const char* role = humanBoneRoleName(binding.role);
+        if (role[0] == '\0' || binding.bone.empty()) {
+            continue;
+        }
+        desc.bones.push_back(animation::HumanoidAvatarBinding{role, binding.bone});
+    }
+    return animation::buildHumanoidAvatar(skeleton, desc, avatar, error);
 }
 
 void resolveRig(const animation::Skeleton& skeleton, const AnimationRig& rig,
@@ -1166,11 +1367,27 @@ bool buildSkeleton(World& world, const SkinBinding& binding, animation::Skeleton
     return true;
 }
 
+bool buildEntityAvatar(World& world, const entt::entity entity, const animation::Skeleton& skeleton,
+                       animation::HumanoidAvatar& avatar, std::string* error) {
+    const AnimationRig* rig = world.registry().try_get<AnimationRig>(entity);
+    if (rig == nullptr) {
+        return fail(error, "entity has no animation rig");
+    }
+    return buildRigAvatar(skeleton, *rig, avatar, error);
+}
+
 struct AnimatorSystem::Impl {
     struct TransitionCache {
         asset::AssetGuid fromClip{};
         AnimationFadeCurve curve = nullptr;
         float fromTime = 0.0f;
+        float elapsed = 0.0f;
+        float duration = 0.0f;
+        bool active = false;
+    };
+
+    struct GraphTransitionCache {
+        animation::Pose sourcePose;
         float elapsed = 0.0f;
         float duration = 0.0f;
         bool active = false;
@@ -1190,6 +1407,12 @@ struct AnimatorSystem::Impl {
         animation::Pose transitionPose;
         animation::Pose layeredPose;
         std::vector<LayerSample> layerSamples;
+        std::vector<GraphTransitionCache> graphTransitions;
+        std::vector<animation::Pose> graphLayerPoses;
+        std::vector<std::uint8_t> graphLayerPoseValid;
+        animation::Pose graphRootPreviousPose;
+        asset::AssetGuid graphRootPreviousClip{};
+        bool hasGraphRootPrevious = false;
         std::vector<std::uint64_t> firedMarkers;
         animation::AnimationClip* cachedClip = nullptr;
         std::uint64_t cachedClipGeneration = 0;
@@ -1200,9 +1423,12 @@ struct AnimatorSystem::Impl {
         animation::Pose blendScratchPose;
         animation::Pose blendDominantPose;
         animation::Pose blendDominantPreviousPose;
+        animation::Pose graphTreePose;
+        animation::Pose graphTreeScratchPose;
         std::vector<std::string> rigNames;
         std::vector<AnimationBoneRole> rigRoles;
         std::vector<std::int32_t> rigIndices;
+        std::unique_ptr<animation::HumanoidAvatar> humanoid;
         bool hasBlendDominantPrevious = false;
         bool blendTreeActive = false;
         asset::AssetGuid blendDominantGuid{};
@@ -1245,7 +1471,7 @@ struct AnimatorSystem::Impl {
             }
         }
         std::unique_ptr<animation::AnimationClip::Sampler> sampler =
-            clip.makeSampler(skeleton, error);
+            clip.makeSampler(skeleton, cache.humanoid.get(), error);
         if (sampler == nullptr) {
             return nullptr;
         }
@@ -1380,6 +1606,62 @@ struct AnimatorSystem::Impl {
         return ClipLoadStatus::Pending;
     }
 
+    ClipLoadStatus prepareGraphState(const AnimationGraphState& state,
+                                     const AnimationPlayer& player, SkeletonCache& cache,
+                                     std::vector<animation::AnimationClip*>& treeClips,
+                                     asset::AssetGuid& guid, animation::AnimationClip*& clip,
+                                     float& duration, std::string& error) {
+        treeClips.clear();
+        guid = {};
+        clip = nullptr;
+        duration = 0.0f;
+        if (!state.useBlendTree) {
+            if (state.clipIndex < 0 ||
+                static_cast<std::size_t>(state.clipIndex) >= player.clips.size()) {
+                error = "animation graph state clip index is out of range";
+                return ClipLoadStatus::Failed;
+            }
+            guid = player.clips[static_cast<std::size_t>(state.clipIndex)];
+            const ClipLoadStatus status = loadClipCached(cache, guid, clip, error);
+            if (status == ClipLoadStatus::Ready) {
+                duration = clip->duration();
+            }
+            return status;
+        }
+
+        if (state.samples.empty()) {
+            error = "animation graph state blend tree has no samples";
+            return ClipLoadStatus::Failed;
+        }
+        treeClips.assign(state.samples.size(), nullptr);
+        for (std::size_t index = 0; index < state.samples.size(); ++index) {
+            const AnimationBlendSample& sample = state.samples[index];
+            if (sample.clipIndex < 0 ||
+                static_cast<std::size_t>(sample.clipIndex) >= player.clips.size()) {
+                error = "animation graph blend tree clip index is out of range";
+                return ClipLoadStatus::Failed;
+            }
+            if (!std::isfinite(sample.x) || !std::isfinite(sample.y)) {
+                error = "animation graph blend tree sample threshold is not finite";
+                return ClipLoadStatus::Failed;
+            }
+            const asset::AssetGuid& sampleGuid =
+                player.clips[static_cast<std::size_t>(sample.clipIndex)];
+            animation::AnimationClip* sampleClip = nullptr;
+            const ClipLoadStatus status = loadClipCached(cache, sampleGuid, sampleClip, error);
+            if (status != ClipLoadStatus::Ready) {
+                return status;
+            }
+            treeClips[index] = sampleClip;
+            duration = std::max(duration, sampleClip->duration());
+        }
+        if (!(duration > 0.0f)) {
+            error = "animation graph state blend tree has no duration";
+            return ClipLoadStatus::Failed;
+        }
+        return ClipLoadStatus::Ready;
+    }
+
     ClipLoadStatus loadClipCached(SkeletonCache& cache, const asset::AssetGuid& guid,
                                   animation::AnimationClip*& clip, std::string& error) {
         if (cache.cachedClip != nullptr && cache.cachedClipGeneration == clipGeneration &&
@@ -1432,8 +1714,8 @@ struct AnimatorSystem::Impl {
             }
             const float layerSpeed = std::isfinite(layer.speed) ? layer.speed : 0.0f;
             const float layerStart = std::isfinite(layer.time) ? layer.time : 0.0f;
-            const ClipTimeStep layerStep =
-                advanceClipTime(*layerClip, layerStart, dt, layerSpeed, player.playing);
+            const ClipTimeStep layerStep = advanceClipTime(*layerClip, layerStart, dt, layerSpeed,
+                                                           player.playing, layerClip->looping());
             layer.time = layerStep.time;
             if (!std::isfinite(layer.fadeSpeed)) {
                 layer.fadeSpeed = 0.0f;
@@ -1891,6 +2173,123 @@ struct AnimatorSystem::Impl {
         }
     }
 
+    struct ControllerAsset {
+        AnimationGraph graph;
+        std::vector<asset::AssetGuid> clips;
+        asset::AssetHandle handle{};
+        std::uint64_t bytesHash = 0;
+        std::uint64_t revision = 0;
+        bool ready = false;
+        bool failed = false;
+    };
+
+    struct ControllerRuntime {
+        AnimationGraph graph;
+        asset::AssetGuid source{};
+        std::uint64_t revision = 0;
+        std::uint64_t frame = 0;
+    };
+
+    AnimationGraph* scriptGraph(World& world, const PersistentId entityId) {
+        const entt::entity entity = world.lookup(entityId);
+        if (entity == entt::null) {
+            return nullptr;
+        }
+        AnimationPlayer* player = world.registry().try_get<AnimationPlayer>(entity);
+        if (player == nullptr) {
+            return nullptr;
+        }
+        AnimationGraph* graph = world.registry().try_get<AnimationGraph>(entity);
+        if (const AnimatorController* controller =
+                world.registry().try_get<AnimatorController>(entity);
+            controller != nullptr && controller->enabled && controller->controller.valid()) {
+            if (AnimationGraph* controllerGraphValue =
+                    controllerGraph(entity, controller->controller, *player, frame);
+                controllerGraphValue != nullptr) {
+                graph = controllerGraphValue;
+            }
+        }
+        if (graph != nullptr) {
+            initializeGraphParameters(*graph);
+        }
+        return graph;
+    }
+
+    AnimationGraph* controllerGraph(const entt::entity entity, const asset::AssetGuid& guid,
+                                    AnimationPlayer& player, const std::uint64_t currentFrame) {
+        if (assets == nullptr || !guid.valid()) {
+            return nullptr;
+        }
+        ControllerAsset& asset = controllers[guid];
+        const auto runtimeGraph = [&]() -> AnimationGraph* {
+            if (!asset.ready) {
+                return nullptr;
+            }
+            ControllerRuntime& runtime = controllerRuntime[entity];
+            if (runtime.revision != asset.revision || !(runtime.source == guid)) {
+                runtime.graph = asset.graph;
+                runtime.revision = asset.revision;
+                runtime.source = guid;
+            }
+            runtime.frame = currentFrame;
+            if (!(player.clips == asset.clips)) {
+                player.clips = asset.clips;
+            }
+            return &runtime.graph;
+        };
+        if (!asset.handle.valid() && !asset.failed) {
+            const std::optional<asset::AssetInfo> info = assets->findByGuid(guid);
+            if (!info) {
+                asset.failed = true;
+                return runtimeGraph();
+            }
+            if (info->type != "RawFileAsset") {
+                asset.failed = true;
+                return runtimeGraph();
+            }
+            asset.handle = assets->load(info->address, asset::AssetKind::Raw);
+            if (!asset.handle.valid()) {
+                asset.failed = true;
+                return runtimeGraph();
+            }
+        }
+        if (asset.handle.valid()) {
+            const asset::AssetState state = assets->state(asset.handle);
+            if (state == asset::AssetState::Ready) {
+                const std::span<const std::byte> bytes = assets->bytes(asset.handle);
+                const std::uint64_t hash = fnv1a64(bytes);
+                if (!asset.ready || hash != asset.bytesHash) {
+                    AnimatorControllerAsset parsed;
+                    const std::string_view text(reinterpret_cast<const char*>(bytes.data()),
+                                                bytes.size());
+                    std::string error;
+                    if (!parseAnimatorController(text, parsed, &error)) {
+                        asset.failed = true;
+                        asset.ready = false;
+                        assets->release(asset.handle);
+                        asset.handle = {};
+                        return nullptr;
+                    }
+                    asset.graph = std::move(parsed.graph);
+                    asset.clips = std::move(parsed.clips);
+                    asset.bytesHash = hash;
+                    ++asset.revision;
+                    asset.ready = true;
+                    asset.failed = false;
+                }
+                assets->release(asset.handle);
+                asset.handle = {};
+            } else if (state == asset::AssetState::Failed || state == asset::AssetState::Invalid) {
+                assets->release(asset.handle);
+                asset.handle = {};
+                asset.failed = true;
+            } else {
+                return runtimeGraph();
+            }
+        }
+        return runtimeGraph();
+    }
+
     asset::AssetService* assets = nullptr;
     AnimationGroundQuery* groundQuery = nullptr;
     Vec3 viewPosition{};
@@ -1902,6 +2301,9 @@ struct AnimatorSystem::Impl {
     std::size_t decodeInstalls = 0;
     AnimatorStats stats;
     std::unordered_map<asset::AssetGuid, ClipRecord, AssetGuidHash> clips;
+    std::vector<AnimationEvent> pendingEvents;
+    std::unordered_map<asset::AssetGuid, ControllerAsset, AssetGuidHash> controllers;
+    std::unordered_map<entt::entity, ControllerRuntime> controllerRuntime;
     std::unordered_map<entt::entity, SkeletonCache> skeletons;
     std::size_t skeletonReserve = 0;
     std::uint64_t frame = 0;
@@ -2049,6 +2451,14 @@ void AnimatorSystem::clearClips() noexcept {
         }
     }
     impl_->clips.clear();
+    for (auto& [key, record] : impl_->controllers) {
+        (void)key;
+        if (record.handle.valid() && impl_->assets != nullptr) {
+            impl_->assets->release(record.handle);
+        }
+    }
+    impl_->controllers.clear();
+    impl_->controllerRuntime.clear();
     ++impl_->clipGeneration;
 }
 
@@ -2071,6 +2481,15 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
         float dt = frameDt;
         ++impl_->stats.animators;
         AnimationPlayer& player = view.get<AnimationPlayer>(entity);
+        AnimationGraph* graph = registry.try_get<AnimationGraph>(entity);
+        if (const AnimatorController* controller = registry.try_get<AnimatorController>(entity);
+            controller != nullptr && controller->enabled && controller->controller.valid()) {
+            if (AnimationGraph* controllerGraph =
+                    impl_->controllerGraph(entity, controller->controller, player, frame);
+                controllerGraph != nullptr) {
+                graph = controllerGraph;
+            }
+        }
         for (const asset::AssetGuid& guid : player.clips) {
             impl_->pinClip(guid, frame);
         }
@@ -2081,10 +2500,11 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
             ++impl_->stats.missingClips;
             continue;
         }
+        const bool graphActive = graph != nullptr && graph->enabled;
         AnimationBlendTree* blendTree = registry.try_get<AnimationBlendTree>(entity);
-        const bool blendTreeActive = blendTree != nullptr && blendTree->enabled;
+        const bool blendTreeActive = !graphActive && blendTree != nullptr && blendTree->enabled;
         AnimationStateMachine* machine = registry.try_get<AnimationStateMachine>(entity);
-        const bool stateMachineActive = machine != nullptr && machine->enabled;
+        const bool stateMachineActive = !graphActive && machine != nullptr && machine->enabled;
         if (blendTreeActive && stateMachineActive) {
             ++impl_->stats.failed;
             noteError(&firstError, "animation blend tree cannot run with an active state machine");
@@ -2179,6 +2599,525 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
             } else {
                 ++impl_->stats.lodFull;
             }
+        }
+
+        if (graphActive) {
+            if (binding == nullptr) {
+                ++impl_->stats.failed;
+                noteError(&firstError, "animation graph requires a skin binding");
+                continue;
+            }
+            if (graph->layers.empty()) {
+                ++impl_->stats.failed;
+                noteError(&firstError, "animation graph has no layers");
+                continue;
+            }
+
+            if (cache == nullptr) {
+                Impl::SkeletonCache next;
+                std::string skeletonError;
+                if (!buildSkeleton(world, *binding, next.skeleton, &skeletonError)) {
+                    ++impl_->stats.missingSkeletons;
+                    ++impl_->stats.failed;
+                    noteError(&firstError, skeletonError);
+                    if (cached != impl_->skeletons.end()) {
+                        impl_->skeletons.erase(cached);
+                    }
+                    continue;
+                }
+                next.joints = binding->joints;
+                next.jointEntities.reserve(binding->joints.size());
+                for (const PersistentId joint : binding->joints) {
+                    next.jointEntities.push_back(world.lookup(joint));
+                }
+                next.frame = frame;
+                if (cached != impl_->skeletons.end()) {
+                    cached->second = std::move(next);
+                    cache = &cached->second;
+                } else {
+                    cache = &impl_->skeletons.emplace(entity, std::move(next)).first->second;
+                }
+            } else {
+                cache->frame = frame;
+            }
+
+            cache->blendTreeActive = false;
+            cache->hasBlendPrevious = false;
+            cache->hasBlendDominantPrevious = false;
+            cache->blendDominantGuid = {};
+            cache->transition = {};
+            cache->layerSamples.resize(graph->layers.size());
+            cache->graphTransitions.resize(graph->layers.size());
+            cache->graphLayerPoses.resize(graph->layers.size());
+            cache->graphLayerPoseValid.resize(graph->layers.size(), 0);
+            const animation::Skeleton& skeleton = cache->skeleton;
+            animation::Pose& pose = cache->sampledPose;
+            const float graphSpeed = std::isfinite(player.speed) ? player.speed : 1.0f;
+            bool baseSampled = false;
+            bool graphAborted = false;
+            asset::AssetGuid baseGuid{};
+            bool baseLooped = false;
+            bool baseBlendTree = false;
+            float baseRawEnd = 0.0f;
+            float baseSpeed = 0.0f;
+            initializeGraphParameters(*graph);
+            for (std::size_t layerIndex = 0; layerIndex < graph->layers.size(); ++layerIndex) {
+                AnimationGraphLayer& layer = graph->layers[layerIndex];
+                LayerSample& sample = cache->layerSamples[layerIndex];
+                Impl::GraphTransitionCache& transition = cache->graphTransitions[layerIndex];
+                const bool layerHadPose = cache->graphLayerPoseValid[layerIndex] != 0;
+                sample.clip = nullptr;
+                sample.guid = {};
+                sample.time = 0.0f;
+                sample.weight = 0.0f;
+                sample.additive = false;
+                sample.hasPose = false;
+                sample.boneMask = &layer.boneMask;
+                if (layer.states.empty()) {
+                    ++impl_->stats.failed;
+                    noteError(&firstError, "animation graph layer has no states");
+                    graphAborted = true;
+                    break;
+                }
+
+                float layerWeight =
+                    std::isfinite(layer.weight) ? std::clamp(layer.weight, 0.0f, 1.0f) : 0.0f;
+                if (!std::isfinite(layer.fadeSpeed)) {
+                    layer.fadeSpeed = 0.0f;
+                }
+                if (layer.fadeSpeed > 0.0f && std::isfinite(dt) && dt != 0.0f) {
+                    const float previousWeight = layerWeight;
+                    const float target = std::isfinite(layer.targetWeight)
+                                             ? std::clamp(layer.targetWeight, 0.0f, 1.0f)
+                                             : layerWeight;
+                    const float step = layer.fadeSpeed * std::abs(dt);
+                    const float delta = target - layerWeight;
+                    if (std::abs(delta) <= step) {
+                        layerWeight = target;
+                        layer.fadeSpeed = 0.0f;
+                    } else {
+                        layerWeight += delta > 0.0f ? step : -step;
+                    }
+                    if (layerWeight != previousWeight) {
+                        ++impl_->stats.layerWeightFades;
+                    }
+                }
+                layer.weight = layerWeight;
+
+                for (std::size_t attempt = 0; attempt < 2; ++attempt) {
+                    if (layer.currentState < 0 ||
+                        static_cast<std::size_t>(layer.currentState) >= layer.states.size()) {
+                        layer.currentState = layer.defaultState;
+                    }
+                    if (layer.currentState < 0 ||
+                        static_cast<std::size_t>(layer.currentState) >= layer.states.size()) {
+                        layer.currentState = 0;
+                    }
+                    AnimationGraphState& state =
+                        layer.states[static_cast<std::size_t>(layer.currentState)];
+                    asset::AssetGuid guid{};
+                    animation::AnimationClip* clip = nullptr;
+                    float stateDuration = 0.0f;
+                    std::string clipError;
+                    const ClipLoadStatus status =
+                        impl_->prepareGraphState(state, player, *cache, cache->blendClips, guid,
+                                                 clip, stateDuration, clipError);
+                    if (status == ClipLoadStatus::Pending) {
+                        ++impl_->stats.pendingClips;
+                        graphAborted = true;
+                        break;
+                    }
+                    if (status == ClipLoadStatus::Missing) {
+                        ++impl_->stats.missingClips;
+                        graphAborted = true;
+                        break;
+                    }
+                    if (status == ClipLoadStatus::Failed) {
+                        ++impl_->stats.failed;
+                        noteError(&firstError, clipError);
+                        graphAborted = true;
+                        break;
+                    }
+
+                    const float stateSpeed = std::isfinite(state.speed) ? state.speed : 0.0f;
+                    const float advanceDt = attempt == 0 ? dt : 0.0f;
+                    const float previousLayerTime = layer.time;
+                    const ClipTimeStep step =
+                        advanceTimeForLength(stateDuration, layer.time, advanceDt,
+                                             graphSpeed * stateSpeed, player.playing, state.loop);
+                    layer.time = step.time;
+                    if (layerIndex == 0) {
+                        baseLooped = step.looped;
+                        baseBlendTree = state.useBlendTree;
+                        baseRawEnd = previousLayerTime + advanceDt * graphSpeed * stateSpeed;
+                        baseSpeed = graphSpeed * stateSpeed;
+                        if (!state.useBlendTree) {
+                            player.time = step.time;
+                            player.clipIndex = state.clipIndex;
+                            baseGuid = guid;
+                        }
+                    }
+
+                    std::vector<std::uint64_t> layerMarkers;
+                    if (attempt == 0 && !state.useBlendTree && clip != nullptr) {
+                        fireClipEvents(world, entity, guid, *clip, previousLayerTime, step.time,
+                                       graphSpeed * stateSpeed, !layerHadPose,
+                                       impl_->stats.eventsFired, &layerMarkers,
+                                       &impl_->pendingEvents,
+                                       static_cast<std::uint8_t>(layerIndex));
+                    }
+
+                    if (attempt == 0) {
+                        const float normalized =
+                            stateDuration > 0.0f
+                                ? (step.looped ? 1.0f
+                                               : std::clamp(step.time / stateDuration, 0.0f, 1.0f))
+                                : 0.0f;
+                        const bool reachedEnd = step.finished || step.looped;
+                        const AnimationGraphTransition* selected =
+                            findGraphTransition(*graph, layer, layer.currentState, normalized,
+                                                reachedEnd, true, layerMarkers);
+                        if (selected == nullptr) {
+                            selected =
+                                findGraphTransition(*graph, layer, layer.currentState, normalized,
+                                                    reachedEnd, false, layerMarkers);
+                        }
+                        if (selected != nullptr) {
+                            AnimationGraphState& targetState =
+                                layer.states[static_cast<std::size_t>(selected->toState)];
+                            asset::AssetGuid targetGuid{};
+                            animation::AnimationClip* targetClip = nullptr;
+                            std::vector<animation::AnimationClip*> targetTreeClips;
+                            float targetDuration = 0.0f;
+                            std::string targetError;
+                            const ClipLoadStatus targetStatus = impl_->prepareGraphState(
+                                targetState, player, *cache, targetTreeClips, targetGuid,
+                                targetClip, targetDuration, targetError);
+                            if (targetStatus != ClipLoadStatus::Ready) {
+                                if (targetStatus == ClipLoadStatus::Pending) {
+                                    ++impl_->stats.pendingClips;
+                                } else if (targetStatus == ClipLoadStatus::Missing) {
+                                    ++impl_->stats.missingClips;
+                                } else {
+                                    ++impl_->stats.failed;
+                                    noteError(&firstError, targetError);
+                                }
+                                graphAborted = true;
+                                break;
+                            }
+                            const float targetTime =
+                                selected->synchronizePhase ? normalized * targetDuration : 0.0f;
+                            const float fadeDuration = std::isfinite(selected->fadeDuration)
+                                                           ? std::max(selected->fadeDuration, 0.0f)
+                                                           : 0.0f;
+                            if (layerHadPose) {
+                                transition.sourcePose = cache->graphLayerPoses[layerIndex];
+                            }
+                            transition.elapsed = 0.0f;
+                            transition.duration = fadeDuration;
+                            transition.active = layerHadPose && fadeDuration > 0.0f;
+                            if (transition.active) {
+                                ++impl_->stats.transitionsStarted;
+                            }
+                            layer.currentState = selected->toState;
+                            layer.time = targetTime;
+                            if (layerIndex == 0) {
+                                player.clipIndex = targetState.useBlendTree
+                                                       ? targetState.samples.front().clipIndex
+                                                       : targetState.clipIndex;
+                                player.time = targetTime;
+                                player.playing = true;
+                                baseGuid =
+                                    targetState.useBlendTree ? asset::AssetGuid{} : targetGuid;
+                            }
+                            consumeGraphTriggers(*graph, *selected);
+                            ++impl_->stats.stateTransitions;
+                            continue;
+                        }
+                    }
+
+                    if (!state.loop && step.finished && layerIndex == 0) {
+                        player.playing = false;
+                    }
+                    if (layerWeight <= 0.0f && layerIndex != 0) {
+                        break;
+                    }
+
+                    if (state.useBlendTree) {
+                        AnimationBlendTree tree;
+                        tree.enabled = true;
+                        tree.mode = state.blendMode;
+                        tree.synchronizePhase = state.synchronizePhase;
+                        tree.samples = state.samples;
+                        const auto parameterValue = [graph](const std::int32_t index) {
+                            if (index < 0 ||
+                                static_cast<std::size_t>(index) >= graph->parameterValues.size()) {
+                                return 0.0f;
+                            }
+                            const float value =
+                                graph->parameterValues[static_cast<std::size_t>(index)];
+                            return std::isfinite(value) ? value : 0.0f;
+                        };
+                        tree.parameterX = parameterValue(state.blendParameterX);
+                        tree.parameterY = parameterValue(state.blendParameterY);
+                        std::string weightError;
+                        if (!computeBlendContributions(tree, cache->blendOrder,
+                                                       cache->blendContributions, &weightError)) {
+                            ++impl_->stats.failed;
+                            noteError(&firstError, weightError);
+                            graphAborted = true;
+                            break;
+                        }
+                        const float phase =
+                            stateDuration > 0.0f
+                                ? (step.looped ? 1.0f
+                                               : std::clamp(step.time / stateDuration, 0.0f, 1.0f))
+                                : 0.0f;
+                        bool sampledAny = false;
+                        float cumulativeWeight = 0.0f;
+                        std::size_t dominant = 0;
+                        float dominantWeight = -1.0f;
+                        for (std::size_t index = 0; index < cache->blendContributions.size();
+                             ++index) {
+                            BlendContribution& contribution = cache->blendContributions[index];
+                            if (contribution.weight <= 0.0f) {
+                                continue;
+                            }
+                            animation::AnimationClip* sampleClip =
+                                cache->blendClips[static_cast<std::size_t>(
+                                    contribution.sampleIndex)];
+                            const float clipDuration = sampleClip->duration();
+                            float sampleTime = clipDuration > 0.0f
+                                                   ? std::fmod(phase * clipDuration, clipDuration)
+                                                   : 0.0f;
+                            if (sampleTime < 0.0f) {
+                                sampleTime += clipDuration;
+                            }
+                            contribution.time = sampleTime;
+                            animation::AnimationClip::Sampler* sampler = impl_->samplerFor(
+                                *cache,
+                                player.clips[static_cast<std::size_t>(
+                                    state
+                                        .samples[static_cast<std::size_t>(contribution.sampleIndex)]
+                                        .clipIndex)],
+                                *sampleClip, skeleton, &clipError);
+                            animation::Pose& target =
+                                sampledAny ? cache->graphTreeScratchPose : cache->graphTreePose;
+                            if (sampler == nullptr ||
+                                !sampleClip->sample(*sampler, sampleTime, target, &clipError) ||
+                                !target.matches(skeleton)) {
+                                ++impl_->stats.failed;
+                                noteError(&firstError, clipError.empty()
+                                                           ? "animation graph blend sample failed"
+                                                           : clipError);
+                                graphAborted = true;
+                                break;
+                            }
+                            if (!sampledAny) {
+                                sampledAny = true;
+                                cumulativeWeight = contribution.weight;
+                            } else {
+                                cumulativeWeight += contribution.weight;
+                                blendPose(target, cache->graphTreePose,
+                                          1.0f - contribution.weight / cumulativeWeight);
+                            }
+                            if (contribution.weight > dominantWeight) {
+                                dominantWeight = contribution.weight;
+                                dominant = index;
+                            }
+                        }
+                        if (graphAborted) {
+                            break;
+                        }
+                        if (!sampledAny) {
+                            ++impl_->stats.failed;
+                            noteError(&firstError, "animation graph blend tree has no samples");
+                            graphAborted = true;
+                            break;
+                        }
+                        const BlendContribution& dominantContribution =
+                            cache->blendContributions[dominant];
+                        const AnimationBlendSample& dominantSample =
+                            state.samples[static_cast<std::size_t>(
+                                dominantContribution.sampleIndex)];
+                        sample.pose = cache->graphTreePose;
+                        sample.clip = cache->blendClips[static_cast<std::size_t>(
+                            dominantContribution.sampleIndex)];
+                        sample.guid =
+                            player.clips[static_cast<std::size_t>(dominantSample.clipIndex)];
+                        sample.time = dominantContribution.time;
+                        if (layerIndex == 0) {
+                            player.clipIndex = dominantSample.clipIndex;
+                            player.time = step.time;
+                            baseGuid = sample.guid;
+                        }
+                        impl_->stats.blendTreeSamples += cache->blendContributions.size();
+                    } else {
+                        animation::AnimationClip::Sampler* sampler =
+                            impl_->samplerFor(*cache, guid, *clip, skeleton, &clipError);
+                        if (sampler == nullptr ||
+                            !clip->sample(*sampler, step.time, sample.pose, &clipError) ||
+                            !sample.pose.matches(skeleton)) {
+                            ++impl_->stats.failed;
+                            noteError(&firstError, clipError.empty()
+                                                       ? "animation graph clip sample failed"
+                                                       : clipError);
+                            graphAborted = true;
+                            break;
+                        }
+                        sample.clip = clip;
+                        sample.guid = guid;
+                        sample.time = step.time;
+                    }
+                    sample.weight = layerWeight;
+                    sample.additive = layer.additive;
+                    sample.hasPose = true;
+                    ++impl_->stats.layersSampled;
+                    animation::Pose& layerPose = cache->graphLayerPoses[layerIndex];
+                    if (transition.active) {
+                        if (std::isfinite(dt)) {
+                            transition.elapsed += std::abs(dt);
+                        }
+                        const float fade =
+                            transition.duration > 0.0f
+                                ? std::clamp(transition.elapsed / transition.duration, 0.0f, 1.0f)
+                                : 1.0f;
+                        layerPose = sample.pose;
+                        blendPose(transition.sourcePose, layerPose, fade);
+                        if (fade >= 1.0f) {
+                            transition.active = false;
+                            ++impl_->stats.transitionsCompleted;
+                        }
+                    } else {
+                        layerPose = sample.pose;
+                    }
+                    cache->graphLayerPoseValid[layerIndex] = 1;
+                    if (layerIndex == 0) {
+                        pose = layerPose;
+                        baseSampled = true;
+                    } else {
+                        blendLayerPose(pose, layerPose, layerWeight, layer.additive, layer.boneMask,
+                                       impl_->stats.layerBonesBlended);
+                    }
+                    break;
+                }
+                if (graphAborted) {
+                    break;
+                }
+            }
+            if (graphAborted || !baseSampled) {
+                continue;
+            }
+
+            LocalTransform* ownerTransform = registry.try_get<LocalTransform>(entity);
+            std::int32_t rootBone = -1;
+            for (std::size_t index = 0; index < skeleton.bones.size(); ++index) {
+                if (skeleton.bones[index].parent < 0) {
+                    rootBone = static_cast<std::int32_t>(index);
+                    break;
+                }
+            }
+            bool wroteAll = true;
+            for (std::size_t index = 0; index < pose.locals.size(); ++index) {
+                entt::entity jointEntity =
+                    index < cache->jointEntities.size() ? cache->jointEntities[index] : entt::null;
+                if (jointEntity == entt::null || !registry.valid(jointEntity)) {
+                    if (index >= binding->joints.size()) {
+                        wroteAll = false;
+                        break;
+                    }
+                    jointEntity = world.lookup(binding->joints[index]);
+                    if (index < cache->jointEntities.size()) {
+                        cache->jointEntities[index] = jointEntity;
+                    }
+                }
+                LocalTransform* transform = registry.try_get<LocalTransform>(jointEntity);
+                if (jointEntity == entt::null || transform == nullptr) {
+                    wroteAll = false;
+                    break;
+                }
+                const animation::Pose::Local& local = pose.locals[index];
+                const bool stripRootMotion =
+                    player.applyRootMotion && ownerTransform != nullptr && rootBone >= 0 &&
+                    static_cast<std::size_t>(rootBone) == index && skeleton.bones[index].parent < 0;
+                if (stripRootMotion) {
+                    transform->position = skeleton.bones[index].translation;
+                    transform->rotation = skeleton.bones[index].rotation;
+                    transform->scale = skeleton.bones[index].scale;
+                } else {
+                    transform->position = local.translation;
+                    transform->rotation = local.rotation;
+                    transform->scale = local.scale;
+                }
+            }
+            if (!wroteAll) {
+                ++impl_->stats.failed;
+                noteError(&firstError, "skin joint disappeared while applying the animation pose");
+                continue;
+            }
+
+            LayerSample& baseSample = cache->layerSamples.front();
+            if (!baseBlendTree && baseSample.hasPose && baseSample.clip != nullptr) {
+                if (player.applyRootMotion && ownerTransform != nullptr && player.playing &&
+                    dt != 0.0f && baseSpeed != 0.0f && rootBone >= 0 &&
+                    cache->hasGraphRootPrevious &&
+                    cache->graphRootPreviousClip == baseSample.guid) {
+                    animation::AnimationClip::Sampler* rootSampler = impl_->samplerFor(
+                        *cache, baseSample.guid, *baseSample.clip, skeleton, &firstError);
+                    animation::RootMotionDelta delta;
+                    std::string rootMotionError;
+                    const bool extracted =
+                        rootSampler != nullptr &&
+                        (baseLooped
+                             ? extractLoopedRootMotion(*baseSample.clip, *rootSampler, skeleton,
+                                                       rootBone, cache->graphRootPreviousPose,
+                                                       baseSample.pose, baseRawEnd, baseSample.time,
+                                                       baseSpeed, delta, &rootMotionError)
+                             : animation::extractRootMotion(skeleton, cache->graphRootPreviousPose,
+                                                            baseSample.pose, delta, rootBone,
+                                                            &rootMotionError));
+                    if (!extracted) {
+                        ++impl_->stats.failed;
+                        noteError(&firstError, rootMotionError.empty()
+                                                   ? "animation graph root motion failed"
+                                                   : rootMotionError);
+                    } else if (delta.hasMotion) {
+                        CharacterController* controller =
+                            registry.try_get<CharacterController>(entity);
+                        if (controller != nullptr) {
+                            controller->rootMotionTranslation =
+                                Vec3{controller->rootMotionTranslation.x + delta.translation.x,
+                                     controller->rootMotionTranslation.y + delta.translation.y,
+                                     controller->rootMotionTranslation.z + delta.translation.z};
+                            controller->rootMotionRotation = normalizeQuat(
+                                multiplyQuat(controller->rootMotionRotation, delta.rotation));
+                            controller->hasRootMotion = true;
+                        } else {
+                            ownerTransform->position =
+                                Vec3{ownerTransform->position.x + delta.translation.x,
+                                     ownerTransform->position.y + delta.translation.y,
+                                     ownerTransform->position.z + delta.translation.z};
+                            ownerTransform->rotation = normalizeQuat(
+                                multiplyQuat(ownerTransform->rotation, delta.rotation));
+                        }
+                        ++impl_->stats.rootMotionApplied;
+                    }
+                }
+                cache->graphRootPreviousPose = baseSample.pose;
+                cache->graphRootPreviousClip = baseSample.guid;
+                cache->hasGraphRootPrevious = true;
+            } else {
+                cache->hasGraphRootPrevious = false;
+            }
+
+            ++impl_->stats.sampled;
+            impl_->stats.bonesWritten += pose.locals.size();
+            cache->previousPose = pose;
+            cache->hasPreviousPose = true;
+            cache->hasPreviousSample = true;
+            cache->lastTime = player.time;
+            cache->activeClip = baseGuid;
+            continue;
         }
 
         if (blendTreeActive) {
@@ -2627,7 +3566,8 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
                 }
             }
             fireClipEvents(world, entity, dominantGuid, *dominantClip, eventStart, eventEnd,
-                           player.speed, includeStart, impl_->stats.eventsFired, nullptr);
+                           player.speed, includeStart, impl_->stats.eventsFired, nullptr,
+                           &impl_->pendingEvents);
             cache->blendPreviousTime = dominantTime;
             cache->hasBlendPrevious = true;
             cache->blendDominantGuid = dominantGuid;
@@ -2691,6 +3631,15 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
                         impl_->skeletons.erase(cached);
                     }
                     continue;
+                }
+                if (const AnimationRig* rig = registry.try_get<AnimationRig>(entity)) {
+                    if (!rig->bones.empty()) {
+                        auto humanoid = std::make_unique<animation::HumanoidAvatar>();
+                        std::string avatarError;
+                        if (buildRigAvatar(next.skeleton, *rig, *humanoid, &avatarError)) {
+                            next.humanoid = std::move(humanoid);
+                        }
+                    }
                 }
                 next.joints = binding->joints;
                 next.jointEntities.reserve(binding->joints.size());
@@ -2761,7 +3710,7 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
         const float previousTime = restartTargetAtStart ? 0.0f : player.time;
         const float rawEndTime = previousTime + dt * player.speed;
         const ClipTimeStep targetStep =
-            advanceClipTime(*clip, previousTime, dt, player.speed, player.playing);
+            advanceClipTime(*clip, previousTime, dt, player.speed, player.playing, clip->looping());
         const float nextTime = targetStep.time;
         const bool finished = targetStep.finished;
         const bool reachedNewEnd =
@@ -2806,7 +3755,8 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
                 impl_->loadClip(sourceGuid, sourceClip, sourceError);
             if (sourceStatus == ClipLoadStatus::Ready) {
                 const ClipTimeStep sourceStep =
-                    advanceClipTime(*sourceClip, sourceStart, dt, player.speed, player.playing);
+                    advanceClipTime(*sourceClip, sourceStart, dt, player.speed, player.playing,
+                                    sourceClip->looping());
                 sourceNext = sourceStep.time;
                 cache->transition.fromTime = sourceNext;
                 sourceReady = true;
@@ -3098,21 +4048,23 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
                 const float sourceEventEnd = sourceClip->looping() ? sourceRawEnd : sourceNext;
                 fireClipEvents(world, entity, cache->transition.fromClip, *sourceClip, sourceStart,
                                sourceEventEnd, player.speed, false, impl_->stats.eventsFired,
-                               nullptr);
+                               nullptr, &impl_->pendingEvents);
             }
             const float eventEnd = clip->looping() ? rawEndTime : nextTime;
             fireClipEvents(world, entity, guid, *clip, previousTime, eventEnd, player.speed,
                            !cache->hasPreviousSample, impl_->stats.eventsFired,
-                           stateMachineActive ? &firedMarkers : nullptr);
+                           stateMachineActive ? &firedMarkers : nullptr, &impl_->pendingEvents);
             if (reachedNewEnd && !clip->looping()) {
                 const bool sequence =
                     !stateMachineActive && player.sequenceMode != AnimationSequenceMode::Single;
                 const bool sequenceBoundary =
                     static_cast<std::size_t>(player.clipIndex) + 1 >= player.clips.size();
                 if (!sequence || sequenceBoundary) {
-                    world.events().enqueue(AnimationEvent{entity, guid, 0,
-                                                          player.speed < 0.0f ? 0.0f : 1.0f,
-                                                          nextTime, AnimationEventKind::End});
+                    const AnimationEvent event{entity,   guid,
+                                               0,        player.speed < 0.0f ? 0.0f : 1.0f,
+                                               nextTime, AnimationEventKind::End};
+                    world.events().enqueue(event);
+                    impl_->pendingEvents.push_back(event);
                     ++impl_->stats.endEventsFired;
                 }
             }
@@ -3199,6 +4151,13 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
             ++it;
         }
     }
+    for (auto it = impl_->controllerRuntime.begin(); it != impl_->controllerRuntime.end();) {
+        if (it->second.frame != frame) {
+            it = impl_->controllerRuntime.erase(it);
+        } else {
+            ++it;
+        }
+    }
     impl_->trimClipCache(frame);
 
     if (impl_->stats.failed != 0) {
@@ -3206,6 +4165,226 @@ bool AnimatorSystem::update(World& world, float frameDt, std::string* error) {
             *error = std::move(firstError);
         }
         return false;
+    }
+    return true;
+}
+
+bool AnimatorSystem::setParameterFloat(World& world, const PersistentId entity,
+                                       const std::string_view name, const float value,
+                                       std::string* error) {
+    if (!std::isfinite(value)) {
+        return fail(error, "animator float parameter must be finite");
+    }
+    AnimationGraph* graph = impl_->scriptGraph(world, entity);
+    if (graph == nullptr) {
+        return fail(error, "entity has no animation graph");
+    }
+    const int index = findGraphParameter(*graph, name);
+    if (index < 0) {
+        return fail(error, "animator parameter was not found");
+    }
+    AnimationParameter& parameter = graph->parameters[static_cast<std::size_t>(index)];
+    if (parameter.type != AnimationParameterType::Float) {
+        return fail(error, "animator parameter is not a float");
+    }
+    initializeGraphParameters(*graph);
+    graph->parameterValues[static_cast<std::size_t>(index)] = value;
+    graph->parameterFlags[static_cast<std::size_t>(index)] = 0;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool AnimatorSystem::setParameterBool(World& world, const PersistentId entity,
+                                      const std::string_view name, const bool value,
+                                      std::string* error) {
+    AnimationGraph* graph = impl_->scriptGraph(world, entity);
+    if (graph == nullptr) {
+        return fail(error, "entity has no animation graph");
+    }
+    const int index = findGraphParameter(*graph, name);
+    if (index < 0) {
+        return fail(error, "animator parameter was not found");
+    }
+    AnimationParameter& parameter = graph->parameters[static_cast<std::size_t>(index)];
+    if (parameter.type != AnimationParameterType::Bool) {
+        return fail(error, "animator parameter is not a bool");
+    }
+    initializeGraphParameters(*graph);
+    graph->parameterValues[static_cast<std::size_t>(index)] = value ? 1.0f : 0.0f;
+    graph->parameterFlags[static_cast<std::size_t>(index)] = 0;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool AnimatorSystem::setTrigger(World& world, const PersistentId entity,
+                                const std::string_view name, std::string* error) {
+    AnimationGraph* graph = impl_->scriptGraph(world, entity);
+    if (graph == nullptr) {
+        return fail(error, "entity has no animation graph");
+    }
+    const int index = findGraphParameter(*graph, name);
+    if (index < 0) {
+        return fail(error, "animator parameter was not found");
+    }
+    AnimationParameter& parameter = graph->parameters[static_cast<std::size_t>(index)];
+    if (parameter.type != AnimationParameterType::Trigger) {
+        return fail(error, "animator parameter is not a trigger");
+    }
+    initializeGraphParameters(*graph);
+    graph->parameterValues[static_cast<std::size_t>(index)] = 1.0f;
+    graph->parameterFlags[static_cast<std::size_t>(index)] = 1;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool AnimatorSystem::resetTrigger(World& world, const PersistentId entity,
+                                  const std::string_view name, std::string* error) {
+    AnimationGraph* graph = impl_->scriptGraph(world, entity);
+    if (graph == nullptr) {
+        return fail(error, "entity has no animation graph");
+    }
+    const int index = findGraphParameter(*graph, name);
+    if (index < 0) {
+        return fail(error, "animator parameter was not found");
+    }
+    AnimationParameter& parameter = graph->parameters[static_cast<std::size_t>(index)];
+    if (parameter.type != AnimationParameterType::Trigger) {
+        return fail(error, "animator parameter is not a trigger");
+    }
+    initializeGraphParameters(*graph);
+    graph->parameterValues[static_cast<std::size_t>(index)] = 0.0f;
+    graph->parameterFlags[static_cast<std::size_t>(index)] = 0;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool AnimatorSystem::tryGetParameterFloat(World& world, const PersistentId entity,
+                                          const std::string_view name, float& value,
+                                          std::string* error) {
+    AnimationGraph* graph = impl_->scriptGraph(world, entity);
+    if (graph == nullptr) {
+        return fail(error, "entity has no animation graph");
+    }
+    const int index = findGraphParameter(*graph, name);
+    if (index < 0) {
+        return fail(error, "animator parameter was not found");
+    }
+    const AnimationParameter& parameter = graph->parameters[static_cast<std::size_t>(index)];
+    if (parameter.type != AnimationParameterType::Float) {
+        return fail(error, "animator parameter is not a float");
+    }
+    initializeGraphParameters(*graph);
+    value = graph->parameterValues[static_cast<std::size_t>(index)];
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool AnimatorSystem::tryGetParameterBool(World& world, const PersistentId entity,
+                                         const std::string_view name, bool& value,
+                                         std::string* error) {
+    AnimationGraph* graph = impl_->scriptGraph(world, entity);
+    if (graph == nullptr) {
+        return fail(error, "entity has no animation graph");
+    }
+    const int index = findGraphParameter(*graph, name);
+    if (index < 0) {
+        return fail(error, "animator parameter was not found");
+    }
+    const AnimationParameter& parameter = graph->parameters[static_cast<std::size_t>(index)];
+    if (parameter.type != AnimationParameterType::Bool) {
+        return fail(error, "animator parameter is not a bool");
+    }
+    initializeGraphParameters(*graph);
+    value = graph->parameterValues[static_cast<std::size_t>(index)] > 0.5f;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+void AnimatorSystem::enqueueEvent(AnimationEvent event) { impl_->pendingEvents.push_back(event); }
+
+void AnimatorSystem::drainEvents(std::vector<AnimationEvent>& out) {
+    out.insert(out.end(), impl_->pendingEvents.begin(), impl_->pendingEvents.end());
+    impl_->pendingEvents.clear();
+}
+
+bool AnimatorSystem::tryGetClipDuration(const asset::AssetGuid guid, float& seconds) const {
+    const auto found = impl_->clips.find(guid);
+    if (found == impl_->clips.end() || found->second.clip == nullptr) {
+        return false;
+    }
+    seconds = found->second.clip->duration();
+    return true;
+}
+
+bool AnimatorSystem::tryGetLayerState(World& world, const PersistentId entity, const int layer,
+                                      AnimatorLayerState& state, std::string* error) {
+    AnimationGraph* graph = impl_->scriptGraph(world, entity);
+    if (graph != nullptr && layer >= 0 &&
+        static_cast<std::size_t>(layer) < graph->layers.size()) {
+        const AnimationGraphLayer& graphLayer = graph->layers[static_cast<std::size_t>(layer)];
+        state = {};
+        state.valid = true;
+        state.time = graphLayer.time;
+        state.weight = graphLayer.weight;
+        state.targetWeight = graphLayer.targetWeight;
+        state.additive = graphLayer.additive;
+        if (graphLayer.currentState < 0 ||
+            static_cast<std::size_t>(graphLayer.currentState) >= graphLayer.states.size()) {
+            if (error != nullptr) {
+                error->clear();
+            }
+            return true;
+        }
+        const AnimationGraphState& current =
+            graphLayer.states[static_cast<std::size_t>(graphLayer.currentState)];
+        state.clipIndex = current.clipIndex;
+        state.speed = current.speed;
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    const entt::entity handle = world.lookup(entity);
+    const AnimationPlayer* player =
+        handle != entt::null ? world.registry().try_get<AnimationPlayer>(handle) : nullptr;
+    if (player == nullptr) {
+        return fail(error, "entity has no animation player");
+    }
+    if (layer < 0 || static_cast<std::size_t>(layer) > player->layers.size()) {
+        return fail(error, "animator layer was not found");
+    }
+    state = {};
+    state.valid = true;
+    if (layer == 0) {
+        state.clipIndex = player->clipIndex;
+        state.time = player->time;
+        state.speed = player->speed;
+        state.weight = 1.0F;
+        state.targetWeight = 1.0F;
+        state.additive = false;
+    } else {
+        const AnimationLayer& playerLayer = player->layers[static_cast<std::size_t>(layer - 1)];
+        state.clipIndex = playerLayer.clipIndex;
+        state.time = playerLayer.time;
+        state.speed = playerLayer.speed;
+        state.weight = playerLayer.weight;
+        state.targetWeight = playerLayer.targetWeight;
+        state.additive = playerLayer.additive;
+    }
+    if (error != nullptr) {
+        error->clear();
     }
     return true;
 }

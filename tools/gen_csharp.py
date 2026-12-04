@@ -16,6 +16,7 @@ CSHARP_PATH = ROOT / "managed" / "Hobi.Scripting" / "GeneratedComponents.cs"
 
 VALUE_TYPES = {"byte", "ushort", "float", "int", "uint", "ulong", "Vector2", "Vector3",
                "Vector4", "Quaternion", "Guid128"}
+FIXED_VALUE_TYPES = {"byte", "ushort", "float", "int", "uint", "Vector2"}
 
 WHEELED_VEHICLE2D_CAPACITY = 32
 WHEELED_VEHICLE2D_VALUES_PER_WHEEL = 14
@@ -78,6 +79,26 @@ def validate(manifest: dict) -> None:
             fail(f"{name}: unsupported enum underlying type {underlying}")
         if not isinstance(values, list) or not values:
             fail(f"{name}: enum must have at least one value")
+        normalized_values: list[dict] = []
+        value_names: set[str] = set()
+        used_values: set[int] = set()
+        for index, item in enumerate(values):
+            if isinstance(item, str):
+                value_name = item
+                value = index
+            elif isinstance(item, dict):
+                value_name = item.get("name")
+                value = item.get("value", index)
+            else:
+                fail(f"{name}: enum values must be strings or objects")
+            if not isinstance(value_name, str) or not value_name or value_name in value_names:
+                fail(f"{name}: invalid or duplicate enum value name: {value_name}")
+            if not isinstance(value, int) or value in used_values:
+                fail(f"{name}: invalid or duplicate enum value: {value}")
+            value_names.add(value_name)
+            used_values.add(value)
+            normalized_values.append({"name": value_name, "value": value})
+        enum["values"] = normalized_values
         enum_names.add(name)
 
     ids: set[int] = set()
@@ -114,12 +135,14 @@ def validate(manifest: dict) -> None:
                 fail(f"{csharp}.{field_name}: nativeName must be a string")
             count = fixed_count(field)
             if count is not None:
-                if field_type != "Vector2":
-                    fail(f"{csharp}.{field_name}: fixed arrays currently require Vector2")
+                if field_type not in FIXED_VALUE_TYPES:
+                    fail(f"{csharp}.{field_name}: unsupported fixed array type {field_type}")
                 if count <= 0:
                     fail(f"{csharp}.{field_name}: fixed count must be positive")
                 if not field.get("countField"):
                     fail(f"{csharp}.{field_name}: fixed arrays require countField")
+                if field.get("nativeArray", "vector") not in {"vector", "array"}:
+                    fail(f"{csharp}.{field_name}: nativeArray must be vector or array")
                 fixed_fields.append(field)
             field_names.add(field_name)
         for field in fixed_fields:
@@ -129,11 +152,10 @@ def validate(manifest: dict) -> None:
             count_spec = next(candidate for candidate in fields if candidate["name"] == count_field)
             if count_spec["type"] != "int":
                 fail(f"{csharp}.{field['name']}: countField {count_field} must be int")
-        if fixed_fields:
-            if not component.get("bridge"):
-                fail(f"{csharp}: fixed arrays require a bridge component")
-            if len(fixed_fields) != 1:
-                fail(f"{csharp}: bridge components require exactly one fixed array")
+            if field.get("nativeArray", "vector") == "array" and not count_spec.get("nativeName"):
+                fail(f"{csharp}.{field['name']}: fixed native arrays require a native count field")
+        if fixed_fields and not component.get("bridge"):
+            fail(f"{csharp}: fixed arrays require a bridge component")
         if component.get("bridge"):
             for field in fields:
                 if field["name"] in {item["countField"] for item in fixed_fields}:
@@ -202,6 +224,15 @@ def is_wheeled_vehicle2d(component: dict) -> bool:
 
 def bridge_field_name(field: dict) -> str:
     return lower_camel(field["name"])
+
+
+def csharp_fixed_helper_name(field: dict) -> str:
+    if field["name"] == "Points":
+        return "Point"
+    name = field["name"]
+    if field["type"] == "Vector2":
+        return f"{name}Point"
+    return name[:-1] if name.endswith("s") else name
 
 
 def render_bridge_struct(component: dict) -> list[str]:
@@ -326,15 +357,7 @@ def render_bridge_functions(component: dict) -> list[str]:
     native = component["native"]
     fields = component["fields"]
     fixed_fields = [field for field in fields if fixed_count(field) is not None]
-    if len(fixed_fields) != 1:
-        fail(f"{component['csharp']}: bridge requires exactly one fixed array")
-    points = fixed_fields[0]
-    points_count = fixed_count(points)
-    count_field = points["countField"]
-    count_name = bridge_field_name(next(field for field in fields
-                                       if field["name"] == count_field))
-    points_name = bridge_field_name(points)
-    points_native = points["nativeName"]
+    fixed_count_names = {field["countField"] for field in fixed_fields}
     lines = [
         f"int componentGet{component['csharp']}(hbn::World& world, const std::uint64_t entity,",
         "                             void* data, const std::size_t capacity) {",
@@ -352,7 +375,7 @@ def render_bridge_functions(component: dict) -> list[str]:
         f"    {name} out{{}};",
     ]
     for field in fields:
-        if field is points or field["name"] == count_field:
+        if fixed_count(field) is not None or field["name"] in fixed_count_names:
             continue
         bridge_name = bridge_field_name(field)
         native_name = field["nativeName"]
@@ -362,11 +385,29 @@ def render_bridge_functions(component: dict) -> list[str]:
             )
         else:
             lines.append(f"    out.{bridge_name} = component->{native_name};")
+    for field in fixed_fields:
+        count_spec = next(candidate for candidate in fields
+                          if candidate["name"] == field["countField"])
+        count_name = bridge_field_name(count_spec)
+        bridge_name = bridge_field_name(field)
+        native_name = field["nativeName"]
+        capacity = fixed_count(field)
+        count_native = count_spec.get("nativeName")
+        if count_native:
+            lines.append(
+                f"    out.{count_name} = static_cast<std::int32_t>(std::min<std::size_t>("
+                f"static_cast<std::size_t>(component->{count_native}), {capacity}U));"
+            )
+        else:
+            lines.append(
+                f"    out.{count_name} = static_cast<std::int32_t>("
+                f"std::min<std::size_t>(component->{native_name}.size(), {capacity}U));"
+            )
+        lines.append(
+            f"    std::copy_n(component->{native_name}.begin(), "
+            f"static_cast<std::size_t>(out.{count_name}), out.{bridge_name});"
+        )
     lines += [
-        f"    out.{count_name} = static_cast<std::int32_t>(",
-        f"        std::min<std::size_t>(component->{points_native}.size(), {points_count}U));",
-        f"    std::copy_n(component->{points_native}.begin(),",
-        f"                static_cast<std::size_t>(out.{count_name}), out.{points_name});",
         "    std::memcpy(data, &out, sizeof(out));",
         "    return 1;",
         "}",
@@ -386,10 +427,9 @@ def render_bridge_functions(component: dict) -> list[str]:
         "    }",
         f"    {name} in{{}};",
         "    std::memcpy(&in, data, sizeof(in));",
-        f"    const std::int32_t pointCount = std::clamp(in.{count_name}, 0, {points_count});",
     ]
     for field in fields:
-        if field is points or field["name"] == count_field:
+        if fixed_count(field) is not None or field["name"] in fixed_count_names:
             continue
         bridge_name = bridge_field_name(field)
         native_name = field["nativeName"]
@@ -397,9 +437,34 @@ def render_bridge_functions(component: dict) -> list[str]:
             lines.append(f"    component->{native_name} = in.{bridge_name} != 0;")
         else:
             lines.append(f"    component->{native_name} = in.{bridge_name};")
+    for field in fixed_fields:
+        count_spec = next(candidate for candidate in fields
+                          if candidate["name"] == field["countField"])
+        count_name = bridge_field_name(count_spec)
+        bridge_name = bridge_field_name(field)
+        native_name = field["nativeName"]
+        capacity = fixed_count(field)
+        count_native = count_spec.get("nativeName")
+        lines.append(
+            f"    const std::int32_t {count_name} = std::clamp(in.{count_name}, 0, {capacity});"
+        )
+        if field.get("nativeArray", "vector") == "array":
+            lines += [
+                f"    std::fill(component->{native_name}.begin(), component->{native_name}.end(), 0);",
+                f"    std::copy_n(in.{bridge_name}, static_cast<std::size_t>({count_name}),",
+                f"                component->{native_name}.begin());",
+            ]
+            if count_native:
+                lines.append(
+                    f"    component->{count_native} = "
+                    f"static_cast<decltype(component->{count_native})>({count_name});"
+                )
+        else:
+            lines.append(
+                f"    component->{native_name}.assign(in.{bridge_name}, "
+                f"in.{bridge_name} + {count_name});"
+            )
     lines += [
-        f"    component->{points_native}.assign(in.{points_name},",
-        f"                                        in.{points_name} + pointCount);",
         "    return 1;",
         "}",
         "",
@@ -780,7 +845,10 @@ def render_csharp(manifest: dict) -> str:
     for enum in enums:
         lines.append(f"public enum {enum['name']} : {enum['underlying']}")
         lines.append("{")
-        for index, value in enumerate(enum["values"]):
+        for index, entry in enumerate(enum["values"]):
+            value = entry["name"]
+            if entry["value"] != index:
+                value = f"{value} = {entry['value']}"
             comma = "," if index + 1 < len(enum["values"]) else ""
             lines.append(f"    {value}{comma}")
         lines += ["}", ""]
@@ -840,7 +908,9 @@ def render_csharp(manifest: dict) -> str:
         for field in component["fields"]:
             count = fixed_count(field)
             if count is not None:
-                lines.append(f"    public fixed float {field['name']}[{count * 2}];")
+                fixed_type = "float" if field["type"] == "Vector2" else field["type"]
+                fixed_length = count * 2 if field["type"] == "Vector2" else count
+                lines.append(f"    public fixed {fixed_type} {field['name']}[{fixed_length}];")
             else:
                 lines.append(f"    public {field['type']} {field['name']};")
         for field in component["fields"]:
@@ -848,29 +918,53 @@ def render_csharp(manifest: dict) -> str:
             if count is None:
                 continue
             count_field = field["countField"]
+            helper = csharp_fixed_helper_name(field)
+            is_vector = field["type"] == "Vector2"
+            fixed_type = "float" if is_vector else field["type"]
+            getter = "Vector2" if is_vector else field["type"]
+            if is_vector:
+                get_lines = [
+                    f"        fixed ({fixed_type}* data = {field['name']})",
+                    "        {",
+                    "            return new Vector2(data[index * 2], data[index * 2 + 1]);",
+                    "        }",
+                ]
+                set_lines = [
+                    f"        fixed ({fixed_type}* data = {field['name']})",
+                    "        {",
+                    "            data[index * 2] = value.X;",
+                    "            data[index * 2 + 1] = value.Y;",
+                    "        }",
+                ]
+            else:
+                get_lines = [
+                    f"        fixed ({fixed_type}* data = {field['name']})",
+                    "        {",
+                    "            return data[index];",
+                    "        }",
+                ]
+                set_lines = [
+                    f"        fixed ({fixed_type}* data = {field['name']})",
+                    "        {",
+                    "            data[index] = value;",
+                    "        }",
+                ]
             lines += [
                 "",
-                f"    public const int PointCapacity = {count};",
+                f"    public const int {helper}Capacity = {count};",
                 "",
-                "    public Vector2 GetPoint(int index)",
+                f"    public {getter} Get{helper}(int index)",
                 "    {",
-                f"        if (index < 0 || index >= {count_field} || index >= PointCapacity)",
+                f"        if (index < 0 || index >= {count_field} || index >= {helper}Capacity)",
                 "            throw new ArgumentOutOfRangeException(nameof(index));",
-                f"        fixed (float* data = {field['name']})",
-                "        {",
-                "            return new Vector2(data[index * 2], data[index * 2 + 1]);",
-                "        }",
+                *get_lines,
                 "    }",
                 "",
-                "    public void SetPoint(int index, Vector2 value)",
+                f"    public void Set{helper}(int index, {getter} value)",
                 "    {",
-                "        if (index < 0 || index >= PointCapacity)",
+                f"        if (index < 0 || index >= {helper}Capacity)",
                 "            throw new ArgumentOutOfRangeException(nameof(index));",
-                f"        fixed (float* data = {field['name']})",
-                "        {",
-                "            data[index * 2] = value.X;",
-                "            data[index * 2 + 1] = value.Y;",
-                "        }",
+                *set_lines,
                 "    }",
             ]
         lines += ["}", ""]
@@ -889,6 +983,18 @@ def render_csharp(manifest: dict) -> str:
     lines += [
         '        throw new NotSupportedException(',
         '            $"script component type is not registered: {typeof(T).FullName}");',
+        "    }",
+        "",
+        "    public static bool IsBridge<T>() where T : unmanaged",
+        "    {",
+    ]
+    for component in components:
+        if component.get("bridge"):
+            lines.append(
+                f"        if (typeof(T) == typeof({component['csharp']})) return true;"
+            )
+    lines += [
+        "        return false;",
         "    }",
         "}",
         "",

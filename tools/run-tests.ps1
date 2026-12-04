@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
-    [ValidateSet("auto", "quick", "physics", "anim", "camera", "timeline", "vfx", "audio", "data", "render", "ui", "editor", "l10n", "cli", "video", "sandbox", "ai", "full")]
+    [ValidateSet("auto", "quick", "physics", "anim", "camera", "timeline", "vfx", "audio", "data", "asset", "render", "secondary", "veg", "ui", "editor", "l10n", "cli", "video", "sandbox", "world", "ai", "input", "debugtools", "full")]
     [string]$Mode = "auto",
-    [ValidateSet("Debug", "Release")]
+    [ValidateSet("Debug", "Release", "RelWithDebInfo")]
     [string]$Config = "Release",
     [string]$Filter = "",
     [string]$Agent = "",
@@ -144,7 +144,10 @@ function Get-AgentTier {
         "ai" { return "ai" }
         "video" { return "video" }
         "sandbox" { return "cpu" }
+        "input" { return "cpu" }
         "l10n" { return "cpu" }
+        "debugtools" { return "cpu" }
+        "world" { return "world" }
         "full" { return "full" }
         default { return "base" }
     }
@@ -174,6 +177,9 @@ function Get-LaneExpectation {
         "video" {
             $expected["HBN_ENABLE_VIDEO"] = "ON"
         }
+        "world" {
+            $expected["HBN_ENABLE_STREAMING"] = "ON"
+        }
         "full" {
             $expected["HBN_ENABLE_NAV"] = "ON"
             $expected["HBN_ENABLE_AI"] = "ON"
@@ -183,7 +189,7 @@ function Get-LaneExpectation {
             $expected["HBN_BUILD_WORLD_BAKE"] = "ON"
         }
     }
-    if ($Tier -in @("cpu", "ai")) {
+    if ($Tier -in @("cpu", "ai", "world")) {
         $expected["HBN_HDRP_AUTO"] = "OFF"
         $expected["HBN_ECS_ROOT"] = ""
         $expected["HBN_HDRP_ROOT"] = ""
@@ -481,7 +487,7 @@ function Ensure-AgentConfigured {
     if ($Ninja) {
         $configureArgs += "-DCMAKE_BUILD_TYPE=$Config"
     }
-    $depArgs = @(Get-LocalDependencyArgs -NoRenderer:($Tier -in @("cpu", "ai")))
+    $depArgs = @(Get-LocalDependencyArgs -NoRenderer:($Tier -in @("cpu", "ai", "world")))
     if ($depArgs.Count -gt 0) {
         $configureArgs += $depArgs
         Write-Host "local deps: $($depArgs -join ' ')"
@@ -653,13 +659,13 @@ function Select-Mode {
         return "l10n"
     }
     $editorChanges = @($nonDocs | Where-Object {
-            $_ -match "(^editor[\\/]|^src[\\/]editor[\\/]|^include[\\/]hbn[\\/]editor[\\/]|^tests[\\/]unit[\\/]editor[\\/])"
+            $_ -match "(^editor[\\/]|^src[\\/]editor[\\/]|^include[\\/]hbn[\\/]editor[\\/]|^tests[\\/]unit[\\/]editor[\\/]|^tests[\\/]integration[\\/]editor_|^tests[\\/]fixtures[\\/]editor[\\/])"
         })
     if ($editorChanges.Count -eq $nonDocs.Count) {
         return "editor"
     }
     $cliChanges = @($nonDocs | Where-Object {
-            $_ -match "(^tools[\\/]hobi_cli[\\/]|^tools[\\/]hobi\.ps1$|^tests[\\/]integration[\\/](cli_(smoke\.cmake|demo_setup\.cmake|screenshot_check\.cpp)|game_scene_runtime\.cmake)$|^templates[\\/]|^src[\\/]session[\\/]|^include[\\/]hbn[\\/]session[\\/]|^tests[\\/]unit[\\/]session[\\/]|^game[\\/])"
+            $_ -match "(^tools[\\/]hobi_cli[\\/]|^tools[\\/]hobi\.ps1$|^tests[\\/]integration[\\/](cli_(smoke\.cmake|demo_setup\.cmake|screenshot_check\.cpp|package\.cmake|package_game\.cpp|release\.cmake)|game_scene_runtime\.cmake)$|^templates[\\/]|^src[\\/]session[\\/]|^include[\\/]hbn[\\/]session[\\/]|^tests[\\/]unit[\\/]session[\\/]|^game[\\/])"
         })
     if ($cliChanges.Count -eq $nonDocs.Count) {
         return "cli"
@@ -677,6 +683,12 @@ function Select-Mode {
         return "sandbox"
     }
 
+    $inputChanges = @($nonDocs | Where-Object {
+            $_ -match "(^src[\\/]input[\\/]|^include[\\/]hbn[\\/]input[\\/]|^tests[\\/]unit[\\/]input[\\/]|^tests[\\/]integration[\\/](input_|cli_input_|frame_loop_smoke)|^tests[\\/]fixtures[\\/]input[\\/]|^tools[\\/]hobi_cli[\\/](commands_input|input_plan)\.[ch]pp$|^include[\\/]hbn[\\/]app[\\/]frame_loop\.hpp$|^src[\\/]app[\\/]frame_loop\.cpp$)"
+        })
+    if ($inputChanges.Count -eq $nonDocs.Count) {
+        return "input"
+    }
     if ($nonDocs | Where-Object {
             $_ -match "(CMakeLists\.txt$|^cmake[\\/]|^\.github[\\/]|^tests[\\/]perf[\\/]|^src[\\/]input[\\/]|^include[\\/]hbn[\\/]input[\\/]|^vcpkg\.json$|^vcpkg-configuration\.json$|^deps\.lock\.json$)"
         }) {
@@ -829,22 +841,40 @@ switch ($Mode) {
         $buildTargets = @("hbn_audio_tests")
         $testFilter = "^hbn\.audio\."
     }
-    "data" {
-        $buildTargets = @("hbn_asset_tests", "hbn_asset_language_pack_tests", "hbn_scene_tests")
-        $testFilter = "^hbn\.(asset|scene)\."
+    { $_ -in @("data", "asset") } {
+        $buildTargets = @("hbn_asset_tests", "hbn_asset_reload_tests", "hbn_asset_import_tests", "hbn_asset_language_pack_tests", "hbn_asset_variant_runtime", "hbn_scene_tests")
+        $testFilter = "^hbn\.(asset|scene|asset_import)\."
         $testExclude = "^hbn\.asset\.sample_pack_create$"
     }
+    "world" {
+        $buildTargets = @("hbn_terrain_tests", "hbn_vegetation_tests", "hbn_streaming_tests", "hbn_water_tests")
+        $testFilter = "^hbn\.(terrain|vegetation|streaming|water)\."
+        $testExclude = "render system|chunk render|atlas residency|atlas registers|chunk meshes register|HLOD proxy|bake CLI|bench_stream|async loader, streaming provider and cell renderer"
+    }
+    "veg" {
+        $buildTargets = @("hbn_vegetation_tests", "hbn_vegetation_render_smoke")
+        $testFilter = "^hbn\.vegetation\.|^hbn\.render\.vegetation"
+    }
     "render" {
-        $buildTargets = @("hbn_render_tests", "hbn_scene_tests", "hbn_asset_tests", "hbn_render_smoke", "hbn_render_pick_smoke", "hbn_terrain_render_smoke", "hbn_terrain_lod_render_smoke", "hbn_terrain_character_render_smoke", "hbn_video_surface_smoke", "hbn_ui_tests", "hbn_ui_smoke")
+        $buildTargets = @("hbn_render_tests", "hbn_render_stats_tests", "hbn_render_modernization_contract_tests", "hbn_render_capture_tests", "hbn_render_gpu_marker_tests", "hbn_render_dynamic_mesh_tests", "hbn_render_debug_draw_tests", "hbn_render_debug_shaders_tests", "hbn_scene_tests", "hbn_asset_tests", "hbn_render_smoke", "hbn_render_pick_smoke", "hbn_render_modernization_smoke", "hbn_render_pso_smoke", "hbn_secondary_session_smoke", "hbn_terrain_render_smoke", "hbn_terrain_lod_render_smoke", "hbn_terrain_splat_render_smoke", "hbn_terrain_character_render_smoke", "hbn_vegetation_render_smoke", "hbn_video_surface_smoke", "hbn_ui_tests", "hbn_ui_smoke")
         $testFilter = "^hbn\.(render|scene|asset|ui)\."
         $testExclude = "bench_|sample_pack_create"
+    }
+    "secondary" {
+        $buildTargets = @("hbn_secondary_tests", "hbn_destruction_tests", "hbn_render_smoke",
+            "hbn_secondary_session_smoke", "hbn_secondary_bench", "hbn_destruction_bench")
+        $testFilter = "^hbn\.(secondary|destruction)\.|^hbn\.physics\..*soft body|^hbn\.scene\.(soft body|spring bone|scene and prefab round-trip destructibles)|^hbn\.packager\.secondary_assets$"
     }
     "ui" {
         $buildTargets = @("hbn_ui_tests", "hbn_ui_smoke")
         $testFilter = "^hbn\.ui\."
     }
     "editor" {
-        $buildTargets = @("hbn_editor_tests", "hbn_editor_profiler_tests", "hbn_editor_l10n_tests", "hobi_editor", "hbn_packager")
+        $buildTargets = @("hbn_editor_tests", "hbn_editor_project_tests",
+            "hbn_editor_animator_document_tests", "hbn_editor_asset_import_tests",
+            "hbn_editor_material_tests", "hbn_editor_material_extract_tests",
+            "hbn_editor_profiler_tests", "hbn_editor_l10n_tests",
+            "hbn_editor_water_panel_tests", "hobi_editor", "hbn_packager")
         $testFilter = "^hbn\.editor\."
     }
     "l10n" {
@@ -852,13 +882,25 @@ switch ($Mode) {
             "hbn_lang_pack_tests", "hbn_app_tests")
         $testFilter = "^hbn\.(l10n|app|editor\.l10n)\.|^hbn\.lang_pack\.|^hbn\.asset\.language pack|^hbn\.contract\.l10n_coverage$"
     }
+    "debugtools" {
+        $buildTargets = @("hbn_min_smoke", "hbn_render_capture_tests", "hbn_render_gpu_marker_tests",
+            "hbn_diagnostics_tests", "hbn_editor_profiler_tests")
+        $testFilter = "^hbn\.(render\.(gpu marker|frame capture)|diagnostics\.(cvar|console|debug_cvars)|editor\.profiler_model)|^hbn\.integration\.min_smoke$"
+    }
     "cli" {
         $testDir = $StdDir
-        $buildTargets = @("hobi_cli", "hobi_new_game", "hbn_editor_tests", "hbn_editor_project_tests", "hbn_cli_screenshot_check")
+        $buildTargets = @("hobi_cli", "hobi_new_game", "hbn_editor_tests", "hbn_editor_project_tests",
+            "hbn_cli_screenshot_check", "hbn_cli_package_game", "hbn_cli_scale_tests")
         if (Test-Path -LiteralPath (Join-Path $RepoRoot "src\session\CMakeLists.txt")) {
             $buildTargets += "hbn_session_tests"
         }
         $testFilter = "^hbn\.cli\.|^hbn\.editor\..*command (service|stack)|^hbn\.editor\.editor project|^hbn\.session\.|^hbn\.integration\.game_scene_runtime$"
+    }
+    "input" {
+        $testDir = $StdDir
+        $buildTargets = @("hbn_input_tests", "hbn_input_smoke", "hbn_input_gamepad_smoke",
+            "hbn_input_stub_smoke", "hbn_cli_input_commands_tests", "hbn_cli_input_doctor_stub_tests")
+        $testFilter = "^hbn\.(input\.|cli\.input\.)"
     }
     "video" {
         $testDir = $StdDir
@@ -899,6 +941,8 @@ if ($Agent) {
     if ($normalized -match '/build/(win-(debug|release)|render-smoke|full-debug)(/|$)') {
         throw "refusing to use shared build directory '$testDir' with -Agent"
     }
+} elseif ($BuildDir) {
+    $testDir = $BuildDir
 }
 
 if (-not $Agent -and -not $BuildDir -and $Mode -notin @("quick", "full")) {

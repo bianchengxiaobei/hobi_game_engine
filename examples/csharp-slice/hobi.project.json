@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "name": "csharp-slice",
+  "version": "0.1.0",
+  "scene": "scenes/main.hbnscene",
+  "assets": {
+    "source": "Assets",
+    "cooked": "cooked",
+    "database": "import.db",
+    "root": "build/windows/csharp-slice/0.1.0",
+    "package": "csharp-slice",
+    "version": "0.1.0",
+    "packConfig": "pack.json"
+  },
+  "scripts": {
+    "project": "scripts/Game.Scripts.csproj",
+    "output": "build/scripts",
+    "assembly": "build/scripts/Game.Scripts.dll",
+    "runtimeConfig": "",
+    "bootstrap": ""
+  },
+  "run": {
+    "frames": 3,
+    "width": 1280,
+    "height": 720,
+    "fixedDelta": 0.016666666666666666
+  },
+  "package": {
+    "output": "build/package"
+  },
+  "parcel": {
+    "import": {
+      "target": "windows",
+      "jobs": 4,
+      "shaderManifest": ""
+    },
+    "pack": {
+      "config": "pack.json"
+    }
+  }
+}

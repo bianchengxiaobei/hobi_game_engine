@@ -17,66 +17,106 @@ public readonly struct Entity
 
     public string Name
     {
-        get => Bootstrap.GetEntityName(Id);
-        set => _ = Bootstrap.SetEntityName(Id, value);
+        get => Id == 0 ? string.Empty : Bootstrap.GetEntityName(Id);
+        set
+        {
+            if (Id != 0)
+            {
+                _ = Bootstrap.SetEntityName(Id, value);
+            }
+        }
     }
 
-    public Entity Parent => new Entity(Bootstrap.GetParent(Id));
+    public Entity Parent => Id == 0 ? default : new Entity(Bootstrap.GetParent(Id));
 
     public bool SetParent(Entity parent, bool keepWorld = false)
     {
-        return Bootstrap.SetParent(Id, parent.Id, keepWorld);
+        return Id != 0 && Bootstrap.SetParent(Id, parent.Id, keepWorld);
     }
 
     public int GetChildren(Entity[] results)
     {
-        return results == null ? 0 : Bootstrap.GetChildren(Id, results);
+        return Id == 0 || results == null ? 0 : Bootstrap.GetChildren(Id, results);
     }
 
     public bool Exists()
     {
-        return Bootstrap.EntityAlive(Id);
+        return Id != 0 && Bootstrap.EntityAlive(Id);
     }
 
     public bool TryGetTransform(out Vector3 position, out Quaternion rotation, out Vector3 scale)
     {
-        return Bootstrap.TryGetTransform(Id, out position, out rotation, out scale);
+        position = Vector3.Zero;
+        rotation = Quaternion.Identity;
+        scale = Vector3.One;
+        return Id != 0 && Bootstrap.TryGetTransform(Id, out position, out rotation, out scale);
     }
 
     public bool SetTransform(Vector3 position, Quaternion rotation, Vector3 scale)
     {
-        return Bootstrap.SetTransform(Id, position, rotation, scale);
+        return Id != 0 && Bootstrap.SetTransform(Id, position, rotation, scale);
     }
 
     public T Get<T>() where T : unmanaged
     {
-        _ = Bootstrap.TryGetComponent(Id, ComponentRegistry.IdOf<T>(), out T value);
+        var typeId = ComponentRegistry.IdOf<T>();
+        if (Id == 0)
+        {
+            return default;
+        }
+
+        T value = default;
+        _ = Bootstrap.TryGetComponent(Id, typeId, out value);
         return value;
     }
 
     public bool TryGet<T>(out T value) where T : unmanaged
     {
-        return Bootstrap.TryGetComponent(Id, ComponentRegistry.IdOf<T>(), out value);
+        var typeId = ComponentRegistry.IdOf<T>();
+        value = default;
+        return Id != 0 && Bootstrap.TryGetComponent(Id, typeId, out value);
     }
 
     public bool Set<T>(in T value) where T : unmanaged
     {
-        return Bootstrap.SetComponent(Id, ComponentRegistry.IdOf<T>(), value);
+        var typeId = ComponentRegistry.IdOf<T>();
+        return Id != 0 && Bootstrap.SetComponent(Id, typeId, value);
     }
 
     public bool Add<T>(in T value) where T : unmanaged
     {
-        return Bootstrap.AddComponent(Id, ComponentRegistry.IdOf<T>(), value);
+        var typeId = ComponentRegistry.IdOf<T>();
+        if (Id == 0)
+        {
+            return false;
+        }
+        if (ComponentRegistry.IsBridge<T>())
+        {
+            WarnUnsupportedStructural<T>();
+            return false;
+        }
+        return Bootstrap.AddComponent(Id, typeId, value);
     }
 
     public bool Remove<T>() where T : unmanaged
     {
-        return Bootstrap.RemoveComponent(Id, ComponentRegistry.IdOf<T>());
+        var typeId = ComponentRegistry.IdOf<T>();
+        if (Id == 0)
+        {
+            return false;
+        }
+        if (ComponentRegistry.IsBridge<T>())
+        {
+            WarnUnsupportedStructural<T>();
+            return false;
+        }
+        return Bootstrap.RemoveComponent(Id, typeId);
     }
 
     public bool Has<T>() where T : unmanaged
     {
-        return Bootstrap.ComponentExists(Id, ComponentRegistry.IdOf<T>());
+        var typeId = ComponentRegistry.IdOf<T>();
+        return Id != 0 && Bootstrap.ComponentExists(Id, typeId);
     }
 
     public Vector3 Position
@@ -117,7 +157,15 @@ public readonly struct Entity
 
     public bool Destroy()
     {
-        return Bootstrap.DestroyEntity(Id);
+        return Id != 0 && Bootstrap.DestroyEntity(Id);
+    }
+
+    private static void WarnUnsupportedStructural<T>() where T : unmanaged
+    {
+        Bootstrap.WarnOnce(
+            $"component-structural:{typeof(T).FullName}",
+            $"component {typeof(T).Name} cannot be added or removed from scripts; " +
+            "use scene or prefab APIs");
     }
 }
 
@@ -140,6 +188,13 @@ public static class Entities
         return entity.Destroy();
     }
 
+    public static Entity Find(ulong persistentId)
+    {
+        return persistentId != 0 && Bootstrap.EntityAlive(persistentId)
+            ? new Entity(persistentId)
+            : default;
+    }
+
     public static bool TryFindByName(string name, out Entity entity)
     {
         var id = Bootstrap.FindEntityByName(name);
@@ -154,11 +209,56 @@ public static class Entities
 
     public static int FindAll<T>(Entity[] results) where T : unmanaged
     {
+        var typeId = ComponentRegistry.IdOf<T>();
         if (results == null)
         {
             return 0;
         }
-        return Bootstrap.QueryComponents(ComponentRegistry.IdOf<T>(), results);
+        return Bootstrap.QueryComponents(typeId, results);
+    }
+}
+
+public static class Scripts
+{
+    public static bool Attach(Entity entity, string className)
+    {
+        return entity.IsValid && Bootstrap.AttachScript(entity.Id, className);
+    }
+
+    public static bool Detach(Entity entity)
+    {
+        return entity.IsValid && Bootstrap.DetachScript(entity.Id);
+    }
+
+    public static bool Has(Entity entity)
+    {
+        return entity.IsValid && Bootstrap.HasScript(entity.Id);
+    }
+}
+
+public static class Prefab
+{
+    public static bool Exists(string address)
+    {
+        return Bootstrap.PrefabExists(address);
+    }
+
+    public static Entity Instantiate(string address)
+    {
+        return Instantiate(address, default, Vector3.Zero, Quaternion.Identity, Vector3.One);
+    }
+
+    public static Entity Instantiate(string address, Entity parent, Vector3 position,
+        Quaternion rotation)
+    {
+        return Instantiate(address, parent, position, rotation, Vector3.One);
+    }
+
+    public static Entity Instantiate(string address, Entity parent, Vector3 position,
+        Quaternion rotation, Vector3 scale)
+    {
+        return new Entity(Bootstrap.PrefabInstantiate(address, parent.Id, position, rotation,
+            scale));
     }
 }
 
@@ -167,6 +267,18 @@ public static class Debug
     public static void Log(string message)
     {
         Bootstrap.LogMessage(message);
+    }
+
+    public static void Line(Vector3 from, Vector3 to, Vector4 color, float duration = 0.0F,
+        bool depthTest = true)
+    {
+        Bootstrap.DebugLine(from, to, color, depthTest, duration);
+    }
+
+    public static void Sphere(Vector3 center, float radius, Vector4 color, int segments = 16,
+        float duration = 0.0F, bool depthTest = true)
+    {
+        Bootstrap.DebugSphere(center, radius, color, segments, duration, depthTest);
     }
 }
 
@@ -211,6 +323,10 @@ public abstract class ScriptBehaviour
     }
 
     public virtual void OnTriggerExit2D(Contact2D contact)
+    {
+    }
+
+    public virtual void OnAnimationEvent(AnimationEvent animationEvent)
     {
     }
 

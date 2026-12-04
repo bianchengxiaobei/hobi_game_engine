@@ -244,6 +244,10 @@ struct VegetationPrototypeLoader::Impl {
                 (void)renderAssets->copyMesh(species.mesh, prototype.vertices, prototype.indices,
                                              nullptr);
                 prototype.material = species.material;
+                prototype.lodDistances = entry.asset.layers[layer].species[index].lodDistances;
+                prototype.windStrengthScale =
+                    entry.asset.layers[layer].species[index].wind.strength;
+                prototype.windSpeedScale = entry.asset.layers[layer].species[index].wind.speed;
                 result[layer][index] = std::move(prototype);
             }
         }

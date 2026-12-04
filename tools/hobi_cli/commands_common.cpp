@@ -271,6 +271,19 @@ JsonValue projectJson(const hbn::editor::ProjectConfig& project) {
     addMember(scripts, "bootstrap", makeString(project.resolve(project.scripts.bootstrap)));
     addMember(result, "scripts", std::move(scripts));
 
+    JsonValue input = makeObject();
+    addMember(input, "asset", makeString(project.resolve(project.input.asset)));
+    addMember(input, "cooked", makeString(project.resolve(project.input.cooked)));
+    addMember(input, "overrides", makeString(project.resolve(project.input.overrides)));
+    addMember(input, "players", makeNumber(project.input.players));
+    addMember(input, "defaultMap", makeString(project.input.defaultMap));
+    JsonValue inputBackends = makeObject();
+    addMember(inputBackends, "rawInput", makeBool(project.input.backends.rawInput));
+    addMember(inputBackends, "xinput", makeBool(project.input.backends.xinput));
+    addMember(inputBackends, "hid", makeBool(project.input.backends.hid));
+    addMember(input, "backends", std::move(inputBackends));
+    addMember(result, "input", std::move(input));
+
     JsonValue run = makeObject();
     addMember(run, "frames", makeNumber(project.run.frames));
     addMember(run, "width", makeNumber(project.run.width));

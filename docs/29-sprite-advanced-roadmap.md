@@ -1,10 +1,12 @@
 # 29 Sprite 深化路线图
 
 本文规划 Sprite 深化：Atlas cook/UV、secondary texture 绑定、骨骼蒙皮动画、
-Sprite Mask 与独立 2D 物理。**S1/S2/S3/S4A/S4B 已落地**（`.spritesheet` v7、Parcel
-importer v5、SpriteAsset v5、RGBA8 page texture 与 page-pixel UV；secondary
-slot/`_AlphaTex` 与双后端 shader；bones/skin 控制网格与 CPU 蒙皮）；S4A
-Sprite Mask 已落地；S4B Box2D 2D 物理核心、编辑器面板和 C# `Physics2D` API 已落地。P4/P5 的作者数据、布局预览、简单/9-slice/tiled 渲染和双后端截图回归
+Sprite Mask、独立 2D 物理与 PlanarLight。**S1/S2/S3/S4A/S4B/S5 已落地**
+（`.spritesheet` v8、Parcel importer v6、SpriteAsset v6、RGBA8 page texture 与
+page-pixel UV；secondary slot/`_AlphaTex` 与双后端 shader；bones/skin 控制网格与
+CPU 蒙皮）；S4A Sprite Mask 已落地；S4B Box2D 2D 物理核心、编辑器面板和 C#
+`Physics2D` API 已落地；S5 PlanarLight 已完成双后端与 Parcel/Scene/Prefab/Editor/
+C#/打包链路。P4/P5 的作者数据、布局预览、简单/9-slice/tiled 渲染和双后端截图回归
 继续作为基线。
 
 ## 1. 总顺序
@@ -20,10 +22,14 @@ S3 Sprite bones + skin weights + animation
         |
 S4A Sprite Mask stencil
 S4B Independent 2D physics
+        |
+S5 PlanarLight 2D lighting
 ```
 
 S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重格式可先独立设计。
-每个阶段独立提交 Parcel、Hobi 和渲染器仓库，不把跨仓库改动混在一个提交里。
+S5 在 sprite 排序/layer/normal 语义上依赖 S2/S3/S4A，完整计划见
+`docs/34-planar-light.md`。每个阶段独立提交 Parcel、Hobi 和渲染器仓库，不把跨仓库
+改动混在一个提交里。
 
 ## 2. S1：Atlas 纹理生成、UV 重映射、Parcel cook（已落地）
 
@@ -173,7 +179,9 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
   - 用现有 `hbn_animation` 的 Skeleton/Sampler 按 `AnimationPlayer` 采样骨骼；
   - 计算 bone bind/inverse-bind 和当前矩阵；
   - 对生成几何的控制点做线性混合蒙皮，再生成最终 quad；
-  - 物理碰撞默认使用 rest `physicsShape`，动画碰撞后置。
+  - 物理碰撞默认使用 rest `physicsShape`；启用 `SkinBinding` 时，
+    `SpriteResolveSystem` 可用同一 CPU skin lattice 变形碰撞轮廓，使
+    `MeshCollision` 跟随当前动画；无 skin/无匹配 joint 时回退 rest 轮廓。
 - 先做 CPU 蒙皮；顶点数受 `kMaxSpriteGeometryQuads` 限制。GPU palette/skin 路径
   在性能数据证明需要后再加，避免同时改两个后端 shader。
 - 骨骼动画复用现有 `AnimationPlayer`/`AnimationClip` 的 bone name 匹配；如果
@@ -190,7 +198,7 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
 
 ### 4.5 落地结果
 
-- `.spritesheet` v7、Parcel importer v5、`SpriteAsset` v5 和 schema 已加入
+- `.spritesheet` v8、Parcel importer v6、`SpriteAsset` v6 和 schema 已加入
   per-sprite `bones` + `skin`；控制网格上限 16x16、每点最多 4 个归一化权重，
   旧 v6/v4 无 skin 时继续走静态 sprite。
 - Hobi `SpriteView` 暴露 bones/skin；`SpriteResolveSystem` 用 asset rest pose
@@ -206,6 +214,12 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
   Undo/Apply）；1000 个 8 骨 sprite 的 CPU 蒙皮基准已补
   `hbn.sprite_skin.bench_1000`，动画 clip 驱动 joint 的专用 golden 仍受渲染器
   回归环境限制。当前仍以 16x16 控制网格和 CPU 路径落地。
+- 动画碰撞已接：`buildSpriteSkinnedCollisionMesh` 用渲染同款 lattice 变形
+  rest collision contour，保留索引/topology；`SpriteResolveSystem` 在
+  `SkinBinding` 命中时写回 `MeshCollision`，`Physics2DWorld` 的 shape hash
+  重建 fixture 时保留动态刚体速度。无 skin 或 joint 未命中继续使用 rest 形状。
+  `flipX`/`flipY` 同时镜像 bind 位置与变形后的 lattice，保证蒙皮/碰撞与
+  非蒙皮翻转一致。
 
 ## 5. S4：Sprite Mask 与独立 2D 物理
 
@@ -274,9 +288,26 @@ S4A/S4B 可在 S1 后并行；S3 依赖 S1 的 page rect/UV 语义，但权重�
   `OnCollision*/OnTrigger*` 2D 回调（含 `NormalImpulse`）；`Character2D` capsule mover 和运动平台
   携带已接；game 与 editor PIE 已接线。
 
-S4B 的自动 alpha 轮廓提取和更紧凑的离线凸分解已落地；运行时/场景/编辑器车辆
+S4B 的自动 alpha 轮廓提取、多轮廓安装和更紧凑的离线凸分解已落地；运行时/场景/编辑器车辆
 装配、C# 车辆组件桥、车辆/关节完整视口调试、单向平台和层碰撞矩阵已支持。实现
 说明见 `docs/31-physics2d.md`。
+
+## 5.3 S5：PlanarLight 2D 光照（已落地）
+
+- 数据：`PlanarLight`/`PlanarShadowCaster`/`PlanarLightSettings` 组件，
+  `SpriteRenderer.lit`/`normalMapStrength`，Parcel type 33/34/35 与
+  SpriteRenderer extension v3。
+- 渲染：Point/Freeform/Sprite/Global、4 blend style、Sprite/Point cookie、
+  `_NormalMap`、投影/self/软阴影、体积光/体积阴影；先按排序后的 lit sprite 计算
+  lighting run，再执行 normal/shadow/light/style/sprite-lit/volume pass。
+- 运行时/作者链路：`SpriteResolveSystem` 填 lit/normal，`PlanarLightResolveSystem`
+  使用 entt + PersistentId 几何缓存；Scene/Prefab/WorldBake、Editor Inspector/gizmo、
+  C# 组件桥和 Parcel 打包依赖均已接入。
+- GPU：ECS D3D11/Vulkan 与 HDRP D3D11 的 planar light/styles/layers/cookie/normal/
+  shadow/volume/coexist golden 通过。完整字段、limits、任务与性能目标见
+  `docs/34-planar-light.md`；双 fork 改动记录在 `patches/0010-planar-light.md`。
+- 首版限制：shape path 256 点、target sorting layers 16、每 run 64 run/8 shadow
+  light；Skinned shadow caster 使用 rest pose；无 2D 光场景保持原 unlit golden。
 
 ## 6. 跨仓库边界
 
@@ -287,6 +318,7 @@ S4B 的自动 alpha 轮廓提取和更紧凑的离线凸分解已落地；运行
 | Skin | Asset v5/bones/skin | Skin system/editor/animation | 可选四角自定义顶点（无 shader 改动） | 可选四角自定义顶点（无 shader 改动） |
 | Mask | SpriteRenderer extension v2 + SpriteMaskComponent type 28 | 组件/场景/Prefab/Editor/C# | stencil pass | stencil pass |
 | 2D physics | RigidBody2D/Collider2D/Joint2D 组件（type 29/30/31） | 新模块/场景/Prefab/Editor | 无 | 无 |
+| PlanarLight | type 33/34/35；SpriteRenderer extension v3；cookie/normal 引用收集 | 组件/缓存/Scene/Prefab/Editor/C# | Planar run/pass/shader | 对应 planar run/pass/shader |
 
 每个阶段先合 Parcel 数据格式和测试，再合 Hobi consumer，最后合渲染器 patch；
 提交只包含本阶段文件。

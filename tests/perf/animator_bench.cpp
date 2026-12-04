@@ -50,6 +50,7 @@ struct Options {
     double budgetMs = 2.0;
     bool ik = false;
     bool blend = false;
+    bool graphLayers = false;
     bool lod = false;
     bool lodRealistic = false;
     float lodFull = 20.0f;
@@ -113,6 +114,8 @@ bool parseOptions(const int argc, char** argv, Options& options) {
             options.ik = true;
         } else if (std::strcmp(argv[index], "--blend") == 0) {
             options.blend = true;
+        } else if (std::strcmp(argv[index], "--graph-layers") == 0) {
+            options.graphLayers = true;
         } else if (std::strcmp(argv[index], "--lod") == 0) {
             options.lod = true;
         } else if (std::strcmp(argv[index], "--lod-realistic") == 0) {
@@ -202,8 +205,8 @@ float benchmarkLODDistance(const std::uint32_t instance, const std::uint32_t ins
 }
 
 bool buildWorld(hbn::World& world, const std::uint32_t instances, const std::uint32_t bones,
-                const bool ik, const bool blend, const bool lod, const bool lodRealistic,
-                const hbn::AnimationLOD& lodSettings,
+                const bool ik, const bool blend, const bool graphLayers, const bool lod,
+                const bool lodRealistic, const hbn::AnimationLOD& lodSettings,
                 const std::array<hbn::asset::AssetGuid, 2>& guids, std::string& error) {
     if (ik && bones < 11) {
         error = "IK benchmark requires at least 11 bones";
@@ -221,14 +224,14 @@ bool buildWorld(hbn::World& world, const std::uint32_t instances, const std::uin
             world.commands()
                 .create(
                     {},
-                    [&world, guids, ik, blend, lod, lodRealistic, lodSettings, instance, instances,
-                     joints = std::move(joints)](const entt::entity entity) {
+                    [&world, guids, ik, blend, graphLayers, lod, lodRealistic, lodSettings, instance,
+                     instances, joints = std::move(joints)](const entt::entity entity) {
                         hbn::SkinBinding binding;
                         binding.joints = joints;
                         binding.inverseBindMatrices.assign(joints.size(), hbn::Mat4::identity());
                         world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
                         hbn::AnimationPlayer player;
-                        if (blend) {
+                        if (blend || graphLayers) {
                             player.clips = {guids[0], guids[1]};
                         } else {
                             player.clips = {guids[0]};
@@ -251,6 +254,28 @@ bool buildWorld(hbn::World& world, const std::uint32_t instances, const std::uin
                             tree.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
                             world.registry().emplace<hbn::AnimationBlendTree>(entity,
                                                                               std::move(tree));
+                        }
+                        if (graphLayers) {
+                            hbn::AnimationGraph graph;
+                            graph.enabled = true;
+                            graph.parameters = {hbn::AnimationParameter{
+                                "blend", hbn::AnimationParameterType::Float, 0.5f, false}};
+                            graph.parameterValues = {0.5f};
+                            for (int layerIndex = 0; layerIndex < 3; ++layerIndex) {
+                                hbn::AnimationGraphLayer layer;
+                                layer.name = "Layer" + std::to_string(layerIndex);
+                                layer.weight = layerIndex == 0 ? 1.0f : 0.5f;
+                                layer.targetWeight = layer.weight;
+                                hbn::AnimationGraphState state;
+                                state.name = "Blend";
+                                state.useBlendTree = true;
+                                state.blendMode = hbn::AnimationBlendMode::Linear1D;
+                                state.blendParameterX = 0;
+                                state.samples = {{0, 0.0f, 0.0f}, {1, 1.0f, 0.0f}};
+                                layer.states.push_back(std::move(state));
+                                graph.layers.push_back(std::move(layer));
+                            }
+                            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
                         }
                         if (!ik) {
                             return;
@@ -304,9 +329,10 @@ int main(int argc, char** argv) {
     guids[1].bytes[0] = 0x72;
     guids[1].bytes[15] = 0x5a;
 
+    const bool needsSecondClip = options.blend || options.graphLayers;
     const std::vector<std::uint8_t> bytes = encodeBenchClip(options.bones);
     const std::vector<std::uint8_t> secondBytes =
-        options.blend ? encodeBenchClip(options.bones, 0.2f) : std::vector<std::uint8_t>{};
+        needsSecondClip ? encodeBenchClip(options.bones, 0.2f) : std::vector<std::uint8_t>{};
     const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
                                           bytes.size());
     const std::span<const std::byte> secondData(
@@ -318,7 +344,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "animator bench: clip decode failed: %s\n", error.c_str());
         return kUnavailable;
     }
-    if (options.blend && !animator.decodeClip(guids[1], secondData, &error)) {
+    if (needsSecondClip && !animator.decodeClip(guids[1], secondData, &error)) {
         std::fprintf(stderr, "animator bench: second clip decode failed: %s\n", error.c_str());
         return kUnavailable;
     }
@@ -330,8 +356,9 @@ int main(int argc, char** argv) {
     lodSettings.lowRateDistance = options.lodLow;
     lodSettings.cullDistance = options.lodCull;
     lodSettings.maxUpdateStride = static_cast<std::uint8_t>(std::min(options.lodStride, 255u));
-    if (!buildWorld(world, options.instances, options.bones, options.ik, options.blend, options.lod,
-                    options.lodRealistic, lodSettings, guids, error)) {
+    if (!buildWorld(world, options.instances, options.bones, options.ik, options.blend,
+                    options.graphLayers, options.lod, options.lodRealistic, lodSettings, guids,
+                    error)) {
         std::fprintf(stderr, "animator bench: %s\n", error.c_str());
         return 1;
     }
@@ -387,11 +414,20 @@ int main(int argc, char** argv) {
                      static_cast<unsigned>(stats.lastIKIssue));
         return 1;
     }
+    const bool usesBlend = options.blend || options.graphLayers;
+    const std::size_t blendSamplesPerInstance = options.graphLayers ? 6u : 2u;
     const std::size_t expectedBlendSamples =
-        options.blend ? static_cast<std::size_t>(options.instances) * 2u : 0u;
-    if (options.blend && !options.lod && stats.blendTreeSamples != expectedBlendSamples) {
+        usesBlend ? static_cast<std::size_t>(options.instances) * blendSamplesPerInstance : 0u;
+    if (usesBlend && !options.lod && stats.blendTreeSamples != expectedBlendSamples) {
         std::fprintf(stderr, "animator bench: unexpected blend samples=%zu expected=%zu\n",
                      stats.blendTreeSamples, expectedBlendSamples);
+        return 1;
+    }
+    if (options.graphLayers && !options.lod &&
+        stats.layersSampled != static_cast<std::size_t>(options.instances) * 3u) {
+        std::fprintf(stderr, "animator bench: unexpected layers sampled=%zu expected=%zu\n",
+                     stats.layersSampled,
+                     static_cast<std::size_t>(options.instances) * 3u);
         return 1;
     }
 
@@ -402,12 +438,13 @@ int main(int argc, char** argv) {
         wallSamples.size() - 1,
         static_cast<std::size_t>(std::ceil(static_cast<double>(wallSamples.size()) * 0.95) - 1.0));
     std::printf(
-        "animator bench: instances=%u bones=%u frames=%u ik=%u blend=%u lod=%u "
+        "animator bench: instances=%u bones=%u frames=%u ik=%u blend=%u graph-layers=%u lod=%u "
         "wall-min=%.4fms wall-p10=%.4fms wall-median=%.4fms wall-p95=%.4fms "
         "budget=%.4fms lod-dist=%s sampled=%zu lod-full=%zu lod-reduced=%zu lod-skipped=%zu "
         "ik-chains=%zu ik-ground=%zu ik-failures=%zu ik-skipped=%zu blend-samples=%zu\n",
         options.instances, options.bones, options.frames, options.ik ? 1u : 0u,
-        options.blend ? 1u : 0u, options.lod ? 1u : 0u, wallSamples.front(), wallSamples[p10Index],
+        options.blend ? 1u : 0u, options.graphLayers ? 1u : 0u, options.lod ? 1u : 0u,
+        wallSamples.front(), wallSamples[p10Index],
         wallSamples[medianIndex], wallSamples[p95Index], options.budgetMs,
         options.lodRealistic ? "realistic" : "fixed", stats.sampled, stats.lodFull,
         stats.lodReduced, stats.lodSkipped, stats.ikChains, stats.ikGroundQueries, stats.ikFailures,

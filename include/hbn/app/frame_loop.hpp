@@ -16,9 +16,11 @@ struct FrameLoopConfig {
     bool headless = true;
     bool realtime = false;
     bool requireInput = true;
+    bool enableInput = true;
     int maxFrames = 0;
     double fixedDeltaTime = 1.0 / 60.0;
     platform::WindowDesc window;
+    InputConfig input;
 };
 
 class FrameLoop {
@@ -46,6 +48,8 @@ class FrameLoop {
     void* nativeWindowHandle() const noexcept;
     TimeService& time() noexcept;
     const TimeService& time() const noexcept;
+    InputService& input() noexcept;
+    const InputService& input() const noexcept;
     InputSnapshot inputSnapshot() const noexcept;
     profile::FrameProfiler& profiler() noexcept;
     const profile::FrameProfiler& profiler() const noexcept;

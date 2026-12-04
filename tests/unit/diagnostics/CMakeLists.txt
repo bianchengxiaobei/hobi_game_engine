@@ -1,7 +1,7 @@
 find_package(doctest CONFIG REQUIRED)
 include("${doctest_DIR}/doctest.cmake")
 
-add_executable(hbn_diagnostics_tests test_diagnostics.cpp)
+add_executable(hbn_diagnostics_tests test_diagnostics.cpp test_cvar.cpp test_console.cpp test_debug_cvars.cpp)
 target_link_libraries(hbn_diagnostics_tests PRIVATE hbn_diagnostics doctest::doctest)
 hbn_set_engine_warnings(hbn_diagnostics_tests)
 hbn_set_runtime_library(hbn_diagnostics_tests)

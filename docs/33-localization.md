@@ -1,6 +1,6 @@
 # 33 本地化（实现依据）
 
-状态：P0 L10N-001 / L10N-002 / L10N-003 / EDITOR-001 / EDITOR-002 / EDITOR-003 / TEST-001、P1 ASSET-001 / ASSET-002 / UI-001 / UI-002 / LANGPACK-001 / LANGPACK-002 / TEST-002 与 P2 AUDIO-001 / TIMELINE-001 / RUNTIME-001 / TEST-003 已实现（2026-12-03），其余阶段规划中。本文件是
+状态：P0 L10N-001 / L10N-002 / L10N-003 / EDITOR-001 / EDITOR-002 / EDITOR-003 / TEST-001、P1 ASSET-001 / ASSET-002 / UI-001 / UI-002 / LANGPACK-001 / LANGPACK-002 / TEST-002、P2 AUDIO-001 / TIMELINE-001 / RUNTIME-001 / TEST-003 与 P3 INSTALL-001 / INSTALL-002 / EDITOR-004 / PKG-001 / PKG-002 / DOC-001 / RUNTIME-002 / TEST-004 已实现（2026-12-04）。本文件是
 后续实现的唯一需求与拆分依据；实现完成后在此更新状态、接口与测试结果。
 
 已落地：
@@ -133,7 +133,8 @@
 - `TimelineService` 音频事件使用逻辑 clip 路径；TIMELINE-001 新增 active
   Timeline JSON 解析、切换时保存/恢复 player 时间与结构/时长报告，见
   `include/hbn/timeline/timeline.hpp`。
-- `hbn_packager` 直接复制 assets，见 `tools/packager/main.cpp:630`。
+- `hbn_packager` 复制基础 assets，校验/复制 `languages/`，重建根
+  `languages.json` 并写 `package.json` locale 元数据（PKG-001）。
 - 编辑器 UI 由 `editor/main.cpp`、`editor/sprite_editor_window.cpp`、
   `editor/vfx_editor_window.cpp` 的 ImGui 绘制；C# Tools 面板文案在
   `managed/Hobi.Editor.UI/EditorUi.cs`。`DebugUI` 初始化 ImGui 默认字体，编辑器按语言追加 CJK 字体。
@@ -144,8 +145,13 @@
 
 主要差距：
 
-- game 尚未 attach `LocalizationService`，也还没有运行时语言切换编排。
-- 已有语言包挂载、扫描与校验；尚无安装、下载及运行时切换编排。
+- 模块级已完成语言包挂载、扫描、安装/下载、`LocalizationRuntime` 切换编排与
+  已安装语言包 `l10n.json` 自动加载；`hobi_new_game` 的 `--scene` session 路径
+  已 attach `LocalizationService`/`LocalizationRuntime`，支持 `--language`、
+  `--language-settings`、`--languages-root` 与基础包 `l10n.json`。legacy
+  `--vfx-effect`/`--world-file` 高级演示路径仍未接本地化。
+- 编辑器 Localization 面板已接 Strings/Resources；真实项目资产中的中文基础包、
+  字体和 Timeline 内容仍需项目侧补齐。
 
 ## 5. 总体架构
 
@@ -155,6 +161,7 @@
 package/
   hobi_new_game.exe
   assets/                         # 基础 Parcel 包：公共资源 + 默认中文
+  l10n.json                       # 基础包默认语言翻译表（可选；缺失时 UI 回退 key）
   languages/
     en/
       assets/                     # 独立 Parcel 语言包
@@ -434,8 +441,12 @@ bool setLocalizedText(UiDocumentHandle document, std::string_view elementId,
 已实现 `hbn::app::LocalizationRuntime`：按 pauseInput/pauseAudio/pauseTimeline →
 切换 active pack → `LocalizationService::setLocale` → reloadUi → reloadTimeline →
 onLocaleChanged → resume 的顺序执行；UI/Timeline reload 失败时恢复旧 active pack、
-旧 locale，并重跑旧语言的 reload 与 onLocaleChanged。安装/下载入口留在 INSTALL-001/
-002。
+旧 locale，并重跑旧语言的 reload 与 onLocaleChanged。未安装语言由
+`LanguagePackInstallSource` 自动安装：暂停后通过注入的 install 回调或
+`remoteBaseUrl` + `asset::installLanguagePackFromUrl` 下载、挂载并继续切换；
+安装/挂载失败时保持旧语言并恢复输入。`initialize`/`setLanguagePackInstallSource`
+会扫描安装目录并自动读取各语言包的 `l10n.json`，安装完成后也会在激活前加载目标
+语言表；读取或解析失败会报告错误并保留旧语言。
 
 ## 10. 语言包安装与下载
 
@@ -480,8 +491,22 @@ onLocaleChanged → resume 的顺序执行；UI/Timeline reload 失败时恢复�
 - 远程 URL 未配置时：
   - 只显示已安装语言；
   - 选择未安装语言显示“不可用”，不报致命错误。
-- 下载完成 → 安装 → **自动切换**（用户不需要再点一次）。
+- 下载完成 → 安装 → **自动切换**（用户不需要再点一次）。已由
+  `LocalizationRuntime::setLanguagePackInstallSource` + `setLocale` 接入。
 - 测试使用本地 HTTP 服务器提供 `languages.json`、`files.json` 和文件。
+
+已实现（INSTALL-001）：
+
+- `asset::installLanguagePackFromDirectory`、`installLanguagePackFromFetcher`、
+  `installLanguagePackFromUrl`；远程实现使用 Parcel `WinHttpTransport`，Windows
+  以外的平台返回不可用错误。
+- 逐项校验 `files.json` 的 size/SHA-256，拒绝绝对/`..`/`:`/可执行扩展名；所有
+  文件写入 `.installing-*` staging，校验 `locale.json`/`l10n.json`/manifest 后
+  通过 rename 原子替换 `<languagesRoot>/<tag>`，失败恢复旧包并清理 staging。
+- `maxRetries`、`shouldCancel`、`onProgress` 覆盖重试、取消和逐文件进度。
+- 本地 HTTP 下载与 URL 端到端由 TEST-004 的
+  `hbn.asset.language pack installer downloads from a local HTTP server` 覆盖；
+  其余单元用例仍使用本地目录和注入 fetcher 覆盖成功、哈希失败、重试、取消与路径穿越。
 
 ## 11. 编辑器本地化面板
 
@@ -516,7 +541,12 @@ onLocaleChanged → resume 的顺序执行；UI/Timeline reload 失败时恢复�
   - 输出/错误进入编辑器控制台。
 - 面板自身走编辑器 en/zh 文案表。
 
-## 12. 构建与打包
+已实现（EDITOR-004）：`LocalizationProject::loadResources/saveResources` 读取/稳定
+保存 `resources.json`，`validateResources` 检查类型、默认/分语言源文件、回退与可选
+基础 address；`buildCommand` 生成可复制的 `hbn_lang_pack` 命令行。编辑器
+Localization 面板新增 Strings/Resources 页签，Resources 页签包含资源表、状态、
+预览回调、Build 按钮和 CLI 命令；Build 通过平台进程 runner 执行，输出/错误进入
+编辑器控制台。
 
 ### 12.1 `hbn_lang_pack`
 
@@ -571,11 +601,37 @@ hbn_lang_pack --base-package=<package-root> --resources=<localization/resources.
 
 ### 12.2 `hbn_packager`
 
-- 复制基础 `assets/`。
+- 复制基础 `assets/` 与可选默认翻译表 `l10n.json`。
 - 复制已构建的 `languages/`（含每个包的 `files.json`）。
 - 生成/合并 `languages.json`；`hbn_lang_pack` 已能在输出目录生成，packager 最终以复制结果为准。
 - `package.json` 写 `default: zh-Hans` 和语言列表。
 - 不把 `hbn_lang_pack` 加入游戏/编辑器依赖图。
+
+已实现（PKG-001）：
+
+```powershell
+hbn_packager --game=<exe> --assets=<dir> --output=<dir> --package=<name> `
+  [--languages=<languages-dir>] [--languages-json=<input-manifest>] `
+  [--base-l10n=<file>] [--default-locale=zh-Hans] [--remote-manifest=<url>] `
+  [--base-url=<url>] --force
+```
+
+- `--base-l10n` 校验根对象且所有值为字符串，复制为包根 `l10n.json`；缺失则保持可选。
+- `--languages` 扫描并校验每个 `<tag>/locale.json`、`l10n.json`、`files.json`；
+  tag 必须匹配目录，文件条目路径/大小/SHA-256 格式与 `assets/manifest.bytes`
+  必须有效；隐藏目录与非目录忽略。
+- 复制有效语言包到输出 `languages/<tag>/`；不复制 `.building` 或未校验目录。
+- 从复制结果重新生成根 `languages.json`，保留输入 manifest 的 `baseUrl`
+  或按 `--base-url` 展开 `{locale}`；`size` 取 `files.json` 条目大小之和。
+- `package.json` 写 `locale.default`、`locale.available`（默认语言 + 有效语言包，
+  去重）与 `locale.remoteManifest`；未提供语言包时仍写默认语言元数据。
+- `tools/release.ps1 -BaseL10n` 可显式指定基础翻译表；`-LocalizationDir`
+  默认取 `<localization>/<default>.json`，并读取 `catalog.json` 逐语言调用
+  `hbn_lang_pack` 后交给 packager；`-LanguagesDir` 直接打包预构建语言包；
+  支持 `-LanguagesManifest`、`-DefaultLocale`、`-RemoteManifest`、`-LanguageBaseUrl`。
+- `hobi_cli package build` 已透传 `--languages`/`--languages-json`/`--base-l10n`/
+  `--default-locale`/`--remote-manifest`/`--base-url`。
+- 不在包内执行语言包构建；`hbn_lang_pack` 仍由发布/编辑器工具单独构建。
 
 ### 12.3 发布
 
@@ -583,6 +639,23 @@ hbn_lang_pack --base-package=<package-root> --resources=<localization/resources.
 - 语言包：每种语言独立目录/zip 或 HTTP 文件树。
 - 本地安装：解压到 `languages/`。
 - 远程安装：上传语言包目录与 `languages.json`，运行时按 `files.json` 下载。
+- 发布：
+  ```powershell
+  # 预构建语言包
+  .\tools\release.ps1 -BuildDir build/win-release -AssetsDir path/to/assets `
+    -LanguagesDir path/to/languages -LanguagesManifest path/to/languages.json
+
+  # 从 localization 项目构建 en/ja 等非默认语言包后再打包
+  .\tools\release.ps1 -BuildDir build/win-release -AssetsDir path/to/assets `
+    -LocalizationDir path/to/localization -DefaultLocale zh-Hans `
+    -RemoteManifest https://example.invalid/languages.json
+  ```
+
+- `hobi_cli release` 支持同一组本地化参数：
+  `--languages`/`--languages-json`/`--base-l10n`/`--default-locale`/
+  `--language`/`--language-settings`/`--languages-root`/`--remote-manifest`/
+  `--base-url`；发布前 `package verify` 校验包根表与语言包完整性，`release.json`
+  记录默认语言/语言包数量/语言包文件数，zip 保留 `l10n.json`/`languages.json`。
 
 ## 13. 数据格式
 
@@ -672,7 +745,9 @@ hbn_lang_pack --base-package=<package-root> --resources=<localization/resources.
 }
 ```
 
-`remoteManifest` 为空表示不启用远程下载。
+`remoteManifest` 为空表示不启用远程下载。packager 生成的 `run.bat` 将
+`locale.default` 作为 `--default-locale` 传给运行时，并在包内使用
+`languages/` 与 `language-settings.ini`。
 
 ## 14. 公开 API 草案
 
@@ -850,22 +925,58 @@ struct LanguagePackState {
     std::string error;
 };
 
+struct LanguagePackInstallSource {
+    std::string languagesRoot;
+    std::string remoteBaseUrl;                  // may contain {locale}
+    asset::LanguagePackInstallOptions installOptions;
+    std::function<bool(std::string_view locale,
+                       asset::LanguagePackMount& mount,
+                       std::string* error)> install;
+};
+
 class LocalizationRuntime {
   public:
     bool initialize(asset::AssetService& assets,
                     l10n::LocalizationService& text,
                     LocaleSwitchCallbacks callbacks,
                     std::string* error = nullptr);
+    bool setLanguagePackInstallSource(LanguagePackInstallSource source,
+                                      std::string* error = nullptr);
     bool setLocale(std::string_view tag, std::string* error = nullptr);
     const LanguagePackState& state() const noexcept;
 };
 ```
 
 `setLocale` 的 pause/reload/resume 顺序与第 9 节一致；UI/Timeline reload 失败时恢复
-旧 active pack、旧 locale，并重新调用两个 reload 回调和 `onLocaleChanged`。安装/
-下载入口属于 INSTALL-001/002，尚未放入 runtime。
+旧 active pack、旧 locale，并重新调用两个 reload 回调和 `onLocaleChanged`。未安装
+语言先暂停，再通过 `LanguagePackInstallSource::install` 或 `remoteBaseUrl` 自动
+下载/安装、挂载并继续切换；无下载源时保持原有“未安装”错误。
 
 具体签名以实现时头文件为准；本文件约束行为与依赖方向。
+
+### 14.5 `hbn::session` 运行时接线
+
+`RuntimeConfig` 新增 `language`、`languageSettings`、`languagesRoot`、
+`languageTable`、`defaultLocale` 与 `enableLocalization`。`RuntimeSystems::attach`
+在 UI/audio/Timeline 初始化后：
+
+- 默认 locale 未显式配置时读取 `<package-root>/package.json` 的
+  `locale.default`，缺失或非法时回退 `zh-Hans`；
+- 从 `<assets-root>`（若目录名为 `assets`，取其父目录）加载基础 `l10n.json`，
+  并扫描 `<package-root>/languages/`；
+- 用基础 locale + 已安装语言包构造 catalog，挂载语言包并加载翻译表；
+- 将 `LocalizationService` attach 到 `UiService`，并把 UI/Timeline/audio 切换
+  动作接入 `LocalizationRuntime`；
+- 从 `language` 或 `--language-settings` 文件选择初始语言，缺失时保留默认语言并告警；
+- `RuntimeSession::setLocale` 成功切换后写回 settings 文件；
+- `RuntimeStats.locale`/`features.localization` 与 scene-runtime `report-json`
+  的 `localization` 字段报告当前 locale。
+
+`hobi_new_game --scene` 已透传 `--language`、`--language-settings`、
+`--languages-root`、`--default-locale`；`hobi_cli package run`/`package build --run`
+透传同名语言参数。打包生成的 `run.bat` 会传入 `package.json` 的默认 locale、
+`languages/` 与 `language-settings.ini`。
+legacy `--vfx-effect`/`--world-file` 路径不接本地化。
 
 ## 15. 实施清单
 
@@ -899,14 +1010,16 @@ class LocalizationRuntime {
 
 ### P3 下载 + 面板资源
 
-- [ ] INSTALL-001：本地/远程语言包安装器、`files.json` 下载、哈希校验、
-      原子安装、进度/取消/重试。
-- [ ] INSTALL-002：未安装语言自动下载并切换。
-- [ ] EDITOR-004：Resources 页签、预览、直接构建、CLI 命令显示。
-- [ ] PKG-001：packager/release 脚本生成基础包 + 语言包。
-- [ ] DOC-001：更新 `docs/08`、`docs/10`、`docs/18`、`docs/32`、
-      本文件状态。
-- [ ] TEST-004：本地 HTTP 下载测试、packager smoke、编辑器面板测试。
+- [x] INSTALL-001：本地/远程语言包安装器、`files.json` 下载、哈希校验、
+      原子安装、进度/取消/重试（2026-12-03）。
+- [x] INSTALL-002：未安装语言自动下载并切换（2026-12-03）。
+- [x] EDITOR-004：Resources 页签、预览、直接构建、CLI 命令显示（2026-12-03）。
+- [x] PKG-001：packager/release 脚本生成基础包 + 语言包（2026-12-04）。
+- [x] PKG-002：packager 复制/校验基础 `l10n.json`，release 支持 `-BaseL10n`（2026-12-04）。
+- [x] DOC-001：更新 `docs/08`、`docs/10`、`docs/18`、`docs/32`、
+      本文件状态（2026-12-04）。
+- [x] RUNTIME-002：`RuntimeSession`/`hobi_new_game --scene` 挂载本地化、CLI 语言选择与设置持久化（2026-12-04）。
+- [x] TEST-004：本地 HTTP 下载测试、packager smoke、编辑器面板测试（2026-12-04）。
 
 ## 16. 测试与验收
 
@@ -945,17 +1058,29 @@ class LocalizationRuntime {
      ja 缺少 Timeline 时回退基础 Timeline + active 音频资源。
    - 切换编排（RUNTIME-001，已实现）：
      `hbn.app.localization runtime switches packs and restores state on failure`
-     覆盖 pause/reload/resume 顺序、active pack + locale 切换、UI reload 失败回滚，
-     以及未安装语言的错误与状态更新。
+     覆盖 pause/reload/resume 顺序、active pack + locale 切换、翻译表自动加载、
+     UI reload 失败回滚，以及未安装语言的错误与状态更新。
    - 上述 audio、Timeline、runtime 三个测试共同构成 TEST-003 验收（已实现）。
-5. 安装器：
-   - 本地目录安装；
-   - 本地 HTTP 服务器逐文件下载；
-   - SHA-256 失败拒绝；
-   - 临时目录原子安装；
-   - 下载完成自动切换。
+- 运行时接线（RUNTIME-002，已实现）：
+  `hbn.session.runtime session loads localization and persists locale` 覆盖
+  `package.json` 的 `locale.default` 读取、基础 `l10n.json` 加载、翻译查询、
+  `RuntimeStats.locale`/`features.localization`、settings 读取与 `setLocale` 写回，
+  以及未安装语言失败保留当前语言。
+5. 安装器（INSTALL-001/002，已实现）：
+   - `hbn.asset.language pack installer installs atomically and handles failures`
+     覆盖本地目录安装、逐文件进度、SHA-256/大小失败保留旧包、重试、取消清理与
+     路径穿越拒绝；
+   - `hbn.app.localization runtime installs a missing pack and switches` 覆盖
+     install source 自动安装、挂载、翻译表加载并切换，以及安装失败保持旧语言；
+   - `hbn.asset.language pack installer downloads from a local HTTP server` 在
+     Windows 上用回环 HTTP 服务器提供 `files.json` 和语言包文件，覆盖
+     `installLanguagePackFromUrl` 的逐文件下载、安装、进度与扫描。
 6. 编辑器：
    - 面板 Strings 模型往返、校验、保存、Undo/Redo、RML 用量扫描；
+   - `hbn.editor.l10n.localization project loads and saves resources` 覆盖
+     resources.json 读取/保存、类型/源文件/回退/地址校验与 hbn_lang_pack 命令；
+   - `hbn.editor.pack panel invokes the packager executable` 覆盖编辑器 Package
+     面板实际调用 packager 并生成 package.json；
    - `tools/check_l10n_coverage.py` 检查 `tr()`/`trId()` 静态字面量均有文案，
      覆盖跨行拼接、转义/raw 字符串、`": "` 前缀与动态调用跳过；
    - 编辑器 UI 文案表加载、前缀状态翻译、设置文件与缺失回退（`hbn.editor.l10n.*`，已实现）；
@@ -964,8 +1089,18 @@ class LocalizationRuntime {
    - `hbn.lang_pack.*` 已覆盖基础包 fixture + en 语言包的 Raw/Text/Texture
      资源、address/GUID/type parity、force 覆盖、缺失源与非法 translation table；
    - 已覆盖 `locale.json`/`l10n.json`/`files.json`/`languages.json` 内容与非法输入；
-   - 中文基础包、字符串/Timeline 完整校验和 `hbn_packager` 的
-     `package.json`/最终 `languages.json` 由 PKG-001 补齐；
+   - `hbn.packager.language_packs` 覆盖有效语言包复制、基础 `l10n.json` 复制与
+     非法表拒绝、`languages.json` 重建（默认语言/baseUrl/size）、`package.json`
+     的 `locale.default`/`available`/`remoteManifest`，以及 tag 不匹配语言包拒绝；
+   - `hbn.cli.package_locale` 覆盖 `package verify` 的 `locale.default`/
+     `l10n.json`/语言包完整性校验（含缺文件与 size/SHA-256 不匹配拒绝），以及
+     `package run` 语言参数透传；
+   - `hbn.cli.package` 覆盖真实 sync/pack 下的 `package build --base-l10n
+     --languages --default-locale`，校验包根 `l10n.json`、`languages.json`、
+     staged `en` 语言包与本地化元数据；
+   - `hbn_packager` 的 `package.json`/最终 `languages.json` 已由 PKG-001 覆盖；
+     中文基础包与真实项目的字符串/Timeline 完整校验由项目资产和现有
+     `hbn.lang_pack.*`/Timeline 测试继续验证；
    - `hbn_min`、模块关闭矩阵、无新增警告。
 
 ## 17. 风险与限制
@@ -991,6 +1126,8 @@ class LocalizationRuntime {
 | `--editor-l10n=<path>` | `editor/l10n/<tag>.json` | 编辑器文案表路径 |
 | `--editor-font=<path>` | 内置候选 → 系统 CJK 字体 | 编辑器 CJK 字体路径 |
 | `--localization-root=<path>` | `<source-root>/localization` | 编辑器本地化项目目录 |
+| `--lang-pack=<path>` | `hbn_lang_pack` | Resources 页签构建工具路径 |
+| `--language-output=<dir>` | `<source-root>/languages` | 语言包构建输出目录 |
 | `editor-settings.ini` | 工作目录 | 编辑器持久化 `editor-language` |
 | `--preview-language=<tag>` | `zh-Hans` | 编辑器内容预览语言 |
 | `remoteManifest` | 空 | 远程 `languages.json` URL；空表示仅本地 |

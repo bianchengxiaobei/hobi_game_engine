@@ -313,15 +313,19 @@ Parcel MeshAsset/MaterialAsset/TextureAsset，SceneAsset（或 `.hbnscene` paylo
 经 `SceneLoader` 实例化，`AnimationPlayer` 的 RawFile GUID 由 `AnimatorSystem`
 加载并驱动 `SkinBinding`；resolver 结果通过 `EcsBridge` 渲染，场景玩家不再只
 渲染 fallback mesh。`hbn_sample_pack --humanoid` 生成包含纹理材质、蒙皮网格、
-RawFile `.ab` 和 SceneAsset 的测试包；新增 `hbn.asset.humanoid_pack_create`、
-`hbn.integration.game_humanoid_assets`、`game_humanoid_render/pixels` 覆盖加载、
-动画采样和截图。实际 GLB 经 Parcel glTF importer 已验证产出 13 个 MeshAsset、
-11 个 MaterialAsset、SceneAsset 和 AnimationClipAsset；用
-`hbn_asset_scene_smoke --scene-asset=source/AnimatedCharacter.glb` 实测通过
-AssetService/SceneLoader 加载，解析出 13 个可渲染对象、24 个 mesh view、11 个材质
-（静态渲染路径）。其中 Parcel `AnimationClipAsset` 到引擎 RawFile `.ab` 的离线
-转换/骨骼顺序重映射仍未接入；当前正式动画路径要求 `.ab` + 与 SkinBinding 一致的
-骨骼顺序，该场景会记录一次“animation clip must be raw .ab”告警后继续静态渲染。
+RawFile `.ab`、`AnimationClipAsset` 和 SceneAsset 的测试包；新增
+`hbn.asset.humanoid_pack_create`、`hbn.integration.game_humanoid_assets`、
+`hbn.integration.game_humanoid_parcel_animation`、`game_humanoid_render/pixels`
+覆盖加载、动画采样、根实体 Player 转移和截图。实际 GLB 经 Parcel glTF importer
+已验证产出 13 个 MeshAsset、11 个 MaterialAsset、SceneAsset 和 AnimationClipAsset；
+用 `hbn_asset_scene_smoke --scene-asset=source/AnimatedCharacter.glb` 实测通过
+AssetService/SceneLoader 加载，解析出 13 个可渲染对象、24 个 mesh view、11 个材质。
+`AssetScene` 在激活时读取 `AnimationClipAsset`，按 `SkinBinding.joints` 顺序转换为
+BoneLocal Clip 并使用派生 GUID 注入 `AnimatorSystem`；实际 GLB headless 实测
+13 个 animator/采样通过（`motion=12.7853`），D3D12 `--render --screenshot`
+640x360 也已实测通过。复现命令：
+`hobi_new_game --headless --frames=30 --assets-root=<package-root> --package=hbn_humanoid --scene-asset=source/AnimatedCharacter.glb --expect-animation-samples=1 --expect-animation-motion=0.001`。
+离线 `.ab` cook 工具仍待做，不再是运行时阻塞项。
 
 ### WP1.5 动画图（可选，后置，2-3 周）
 
@@ -715,16 +719,16 @@ struct AnimationLOD {
 
 ### WP6 文档、性能与收尾（已完成第一轮）
 
-- `docs/07` 已补资产表（Mesh/Material/Texture/SceneAsset/RawFile）、`--scene-asset`
-  和未完成的 `AnimationClipAsset` 转换；`docs/13` 已补正式人形路径、adaptive
-  epsilon 与 64 条 anim 状态。
+- `docs/07` 已补资产表（Mesh/Material/Texture/SceneAsset/RawFile/
+  AnimationClipAsset）、`--scene-asset` 和运行时转换；`docs/13` 已补正式人形路径、
+  adaptive epsilon 与 64 条 anim 状态。
 - `docs/17` 已补 64 条 anim 矩阵、adaptive epsilon、humanoid Parcel fixture、
   D3D11 screenshot/pixel 校验与 1000x8 LOD 性能记录；D-AN 决策已迁入 `docs/01`
   D057–D060。
 - C# 组件生成物未改；`py -3 tools\gen_csharp.py --check` 保持通过。
 - 未做项：时间/TRS 量化、`.abh` 损坏回退原 `.ab`、按 chunk 独立流式读取、
-  Parcel `AnimationClipAsset` → RawFile `.ab`/骨骼顺序重映射、动画图、C# 动画
-  参数 API、动画 LOD 与渲染 LOD 共用距离策略、跨系统 Clip 引用计数。
+  Parcel `AnimationClipAsset` 的离线 `.ab` cook（运行时激活转换已接入）、动画图、
+  C# 动画参数 API、动画 LOD 与渲染 LOD 共用距离策略、跨系统 Clip 引用计数。
 - 回退开关：`HBN_BUILD_ANIM_COMPRESS=OFF` 跳过压缩工具；`--no-adaptive-epsilon`
   保持一次 epsilon 验证；不加载 SceneAsset 时 `AssetScene` 保留 fallback mesh；
   `hbn_render_smoke --scene=humanoid --humanoid-mesh` 仅作为开发期临时预览；
@@ -750,7 +754,7 @@ WP1 的 1D/2D 混合、metadata/编辑器链路已落地；下一步按 M-A 验�
 | 场景/Prefab/序列化 | metadata、复制、`instantiateDeferred` | `.\tools\run-tests.ps1 -Mode data` 或 `-Mode full` |
 | 编辑器 | Inspector、Undo/Redo、组件增删 | `.\tools\run-tests.ps1 -Mode editor` |
 | 渲染证据 | IK/混合树截图（仅改渲染路径时） | `.\tools\run-tests.ps1 -Mode render` |
-| 正式人形资产 | Parcel Mesh/Material/Texture/Scene + RawFile `.ab`、动画采样 | `ctest -R "humanoid"`（fixture/pack/game/render/pixels） |
+| 正式人形资产 | Parcel Mesh/Material/Texture/Scene + RawFile `.ab`/AnimationClipAsset、动画采样与 motion | `ctest -R "humanoid"`（fixture/pack/game/render/pixels/parcel） |
 | 压缩误差 | adaptive epsilon、roundtrip、坏 payload/hash | `ctest -R "hbn.anim_compress"` |
 | C# 生成物 | 若改组件 manifest | `py -3 tools\gen_csharp.py --check` |
 | 性能 | 1000x8 + realistic LOD 基准 | `.\build\render-smoke\tests\perf\Release\hbn_animator_bench.exe --lod-realistic` |

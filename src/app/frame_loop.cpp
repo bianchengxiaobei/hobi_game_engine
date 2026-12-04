@@ -39,7 +39,18 @@ bool FrameLoop::initialize(const FrameLoopConfig& config, std::string* error) {
             platform_.shutdown();
             return false;
         }
-        if (!input_.initialize(window->inputHandle(), error)) {
+        if (config_.enableInput &&
+            !input_.initialize(config_.input, window->inputHandle(), error)) {
+            if (config_.requireInput) {
+                platform_.shutdown();
+                return false;
+            }
+            if (error != nullptr) {
+                error->clear();
+            }
+        }
+    } else if (config_.enableInput && config_.input.enableInHeadless) {
+        if (!input_.initialize(config_.input, nullptr, error)) {
             if (config_.requireInput) {
                 platform_.shutdown();
                 return false;
@@ -119,7 +130,7 @@ bool FrameLoop::step(double realDeltaSeconds) {
         }
     }
 
-    if (!config_.headless) {
+    if (input_.initialized()) {
         ZoneNamedN(hbnInputZone, "FrameLoop::input", hbn::profile::tracyEnabled());
         HBN_PROFILE_SCOPE("FrameLoop::input", hbn::profile::ProfileCategory::Frame);
         input_.update(realDeltaSeconds);
@@ -193,6 +204,10 @@ void* FrameLoop::nativeWindowHandle() const noexcept {
 TimeService& FrameLoop::time() noexcept { return time_; }
 
 const TimeService& FrameLoop::time() const noexcept { return time_; }
+
+InputService& FrameLoop::input() noexcept { return input_; }
+
+const InputService& FrameLoop::input() const noexcept { return input_; }
 
 InputSnapshot FrameLoop::inputSnapshot() const noexcept { return input_.snapshot(); }
 

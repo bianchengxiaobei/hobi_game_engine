@@ -16,4 +16,10 @@ struct LocalTransform {
     Vec3 scale{1.0f, 1.0f, 1.0f};
 };
 
+// Renderer-neutral LOD dither fade. The ECS bridge mirrors this value into the
+// backend's per-instance LOD fade property; other backends may ignore it.
+struct RenderLodFade {
+    Vec4 value{1.0f, 1.0f, 0.0f, 0.0f};
+};
+
 } // namespace hbn

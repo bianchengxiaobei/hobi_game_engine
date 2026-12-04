@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "name": "MinimalController",
+  "clips": [
+    { "id": "idle", "asset": "guid:0123456789abcdef0123456789abcdef" },
+    { "id": "run", "asset": "guid:fedcba9876543210fedcba9876543210" },
+    { "id": "wave", "asset": "guid:11111111111111111111111111111111" }
+  ],
+  "parameters": [
+    { "name": "speed", "type": "float", "default": 0.0 },
+    { "name": "grounded", "type": "bool", "default": true },
+    { "name": "jump", "type": "trigger" }
+  ],
+  "layers": [
+    {
+      "name": "Base",
+      "additive": false,
+      "weight": 1.0,
+      "states": [
+        {
+          "name": "locomotion",
+          "blendTree": {
+            "mode": "Linear1D",
+            "parameterX": "speed",
+            "synchronizePhase": true,
+            "samples": [
+              { "clip": "idle", "x": 0.0 },
+              { "clip": "run", "x": 1.0 }
+            ]
+          }
+        }
+      ],
+      "transitions": [],
+      "defaultState": "locomotion"
+    },
+    {
+      "name": "UpperBody",
+      "additive": true,
+      "weight": 0.5,
+      "mask": "guid:22222222222222222222222222222222",
+      "states": [
+        { "name": "idle", "clip": "wave" }
+      ],
+      "transitions": [
+        {
+          "from": "idle",
+          "to": "idle",
+          "trigger": "End",
+          "conditions": [
+            { "parameter": "grounded", "op": "True" },
+            { "parameter": "speed", "op": "Less", "threshold": 0.1 }
+          ],
+          "fadeDuration": 0.2,
+          "fadeMode": "FixedDuration"
+        }
+      ],
+      "defaultState": "idle"
+    }
+  ]
+}

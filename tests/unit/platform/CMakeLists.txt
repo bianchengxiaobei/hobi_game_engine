@@ -77,6 +77,22 @@ if(WIN32)
                 HBN_SEH_PLUGIN="$<TARGET_FILE:hbn_seh_plugin>")
             add_dependencies(hbn_platform_tests hbn_seh_plugin)
         endif()
+        if(TARGET hbn_unauthorized_plugin)
+            target_compile_definitions(hbn_platform_tests PRIVATE
+                HBN_UNAUTHORIZED_PLUGIN="$<TARGET_FILE:hbn_unauthorized_plugin>")
+            add_dependencies(hbn_platform_tests hbn_unauthorized_plugin)
+        endif()
+        if(TARGET hbn_detach_crash_plugin)
+            target_compile_definitions(hbn_platform_tests PRIVATE
+                HBN_DETACH_CRASH_PLUGIN="$<TARGET_FILE:hbn_detach_crash_plugin>")
+            add_dependencies(hbn_platform_tests hbn_detach_crash_plugin)
+        endif()
+        if(TARGET hbn_dependency_plugin AND TARGET hbn_plugin_dependency)
+            target_compile_definitions(hbn_platform_tests PRIVATE
+                HBN_DEPENDENCY_PLUGIN="$<TARGET_FILE:hbn_dependency_plugin>"
+                HBN_PLUGIN_DEPENDENCY_DIR="$<TARGET_FILE_DIR:hbn_plugin_dependency>")
+            add_dependencies(hbn_platform_tests hbn_dependency_plugin hbn_plugin_dependency)
+        endif()
     endif()
 
     add_test(NAME hbn.platform.window COMMAND hbn_platform_smoke --frames=2)

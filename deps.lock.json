@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-03",
+  "updated": "2026-12-04",
   "policy": {
     "dev_mode": "HBN_USE_LOCAL_DEPS=ON uses HBN_*_ROOT cache variables",
     "ci_mode": "HBN_USE_LOCAL_DEPS=OFF fetches each module url at commit",
@@ -10,17 +10,18 @@
   "modules": {
     "ecs_graphics": {
       "url": "https://github.com/bianchengxiaobei/ecs_bgfx_render.git",
-      "ref": "main",
-      "commit": "2b3185931c992c6b308a5f0e2b0e3f33082e6bb6",
+      "ref": "modernization/rendering",
+      "commit": "bc9c0abe1d770400fe054a6531d8db6e2e05c3d4",
       "status": "pinned",
       "local_hint": "E:/Learn/ecs-graphics",
       "used_for": ["renderer", "ecs_core", "ecs_gpu"],
-      "license": "MIT"
+      "license": "MIT",
+      "notes": "P2 renderer baseline; PSO cache patch is on modernization/rendering-patches"
     },
     "parcel": {
       "url": "https://github.com/bianchengxiaobei/resource_manager.git",
       "ref": "main",
-      "commit": "a6e6cfd99339dd848b89430ebfdcf40e34443926",
+      "commit": "5723ae63a9e8b2725b6f5251f170fead90a117fb",
       "status": "pinned",
       "local_hint": "E:/Learn/Parcel",
       "used_for": ["asset", "scene", "pack"],
@@ -66,11 +67,12 @@
   "reference_only": {
     "renderer_upstream": {
       "url": "https://github.com/bianchengxiaobei/render_bgfx.git",
-      "ref": "master",
-      "commit": "be7e3b7a00d1911bcec523d3da8ddb464c1a6178",
+      "ref": "modernization/rendering",
+      "commit": "13e11caaff40d638a19cd21893c7a4c4611dc63e",
       "status": "reference",
       "optional_backend": "HBN_HDRP_ROOT",
-      "notes": "hdrp-bgfx 上游参考；设置 HBN_HDRP_ROOT 且 HBN_ECS_ROOT 为空时作为降级渲染后端引入，见 cmake/HdrpBgfx.cmake"
+      "local_hint": "E:/Learn/hdrp-bgfx",
+      "notes": "hdrp-bgfx 上游参考；P2 renderer baseline；PSO cache patch 位于 modernization/rendering-patches；设置 HBN_HDRP_ROOT 且 HBN_ECS_ROOT 为空时作为降级渲染后端引入，见 cmake/HdrpBgfx.cmake"
     }
   },
   "vendored": {

@@ -77,6 +77,40 @@ public enum Joint2DKind : byte
     Wheel
 }
 
+public enum PlanarLightShape : byte
+{
+    Freeform = 1,
+    Sprite = 2,
+    Point = 3,
+    Global = 4
+}
+
+public enum PlanarLightBlendMode : byte
+{
+    Additive,
+    Multiply,
+    Subtractive
+}
+
+public enum PlanarLightMaskChannel : byte
+{
+    None,
+    R,
+    G,
+    B,
+    A,
+    OneMinusR,
+    OneMinusG,
+    OneMinusB,
+    OneMinusA
+}
+
+public enum PlanarLightOverlapOperation : byte
+{
+    Additive,
+    AlphaBlend
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
 public struct WheeledVehicle2DWheel
 {
@@ -230,6 +264,7 @@ public struct RigidBody2D
     public float AngularDamping;
     public byte FixedRotation;
     public byte Enabled;
+    public byte Continuous;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -361,6 +396,162 @@ public unsafe struct WheeledVehicle2D
     }
 }
 
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public unsafe struct PlanarLight
+{
+    public PlanarLightShape Shape;
+    public Vector4 Color;
+    public float Intensity;
+    public float FalloffIntensity;
+    public float FalloffDistance;
+    public float PointInnerRadius;
+    public float PointOuterRadius;
+    public float PointInnerAngle;
+    public float PointOuterAngle;
+    public int ShapePointCount;
+    public fixed float ShapePath[512];
+    public Guid128 Cookie;
+    public int BlendStyle;
+    public int LightOrder;
+    public PlanarLightOverlapOperation OverlapOperation;
+    public byte UseNormalMap;
+    public float NormalMapDistance;
+    public byte ShadowsEnabled;
+    public float ShadowIntensity;
+    public float ShadowSoftness;
+    public float ShadowSoftnessFalloff;
+    public byte VolumetricEnabled;
+    public float VolumeIntensity;
+    public byte VolumetricShadows;
+    public float ShadowVolumeIntensity;
+    public int TargetSortingLayerCount;
+    public fixed int TargetSortingLayers[16];
+    public ushort LightLayerMask;
+    public byte Enabled;
+
+    public const int ShapePathPointCapacity = 256;
+
+    public Vector2 GetShapePathPoint(int index)
+    {
+        if (index < 0 || index >= ShapePointCount || index >= ShapePathPointCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (float* data = ShapePath)
+        {
+            return new Vector2(data[index * 2], data[index * 2 + 1]);
+        }
+    }
+
+    public void SetShapePathPoint(int index, Vector2 value)
+    {
+        if (index < 0 || index >= ShapePathPointCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (float* data = ShapePath)
+        {
+            data[index * 2] = value.X;
+            data[index * 2 + 1] = value.Y;
+        }
+    }
+
+    public const int TargetSortingLayerCapacity = 16;
+
+    public int GetTargetSortingLayer(int index)
+    {
+        if (index < 0 || index >= TargetSortingLayerCount || index >= TargetSortingLayerCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (int* data = TargetSortingLayers)
+        {
+            return data[index];
+        }
+    }
+
+    public void SetTargetSortingLayer(int index, int value)
+    {
+        if (index < 0 || index >= TargetSortingLayerCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (int* data = TargetSortingLayers)
+        {
+            data[index] = value;
+        }
+    }
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public unsafe struct PlanarShadowCaster
+{
+    public Guid128 Sprite;
+    public int ShapePointCount;
+    public fixed float ShapePath[512];
+    public float AlphaCutoff;
+    public byte CastsShadows;
+    public byte SelfShadows;
+    public int TargetSortingLayerCount;
+    public fixed int TargetSortingLayers[16];
+    public ushort LightLayerMask;
+    public byte Enabled;
+
+    public const int ShapePathPointCapacity = 256;
+
+    public Vector2 GetShapePathPoint(int index)
+    {
+        if (index < 0 || index >= ShapePointCount || index >= ShapePathPointCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (float* data = ShapePath)
+        {
+            return new Vector2(data[index * 2], data[index * 2 + 1]);
+        }
+    }
+
+    public void SetShapePathPoint(int index, Vector2 value)
+    {
+        if (index < 0 || index >= ShapePathPointCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (float* data = ShapePath)
+        {
+            data[index * 2] = value.X;
+            data[index * 2 + 1] = value.Y;
+        }
+    }
+
+    public const int TargetSortingLayerCapacity = 16;
+
+    public int GetTargetSortingLayer(int index)
+    {
+        if (index < 0 || index >= TargetSortingLayerCount || index >= TargetSortingLayerCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (int* data = TargetSortingLayers)
+        {
+            return data[index];
+        }
+    }
+
+    public void SetTargetSortingLayer(int index, int value)
+    {
+        if (index < 0 || index >= TargetSortingLayerCapacity)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        fixed (int* data = TargetSortingLayers)
+        {
+            data[index] = value;
+        }
+    }
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct PlanarLightSettings
+{
+    public byte Style0Enabled;
+    public PlanarLightBlendMode Style0BlendMode;
+    public PlanarLightMaskChannel Style0MaskChannel;
+    public byte Style1Enabled;
+    public PlanarLightBlendMode Style1BlendMode;
+    public PlanarLightMaskChannel Style1MaskChannel;
+    public byte Style2Enabled;
+    public PlanarLightBlendMode Style2BlendMode;
+    public PlanarLightMaskChannel Style2MaskChannel;
+    public byte Style3Enabled;
+    public PlanarLightBlendMode Style3BlendMode;
+    public PlanarLightMaskChannel Style3MaskChannel;
+}
+
 internal static class ComponentRegistry
 {
     public static uint IdOf<T>() where T : unmanaged
@@ -376,7 +567,20 @@ internal static class ComponentRegistry
         if (typeof(T) == typeof(Collider2D)) return 9;
         if (typeof(T) == typeof(Joint2D)) return 10;
         if (typeof(T) == typeof(WheeledVehicle2D)) return 11;
+        if (typeof(T) == typeof(PlanarLight)) return 33;
+        if (typeof(T) == typeof(PlanarShadowCaster)) return 34;
+        if (typeof(T) == typeof(PlanarLightSettings)) return 35;
         throw new NotSupportedException(
             $"script component type is not registered: {typeof(T).FullName}");
+    }
+
+    public static bool IsBridge<T>() where T : unmanaged
+    {
+        if (typeof(T) == typeof(Collider2D)) return true;
+        if (typeof(T) == typeof(WheeledVehicle2D)) return true;
+        if (typeof(T) == typeof(PlanarLight)) return true;
+        if (typeof(T) == typeof(PlanarShadowCaster)) return true;
+        if (typeof(T) == typeof(PlanarLightSettings)) return true;
+        return false;
     }
 }

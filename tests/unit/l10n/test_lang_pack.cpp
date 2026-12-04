@@ -3,6 +3,8 @@
 
 #include "lang_pack.hpp"
 
+#include "../../support/unique_temp_path.hpp"
+
 #include <parcel/assets/asset_codec.hpp>
 #include <parcel/assets/json.hpp>
 #include <parcel/assets/raw_file_asset.hpp>
@@ -229,7 +231,7 @@ hbn::lang_pack::BuildOptions MakeOptions(const Fixture& fixture) {
 } // namespace
 
 TEST_CASE("language pack builder preserves base addresses and GUIDs") {
-    const fs::path root = fs::temp_directory_path() / "hbn_lang_pack_builder";
+    const fs::path root = hbn::test::uniqueTempPath("hbn_lang_pack_builder");
     const Fixture fixture = CreateFixture(root);
     const hbn::lang_pack::BuildOptions options = MakeOptions(fixture);
 
@@ -368,7 +370,7 @@ TEST_CASE("language pack builder preserves base addresses and GUIDs") {
 }
 
 TEST_CASE("language pack builder rejects missing localized sources") {
-    const fs::path root = fs::temp_directory_path() / "hbn_lang_pack_builder_missing";
+    const fs::path root = hbn::test::uniqueTempPath("hbn_lang_pack_builder_missing");
     const Fixture fixture = CreateFixture(root);
     hbn::lang_pack::BuildOptions options = MakeOptions(fixture);
     WriteText(fixture.resources, R"({
@@ -388,7 +390,7 @@ TEST_CASE("language pack builder rejects missing localized sources") {
 }
 
 TEST_CASE("language pack builder rejects invalid translation metadata") {
-    const fs::path root = fs::temp_directory_path() / "hbn_lang_pack_builder_metadata";
+    const fs::path root = hbn::test::uniqueTempPath("hbn_lang_pack_builder_metadata");
     const Fixture fixture = CreateFixture(root);
     hbn::lang_pack::BuildOptions options = MakeOptions(fixture);
     WriteText(fixture.root / "localization" / "en.json", R"({"hello": 1})");

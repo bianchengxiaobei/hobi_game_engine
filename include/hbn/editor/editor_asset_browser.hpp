@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@ struct EditorAssetView {
     // Source .spritesheet address for a generated sprite sub-asset. Empty for
     // assets that are not part of a sprite sheet.
     std::string sheet;
+    std::size_t variantCount = 0;
 };
 
 struct EditorDependencyNode {
@@ -64,7 +66,14 @@ class EditorAssetBrowser {
     static std::vector<EditorAssetView> scanVfxAssets(std::string_view root);
     static std::vector<EditorAssetView> scanSpriteSheetAssets(std::string_view root);
     static std::vector<EditorAssetView> scanVideoAssets(std::string_view root);
+    // Scans source `.timeline.json` documents so the asset manifest exposes them
+    // to the Timeline editor even when Parcel has not imported them yet.
+    static std::vector<EditorAssetView> scanTimelineAssets(std::string_view root);
+    // Packaged `.timeline.json` files are imported as TextAsset; promote those
+    // manifest entries so the browser displays and opens them as Timelines.
+    static void promoteTimelineAssets(std::vector<hbn::asset::AssetInfo>& assets);
     void addSourceSpriteSheets(std::string_view root);
+    void setVariantCounts(std::map<std::string, std::size_t> counts);
     [[nodiscard]] static std::string sheetAddress(std::string_view address);
 
   private:
@@ -72,6 +81,7 @@ class EditorAssetBrowser {
     hbn::asset::AssetService service_;
     hbn::asset::AssetConfig config_;
     std::vector<hbn::asset::AssetInfo> assets_;
+    std::map<std::string, std::size_t> variantCounts_;
     std::string filter_;
     std::string selectedAddress_;
     std::string error_;

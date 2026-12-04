@@ -1,0 +1,1 @@
+{"cmd":"entity.create","args":{"name":"ScriptedCube","position":[1.6,0,0],"components":{"Script":{"className":"Game.Scripts.SpinScript"}}}}

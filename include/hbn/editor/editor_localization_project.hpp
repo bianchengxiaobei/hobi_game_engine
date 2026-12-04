@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -40,6 +41,57 @@ struct LocalizationValidation {
     bool usageScanned = false;
 };
 
+enum class LocalizationResourceType : std::uint8_t {
+    Image,
+    Font,
+    Audio,
+    Timeline,
+};
+
+enum class LocalizationResourceStatus : std::uint8_t {
+    Ok,
+    Missing,
+    Fallback,
+    UnknownType,
+    MissingDefault,
+};
+
+struct LocalizationResourceRow {
+    std::string address;
+    LocalizationResourceType type = LocalizationResourceType::Image;
+    std::string typeName;
+    std::string defaultSource;
+    std::vector<std::string> sources;
+    std::vector<LocalizationResourceStatus> statuses;
+};
+
+struct LocalizationResourceValidation {
+    std::size_t missingDefaults = 0;
+    std::size_t missingSources = 0;
+    std::size_t fallbackSources = 0;
+    std::size_t unknownTypes = 0;
+    std::size_t missingAddresses = 0;
+};
+
+struct LocalizationBuildOptions {
+    std::string toolPath = "hbn_lang_pack";
+    std::string basePackage;
+    std::string outputRoot;
+    std::string sourceRoot;
+    std::string catalogFile;
+    std::string target = "windows";
+    std::string package;
+    std::string name;
+    std::string version;
+    std::string engine;
+    std::string fallback;
+    std::string baseUrl;
+    int jobs = 1;
+    bool force = true;
+};
+
+using LocalizationAddressLookup = std::function<bool(std::string_view address)>;
+
 /// Main-thread localization project backed by `localization/catalog.json` and
 /// `localization/<locale>.json`. Rows are sorted by key; pointers/spans returned
 /// from the project are invalidated by the next mutation.
@@ -77,6 +129,16 @@ class LocalizationProject {
     bool save(std::string* error = nullptr);
     bool scanRmlUsage(std::string_view root, std::string* error = nullptr);
     bool validate(LocalizationValidation& validation) const;
+
+    bool loadResources(std::string_view sourceRoot, std::string* error = nullptr);
+    bool saveResources(std::string* error = nullptr);
+    [[nodiscard]] std::span<const LocalizationResourceRow> resources() const noexcept;
+    [[nodiscard]] bool resourcesLoaded() const noexcept;
+    bool validateResources(LocalizationResourceValidation& validation,
+                           const LocalizationAddressLookup& addressExists = {}) const;
+    [[nodiscard]] std::string buildCommand(std::string_view locale,
+                                           const LocalizationBuildOptions& options,
+                                           std::string* error = nullptr) const;
 
     [[nodiscard]] bool dirty() const noexcept;
     [[nodiscard]] bool usageScanned() const noexcept;

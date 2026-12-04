@@ -149,6 +149,66 @@ struct WheeledVehicle2DBridge {
     std::uint8_t enabled;
 };
 
+struct PlanarLightBridge {
+    PlanarLightShape shape;
+    Vec4 color;
+    float intensity;
+    float falloffIntensity;
+    float falloffDistance;
+    float pointInnerRadius;
+    float pointOuterRadius;
+    float pointInnerAngle;
+    float pointOuterAngle;
+    std::int32_t shapePointCount;
+    Vec2 shapePath[256];
+    asset::AssetGuid cookie;
+    std::int32_t blendStyle;
+    std::int32_t lightOrder;
+    PlanarLightOverlapOperation overlapOperation;
+    std::uint8_t useNormalMap;
+    float normalMapDistance;
+    std::uint8_t shadowsEnabled;
+    float shadowIntensity;
+    float shadowSoftness;
+    float shadowSoftnessFalloff;
+    std::uint8_t volumetricEnabled;
+    float volumeIntensity;
+    std::uint8_t volumetricShadows;
+    float shadowVolumeIntensity;
+    std::int32_t targetSortingLayerCount;
+    std::int32_t targetSortingLayers[16];
+    std::uint16_t lightLayerMask;
+    std::uint8_t enabled;
+};
+
+struct PlanarShadowCasterBridge {
+    asset::AssetGuid sprite;
+    std::int32_t shapePointCount;
+    Vec2 shapePath[256];
+    float alphaCutoff;
+    std::uint8_t castsShadows;
+    std::uint8_t selfShadows;
+    std::int32_t targetSortingLayerCount;
+    std::int32_t targetSortingLayers[16];
+    std::uint16_t lightLayerMask;
+    std::uint8_t enabled;
+};
+
+struct PlanarLightSettingsBridge {
+    std::uint8_t style0Enabled;
+    PlanarLightBlendMode style0BlendMode;
+    PlanarLightMaskChannel style0MaskChannel;
+    std::uint8_t style1Enabled;
+    PlanarLightBlendMode style1BlendMode;
+    PlanarLightMaskChannel style1MaskChannel;
+    std::uint8_t style2Enabled;
+    PlanarLightBlendMode style2BlendMode;
+    PlanarLightMaskChannel style2MaskChannel;
+    std::uint8_t style3Enabled;
+    PlanarLightBlendMode style3BlendMode;
+    PlanarLightMaskChannel style3MaskChannel;
+};
+
 int componentGetCollider2D(hbn::World& world, const std::uint64_t entity,
                              void* data, const std::size_t capacity) {
     if (data == nullptr || capacity != sizeof(Collider2DBridge)) {
@@ -174,10 +234,8 @@ int componentGetCollider2D(hbn::World& world, const std::uint64_t entity,
     out.layer = component->layer;
     out.mask = component->mask;
     out.oneWay = static_cast<std::uint8_t>(component->oneWay ? 1 : 0);
-    out.pointCount = static_cast<std::int32_t>(
-        std::min<std::size_t>(component->points.size(), 256U));
-    std::copy_n(component->points.begin(),
-                static_cast<std::size_t>(out.pointCount), out.points);
+    out.pointCount = static_cast<std::int32_t>(std::min<std::size_t>(component->points.size(), 256U));
+    std::copy_n(component->points.begin(), static_cast<std::size_t>(out.pointCount), out.points);
     std::memcpy(data, &out, sizeof(out));
     return 1;
 }
@@ -197,7 +255,6 @@ int componentSetCollider2D(hbn::World& world, const std::uint64_t entity,
     }
     Collider2DBridge in{};
     std::memcpy(&in, data, sizeof(in));
-    const std::int32_t pointCount = std::clamp(in.pointCount, 0, 256);
     component->shape = in.shape;
     component->size = in.size;
     component->radius = in.radius;
@@ -209,8 +266,8 @@ int componentSetCollider2D(hbn::World& world, const std::uint64_t entity,
     component->layer = in.layer;
     component->mask = in.mask;
     component->oneWay = in.oneWay != 0;
-    component->points.assign(in.points,
-                                        in.points + pointCount);
+    const std::int32_t pointCount = std::clamp(in.pointCount, 0, 256);
+    component->points.assign(in.points, in.points + pointCount);
     return 1;
 }
 
@@ -295,6 +352,222 @@ int componentSetWheeledVehicle2D(hbn::World& world, const std::uint64_t entity,
     return 1;
 }
 
+int componentGetPlanarLight(hbn::World& world, const std::uint64_t entity,
+                             void* data, const std::size_t capacity) {
+    if (data == nullptr || capacity != sizeof(PlanarLightBridge)) {
+        return 0;
+    }
+    const entt::entity handle = world.lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    const auto* component = world.registry().try_get<hbn::PlanarLight>(handle);
+    if (component == nullptr) {
+        return 0;
+    }
+    PlanarLightBridge out{};
+    out.shape = component->shape;
+    out.color = component->color;
+    out.intensity = component->intensity;
+    out.falloffIntensity = component->falloffIntensity;
+    out.falloffDistance = component->falloffDistance;
+    out.pointInnerRadius = component->pointInnerRadius;
+    out.pointOuterRadius = component->pointOuterRadius;
+    out.pointInnerAngle = component->pointInnerAngle;
+    out.pointOuterAngle = component->pointOuterAngle;
+    out.cookie = component->cookie;
+    out.blendStyle = component->blendStyle;
+    out.lightOrder = component->lightOrder;
+    out.overlapOperation = component->overlapOperation;
+    out.useNormalMap = static_cast<std::uint8_t>(component->useNormalMap ? 1 : 0);
+    out.normalMapDistance = component->normalMapDistance;
+    out.shadowsEnabled = static_cast<std::uint8_t>(component->shadowsEnabled ? 1 : 0);
+    out.shadowIntensity = component->shadowIntensity;
+    out.shadowSoftness = component->shadowSoftness;
+    out.shadowSoftnessFalloff = component->shadowSoftnessFalloff;
+    out.volumetricEnabled = static_cast<std::uint8_t>(component->volumetricEnabled ? 1 : 0);
+    out.volumeIntensity = component->volumeIntensity;
+    out.volumetricShadows = static_cast<std::uint8_t>(component->volumetricShadows ? 1 : 0);
+    out.shadowVolumeIntensity = component->shadowVolumeIntensity;
+    out.lightLayerMask = component->lightLayerMask;
+    out.enabled = static_cast<std::uint8_t>(component->enabled ? 1 : 0);
+    out.shapePointCount = static_cast<std::int32_t>(std::min<std::size_t>(component->shapePath.size(), 256U));
+    std::copy_n(component->shapePath.begin(), static_cast<std::size_t>(out.shapePointCount), out.shapePath);
+    out.targetSortingLayerCount = static_cast<std::int32_t>(std::min<std::size_t>(static_cast<std::size_t>(component->targetSortingLayerCount), 16U));
+    std::copy_n(component->targetSortingLayers.begin(), static_cast<std::size_t>(out.targetSortingLayerCount), out.targetSortingLayers);
+    std::memcpy(data, &out, sizeof(out));
+    return 1;
+}
+
+int componentSetPlanarLight(hbn::World& world, const std::uint64_t entity,
+                             const void* data, const std::size_t capacity) {
+    if (data == nullptr || capacity != sizeof(PlanarLightBridge)) {
+        return 0;
+    }
+    const entt::entity handle = world.lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    auto* component = world.registry().try_get<hbn::PlanarLight>(handle);
+    if (component == nullptr) {
+        return 0;
+    }
+    PlanarLightBridge in{};
+    std::memcpy(&in, data, sizeof(in));
+    component->shape = in.shape;
+    component->color = in.color;
+    component->intensity = in.intensity;
+    component->falloffIntensity = in.falloffIntensity;
+    component->falloffDistance = in.falloffDistance;
+    component->pointInnerRadius = in.pointInnerRadius;
+    component->pointOuterRadius = in.pointOuterRadius;
+    component->pointInnerAngle = in.pointInnerAngle;
+    component->pointOuterAngle = in.pointOuterAngle;
+    component->cookie = in.cookie;
+    component->blendStyle = in.blendStyle;
+    component->lightOrder = in.lightOrder;
+    component->overlapOperation = in.overlapOperation;
+    component->useNormalMap = in.useNormalMap != 0;
+    component->normalMapDistance = in.normalMapDistance;
+    component->shadowsEnabled = in.shadowsEnabled != 0;
+    component->shadowIntensity = in.shadowIntensity;
+    component->shadowSoftness = in.shadowSoftness;
+    component->shadowSoftnessFalloff = in.shadowSoftnessFalloff;
+    component->volumetricEnabled = in.volumetricEnabled != 0;
+    component->volumeIntensity = in.volumeIntensity;
+    component->volumetricShadows = in.volumetricShadows != 0;
+    component->shadowVolumeIntensity = in.shadowVolumeIntensity;
+    component->lightLayerMask = in.lightLayerMask;
+    component->enabled = in.enabled != 0;
+    const std::int32_t shapePointCount = std::clamp(in.shapePointCount, 0, 256);
+    component->shapePath.assign(in.shapePath, in.shapePath + shapePointCount);
+    const std::int32_t targetSortingLayerCount = std::clamp(in.targetSortingLayerCount, 0, 16);
+    std::fill(component->targetSortingLayers.begin(), component->targetSortingLayers.end(), 0);
+    std::copy_n(in.targetSortingLayers, static_cast<std::size_t>(targetSortingLayerCount),
+                component->targetSortingLayers.begin());
+    component->targetSortingLayerCount = static_cast<decltype(component->targetSortingLayerCount)>(targetSortingLayerCount);
+    return 1;
+}
+
+int componentGetPlanarShadowCaster(hbn::World& world, const std::uint64_t entity,
+                             void* data, const std::size_t capacity) {
+    if (data == nullptr || capacity != sizeof(PlanarShadowCasterBridge)) {
+        return 0;
+    }
+    const entt::entity handle = world.lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    const auto* component = world.registry().try_get<hbn::PlanarShadowCaster>(handle);
+    if (component == nullptr) {
+        return 0;
+    }
+    PlanarShadowCasterBridge out{};
+    out.sprite = component->sprite;
+    out.alphaCutoff = component->alphaCutoff;
+    out.castsShadows = static_cast<std::uint8_t>(component->castsShadows ? 1 : 0);
+    out.selfShadows = static_cast<std::uint8_t>(component->selfShadows ? 1 : 0);
+    out.lightLayerMask = component->lightLayerMask;
+    out.enabled = static_cast<std::uint8_t>(component->enabled ? 1 : 0);
+    out.shapePointCount = static_cast<std::int32_t>(std::min<std::size_t>(component->shapePath.size(), 256U));
+    std::copy_n(component->shapePath.begin(), static_cast<std::size_t>(out.shapePointCount), out.shapePath);
+    out.targetSortingLayerCount = static_cast<std::int32_t>(std::min<std::size_t>(static_cast<std::size_t>(component->targetSortingLayerCount), 16U));
+    std::copy_n(component->targetSortingLayers.begin(), static_cast<std::size_t>(out.targetSortingLayerCount), out.targetSortingLayers);
+    std::memcpy(data, &out, sizeof(out));
+    return 1;
+}
+
+int componentSetPlanarShadowCaster(hbn::World& world, const std::uint64_t entity,
+                             const void* data, const std::size_t capacity) {
+    if (data == nullptr || capacity != sizeof(PlanarShadowCasterBridge)) {
+        return 0;
+    }
+    const entt::entity handle = world.lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    auto* component = world.registry().try_get<hbn::PlanarShadowCaster>(handle);
+    if (component == nullptr) {
+        return 0;
+    }
+    PlanarShadowCasterBridge in{};
+    std::memcpy(&in, data, sizeof(in));
+    component->sprite = in.sprite;
+    component->alphaCutoff = in.alphaCutoff;
+    component->castsShadows = in.castsShadows != 0;
+    component->selfShadows = in.selfShadows != 0;
+    component->lightLayerMask = in.lightLayerMask;
+    component->enabled = in.enabled != 0;
+    const std::int32_t shapePointCount = std::clamp(in.shapePointCount, 0, 256);
+    component->shapePath.assign(in.shapePath, in.shapePath + shapePointCount);
+    const std::int32_t targetSortingLayerCount = std::clamp(in.targetSortingLayerCount, 0, 16);
+    std::fill(component->targetSortingLayers.begin(), component->targetSortingLayers.end(), 0);
+    std::copy_n(in.targetSortingLayers, static_cast<std::size_t>(targetSortingLayerCount),
+                component->targetSortingLayers.begin());
+    component->targetSortingLayerCount = static_cast<decltype(component->targetSortingLayerCount)>(targetSortingLayerCount);
+    return 1;
+}
+
+int componentGetPlanarLightSettings(hbn::World& world, const std::uint64_t entity,
+                             void* data, const std::size_t capacity) {
+    if (data == nullptr || capacity != sizeof(PlanarLightSettingsBridge)) {
+        return 0;
+    }
+    const entt::entity handle = world.lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    const auto* component = world.registry().try_get<hbn::PlanarLightSettings>(handle);
+    if (component == nullptr) {
+        return 0;
+    }
+    PlanarLightSettingsBridge out{};
+    out.style0Enabled = static_cast<std::uint8_t>(component->styles[0].enabled ? 1 : 0);
+    out.style0BlendMode = component->styles[0].blendMode;
+    out.style0MaskChannel = component->styles[0].maskChannel;
+    out.style1Enabled = static_cast<std::uint8_t>(component->styles[1].enabled ? 1 : 0);
+    out.style1BlendMode = component->styles[1].blendMode;
+    out.style1MaskChannel = component->styles[1].maskChannel;
+    out.style2Enabled = static_cast<std::uint8_t>(component->styles[2].enabled ? 1 : 0);
+    out.style2BlendMode = component->styles[2].blendMode;
+    out.style2MaskChannel = component->styles[2].maskChannel;
+    out.style3Enabled = static_cast<std::uint8_t>(component->styles[3].enabled ? 1 : 0);
+    out.style3BlendMode = component->styles[3].blendMode;
+    out.style3MaskChannel = component->styles[3].maskChannel;
+    std::memcpy(data, &out, sizeof(out));
+    return 1;
+}
+
+int componentSetPlanarLightSettings(hbn::World& world, const std::uint64_t entity,
+                             const void* data, const std::size_t capacity) {
+    if (data == nullptr || capacity != sizeof(PlanarLightSettingsBridge)) {
+        return 0;
+    }
+    const entt::entity handle = world.lookup(hbn::PersistentId(entity));
+    if (handle == entt::null) {
+        return 0;
+    }
+    auto* component = world.registry().try_get<hbn::PlanarLightSettings>(handle);
+    if (component == nullptr) {
+        return 0;
+    }
+    PlanarLightSettingsBridge in{};
+    std::memcpy(&in, data, sizeof(in));
+    component->styles[0].enabled = in.style0Enabled != 0;
+    component->styles[0].blendMode = in.style0BlendMode;
+    component->styles[0].maskChannel = in.style0MaskChannel;
+    component->styles[1].enabled = in.style1Enabled != 0;
+    component->styles[1].blendMode = in.style1BlendMode;
+    component->styles[1].maskChannel = in.style1MaskChannel;
+    component->styles[2].enabled = in.style2Enabled != 0;
+    component->styles[2].blendMode = in.style2BlendMode;
+    component->styles[2].maskChannel = in.style2MaskChannel;
+    component->styles[3].enabled = in.style3Enabled != 0;
+    component->styles[3].blendMode = in.style3BlendMode;
+    component->styles[3].maskChannel = in.style3MaskChannel;
+    return 1;
+}
+
 } // namespace
 
 int componentHas(hbn::World& world, const std::uint64_t entity, const ComponentType type) {
@@ -321,6 +594,12 @@ int componentHas(hbn::World& world, const std::uint64_t entity, const ComponentT
         return componentHasImpl<hbn::Joint2D>(world, entity);
     case ComponentType::WheeledVehicle2D:
         return componentHasNonPodImpl<hbn::WheeledVehicle2D>(world, entity);
+    case ComponentType::PlanarLight:
+        return componentHasNonPodImpl<hbn::PlanarLight>(world, entity);
+    case ComponentType::PlanarShadowCaster:
+        return componentHasNonPodImpl<hbn::PlanarShadowCaster>(world, entity);
+    case ComponentType::PlanarLightSettings:
+        return componentHasNonPodImpl<hbn::PlanarLightSettings>(world, entity);
     }
     return 0;
 }
@@ -350,6 +629,12 @@ int componentGet(hbn::World& world, const std::uint64_t entity, const ComponentT
         return componentGetImpl<hbn::Joint2D>(world, entity, data, capacity);
     case ComponentType::WheeledVehicle2D:
         return componentGetWheeledVehicle2D(world, entity, data, capacity);
+    case ComponentType::PlanarLight:
+        return componentGetPlanarLight(world, entity, data, capacity);
+    case ComponentType::PlanarShadowCaster:
+        return componentGetPlanarShadowCaster(world, entity, data, capacity);
+    case ComponentType::PlanarLightSettings:
+        return componentGetPlanarLightSettings(world, entity, data, capacity);
     }
     return 0;
 }
@@ -379,6 +664,12 @@ int componentSet(hbn::World& world, const std::uint64_t entity, const ComponentT
         return componentSetImpl<hbn::Joint2D>(world, entity, data, capacity);
     case ComponentType::WheeledVehicle2D:
         return componentSetWheeledVehicle2D(world, entity, data, capacity);
+    case ComponentType::PlanarLight:
+        return componentSetPlanarLight(world, entity, data, capacity);
+    case ComponentType::PlanarShadowCaster:
+        return componentSetPlanarShadowCaster(world, entity, data, capacity);
+    case ComponentType::PlanarLightSettings:
+        return componentSetPlanarLightSettings(world, entity, data, capacity);
     }
     return 0;
 }
@@ -408,6 +699,12 @@ int componentAdd(hbn::World& world, const std::uint64_t entity, const ComponentT
         return componentAddImpl<hbn::Joint2D>(world, entity, data, capacity);
     case ComponentType::WheeledVehicle2D:
         return 0;
+    case ComponentType::PlanarLight:
+        return 0;
+    case ComponentType::PlanarShadowCaster:
+        return 0;
+    case ComponentType::PlanarLightSettings:
+        return 0;
     }
     return 0;
 }
@@ -435,6 +732,12 @@ int componentRemove(hbn::World& world, const std::uint64_t entity, const Compone
     case ComponentType::Joint2D:
         return componentRemoveImpl<hbn::Joint2D>(world, entity);
     case ComponentType::WheeledVehicle2D:
+        return 0;
+    case ComponentType::PlanarLight:
+        return 0;
+    case ComponentType::PlanarShadowCaster:
+        return 0;
+    case ComponentType::PlanarLightSettings:
         return 0;
     }
     return 0;
@@ -464,6 +767,12 @@ std::size_t componentCount(hbn::World& world, const ComponentType type) {
         return componentCountImpl<hbn::Joint2D>(world);
     case ComponentType::WheeledVehicle2D:
         return componentCountImpl<hbn::WheeledVehicle2D>(world);
+    case ComponentType::PlanarLight:
+        return componentCountImpl<hbn::PlanarLight>(world);
+    case ComponentType::PlanarShadowCaster:
+        return componentCountImpl<hbn::PlanarShadowCaster>(world);
+    case ComponentType::PlanarLightSettings:
+        return componentCountImpl<hbn::PlanarLightSettings>(world);
     }
     return 0;
 }
@@ -493,6 +802,12 @@ std::size_t componentQuery(hbn::World& world, const ComponentType type,
         return componentQueryImpl<hbn::Joint2D>(world, outEntities, capacity);
     case ComponentType::WheeledVehicle2D:
         return componentQueryImpl<hbn::WheeledVehicle2D>(world, outEntities, capacity);
+    case ComponentType::PlanarLight:
+        return componentQueryImpl<hbn::PlanarLight>(world, outEntities, capacity);
+    case ComponentType::PlanarShadowCaster:
+        return componentQueryImpl<hbn::PlanarShadowCaster>(world, outEntities, capacity);
+    case ComponentType::PlanarLightSettings:
+        return componentQueryImpl<hbn::PlanarLightSettings>(world, outEntities, capacity);
     }
     return 0;
 }

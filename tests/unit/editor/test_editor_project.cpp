@@ -152,6 +152,27 @@ TEST_CASE("editor project loads defaults and checks paths") {
     std::filesystem::remove_all(directory, fsError);
 }
 
+TEST_CASE("editor project loads from a project directory") {
+    const std::filesystem::path directory = testDirectory("directory");
+    writeText(directory / "hobi.project.json", R"json({
+        "schema": 1,
+        "name": "directory-demo",
+        "version": "2.0.0",
+        "scene": "scenes/main.hbnscene",
+        "assets": {"source": "Assets", "package": "directory-demo"}
+    })json");
+
+    hbn::editor::ProjectConfig config;
+    std::string error;
+    REQUIRE_MESSAGE(config.load(directory.string(), &error), error);
+    CHECK(config.name == "directory-demo");
+    CHECK(config.projectFile == (directory / "hobi.project.json").lexically_normal().string());
+    CHECK(config.projectRoot == directory.lexically_normal().string());
+
+    std::error_code fsError;
+    std::filesystem::remove_all(directory, fsError);
+}
+
 TEST_CASE("editor project loads and saves asset import settings") {
     const std::filesystem::path directory = testDirectory("asset-import");
     std::error_code fsError;
@@ -447,6 +468,30 @@ TEST_CASE("editor toolchain loads and discovers the file next to the executable"
     error.clear();
     CHECK_FALSE(config.load((directory / "missing-game.json").string(), &error));
     CHECK(errorContains(error, "game"));
+
+    writeText(directory / "bad-renderer.json", R"json({
+        "schema": 1,
+        "engineVersion": "0.1.0",
+        "buildDir": "E:/hobi/build",
+        "game": "E:/hobi/build/game.exe",
+        "renderer": "unknown"
+    })json");
+    error.clear();
+    CHECK_FALSE(config.load((directory / "bad-renderer.json").string(), &error));
+    CHECK(errorContains(error, "unsupported toolchain renderer"));
+
+    writeText(directory / "partial-scripting.json", R"json({
+        "schema": 1,
+        "engineVersion": "0.1.0",
+        "buildDir": "E:/hobi/build",
+        "game": "E:/hobi/build/game.exe",
+        "scripting": {
+            "bootstrap": "E:/hobi/build/Hobi.Scripting.dll"
+        }
+    })json");
+    error.clear();
+    CHECK_FALSE(config.load((directory / "partial-scripting.json").string(), &error));
+    CHECK(errorContains(error, "configured together"));
 
     std::error_code fsError;
     std::filesystem::remove_all(directory, fsError);

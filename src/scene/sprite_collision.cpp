@@ -402,43 +402,61 @@ bool buildSpriteCollisionMesh(const asset::SpriteView& view, const SpriteRendere
         return fail(error, "sprite has an invalid target size");
     }
 
-    std::vector<Vec2> sourcePoints = view.physicsShape;
-    if (sourcePoints.empty()) {
-        sourcePoints = {Vec2{0.0F, 0.0F}, Vec2{1.0F, 0.0F}, Vec2{1.0F, 1.0F}, Vec2{0.0F, 1.0F}};
-    } else if (sourcePoints.size() < 3U) {
-        return fail(error, "sprite physics shape requires at least three points");
+    std::vector<std::vector<Vec2>> sourceShapes;
+    if (!view.physicsShapes.empty()) {
+        sourceShapes = view.physicsShapes;
+    } else if (!view.physicsShape.empty()) {
+        sourceShapes.push_back(view.physicsShape);
+    } else {
+        sourceShapes.push_back(
+            {Vec2{0.0F, 0.0F}, Vec2{1.0F, 0.0F}, Vec2{1.0F, 1.0F}, Vec2{0.0F, 1.0F}});
     }
-
-    std::vector<Vec2> localPoints;
-    localPoints.reserve(sourcePoints.size());
-    for (const Vec2& point : sourcePoints) {
-        if (!std::isfinite(point.x) || !std::isfinite(point.y) || point.x < 0.0F ||
-            point.x > 1.0F || point.y < 0.0F || point.y > 1.0F) {
-            return fail(error, "sprite physics shape points must be normalized to [0, 1]");
+    if (sourceShapes.size() > kMaxSpritePhysicsShapes) {
+        return fail(error, "sprite has too many physics shapes");
+    }
+    for (std::size_t shapeIndex = 0; shapeIndex < sourceShapes.size(); ++shapeIndex) {
+        if (sourceShapes[shapeIndex].size() < 3U) {
+            return fail(error, "sprite physics shape " + std::to_string(shapeIndex) +
+                                   " requires at least three points");
         }
-        localPoints.push_back(
-            localPoint(point, view.pivot, targetSize, renderer.flipX, renderer.flipY));
-    }
-
-    SpritePhysicsShapeInfo shapeInfo;
-    if (!inspectSpritePhysicsShape(sourcePoints, shapeInfo, error)) {
-        return false;
-    }
-    std::vector<Vec2> contour;
-    std::vector<std::uint32_t> indices;
-    if (!triangulate(localPoints, indices, error, &contour)) {
-        return false;
     }
 
     collision = {};
     collision.mesh = renderer.sprite;
     collision.revision = revision;
     collision.settings.doubleSided = true;
-    collision.vertices.reserve(contour.size());
-    for (const Vec2& point : contour) {
-        collision.vertices.push_back(Vec3{point.x, point.y, 0.0F});
+    for (std::size_t shapeIndex = 0; shapeIndex < sourceShapes.size(); ++shapeIndex) {
+        const std::vector<Vec2>& sourcePoints = sourceShapes[shapeIndex];
+        std::vector<Vec2> localPoints;
+        localPoints.reserve(sourcePoints.size());
+        for (const Vec2& point : sourcePoints) {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y) || point.x < 0.0F ||
+                point.x > 1.0F || point.y < 0.0F || point.y > 1.0F) {
+                return fail(error, "sprite physics shape points must be normalized to [0, 1]");
+            }
+            localPoints.push_back(
+                localPoint(point, view.pivot, targetSize, renderer.flipX, renderer.flipY));
+        }
+
+        SpritePhysicsShapeInfo shapeInfo;
+        if (!inspectSpritePhysicsShape(sourcePoints, shapeInfo, error)) {
+            return false;
+        }
+        std::vector<Vec2> contour;
+        std::vector<std::uint32_t> indices;
+        if (!triangulate(localPoints, indices, error, &contour)) {
+            return false;
+        }
+        const std::uint32_t vertexOffset = static_cast<std::uint32_t>(collision.vertices.size());
+        collision.vertices.reserve(collision.vertices.size() + contour.size());
+        for (const Vec2& point : contour) {
+            collision.vertices.push_back(Vec3{point.x, point.y, 0.0F});
+        }
+        collision.indices.reserve(collision.indices.size() + indices.size());
+        for (const std::uint32_t index : indices) {
+            collision.indices.push_back(vertexOffset + index);
+        }
     }
-    collision.indices = std::move(indices);
     return true;
 }
 

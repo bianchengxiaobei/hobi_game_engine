@@ -91,6 +91,10 @@ class EditorSpriteEditor {
     bool setSelectedBorder(Vec4 border, std::string* error = nullptr);
     bool setSelectedOutline(std::vector<Vec2> points, std::string* error = nullptr);
     bool setSelectedPhysicsShape(std::vector<Vec2> points, std::string* error = nullptr);
+    bool setSelectedPhysicsShapes(std::vector<std::vector<Vec2>> shapes,
+                                  std::string* error = nullptr);
+    bool simplifySelectedPhysicsShape(float tolerance, std::size_t maxPoints = 256,
+                                      std::string* error = nullptr);
     bool generateSelectedOutlineFromAlpha(std::uint8_t alphaThreshold, float tolerance,
                                           std::size_t maxPoints = 256,
                                           std::string* error = nullptr,
@@ -99,6 +103,9 @@ class EditorSpriteEditor {
                                                std::size_t maxPoints = 256,
                                                std::string* error = nullptr,
                                                std::size_t componentIndex = 0);
+    bool generateSelectedPhysicsShapesFromAlpha(std::uint8_t alphaThreshold, float tolerance,
+                                                std::size_t maxPoints = 256,
+                                                std::string* error = nullptr);
     bool addSelectedOutlinePoint(Vec2 point, std::string* error = nullptr);
     bool addSelectedPhysicsPoint(Vec2 point, std::string* error = nullptr);
     bool moveSelectedOutlinePoint(std::size_t index, Vec2 point, std::string* error = nullptr);

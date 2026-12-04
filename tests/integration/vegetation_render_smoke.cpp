@@ -48,6 +48,7 @@ struct Options {
     hbn::render::RenderBackend backend = hbn::render::RenderBackend::Auto;
     int frames = kDefaultFrames;
     bool requireDevice = false;
+    bool instanced = false;
     std::string screenshotPath = "hbn_vegetation_render_smoke.png";
     std::string goldenPath;
     hbn::test::GoldenCompareOptions goldenOptions;
@@ -78,6 +79,8 @@ bool parseOptions(const int argc, char** argv, Options& options) {
         }
         if (std::strcmp(argv[index], "--require-device") == 0) {
             options.requireDevice = true;
+        } else if (std::strcmp(argv[index], "--instanced") == 0) {
+            options.instanced = true;
         } else if (std::strncmp(argv[index], "--backend=", 10) == 0) {
             const std::string_view name(argv[index] + 10);
             if (name == "d3d11") {
@@ -477,10 +480,17 @@ int main(int argc, char** argv) {
 
     hbn::vegetation::VegetationChunkRenderSystem vegetation;
     hbn::vegetation::VegetationRenderConfig renderConfig;
-    renderConfig.lodDistances = {40.0f, 70.0f};
+    // Instanced instances select LOD from their own position; the near chunk's
+    // first instance stays inside 50 m and the far chunk's starts outside it.
+    renderConfig.lodDistances =
+        options.instanced ? std::vector<float>{50.0f, 70.0f} : std::vector<float>{40.0f, 70.0f};
     renderConfig.drawDistance = 200.0f;
     renderConfig.hysteresis = 0.0f;
     renderConfig.maxMeshBuildsPerUpdate = 16;
+    renderConfig.instancing = options.instanced;
+    if (options.instanced) {
+        renderConfig.lodFadeSeconds = 0.25f;
+    }
     if (!vegetation.initialize(assets, makeGuid(0xE0), grassMaterial, renderConfig, &error)) {
         window.shutdown();
         hbg::log::shutdown();
@@ -524,10 +534,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "vegetation smoke: expected near=lod0 far=lod1\n");
         return 1;
     }
-    if (vegetation.stats().visibleChunks != 2 || vegetation.stats().entities != 4) {
+    const std::size_t expectedEntities = options.instanced ? 32 : 4;
+    if (vegetation.stats().visibleChunks != 2 || vegetation.stats().entities != expectedEntities) {
         window.shutdown();
         hbg::log::shutdown();
-        std::fprintf(stderr, "vegetation smoke: expected two chunks and four material groups\n");
+        std::fprintf(stderr, "vegetation smoke: expected two chunks and %zu entities\n",
+                     expectedEntities);
         return 1;
     }
 
@@ -650,8 +662,8 @@ int main(int argc, char** argv) {
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 stats.passCount, static_cast<unsigned long long>(stats.opaqueInstances),
                 stats.ecsDrawSource ? 1 : 0);
-    const bool statsOk =
-        stats.frameIndex == static_cast<std::uint64_t>(options.frames) && stats.passCount > 0;
+    const bool statsOk = stats.frameIndex == static_cast<std::uint64_t>(options.frames) &&
+                         stats.passCount > 0 && (!options.instanced || stats.opaqueInstances >= 32);
     shutdownRuntime();
     if (!statsOk) {
         std::fprintf(stderr, "vegetation smoke: vegetation was not submitted\n");

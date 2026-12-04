@@ -8,11 +8,17 @@ namespace hbn::components {
 
 using hbg::ecs::BlendShapeWeights;
 using hbg::ecs::BlendWeightBufferIndex;
+using hbg::ecs::BuiltinMaterialPropertyUnity_LODFade;
 using hbg::ecs::BuiltinMaterialPropertyUnity_MatrixPreviousM;
 using hbg::ecs::DeformedMeshIndex;
 using hbg::ecs::DepthSortedTag;
 using hbg::ecs::DisableRendering;
 using hbg::ecs::FrozenRenderSceneTag;
+using hbg::ecs::HDRPMaterialPropertyAlphaCutoff;
+using hbg::ecs::HDRPMaterialPropertyBaseColor;
+using hbg::ecs::HDRPMaterialPropertyEmissiveColor;
+using hbg::ecs::HDRPMaterialPropertyMetallic;
+using hbg::ecs::HDRPMaterialPropertySmoothness;
 using hbg::ecs::LocalToWorld;
 using hbg::ecs::LODGroupWorldReferencePoint;
 using hbg::ecs::LODRange;

@@ -1,5 +1,9 @@
 #include <hbn/app/localization_runtime.hpp>
 
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <utility>
 
 namespace hbn::app {
@@ -15,6 +19,22 @@ bool fail(std::string* error, std::string message) {
 std::string defaultLocale(const l10n::LocalizationService& text) {
     const std::string& locale = text.catalog().defaultLocale;
     return locale.empty() ? std::string(l10n::kDefaultLocale) : locale;
+}
+
+std::string expandLocaleUrl(std::string_view pattern, std::string_view locale) {
+    constexpr std::string_view kPlaceholder = "{locale}";
+    std::string result;
+    std::size_t offset = 0;
+    while (true) {
+        const std::size_t next = pattern.find(kPlaceholder, offset);
+        if (next == std::string_view::npos) {
+            result.append(pattern.substr(offset));
+            return result;
+        }
+        result.append(pattern.substr(offset, next - offset));
+        result.append(locale);
+        offset = next + kPlaceholder.size();
+    }
 }
 
 } // namespace
@@ -36,12 +56,132 @@ bool LocalizationRuntime::initialize(asset::AssetService& assets, l10n::Localiza
     assets_ = &assets;
     text_ = &text;
     callbacks_ = std::move(callbacks);
+    mountInstalledPacks();
+    if (!loadInstalledTables(error)) {
+        assets_ = nullptr;
+        text_ = nullptr;
+        callbacks_ = {};
+        return false;
+    }
     state_ = {};
     state_.locale = std::string(text.locale());
     state_.installed = isInstalled(state_.locale);
     state_.active = state_.installed &&
                     assets.activeLanguagePack() ==
                         (state_.locale == defaultLocale(text) ? std::string_view{} : state_.locale);
+    return true;
+}
+
+bool LocalizationRuntime::setLanguagePackInstallSource(LanguagePackInstallSource source,
+                                                       std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (source.remoteBaseUrl.empty() && !source.install && source.languagesRoot.empty()) {
+        installSource_ = std::move(source);
+        return true;
+    }
+    if (!source.remoteBaseUrl.empty() && source.languagesRoot.empty()) {
+        return fail(error, "language pack install destination is required");
+    }
+    installSource_ = std::move(source);
+    mountInstalledPacks();
+    return loadInstalledTables(error);
+}
+
+void LocalizationRuntime::mountInstalledPacks() {
+    if (assets_ == nullptr || installSource_.languagesRoot.empty()) {
+        return;
+    }
+    const std::array<asset::LanguagePackRoot, 1> roots{
+        {installSource_.languagesRoot, asset::LanguagePackSource::UserData}};
+    const asset::LanguagePackScanResult scan = asset::scanLanguagePacks(roots);
+    for (const asset::LanguagePackInfo& info : scan.installed) {
+        if (isInstalled(info.locale)) {
+            continue;
+        }
+        std::string ignored;
+        assets_->mountLanguagePack(info.mount(), &ignored);
+    }
+}
+
+bool LocalizationRuntime::loadTable(const asset::LanguagePackInfo& info, std::string* error) {
+    if (text_ == nullptr) {
+        return true;
+    }
+
+    std::ifstream file(std::filesystem::path(info.path) / "l10n.json", std::ios::binary);
+    if (!file) {
+        return fail(error, "cannot open translation table for locale: " + std::string(info.locale));
+    }
+    std::string json{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    std::string tableError;
+    if (!text_->loadTable(info.locale, json, &tableError)) {
+        return fail(error,
+                    "invalid translation table for locale '" + info.locale + "': " + tableError);
+    }
+    return true;
+}
+
+bool LocalizationRuntime::loadTargetTable(const std::string_view locale, std::string* error) {
+    if (text_ == nullptr || installSource_.languagesRoot.empty()) {
+        return true;
+    }
+
+    const std::array<asset::LanguagePackRoot, 1> roots{
+        {installSource_.languagesRoot, asset::LanguagePackSource::UserData}};
+    const asset::LanguagePackScanResult scan = asset::scanLanguagePacks(roots);
+    const asset::LanguagePackInfo* info = scan.find(locale);
+    return info == nullptr ? true : loadTable(*info, error);
+}
+
+bool LocalizationRuntime::loadInstalledTables(std::string* error) {
+    if (text_ == nullptr || installSource_.languagesRoot.empty()) {
+        return true;
+    }
+
+    const std::array<asset::LanguagePackRoot, 1> roots{
+        {installSource_.languagesRoot, asset::LanguagePackSource::UserData}};
+    const asset::LanguagePackScanResult scan = asset::scanLanguagePacks(roots);
+    for (const asset::LanguagePackInfo& info : scan.installed) {
+        if (!loadTable(info, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool LocalizationRuntime::installLocale(const std::string_view locale,
+                                        asset::LanguagePackMount& mount, std::string* error) {
+    if (installSource_.install) {
+        if (!installSource_.install(locale, mount, error)) {
+            return false;
+        }
+        if (mount.locale != locale) {
+            return fail(error, "language pack installer returned the wrong locale");
+        }
+        return true;
+    }
+    if (installSource_.remoteBaseUrl.empty() || installSource_.languagesRoot.empty()) {
+        return fail(error, "language pack is not installed and no download source is configured");
+    }
+
+    asset::LanguagePackInstallResult result;
+    std::string installError;
+    if (!asset::installLanguagePackFromUrl(expandLocaleUrl(installSource_.remoteBaseUrl, locale),
+                                           installSource_.languagesRoot,
+                                           installSource_.installOptions, &result, &installError)) {
+        return fail(error, installError.empty() ? "language pack download failed" : installError);
+    }
+
+    const std::array<asset::LanguagePackRoot, 1> roots{
+        {installSource_.languagesRoot, asset::LanguagePackSource::UserData}};
+    const asset::LanguagePackScanResult scan = asset::scanLanguagePacks(roots);
+    const asset::LanguagePackInfo* info = scan.find(locale);
+    if (info == nullptr) {
+        return fail(error, "downloaded language pack is not installed: " + std::string(locale));
+    }
+    mount = info->mount();
     return true;
 }
 
@@ -112,7 +252,8 @@ bool LocalizationRuntime::setLocale(const std::string_view tag, std::string* err
     }
 
     const std::string locale = tag.empty() ? defaultLocale(*text_) : std::string(tag);
-    if (!isInstalled(locale)) {
+    const bool targetInstalled = isInstalled(locale);
+    if (!targetInstalled && !installSource_.install && installSource_.remoteBaseUrl.empty()) {
         const std::string message = "language pack is not installed: " + locale;
         state_ = {};
         state_.locale = locale;
@@ -125,7 +266,49 @@ bool LocalizationRuntime::setLocale(const std::string_view tag, std::string* err
     const bool targetIsBase = locale == defaultLocale(*text_);
     const std::string targetPack = targetIsBase ? std::string{} : locale;
 
-    pause();
+    if (targetInstalled && !targetIsBase) {
+        std::string tableError;
+        if (!loadTargetTable(locale, &tableError)) {
+            state_ = {};
+            state_.locale = locale;
+            state_.error = tableError;
+            return fail(error, tableError);
+        }
+    }
+
+    if (!targetInstalled) {
+        pause();
+        asset::LanguagePackMount mount;
+        std::string installError;
+        if (!installLocale(locale, mount, &installError)) {
+            state_ = {};
+            state_.locale = locale;
+            state_.error = installError;
+            resume();
+            return fail(error, installError);
+        }
+        if (!isInstalled(locale)) {
+            if (!assets_->mountLanguagePack(mount, &installError)) {
+                state_ = {};
+                state_.locale = locale;
+                state_.error = installError;
+                resume();
+                return fail(error, installError);
+            }
+        }
+        if (!targetIsBase) {
+            std::string tableError;
+            if (!loadTargetTable(locale, &tableError)) {
+                state_ = {};
+                state_.locale = locale;
+                state_.error = tableError;
+                resume();
+                return fail(error, tableError);
+            }
+        }
+    } else {
+        pause();
+    }
 
     const auto rollback = [&](std::string message) {
         restore(previousPack, previousLocale);

@@ -1,6 +1,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <hbn/core/log.hpp>
 #include <hbn/scene/ai_components.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/prefab.hpp>
+#include <hbn/scene/scene_loader.hpp>
+#include <hbn/scene/scene_writer.hpp>
 #include <hbn/scene/vfx_components.hpp>
 #include <hbn/scene/video_components.hpp>
 #include <hbn/script_csharp/property_bag.hpp>
@@ -23,6 +27,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -73,27 +78,214 @@ hbn::Script makeScript(std::string className, const bool enabled = true) {
 
 } // namespace
 
-TEST_CASE("script host ABI contract is v8 and rejects old managed versions") {
+TEST_CASE("script host ABI contract is v20 and rejects old managed versions") {
     using hbn::script::detail::HostApiV1;
     using hbn::script::detail::isManagedScriptHostAbiCompatible;
     using hbn::script::detail::ManagedFunctions;
 
-    static_assert(hbn::script::detail::kScriptHostAbiVersion == 8);
+    static_assert(hbn::script::detail::kScriptHostAbiVersion == 20);
     static_assert(sizeof(void*) == 8);
-    static_assert(sizeof(HostApiV1) == 720);
+    static_assert(sizeof(HostApiV1) == 1120);
     static_assert(offsetof(HostApiV1, abiVersion) == 432);
     static_assert(offsetof(HostApiV1, navSamplePosition) == 408);
     static_assert(offsetof(HostApiV1, physics2DRaycast) == 440);
     static_assert(offsetof(HostApiV1, physics2DVehicle) == 592);
     static_assert(offsetof(HostApiV1, createEntity) == 600);
     static_assert(offsetof(HostApiV1, prefabInstantiate) == 712);
+    static_assert(offsetof(HostApiV1, hasScript) == 720);
+    static_assert(offsetof(HostApiV1, physics2DAngularVelocity) == 728);
+    static_assert(offsetof(HostApiV1, physics2DApplyV2) == 736);
+    static_assert(offsetof(HostApiV1, debugLine) == 744);
+    static_assert(offsetof(HostApiV1, debugSphere) == 752);
+    static_assert(offsetof(HostApiV1, physics2DOverlap) == 760);
+    static_assert(offsetof(HostApiV1, inputQuery) == 768);
+    static_assert(offsetof(HostApiV1, sceneRequest) == 776);
+    static_assert(offsetof(HostApiV1, sceneStatus) == 784);
+    static_assert(offsetof(HostApiV1, animatorParameter) == 792);
+    static_assert(offsetof(HostApiV1, animatorLayerState) == 800);
+    static_assert(offsetof(HostApiV1, uiLoadDocument) == 808);
+    static_assert(offsetof(HostApiV1, uiSubscribe) == 920);
+    static_assert(offsetof(HostApiV1, uiCaptureState) == 936);
+    static_assert(offsetof(HostApiV1, uiDocumentSetVisible) == 968);
+    static_assert(offsetof(HostApiV1, assetVariantSet) == 976);
+    static_assert(offsetof(HostApiV1, assetVariantSetGroup) == 984);
+    static_assert(offsetof(HostApiV1, assetVariantActive) == 992);
+    static_assert(offsetof(HostApiV1, assetVariantStatus) == 1000);
+    static_assert(offsetof(HostApiV1, animatorGetState) == 1008);
+    static_assert(offsetof(HostApiV1, animatorClipDuration) == 1040);
+    static_assert(offsetof(HostApiV1, animatorMorph) == 1048);
+    static_assert(offsetof(HostApiV1, animatorIK) == 1056);
+    static_assert(offsetof(HostApiV1, audioPlayEx) == 1064);
+    static_assert(offsetof(HostApiV1, assetOp) == 1096);
+    static_assert(offsetof(HostApiV1, l10nOp) == 1104);
+    static_assert(offsetof(HostApiV1, sceneSave) == 1112);
 
     ManagedFunctions functions;
     CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
-    functions.getAbiVersion = []() -> std::uint32_t { return 7; };
-    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
     functions.getAbiVersion = []() -> std::uint32_t { return 8; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 9; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 10; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 11; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 12; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 13; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 14; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 15; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 16; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 17; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 18; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 19; };
+    CHECK_FALSE(isManagedScriptHostAbiCompatible(functions));
+    functions.getAbiVersion = []() -> std::uint32_t { return 20; };
     CHECK(isManagedScriptHostAbiCompatible(functions));
+}
+
+TEST_CASE("script animation events dispatch before update") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.AnimationEventProbeScript", 77, &error);
+    REQUIRE(handle > 0);
+
+    hbn::script::ScriptAnimationEvent event;
+    event.entity = 77;
+    event.clip[0] = 1;
+    event.nameHash = hbn::fnv1a64("Footstep");
+    event.normalizedTime = 0.5F;
+    event.time = 0.5F;
+    event.kind = 0;
+    service.enqueueAnimationEvent(event);
+    REQUIRE(service.update(0.0F, 1, false, &error));
+
+    int value = -1;
+    REQUIRE(service.getStateInt(handle, "event_count", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "event_kind", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "event_hash_ok", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "event_entity_ok", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "event_normalized", value));
+    CHECK(value == 50);
+    REQUIRE(service.getStateInt(handle, "event_time", value));
+    CHECK(value == 50);
+
+    event.normalizedTime = 1.0F;
+    event.time = 1.0F;
+    event.kind = 1;
+    service.enqueueAnimationEvent(event);
+    REQUIRE(service.update(0.0F, 2, false, &error));
+    REQUIRE(service.getStateInt(handle, "event_count", value));
+    CHECK(value == 2);
+    REQUIRE(service.getStateInt(handle, "event_kind", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "event_normalized", value));
+    CHECK(value == 100);
+
+    service.destroyInstance(handle);
+    service.shutdown();
+}
+
+TEST_CASE("script ui api degrades without a ui service") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.UiDocumentProbeScript", 77, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(0.0F, 1, false, &error));
+    int value = -1;
+    REQUIRE(service.getStateInt(handle, "valid", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "count", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "loaded", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "unloaded", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "captures_pointer", value));
+    CHECK(value == 0);
+    service.destroyInstance(handle);
+    service.shutdown();
+}
+
+TEST_CASE("script debug draw api forwards line and sphere callbacks") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    std::vector<hbn::script::ScriptDebugDrawRequest> requests;
+    int lineCalls = 0;
+    int sphereCalls = 0;
+    service.setDebugDrawCallback([&](const hbn::script::ScriptDebugDrawRequest& request) {
+        requests.push_back(request);
+        if (request.shape == hbn::script::ScriptDebugDrawShape::Line) {
+            ++lineCalls;
+        } else {
+            ++sphereCalls;
+        }
+        return true;
+    });
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.DebugDrawProbeScript", 42, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(1.0F / 60.0F, 1, false, &error));
+    CHECK(lineCalls == 1);
+    CHECK(sphereCalls == 1);
+    REQUIRE(requests.size() == 2);
+
+    const hbn::script::ScriptDebugDrawRequest& line = requests[0];
+    CHECK(line.shape == hbn::script::ScriptDebugDrawShape::Line);
+    CHECK(line.from.x == doctest::Approx(1.0F));
+    CHECK(line.from.y == doctest::Approx(2.0F));
+    CHECK(line.from.z == doctest::Approx(3.0F));
+    CHECK(line.to.x == doctest::Approx(4.0F));
+    CHECK(line.to.y == doctest::Approx(5.0F));
+    CHECK(line.to.z == doctest::Approx(6.0F));
+    CHECK(line.color.x == doctest::Approx(0.1F));
+    CHECK(line.color.w == doctest::Approx(0.4F));
+    CHECK_FALSE(line.depthTest);
+    CHECK(line.duration == doctest::Approx(1.5F));
+
+    const hbn::script::ScriptDebugDrawRequest& sphere = requests[1];
+    CHECK(sphere.shape == hbn::script::ScriptDebugDrawShape::Sphere);
+    CHECK(sphere.center.x == doctest::Approx(-1.0F));
+    CHECK(sphere.center.y == doctest::Approx(-2.0F));
+    CHECK(sphere.center.z == doctest::Approx(-3.0F));
+    CHECK(sphere.radius == doctest::Approx(2.5F));
+    CHECK(sphere.color.w == doctest::Approx(0.8F));
+    CHECK_FALSE(sphere.depthTest);
+    CHECK(sphere.segments == 12);
+    CHECK(sphere.duration == doctest::Approx(2.5F));
+
+    service.destroyInstance(handle);
+    service.shutdown();
 }
 
 TEST_CASE("script host loads a managed project and runs lifecycle") {
@@ -102,9 +294,9 @@ TEST_CASE("script host loads a managed project and runs lifecycle") {
 
     hbn::script::ScriptService service;
     std::string error;
-    REQUIRE(service.initialize(config(), &error));
+    REQUIRE_MESSAGE(service.initialize(config(), &error), error);
     REQUIRE(service.loadProject(assembly, &error));
-    CHECK(service.typeCount() == 25);
+    CHECK(service.typeCount() == 40);
     bool foundCounter = false;
     for (std::size_t index = 0; index < service.typeCount(); ++index) {
         foundCounter =
@@ -381,6 +573,76 @@ TEST_CASE("script time api tracks delta frame and elapsed") {
     CHECK(frame == 8);
     service.shutdown();
 }
+
+TEST_CASE("script time scale and pause affect delta time") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.TimeControlScript", 12, &error);
+    REQUIRE(handle > 0);
+
+    int deltaMilliseconds = -1;
+    int unscaledMilliseconds = -1;
+    int elapsedMilliseconds = -1;
+    int scale = -1;
+    int paused = -1;
+    REQUIRE(service.update(0.25F, 2, false, &error));
+    REQUIRE(service.getStateInt(handle, "dt_ms", deltaMilliseconds));
+    REQUIRE(service.getStateInt(handle, "unscaled_ms", unscaledMilliseconds));
+    REQUIRE(service.getStateInt(handle, "elapsed_ms", elapsedMilliseconds));
+    REQUIRE(service.getStateInt(handle, "scale_x100", scale));
+    REQUIRE(service.getStateInt(handle, "paused", paused));
+    CHECK(deltaMilliseconds == 500);
+    CHECK(unscaledMilliseconds == 250);
+    CHECK(elapsedMilliseconds == 250);
+    CHECK(scale == 200);
+    CHECK(paused == 0);
+
+    REQUIRE(service.update(0.10F, 3, false, &error));
+    REQUIRE(service.getStateInt(handle, "dt_ms", deltaMilliseconds));
+    REQUIRE(service.getStateInt(handle, "unscaled_ms", unscaledMilliseconds));
+    REQUIRE(service.getStateInt(handle, "elapsed_ms", elapsedMilliseconds));
+    REQUIRE(service.getStateInt(handle, "paused", paused));
+    CHECK(deltaMilliseconds == 0);
+    CHECK(unscaledMilliseconds == 100);
+    CHECK(elapsedMilliseconds == 350);
+    CHECK(paused == 1);
+
+    REQUIRE(service.update(0.10F, 4, false, &error));
+    REQUIRE(service.getStateInt(handle, "dt_ms", deltaMilliseconds));
+    REQUIRE(service.getStateInt(handle, "unscaled_ms", unscaledMilliseconds));
+    REQUIRE(service.getStateInt(handle, "elapsed_ms", elapsedMilliseconds));
+    REQUIRE(service.getStateInt(handle, "paused", paused));
+    CHECK(deltaMilliseconds == 0);
+    CHECK(unscaledMilliseconds == 100);
+    CHECK(elapsedMilliseconds == 450);
+    CHECK(paused == 1);
+
+    REQUIRE(service.update(0.10F, 5, false, &error));
+    REQUIRE(service.getStateInt(handle, "elapsed_ms", elapsedMilliseconds));
+    REQUIRE(service.getStateInt(handle, "scale_x100", scale));
+    CHECK(elapsedMilliseconds == 550);
+    CHECK(scale == 50);
+
+    REQUIRE(service.update(0.10F, 6, false, &error));
+    REQUIRE(service.getStateInt(handle, "dt_ms", deltaMilliseconds));
+    REQUIRE(service.getStateInt(handle, "unscaled_ms", unscaledMilliseconds));
+    REQUIRE(service.getStateInt(handle, "elapsed_ms", elapsedMilliseconds));
+    REQUIRE(service.getStateInt(handle, "scale_x100", scale));
+    REQUIRE(service.getStateInt(handle, "paused", paused));
+    CHECK(deltaMilliseconds == 10000);
+    CHECK(unscaledMilliseconds == 100);
+    CHECK(elapsedMilliseconds == 650);
+    CHECK(scale == 10000);
+    CHECK(paused == 0);
+    service.shutdown();
+}
+
 TEST_CASE("script input api exposes the native snapshot") {
     const std::vector<std::byte> assembly = testAssembly();
     REQUIRE_FALSE(assembly.empty());
@@ -423,6 +685,197 @@ TEST_CASE("script input api exposes the native snapshot") {
     CHECK(frame == 9);
     service.shutdown();
 }
+
+TEST_CASE("script input query api exposes actions and raw devices") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+    service.setInputQueryCallback([](const hbn::script::ScriptInputQueryOperation operation,
+                                     const std::string_view name, const std::uint32_t index,
+                                     hbn::script::ScriptInputQueryResult& result) {
+        result = {};
+        switch (operation) {
+        case hbn::script::ScriptInputQueryOperation::Action:
+            if (name != "Move") {
+                return false;
+            }
+            result.available = true;
+            result.pressed = true;
+            result.held = true;
+            result.value = 0.5F;
+            result.axis = {-0.25F, 0.75F};
+            return true;
+        case hbn::script::ScriptInputQueryOperation::Mouse:
+            result.available = true;
+            result.position = {10.0F, 20.0F};
+            result.delta = {1.0F, -2.0F};
+            result.wheel = 3.5F;
+            return true;
+        case hbn::script::ScriptInputQueryOperation::MouseButton:
+            result.available = index == 0;
+            result.held = index == 0;
+            result.pressed = index == 0;
+            return true;
+        case hbn::script::ScriptInputQueryOperation::Key:
+            result.available = index == 60;
+            result.held = index == 60;
+            result.pressed = index == 60;
+            return true;
+        case hbn::script::ScriptInputQueryOperation::GamepadAxis:
+            result.available = index == 0;
+            result.value = index == 0 ? 0.75F : 0.0F;
+            return true;
+        case hbn::script::ScriptInputQueryOperation::GamepadButton:
+            result.available = index == 0;
+            result.held = index == 0;
+            result.pressed = index == 0;
+            return true;
+        case hbn::script::ScriptInputQueryOperation::UiCapture:
+            result.uiCapturesPointer = true;
+            result.uiCapturesText = true;
+            result.focused = true;
+            result.pointerOverUi = true;
+            return true;
+        }
+        return false;
+    });
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.InputProbeScript", 13, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(0.0F, 10, false, &error));
+
+    int actionFound = -1;
+    int actionAvailable = -1;
+    int actionPressed = -1;
+    int actionHeld = -1;
+    int actionReleased = -1;
+    int actionValue = 0;
+    int actionAxisX = 0;
+    int actionAxisY = 0;
+    int unknownAction = -1;
+    int axisX = 0;
+    int axis2DX = 0;
+    int button = -1;
+    int buttonDown = -1;
+    int buttonUp = -1;
+    REQUIRE(service.getStateInt(handle, "action_found", actionFound));
+    REQUIRE(service.getStateInt(handle, "action_available", actionAvailable));
+    REQUIRE(service.getStateInt(handle, "action_pressed", actionPressed));
+    REQUIRE(service.getStateInt(handle, "action_held", actionHeld));
+    REQUIRE(service.getStateInt(handle, "action_released", actionReleased));
+    REQUIRE(service.getStateInt(handle, "action_value_x100", actionValue));
+    REQUIRE(service.getStateInt(handle, "action_axis_x100", actionAxisX));
+    REQUIRE(service.getStateInt(handle, "action_axis_y100", actionAxisY));
+    REQUIRE(service.getStateInt(handle, "unknown_action", unknownAction));
+    REQUIRE(service.getStateInt(handle, "axis_x100", axisX));
+    REQUIRE(service.getStateInt(handle, "axis2d_x100", axis2DX));
+    REQUIRE(service.getStateInt(handle, "button", button));
+    REQUIRE(service.getStateInt(handle, "button_down", buttonDown));
+    REQUIRE(service.getStateInt(handle, "button_up", buttonUp));
+    CHECK(actionFound == 1);
+    CHECK(actionAvailable == 1);
+    CHECK(actionPressed == 1);
+    CHECK(actionHeld == 1);
+    CHECK(actionReleased == 0);
+    CHECK(actionValue == 50);
+    CHECK(actionAxisX == -25);
+    CHECK(actionAxisY == 75);
+    CHECK(unknownAction == 0);
+    CHECK(axisX == 50);
+    CHECK(axis2DX == -25);
+    CHECK(button == 1);
+    CHECK(buttonDown == 1);
+    CHECK(buttonUp == 0);
+
+    int mouseX = 0;
+    int mouseY = 0;
+    int mouseDX = 0;
+    int mouseDY = 0;
+    int mouseWheel = 0;
+    int mouseLeft = -1;
+    int mouseLeftDown = -1;
+    int keySpace = -1;
+    int keySpaceDown = -1;
+    int padAxis = 0;
+    int padSouth = -1;
+    int padSouthDown = -1;
+    int uiPointer = -1;
+    int uiKeyboard = -1;
+    int uiText = -1;
+    int focused = -1;
+    int pointerOver = -1;
+    REQUIRE(service.getStateInt(handle, "mouse_x", mouseX));
+    REQUIRE(service.getStateInt(handle, "mouse_y", mouseY));
+    REQUIRE(service.getStateInt(handle, "mouse_dx", mouseDX));
+    REQUIRE(service.getStateInt(handle, "mouse_dy", mouseDY));
+    REQUIRE(service.getStateInt(handle, "mouse_wheel_x100", mouseWheel));
+    REQUIRE(service.getStateInt(handle, "mouse_left", mouseLeft));
+    REQUIRE(service.getStateInt(handle, "mouse_left_down", mouseLeftDown));
+    REQUIRE(service.getStateInt(handle, "key_space", keySpace));
+    REQUIRE(service.getStateInt(handle, "key_space_down", keySpaceDown));
+    REQUIRE(service.getStateInt(handle, "pad_axis_x100", padAxis));
+    REQUIRE(service.getStateInt(handle, "pad_south", padSouth));
+    REQUIRE(service.getStateInt(handle, "pad_south_down", padSouthDown));
+    REQUIRE(service.getStateInt(handle, "ui_pointer", uiPointer));
+    REQUIRE(service.getStateInt(handle, "ui_keyboard", uiKeyboard));
+    REQUIRE(service.getStateInt(handle, "ui_text", uiText));
+    REQUIRE(service.getStateInt(handle, "focused", focused));
+    REQUIRE(service.getStateInt(handle, "pointer_over", pointerOver));
+    CHECK(mouseX == 10);
+    CHECK(mouseY == 20);
+    CHECK(mouseDX == 1);
+    CHECK(mouseDY == -2);
+    CHECK(mouseWheel == 350);
+    CHECK(mouseLeft == 1);
+    CHECK(mouseLeftDown == 1);
+    CHECK(keySpace == 1);
+    CHECK(keySpaceDown == 1);
+    CHECK(padAxis == 75);
+    CHECK(padSouth == 1);
+    CHECK(padSouthDown == 1);
+    CHECK(uiPointer == 1);
+    CHECK(uiKeyboard == 0);
+    CHECK(uiText == 1);
+    CHECK(focused == 1);
+    CHECK(pointerOver == 1);
+    service.shutdown();
+}
+
+TEST_CASE("script input query api degrades without input callbacks") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.InputProbeScript", 14, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(0.0F, 11, false, &error));
+
+    int actionFound = -1;
+    int mouseX = -1;
+    int keySpace = -1;
+    int padAxis = -1;
+    int uiPointer = -1;
+    REQUIRE(service.getStateInt(handle, "action_found", actionFound));
+    REQUIRE(service.getStateInt(handle, "mouse_x", mouseX));
+    REQUIRE(service.getStateInt(handle, "key_space", keySpace));
+    REQUIRE(service.getStateInt(handle, "pad_axis_x100", padAxis));
+    REQUIRE(service.getStateInt(handle, "ui_pointer", uiPointer));
+    CHECK(actionFound == 0);
+    CHECK(mouseX == 0);
+    CHECK(keySpace == 0);
+    CHECK(padAxis == 0);
+    CHECK(uiPointer == 0);
+    service.shutdown();
+}
 TEST_CASE("script scene api delegates scene loading") {
     const std::vector<std::byte> assembly = testAssembly();
     REQUIRE_FALSE(assembly.empty());
@@ -459,6 +912,67 @@ TEST_CASE("script scene api delegates scene loading") {
     CHECK(service.lastError() == "scene load rejected");
     service.shutdown();
 }
+
+TEST_CASE("script scene request api forwards load reload unload and status") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+    std::vector<hbn::script::ScriptSceneOperation> operations;
+    std::vector<std::string> paths;
+    service.setSceneRequestCallback(
+        [&operations, &paths](const hbn::script::ScriptSceneOperation operation,
+                              const std::string_view path, std::string*) {
+            operations.push_back(operation);
+            paths.emplace_back(path);
+            return true;
+        });
+    service.setSceneStatusCallback([] {
+        hbn::script::ScriptSceneStatus status;
+        status.loaded = true;
+        status.currentPath = "levels/next.hbnscene";
+        return status;
+    });
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.SceneControlScript", 15, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(0.0F, 12, false, &error));
+
+    int currentPath = -1;
+    int loaded = -1;
+    int loading = -1;
+    int lastErrorEmpty = -1;
+    int load = -1;
+    int reload = -1;
+    int unload = -1;
+    REQUIRE(service.getStateInt(handle, "current_path", currentPath));
+    REQUIRE(service.getStateInt(handle, "loaded", loaded));
+    REQUIRE(service.getStateInt(handle, "loading", loading));
+    REQUIRE(service.getStateInt(handle, "last_error_empty", lastErrorEmpty));
+    REQUIRE(service.getStateInt(handle, "load", load));
+    REQUIRE(service.getStateInt(handle, "reload", reload));
+    REQUIRE(service.getStateInt(handle, "unload", unload));
+    CHECK(currentPath == 1);
+    CHECK(loaded == 1);
+    CHECK(loading == 0);
+    CHECK(lastErrorEmpty == 1);
+    CHECK(load == 1);
+    CHECK(reload == 1);
+    CHECK(unload == 1);
+    REQUIRE(operations.size() == 3);
+    CHECK(operations[0] == hbn::script::ScriptSceneOperation::Load);
+    CHECK(operations[1] == hbn::script::ScriptSceneOperation::Reload);
+    CHECK(operations[2] == hbn::script::ScriptSceneOperation::Unload);
+    CHECK(paths[0] == "levels/next.hbnscene");
+    CHECK(paths[1] == "levels/next.hbnscene");
+    CHECK(paths[2].empty());
+    service.shutdown();
+}
+
 TEST_CASE("script assets api delegates existence checks") {
     const std::vector<std::byte> assembly = testAssembly();
     REQUIRE_FALSE(assembly.empty());
@@ -490,6 +1004,105 @@ TEST_CASE("script assets api delegates existence checks") {
     CHECK(exists == 0);
     service.shutdown();
 }
+
+TEST_CASE("script asset variant api delegates selections and status") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    std::string selectedGuid;
+    std::string selectedVariant;
+    std::string selectedGroup;
+    std::string selectedGroupVariant;
+    std::string activeGuid;
+    std::string statusGuid;
+    bool setVariantResult = true;
+    bool setGroupResult = true;
+    bool activeResult = true;
+    bool statusResult = true;
+    hbn::script::ScriptAssetVariantCallbacks callbacks;
+    callbacks.setVariant = [&](const std::string_view guid, const std::string_view variant,
+                               std::string*) {
+        selectedGuid = std::string(guid);
+        selectedVariant = std::string(variant);
+        return setVariantResult;
+    };
+    callbacks.setGroupVariant = [&](const std::string_view group, const std::string_view variant,
+                                    std::string*) {
+        selectedGroup = std::string(group);
+        selectedGroupVariant = std::string(variant);
+        return setGroupResult;
+    };
+    callbacks.activeVariant = [&](const std::string_view guid, std::string& variant) {
+        activeGuid = std::string(guid);
+        if (!activeResult) {
+            return false;
+        }
+        variant = "low";
+        return true;
+    };
+    callbacks.status = [&](const std::string_view guid,
+                           hbn::script::ScriptAssetVariantStatus& status) {
+        statusGuid = std::string(guid);
+        if (!statusResult) {
+            return false;
+        }
+        status.variant = "low";
+        status.state = hbn::script::ScriptAssetVariantState::Ready;
+        status.error = "ready";
+        return true;
+    };
+    service.setAssetVariantCallbacks(std::move(callbacks));
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.AssetVariantProbeScript", 18, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(0.0F, 1, false, &error));
+
+    int value = -1;
+    REQUIRE(service.getStateInt(handle, "variant_set", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "variant_group", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "variant_active", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "variant_status", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "variant_state", value));
+    CHECK(value == static_cast<int>(hbn::script::ScriptAssetVariantState::Ready));
+    REQUIRE(service.getStateInt(handle, "variant_status_variant", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "variant_status_error", value));
+    CHECK(value == 1);
+    CHECK(selectedGuid == "00112233445566778899aabbccddeeff");
+    CHECK(selectedVariant == "low");
+    CHECK(selectedGroup == "quality");
+    CHECK(selectedGroupVariant == "high");
+    CHECK(activeGuid == selectedGuid);
+    CHECK(statusGuid == selectedGuid);
+
+    setVariantResult = false;
+    setGroupResult = false;
+    activeResult = false;
+    statusResult = false;
+    REQUIRE(service.update(0.0F, 2, false, &error));
+    REQUIRE(service.getStateInt(handle, "variant_set", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "variant_group", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "variant_active", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "variant_status", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "variant_state", value));
+    CHECK(value == 0);
+    service.shutdown();
+}
+
 TEST_CASE("script audio api delegates clip playback") {
     const std::vector<std::byte> assembly = testAssembly();
     REQUIRE_FALSE(assembly.empty());
@@ -977,14 +1590,38 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
             rayDirection = direction;
             rayDistance = maxDistance;
             rayMask = layerMask;
-            rayIgnore = ignore;
-            if (!raycastFound) {
+            if (!rayIgnore.valid()) {
+                rayIgnore = ignore;
+            }
+            if (!raycastFound || ignore == hbn::PersistentId(89)) {
                 return false;
             }
-            hit.target = hbn::PersistentId(88);
+            hit.target = hbn::PersistentId(ignore == hbn::PersistentId(88) ? 89 : 88);
             hit.point = {2.5F, -1.25F};
             hit.normal = {0.0F, 1.0F};
             hit.distance = 3.5F;
+            return true;
+        });
+
+    hbn::Vec2 overlapCenter{};
+    float overlapRadius = 0.0F;
+    std::uint32_t overlapMask = 0;
+    hbn::PersistentId overlapIgnore;
+    int overlapCalls = 0;
+    service.setPhysics2DOverlapCallback(
+        [&overlapCenter, &overlapRadius, &overlapMask, &overlapIgnore,
+         &overlapCalls](const hbn::Vec2 center, const float radius, const std::uint32_t layerMask,
+                        const hbn::PersistentId ignore, std::vector<hbn::PersistentId>& targets,
+                        const std::size_t maxResults) {
+            ++overlapCalls;
+            overlapCenter = center;
+            overlapRadius = radius;
+            overlapMask = layerMask;
+            overlapIgnore = ignore;
+            targets = {hbn::PersistentId(88), hbn::PersistentId(89)};
+            if (targets.size() > maxResults) {
+                targets.resize(maxResults);
+            }
             return true;
         });
 
@@ -993,12 +1630,41 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
         hbn::script::ScriptPhysics2DOperation operation;
         hbn::Vec2 value;
     };
+    bool continuousCollision = true;
+    hbn::Vec2 gravity{0.0F, -9.81F};
     std::vector<ApplyCall> applyCalls;
     service.setPhysics2DApplyCallback(
-        [&applyCalls](const hbn::PersistentId target,
-                      const hbn::script::ScriptPhysics2DOperation operation,
-                      const hbn::Vec2 value) {
+        [&applyCalls, &continuousCollision,
+         &gravity](const hbn::PersistentId target,
+                   const hbn::script::ScriptPhysics2DOperation operation, const hbn::Vec2 value) {
             applyCalls.push_back({target, operation, value});
+            if (operation == hbn::script::ScriptPhysics2DOperation::SetContinuousCollision) {
+                continuousCollision = value.x != 0.0F;
+                return true;
+            }
+            if (operation == hbn::script::ScriptPhysics2DOperation::GetContinuousCollision) {
+                return continuousCollision;
+            }
+            if (operation == hbn::script::ScriptPhysics2DOperation::SetGravity) {
+                gravity = value;
+                return true;
+            }
+            return true;
+        });
+
+    struct ApplyV2Call {
+        hbn::PersistentId target;
+        hbn::script::ScriptPhysics2DOperation operation;
+        hbn::Vec2 value;
+        bool hasPoint = false;
+        hbn::Vec2 point;
+    };
+    std::vector<ApplyV2Call> applyV2Calls;
+    service.setPhysics2DApplyV2Callback(
+        [&applyV2Calls](const hbn::PersistentId target,
+                        const hbn::script::ScriptPhysics2DOperation operation,
+                        const hbn::Vec2 value, const bool hasPoint, const hbn::Vec2 point) {
+            applyV2Calls.push_back({target, operation, value, hasPoint, point});
             return true;
         });
 
@@ -1010,6 +1676,17 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
                 return false;
             }
             velocity = {7.5F, -2.5F};
+            return true;
+        });
+
+    int angularReadCalls = 0;
+    service.setPhysics2DAngularVelocityCallback(
+        [&angularReadCalls](const hbn::PersistentId target, float& velocity) {
+            ++angularReadCalls;
+            if (target != hbn::PersistentId(21)) {
+                return false;
+            }
+            velocity = 4.5F;
             return true;
         });
 
@@ -1157,11 +1834,29 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     int pointY = 0;
     int normalY = 0;
     int distance = 0;
+    int rayAll = 0;
+    int rayAllFirst = -1;
+    int rayAllSecond = -1;
+    int overlap = 0;
+    int overlapFirst = -1;
+    int overlapSecond = -1;
     int force = 0;
     int impulse = 0;
+    int forceAt = 0;
+    int impulseAt = 0;
     int setLinear = 0;
     int linearX = -1;
     int linearY = -1;
+    int torque = 0;
+    int angularImpulse = 0;
+    int setAngular = 0;
+    int angular = -1;
+    int continuousSetOff = 0;
+    int continuousOff = 1;
+    int continuousSetOn = 0;
+    int continuousOn = 0;
+    int gravitySet = 0;
+    int gravityRestore = 0;
     int layerSet = 0;
     int layerOff = 1;
     int layerInvalid = 1;
@@ -1173,6 +1868,8 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     int vehicleDestroyed = 0;
     int jointCreated = 0;
     int jointHas = 0;
+    int jointMotor = 0;
+    int jointLimits = 0;
     int jointDestroyed = 0;
     int jointWheelCreated = 0;
     int jointWheelDestroyed = 0;
@@ -1191,11 +1888,29 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     REQUIRE(service.getStateInt(handle, "physics2d_point_y", pointY));
     REQUIRE(service.getStateInt(handle, "physics2d_normal_y", normalY));
     REQUIRE(service.getStateInt(handle, "physics2d_distance", distance));
+    REQUIRE(service.getStateInt(handle, "physics2d_ray_all", rayAll));
+    REQUIRE(service.getStateInt(handle, "physics2d_ray_all_first", rayAllFirst));
+    REQUIRE(service.getStateInt(handle, "physics2d_ray_all_second", rayAllSecond));
+    REQUIRE(service.getStateInt(handle, "physics2d_overlap", overlap));
+    REQUIRE(service.getStateInt(handle, "physics2d_overlap_first", overlapFirst));
+    REQUIRE(service.getStateInt(handle, "physics2d_overlap_second", overlapSecond));
     REQUIRE(service.getStateInt(handle, "physics2d_force", force));
     REQUIRE(service.getStateInt(handle, "physics2d_impulse", impulse));
+    REQUIRE(service.getStateInt(handle, "physics2d_force_at", forceAt));
+    REQUIRE(service.getStateInt(handle, "physics2d_impulse_at", impulseAt));
     REQUIRE(service.getStateInt(handle, "physics2d_set_linear", setLinear));
     REQUIRE(service.getStateInt(handle, "physics2d_linear_x", linearX));
     REQUIRE(service.getStateInt(handle, "physics2d_linear_y", linearY));
+    REQUIRE(service.getStateInt(handle, "physics2d_torque", torque));
+    REQUIRE(service.getStateInt(handle, "physics2d_angular_impulse", angularImpulse));
+    REQUIRE(service.getStateInt(handle, "physics2d_set_angular", setAngular));
+    REQUIRE(service.getStateInt(handle, "physics2d_angular", angular));
+    REQUIRE(service.getStateInt(handle, "physics2d_continuous_set_off", continuousSetOff));
+    REQUIRE(service.getStateInt(handle, "physics2d_continuous_off", continuousOff));
+    REQUIRE(service.getStateInt(handle, "physics2d_continuous_set_on", continuousSetOn));
+    REQUIRE(service.getStateInt(handle, "physics2d_continuous_on", continuousOn));
+    REQUIRE(service.getStateInt(handle, "physics2d_gravity_set", gravitySet));
+    REQUIRE(service.getStateInt(handle, "physics2d_gravity_restore", gravityRestore));
     REQUIRE(service.getStateInt(handle, "physics2d_layer_set", layerSet));
     REQUIRE(service.getStateInt(handle, "physics2d_layer_off", layerOff));
     REQUIRE(service.getStateInt(handle, "physics2d_layer_invalid", layerInvalid));
@@ -1207,6 +1922,8 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     REQUIRE(service.getStateInt(handle, "physics2d_vehicle_destroyed", vehicleDestroyed));
     REQUIRE(service.getStateInt(handle, "physics2d_joint_created", jointCreated));
     REQUIRE(service.getStateInt(handle, "physics2d_joint_has", jointHas));
+    REQUIRE(service.getStateInt(handle, "physics2d_joint_motor", jointMotor));
+    REQUIRE(service.getStateInt(handle, "physics2d_joint_limits", jointLimits));
     REQUIRE(service.getStateInt(handle, "physics2d_joint_destroyed", jointDestroyed));
     REQUIRE(service.getStateInt(handle, "physics2d_joint_wheel_created", jointWheelCreated));
     REQUIRE(service.getStateInt(handle, "physics2d_joint_wheel_destroyed", jointWheelDestroyed));
@@ -1225,11 +1942,29 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     CHECK(pointY == -125);
     CHECK(normalY == 100);
     CHECK(distance == 350);
+    CHECK(rayAll == 2);
+    CHECK(rayAllFirst == 88);
+    CHECK(rayAllSecond == 89);
+    CHECK(overlap == 2);
+    CHECK(overlapFirst == 88);
+    CHECK(overlapSecond == 89);
     CHECK(force == 1);
     CHECK(impulse == 1);
+    CHECK(forceAt == 1);
+    CHECK(impulseAt == 1);
     CHECK(setLinear == 1);
     CHECK(linearX == 750);
     CHECK(linearY == -250);
+    CHECK(torque == 1);
+    CHECK(angularImpulse == 1);
+    CHECK(setAngular == 1);
+    CHECK(angular == 450);
+    CHECK(continuousSetOff == 1);
+    CHECK(continuousOff == 0);
+    CHECK(continuousSetOn == 1);
+    CHECK(continuousOn == 1);
+    CHECK(gravitySet == 1);
+    CHECK(gravityRestore == 1);
     CHECK(layerSet == 1);
     CHECK(layerOff == 0);
     CHECK(layerInvalid == 0);
@@ -1258,6 +1993,8 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     CHECK(vehicleCalls[3].operation == hbn::script::ScriptPhysics2DVehicleOperation::Destroy);
     CHECK(jointCreated == 1);
     CHECK(jointHas == 1);
+    CHECK(jointMotor == 1);
+    CHECK(jointLimits == 1);
     CHECK(jointDestroyed == 1);
     CHECK(jointWheelCreated == 1);
     CHECK(jointWheelDestroyed == 1);
@@ -1351,7 +2088,7 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     CHECK(rayMask == 4U);
     CHECK(rayIgnore == hbn::PersistentId(21));
 
-    REQUIRE(applyCalls.size() == 3);
+    REQUIRE(applyCalls.size() == 12);
     CHECK(applyCalls[0].target == hbn::PersistentId(21));
     CHECK(applyCalls[0].operation == hbn::script::ScriptPhysics2DOperation::AddForce);
     CHECK(applyCalls[0].value.x == doctest::Approx(1.0F));
@@ -1362,9 +2099,41 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     CHECK(applyCalls[2].operation == hbn::script::ScriptPhysics2DOperation::SetLinearVelocity);
     CHECK(applyCalls[2].value.x == doctest::Approx(5.0F));
     CHECK(applyCalls[2].value.y == doctest::Approx(6.0F));
+    CHECK(applyCalls[3].operation == hbn::script::ScriptPhysics2DOperation::AddTorque);
+    CHECK(applyCalls[3].value.x == doctest::Approx(7.5F));
+    CHECK(applyCalls[4].operation == hbn::script::ScriptPhysics2DOperation::AddAngularImpulse);
+    CHECK(applyCalls[4].value.x == doctest::Approx(8.5F));
+    CHECK(applyCalls[5].operation == hbn::script::ScriptPhysics2DOperation::SetAngularVelocity);
+    CHECK(applyCalls[5].value.x == doctest::Approx(9.5F));
+    CHECK(applyCalls[6].operation == hbn::script::ScriptPhysics2DOperation::SetContinuousCollision);
+    CHECK(applyCalls[6].value.x == doctest::Approx(0.0F));
+    CHECK(applyCalls[7].operation == hbn::script::ScriptPhysics2DOperation::GetContinuousCollision);
+    CHECK(applyCalls[8].operation == hbn::script::ScriptPhysics2DOperation::SetContinuousCollision);
+    CHECK(applyCalls[8].value.x == doctest::Approx(1.0F));
+    CHECK(applyCalls[9].operation == hbn::script::ScriptPhysics2DOperation::GetContinuousCollision);
+    CHECK(applyCalls[10].operation == hbn::script::ScriptPhysics2DOperation::SetGravity);
+    CHECK(applyCalls[10].value.x == doctest::Approx(0.0F));
+    CHECK(applyCalls[10].value.y == doctest::Approx(-5.0F));
+    CHECK(applyCalls[11].operation == hbn::script::ScriptPhysics2DOperation::SetGravity);
+    CHECK(applyCalls[11].value.y == doctest::Approx(-9.81F));
     CHECK(readCalls == 1);
+    CHECK(angularReadCalls == 1);
 
-    REQUIRE(jointCalls.size() == 5);
+    REQUIRE(applyV2Calls.size() == 2);
+    CHECK(applyV2Calls[0].operation == hbn::script::ScriptPhysics2DOperation::AddForce);
+    CHECK(applyV2Calls[0].hasPoint);
+    CHECK(applyV2Calls[0].value.x == doctest::Approx(10.0F));
+    CHECK(applyV2Calls[0].value.y == doctest::Approx(20.0F));
+    CHECK(applyV2Calls[0].point.x == doctest::Approx(0.5F));
+    CHECK(applyV2Calls[0].point.y == doctest::Approx(1.5F));
+    CHECK(applyV2Calls[1].operation == hbn::script::ScriptPhysics2DOperation::AddImpulse);
+    CHECK(applyV2Calls[1].hasPoint);
+    CHECK(applyV2Calls[1].value.x == doctest::Approx(30.0F));
+    CHECK(applyV2Calls[1].value.y == doctest::Approx(40.0F));
+    CHECK(applyV2Calls[1].point.x == doctest::Approx(2.5F));
+    CHECK(applyV2Calls[1].point.y == doctest::Approx(3.5F));
+
+    REQUIRE(jointCalls.size() == 7);
     CHECK(jointCalls[0].joint == hbn::PersistentId(90));
     CHECK(jointCalls[0].first == hbn::PersistentId(21));
     CHECK(jointCalls[0].second == hbn::PersistentId(91));
@@ -1386,20 +2155,36 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     CHECK(jointCalls[0].settings.damping == doctest::Approx(0.25F));
     CHECK(jointCalls[0].settings.collideConnected);
     CHECK(jointCalls[1].operation == hbn::script::ScriptPhysics2DJointOperation::Has);
-    CHECK(jointCalls[2].operation == hbn::script::ScriptPhysics2DJointOperation::Destroy);
-    CHECK(jointCalls[3].joint == hbn::PersistentId(92));
-    CHECK(jointCalls[3].operation == hbn::script::ScriptPhysics2DJointOperation::Create);
-    CHECK(jointCalls[3].settings.type == hbn::script::ScriptPhysics2DJointType::Wheel);
-    CHECK(jointCalls[3].settings.axis.y == doctest::Approx(1.0F));
-    CHECK(jointCalls[3].settings.enableMotor);
-    CHECK(jointCalls[3].settings.motorSpeed == doctest::Approx(2.0F));
-    CHECK(jointCalls[3].settings.maxMotorForce == doctest::Approx(100.0F));
-    CHECK(jointCalls[3].settings.frequency == doctest::Approx(1.5F));
-    CHECK(jointCalls[3].settings.damping == doctest::Approx(0.5F));
-    CHECK(jointCalls[4].joint == hbn::PersistentId(92));
+    CHECK(jointCalls[2].operation == hbn::script::ScriptPhysics2DJointOperation::SetMotor);
+    CHECK(jointCalls[2].joint == hbn::PersistentId(90));
+    CHECK(jointCalls[2].settings.enableMotor);
+    CHECK(jointCalls[2].settings.motorSpeed == doctest::Approx(4.5F));
+    CHECK(jointCalls[2].settings.maxMotorForce == doctest::Approx(250.0F));
+    CHECK(jointCalls[3].operation == hbn::script::ScriptPhysics2DJointOperation::SetLimits);
+    CHECK(jointCalls[3].joint == hbn::PersistentId(90));
+    CHECK(jointCalls[3].settings.enableLimit);
+    CHECK(jointCalls[3].settings.minLimit == doctest::Approx(-1.25F));
+    CHECK(jointCalls[3].settings.maxLimit == doctest::Approx(2.5F));
     CHECK(jointCalls[4].operation == hbn::script::ScriptPhysics2DJointOperation::Destroy);
+    CHECK(jointCalls[5].joint == hbn::PersistentId(92));
+    CHECK(jointCalls[5].operation == hbn::script::ScriptPhysics2DJointOperation::Create);
+    CHECK(jointCalls[5].settings.type == hbn::script::ScriptPhysics2DJointType::Wheel);
+    CHECK(jointCalls[5].settings.axis.y == doctest::Approx(1.0F));
+    CHECK(jointCalls[5].settings.enableMotor);
+    CHECK(jointCalls[5].settings.motorSpeed == doctest::Approx(2.0F));
+    CHECK(jointCalls[5].settings.maxMotorForce == doctest::Approx(100.0F));
+    CHECK(jointCalls[5].settings.frequency == doctest::Approx(1.5F));
+    CHECK(jointCalls[5].settings.damping == doctest::Approx(0.5F));
+    CHECK(jointCalls[6].joint == hbn::PersistentId(92));
+    CHECK(jointCalls[6].operation == hbn::script::ScriptPhysics2DJointOperation::Destroy);
     CHECK(contactCountCalls == 1);
     CHECK(contactCalls == 1);
+    CHECK(overlapCalls == 1);
+    CHECK(overlapCenter.x == doctest::Approx(1.0F));
+    CHECK(overlapCenter.y == doctest::Approx(2.0F));
+    CHECK(overlapRadius == doctest::Approx(2.5F));
+    CHECK(overlapMask == 4U);
+    CHECK(overlapIgnore == hbn::PersistentId(21));
 
     raycastFound = false;
     REQUIRE(service.update(0.0F, 2, false, &error));
@@ -1407,6 +2192,76 @@ TEST_CASE("script physics2d api delegates raycast and body operations") {
     REQUIRE(service.getStateInt(handle, "physics2d_target", target));
     CHECK(rayResult == 0);
     CHECK(target == -1);
+    service.shutdown();
+}
+
+TEST_CASE("script managed service APIs route through host callbacks") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    int assetState = 0;
+    service.setAssetOpCallback(
+        [&assetState](const hbn::script::ScriptAssetOperation operation, const std::string_view,
+                      hbn::asset::AssetGuid& guid, int& state) {
+            guid = {};
+            guid.bytes[15] = 1;
+            if (operation == hbn::script::ScriptAssetOperation::Preload) {
+                assetState = 2;
+            } else if (assetState == 0) {
+                assetState = 1;
+            }
+            state = assetState;
+            return true;
+        });
+    service.setAudioPlayExCallback([](const hbn::script::ScriptAudioPlayExRequest& request) {
+        return request.clip == "assets/demo.wav" ? std::uint32_t{42} : std::uint32_t{0};
+    });
+    service.setAudioVoiceOpCallback([](std::uint32_t voice, std::uint32_t, float, float, float) {
+        return voice == 42;
+    });
+    service.setAudioBusGainCallback([](std::uint32_t bus, float gain) {
+        return bus == 2 && gain == 0.5F;
+    });
+    service.setL10nCallback([](const hbn::script::ScriptL10nOperation operation,
+                               const std::string_view input, std::string& output) {
+        if (operation == hbn::script::ScriptL10nOperation::Locale) {
+            output = "zh-Hans";
+        } else if (operation == hbn::script::ScriptL10nOperation::SetLocale) {
+            output = input;
+        } else {
+            output = "HELLO";
+        }
+        return true;
+    });
+    bool saved = false;
+    service.setSceneSaveCallback([&saved](const std::string_view) {
+        saved = true;
+        return true;
+    });
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.ServiceProbeScript", 9, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(0.0F, 1, false, &error));
+    int value = -1;
+    REQUIRE(service.getStateInt(handle, "asset_guid", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "asset_preload", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "asset_state", value));
+    CHECK(value == 2);
+    REQUIRE(service.getStateInt(handle, "audio_voice", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "set_locale", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "scene_save", value));
+    CHECK(value == 1);
+    CHECK(saved);
     service.shutdown();
 }
 
@@ -1449,13 +2304,52 @@ TEST_CASE("script hot reload preserves instance state") {
     }
 
     REQUIRE(service.reloadProject(assembly, &error));
-    CHECK(service.typeCount() == 25);
+    CHECK(service.typeCount() == 40);
     int value = -1;
     REQUIRE(service.getStateInt(handle, "counter", value));
     CHECK(value == 3);
     REQUIRE(service.update(1.0F / 60.0F, 4, false, &error));
     REQUIRE(service.getStateInt(handle, "counter", value));
     CHECK(value == 4);
+    service.shutdown();
+}
+
+TEST_CASE("script hot reload keeps animation event dispatch working") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.AnimationEventProbeScript", 77, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.update(1.0F / 60.0F, 1, false, &error));
+
+    hbn::script::ScriptAnimationEvent event;
+    event.kind = 0;
+    event.entity = 77;
+    event.clip[0] = 3;
+    event.nameHash = hbn::fnv1a64("Footstep");
+    event.time = 0.25F;
+    event.normalizedTime = 0.5F;
+    service.enqueueAnimationEvent(event);
+    REQUIRE(service.update(1.0F / 60.0F, 2, false, &error));
+    int value = -1;
+    REQUIRE(service.getStateInt(handle, "event_count", value));
+    CHECK(value == 1);
+
+    REQUIRE(service.reloadProject(assembly, &error));
+    CHECK(service.typeCount() == 40);
+    service.enqueueAnimationEvent(event);
+    REQUIRE(service.update(1.0F / 60.0F, 3, false, &error));
+    REQUIRE(service.getStateInt(handle, "event_count", value));
+    CHECK(value == 2);
+    REQUIRE(service.getStateInt(handle, "event_hash_ok", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "event_entity_ok", value));
+    CHECK(value == 1);
     service.shutdown();
 }
 
@@ -1473,7 +2367,7 @@ TEST_CASE("script reload failure keeps the previous assembly alive") {
 
     const std::vector<std::byte> invalid = {std::byte{0}, std::byte{1}, std::byte{2}};
     CHECK_FALSE(service.reloadProject(invalid, &error));
-    CHECK(service.typeCount() == 25);
+    CHECK(service.typeCount() == 40);
     REQUIRE(service.update(1.0F / 60.0F, 1, false, &error));
     int value = -1;
     REQUIRE(service.getStateInt(handle, "counter", value));
@@ -1608,7 +2502,7 @@ public sealed class WatcherScript : ScriptBehaviour
     std::string error;
     REQUIRE(service.initialize(config(), &error));
     REQUIRE(service.loadProject(initialAssembly, &error));
-    CHECK(service.typeCount() == 25);
+    CHECK(service.typeCount() == 40);
 
     hbn::script::ScriptHotReloadConfig reloadConfig;
     reloadConfig.compile.projectPath = project.string();
@@ -1854,9 +2748,21 @@ TEST_CASE("script entity create queues name and transform") {
 
     hbn::World world;
     service.setWorld(&world);
+    std::vector<std::string> warnings;
+    hbn::log::setSink([&warnings](const hbn::LogRecord& record) {
+        if (record.level == hbn::LogLevel::Warn) {
+            warnings.emplace_back(record.message);
+        }
+    });
     const int handle =
         service.createInstance("Hobi.Scripting.TestScripts.EntityCreateProbeScript", 0, &error);
+    hbn::log::setSink({});
     REQUIRE(handle > 0);
+    const auto bridgeWarnings =
+        std::count_if(warnings.begin(), warnings.end(), [](const std::string& message) {
+            return message.find("Collider2D") != std::string::npos;
+        });
+    CHECK(bridgeWarnings == 1);
     CHECK(world.registry().view<hbn::Name>().size() == 0U);
     int flag = -1;
     REQUIRE(service.getStateInt(handle, "add_result", flag));
@@ -1867,6 +2773,38 @@ TEST_CASE("script entity create queues name and transform") {
     CHECK(flag == 0);
     REQUIRE(service.getStateInt(handle, "bridge_remove", flag));
     CHECK(flag == 0);
+    REQUIRE(service.getStateInt(handle, "created_find_before", flag));
+    CHECK(flag == 0);
+    REQUIRE(service.getStateInt(handle, "registry_unknown_count", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "registry_unknown_has", flag));
+    CHECK(flag == 1);
+
+    const auto expectState = [&](const char* key, const int expected) {
+        int value = -1;
+        REQUIRE(service.getStateInt(handle, key, value));
+        CHECK(value == expected);
+    };
+    expectState("invalid_exists", 0);
+    expectState("invalid_name", 1);
+    expectState("invalid_name_write", 1);
+    expectState("invalid_parent", 0);
+    expectState("invalid_parent_set", 0);
+    expectState("invalid_children", 0);
+    expectState("invalid_transform_get", 0);
+    expectState("invalid_transform_set", 0);
+    expectState("invalid_get", 1);
+    expectState("invalid_try_get", 0);
+    expectState("invalid_set", 0);
+    expectState("invalid_add", 0);
+    expectState("invalid_remove", 0);
+    expectState("invalid_has", 0);
+    expectState("invalid_destroy", 0);
+    expectState("invalid_script_attach", 0);
+    expectState("invalid_script_detach", 0);
+    expectState("invalid_script_has", 0);
+    expectState("invalid_find", 0);
+    expectState("invalid_find_unknown", 0);
 
     world.endFrame(0.0F);
     const auto transformed = world.registry().view<hbn::Name, hbn::LocalTransform>();
@@ -1904,6 +2842,10 @@ TEST_CASE("script entity create queues name and transform") {
     CHECK(foundCreated);
     CHECK(foundAddTarget);
     CHECK(foundRemoveTarget);
+
+    REQUIRE(service.updateInstance(handle, 0.0F, 1, false, &error));
+    expectState("created_find_after", 1);
+    expectState("created_find_after_name", 1);
 
     service.destroyInstance(handle);
 }
@@ -2093,6 +3035,330 @@ TEST_CASE("script entity hierarchy reparents children and preserves world positi
     service.destroyInstance(handle);
 }
 
+TEST_CASE("script scripts attach detach and report presence") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    hbn::World world;
+    service.setWorld(&world);
+    const hbn::PersistentId target =
+        world.commands().create({}, [&world](const entt::entity entity) {
+            world.registry().emplace<hbn::Name>(entity, hbn::Name{"ScriptTarget"});
+            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    world.endFrame(0.0F);
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.ScriptsProbeScript", 0, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.updateInstance(handle, 0.0F, 0, false, &error));
+
+    int value = -1;
+    REQUIRE(service.getStateInt(handle, "scripts_failed", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "scripts_attach", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "scripts_has_before", value));
+    CHECK(value == 0);
+
+    world.endFrame(0.0F);
+    const entt::entity targetEntity = world.lookup(target);
+    REQUIRE((targetEntity != entt::null));
+    const auto* script = world.registry().try_get<hbn::Script>(targetEntity);
+    REQUIRE(script != nullptr);
+    CHECK(script->language == hbn::ScriptLanguage::CSharp);
+    CHECK(script->className == "Hobi.Scripting.TestScripts.CounterScript");
+
+    hbn::script::ScriptUpdateSystem system(service);
+    REQUIRE(system.update(world, 0.0F, 0, false, &error));
+    CHECK(system.activeCount() == 1);
+
+    REQUIRE(service.updateInstance(handle, 0.0F, 0, false, &error));
+    REQUIRE(service.getStateInt(handle, "scripts_has_after_attach", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "scripts_detach", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "scripts_has_before_detach", value));
+    CHECK(value == 1);
+
+    world.endFrame(0.0F);
+    CHECK(world.registry().try_get<hbn::Script>(targetEntity) == nullptr);
+    REQUIRE(system.update(world, 0.0F, 0, false, &error));
+    CHECK(system.activeCount() == 0);
+
+    REQUIRE(service.updateInstance(handle, 0.0F, 0, false, &error));
+    REQUIRE(service.getStateInt(handle, "scripts_has_after_detach", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "scripts_done", value));
+    CHECK(value == 1);
+
+    service.destroyInstance(handle);
+}
+
+TEST_CASE("script prefab exists and instantiates from asset callbacks") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::World source;
+    const hbn::PersistentId prefabRoot =
+        source.commands().create({}, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"PrefabRoot"});
+            hbn::LocalTransform transform;
+            transform.position = hbn::Vec3{1.0F, 0.0F, 0.0F};
+            source.registry().emplace<hbn::LocalTransform>(entity, transform);
+        });
+    const hbn::PersistentId prefabChild =
+        source.commands().create(prefabRoot, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"PrefabChild"});
+            hbn::LocalTransform transform;
+            transform.position = hbn::Vec3{2.0F, 0.0F, 0.0F};
+            source.registry().emplace<hbn::LocalTransform>(entity, transform);
+        });
+    source.endFrame(0.0F);
+    auto& sourceChildren =
+        source.registry().get_or_emplace<hbn::Children>(source.lookup(prefabRoot));
+    sourceChildren.value.push_back(source.lookup(prefabChild));
+
+    hbn::scene::SceneData document;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(source, {}, document, &error), error);
+    hbn::scene::Prefab prefab;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::create(document, prefabRoot, {}, prefab, &error), error);
+    std::vector<std::byte> prefabBytes;
+    REQUIRE_MESSAGE(prefab.encode(prefabBytes, &error), error);
+    REQUIRE_FALSE(prefabBytes.empty());
+
+    hbn::script::ScriptService service;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    hbn::World world;
+    service.setWorld(&world);
+    service.setPrefabExistsCallback(
+        [](const std::string_view address) { return address == "test/prefab"; });
+    const auto prefabCache = std::make_shared<std::vector<std::shared_ptr<hbn::scene::Prefab>>>();
+    service.setPrefabInstantiateCallback(
+        [&world, &prefabBytes, &error,
+         prefabCache](const std::string_view address, const hbn::PersistentId parent,
+                      const hbn::Vec3 position, const hbn::Quat rotation, const hbn::Vec3 scale,
+                      hbn::PersistentId& root) {
+            if (address != "test/prefab") {
+                return false;
+            }
+            auto loaded = std::make_shared<hbn::scene::Prefab>();
+            if (!hbn::scene::Prefab::decode(prefabBytes, *loaded, &error)) {
+                return false;
+            }
+            prefabCache->push_back(loaded);
+            hbn::LocalTransform transform;
+            transform.position = position;
+            transform.rotation = rotation;
+            transform.scale = scale;
+            return loaded->instantiateDeferred(world, world.commands(), parent, transform, &error,
+                                               nullptr, &root);
+        });
+
+    const int handle =
+        service.createInstance("Hobi.Scripting.TestScripts.PrefabProbeScript", 0, &error);
+    REQUIRE(handle > 0);
+    REQUIRE(service.updateInstance(handle, 0.0F, 0, false, &error));
+
+    int value = -1;
+    REQUIRE(service.getStateInt(handle, "prefab_exists", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_missing", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "prefab_valid", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_exists_before", value));
+    CHECK(value == 0);
+    REQUIRE(service.getStateInt(handle, "prefab_missing_instantiate", value));
+    CHECK(value == 0);
+
+    world.endFrame(0.0F);
+    REQUIRE(service.getStateInt(handle, "prefab_id", value));
+    const hbn::PersistentId instanceRoot(static_cast<std::uint64_t>(value));
+    const entt::entity rootEntity = world.lookup(instanceRoot);
+    REQUIRE((rootEntity != entt::null));
+    REQUIRE(world.registry().try_get<hbn::Name>(rootEntity) != nullptr);
+    CHECK(world.registry().get<hbn::Name>(rootEntity).value == "PrefabRoot");
+    REQUIRE(world.registry().try_get<hbn::LocalTransform>(rootEntity) != nullptr);
+    const hbn::LocalTransform& rootTransform =
+        world.registry().get<hbn::LocalTransform>(rootEntity);
+    CHECK(rootTransform.position.x == doctest::Approx(4.0F));
+    CHECK(rootTransform.position.y == doctest::Approx(5.0F));
+    CHECK(rootTransform.position.z == doctest::Approx(6.0F));
+    CHECK(rootTransform.scale.x == doctest::Approx(2.0F));
+    CHECK(rootTransform.scale.y == doctest::Approx(3.0F));
+    CHECK(rootTransform.scale.z == doctest::Approx(4.0F));
+    const auto* children = world.registry().try_get<hbn::Children>(rootEntity);
+    REQUIRE(children != nullptr);
+    REQUIRE(children->value.size() == 1U);
+    const entt::entity childEntity = children->value.front();
+    REQUIRE(world.registry().try_get<hbn::Name>(childEntity) != nullptr);
+    CHECK(world.registry().get<hbn::Name>(childEntity).value == "PrefabChild");
+    CHECK(world.registry().view<hbn::PrefabSource>().size() == 2U);
+
+    REQUIRE(service.updateInstance(handle, 0.0F, 0, false, &error));
+    REQUIRE(service.getStateInt(handle, "prefab_root_exists", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_root_name", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_children", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_child_exists", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_child_parent", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_child_name", value));
+    CHECK(value == 1);
+    REQUIRE(service.getStateInt(handle, "prefab_done", value));
+    CHECK(value == 1);
+
+    service.destroyInstance(handle);
+}
+
+TEST_CASE("script entity and prefab APIs degrade without world or asset callbacks") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    const int entityHandle =
+        service.createInstance("Hobi.Scripting.TestScripts.EntityCreateProbeScript", 0, &error);
+    const int prefabHandle =
+        service.createInstance("Hobi.Scripting.TestScripts.PrefabProbeScript", 0, &error);
+    REQUIRE(entityHandle > 0);
+    REQUIRE(prefabHandle > 0);
+
+    const auto expectEntityState = [&](const char* key, const int expected) {
+        int value = -1;
+        REQUIRE(service.getStateInt(entityHandle, key, value));
+        const std::string label = std::string("key=") + key;
+        INFO(label);
+        CHECK(value == expected);
+    };
+    const auto expectPrefabState = [&](const char* key, const int expected) {
+        int value = -1;
+        REQUIRE(service.getStateInt(prefabHandle, key, value));
+        const std::string label = std::string("key=") + key;
+        INFO(label);
+        CHECK(value == expected);
+    };
+
+    REQUIRE(service.updateInstance(entityHandle, 0.0F, 0, false, &error));
+    REQUIRE(service.updateInstance(prefabHandle, 0.0F, 0, false, &error));
+    expectEntityState("created_valid", 0);
+    expectEntityState("created_exists", 0);
+    expectEntityState("add_result", 0);
+    expectEntityState("remove_result", 0);
+    expectEntityState("bridge_add", 0);
+    expectEntityState("bridge_remove", 0);
+    expectEntityState("registry_unknown_count", 1);
+    expectEntityState("registry_unknown_has", 1);
+    expectEntityState("invalid_find", 0);
+    expectPrefabState("prefab_exists", 0);
+    expectPrefabState("prefab_missing", 0);
+    expectPrefabState("prefab_valid", 0);
+    expectPrefabState("prefab_missing_instantiate", 0);
+
+    REQUIRE(service.updateInstance(entityHandle, 0.0F, 1, false, &error));
+    REQUIRE(service.updateInstance(prefabHandle, 0.0F, 1, false, &error));
+    expectEntityState("created_find_after", 0);
+    expectEntityState("created_find_after_name", 0);
+    expectPrefabState("prefab_root_exists", 0);
+    expectPrefabState("prefab_root_name", 0);
+    expectPrefabState("prefab_children", 0);
+    expectPrefabState("prefab_child_exists", 0);
+    expectPrefabState("prefab_child_parent", 0);
+    expectPrefabState("prefab_child_name", 0);
+    expectPrefabState("prefab_done", 1);
+
+    service.destroyInstance(entityHandle);
+    service.destroyInstance(prefabHandle);
+}
+
+TEST_CASE("scene scripts create and remove entities without asset service") {
+    hbn::World source;
+    source.commands().create({}, [&source](const entt::entity entity) {
+        source.registry().emplace<hbn::Name>(entity, hbn::Name{"EntityApiScript"});
+        source.registry().emplace<hbn::Script>(
+            entity, makeScript("Hobi.Scripting.TestScripts.EntityCreateProbeScript"));
+    });
+    source.commands().create({}, [&source](const entt::entity entity) {
+        source.registry().emplace<hbn::Name>(entity, hbn::Name{"PrefabApiScript"});
+        source.registry().emplace<hbn::Script>(
+            entity, makeScript("Hobi.Scripting.TestScripts.PrefabProbeScript"));
+    });
+    source.endFrame();
+
+    hbn::scene::SceneData document;
+    std::string error;
+    REQUIRE(hbn::scene::SceneWriter::write(source, {}, document, &error));
+    std::vector<std::byte> bytes;
+    REQUIRE(hbn::scene::SceneWriter::encode(document, bytes, &error));
+    hbn::scene::SceneData loaded;
+    REQUIRE(hbn::scene::SceneLoader::decode(bytes, loaded, &error));
+
+    hbn::World world;
+    hbn::scene::SceneLoader loader;
+    REQUIRE(loader.instantiate(loaded, world, &error));
+    world.endFrame(0.0F);
+    REQUIRE(world.registry().view<const hbn::Script>().size() == 2U);
+
+    hbn::script::ScriptService service;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(testAssembly(), &error));
+    service.setWorld(&world);
+    hbn::script::ScriptUpdateSystem system(service);
+    REQUIRE(system.update(world, 0.0F, 0, false, &error));
+    CHECK(system.activeCount() == 2);
+    world.endFrame(0.0F);
+    REQUIRE(system.update(world, 0.0F, 1, false, &error));
+    world.endFrame(0.0F);
+    CHECK(system.activeCount() == 2);
+    CHECK(service.lastError().empty());
+
+    bool foundCreated = false;
+    bool foundAddTarget = false;
+    bool foundRemoveTarget = false;
+    bool foundPrefab = false;
+    for (const entt::entity entity : world.registry().view<const hbn::Name>()) {
+        const std::string& name = world.registry().get<hbn::Name>(entity).value;
+        if (name == "Created") {
+            foundCreated = true;
+            const auto* transform = world.registry().try_get<hbn::LocalTransform>(entity);
+            REQUIRE(transform != nullptr);
+            CHECK(transform->position.x == doctest::Approx(1.0F));
+        } else if (name == "AddTarget") {
+            foundAddTarget = true;
+            const auto* layer = world.registry().try_get<hbn::Layer>(entity);
+            REQUIRE(layer != nullptr);
+            CHECK(layer->value == 7U);
+        } else if (name == "RemoveTarget") {
+            foundRemoveTarget = true;
+            CHECK(world.registry().try_get<hbn::LocalTransform>(entity) == nullptr);
+        } else if (name == "PrefabRoot") {
+            foundPrefab = true;
+        }
+    }
+    CHECK(foundCreated);
+    CHECK(foundAddTarget);
+    CHECK(foundRemoveTarget);
+    CHECK_FALSE(foundPrefab);
+    CHECK(world.registry().view<const hbn::PrefabSource>().size() == 0U);
+
+    service.shutdown();
+}
+
 TEST_CASE("managed entity APIs read/write transforms and queue destruction") {
     const std::vector<std::byte> assembly = testAssembly();
     REQUIRE_FALSE(assembly.empty());
@@ -2120,6 +3386,7 @@ TEST_CASE("managed entity APIs read/write transforms and queue destruction") {
             body2d.mass = 2.5F;
             body2d.gravityScale = 0.75F;
             body2d.fixedRotation = false;
+            body2d.continuous = true;
             world.registry().emplace<hbn::RigidBody2D>(entity, body2d);
             hbn::Collider2D collider2d;
             collider2d.shape = hbn::Collider2DShape::Polygon;
@@ -2202,6 +3469,8 @@ TEST_CASE("managed entity APIs read/write transforms and queue destruction") {
     CHECK(flag == 1);
     REQUIRE(service.getStateInt(transformHandle, "rigidbody2d_mass", flag));
     CHECK(flag == 25);
+    REQUIRE(service.getStateInt(transformHandle, "rigidbody2d_continuous", flag));
+    CHECK(flag == 1);
     REQUIRE(service.getStateInt(transformHandle, "rigidbody2d_set", flag));
     CHECK(flag == 1);
     REQUIRE(service.getStateInt(transformHandle, "collider2d", flag));
@@ -2240,6 +3509,7 @@ TEST_CASE("managed entity APIs read/write transforms and queue destruction") {
     CHECK(updatedBody2d.gravityScale == doctest::Approx(0.5F));
     CHECK(updatedBody2d.fixedRotation);
     CHECK_FALSE(updatedBody2d.enabled);
+    CHECK_FALSE(updatedBody2d.continuous);
     const hbn::Collider2D& updatedCollider2d =
         world.registry().get<hbn::Collider2D>(transformEntity);
     CHECK(updatedCollider2d.shape == hbn::Collider2DShape::Box);
@@ -2292,6 +3562,167 @@ TEST_CASE("managed entity APIs read/write transforms and queue destruction") {
     REQUIRE(system.update(world, 1.0F / 60.0F, 2, false, &error));
     CHECK(system.activeCount() == 1);
     CHECK(service.stats().instanceCount == 1);
+}
+
+TEST_CASE("managed entity APIs read and write planar light components") {
+    const std::vector<std::byte> assembly = testAssembly();
+    REQUIRE_FALSE(assembly.empty());
+
+    hbn::script::ScriptService service;
+    std::string error;
+    REQUIRE(service.initialize(config(), &error));
+    REQUIRE(service.loadProject(assembly, &error));
+
+    hbn::World world;
+    const hbn::PersistentId id = world.commands().create({}, [&world](const entt::entity entity) {
+        hbn::PlanarLight light;
+        light.shape = hbn::PlanarLightShape::Point;
+        light.color = hbn::Vec4{0.1F, 0.2F, 0.3F, 1.0F};
+        light.intensity = 1.5F;
+        light.shapePath = {{-1.0F, -1.0F}, {0.0F, 1.0F}};
+        for (std::uint8_t index = 0; index < 16; ++index) {
+            light.cookie.bytes[index] = static_cast<std::uint8_t>(0xa0 + index);
+        }
+        light.targetSortingLayerCount = 1;
+        light.targetSortingLayers[0] = 7;
+        light.useNormalMap = true;
+        light.shadowsEnabled = true;
+        light.volumetricShadows = false;
+        light.lightLayerMask = 0x00ffU;
+        light.enabled = true;
+        world.registry().emplace<hbn::PlanarLight>(entity, light);
+
+        hbn::PlanarShadowCaster caster;
+        for (std::uint8_t index = 0; index < 16; ++index) {
+            caster.sprite.bytes[index] = static_cast<std::uint8_t>(index + 1);
+        }
+        caster.shapePath = {{0.0F, 0.0F}, {2.0F, 0.0F}};
+        caster.castsShadows = true;
+        caster.selfShadows = false;
+        caster.targetSortingLayerCount = 1;
+        caster.targetSortingLayers[0] = 3;
+        caster.lightLayerMask = 0x00ffU;
+        caster.enabled = true;
+        world.registry().emplace<hbn::PlanarShadowCaster>(entity, caster);
+
+        hbn::PlanarLightSettings settings;
+        settings.styles[0] = {true, hbn::PlanarLightBlendMode::Additive,
+                              hbn::PlanarLightMaskChannel::None};
+        world.registry().emplace<hbn::PlanarLightSettings>(entity, settings);
+        world.registry().emplace<hbn::Script>(
+            entity, makeScript("Hobi.Scripting.TestScripts.PlanarDriverScript"));
+    });
+    world.endFrame(0.0F);
+
+    hbn::script::ScriptUpdateSystem system(service);
+    REQUIRE(system.update(world, 1.0F / 60.0F, 1, false, &error));
+
+    const entt::entity entity = world.lookup(id);
+    REQUIRE(world.registry().valid(entity));
+    const int handle = system.instanceHandle(entity);
+    REQUIRE(handle > 0);
+    int flag = -1;
+    REQUIRE(service.getStateInt(handle, "planar_light", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "planar_light_shape", flag));
+    CHECK(flag == 3);
+    REQUIRE(service.getStateInt(handle, "planar_light_color_x", flag));
+    CHECK(flag == 10);
+    REQUIRE(service.getStateInt(handle, "planar_light_intensity", flag));
+    CHECK(flag == 150);
+    REQUIRE(service.getStateInt(handle, "planar_light_path_count", flag));
+    CHECK(flag == 2);
+    REQUIRE(service.getStateInt(handle, "planar_light_path1_x", flag));
+    CHECK(flag == 0);
+    REQUIRE(service.getStateInt(handle, "planar_light_layer_count", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "planar_light_layer0", flag));
+    CHECK(flag == 7);
+    REQUIRE(service.getStateInt(handle, "planar_light_normal", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "planar_light_shadows", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "planar_light_volumetric", flag));
+    CHECK(flag == 0);
+    REQUIRE(service.getStateInt(handle, "planar_light_mask", flag));
+    CHECK(flag == 0x00ff);
+    REQUIRE(service.getStateInt(handle, "planar_light_enabled", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "planar_light_set", flag));
+    CHECK(flag == 1);
+
+    REQUIRE(service.getStateInt(handle, "planar_caster", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "planar_caster_path_count", flag));
+    CHECK(flag == 2);
+    REQUIRE(service.getStateInt(handle, "planar_caster_layer0", flag));
+    CHECK(flag == 3);
+    REQUIRE(service.getStateInt(handle, "planar_caster_set", flag));
+    CHECK(flag == 1);
+
+    REQUIRE(service.getStateInt(handle, "planar_settings", flag));
+    CHECK(flag == 1);
+    REQUIRE(service.getStateInt(handle, "planar_settings_style0_blend", flag));
+    CHECK(flag == 0);
+    REQUIRE(service.getStateInt(handle, "planar_settings_set", flag));
+    CHECK(flag == 1);
+
+    const hbn::PlanarLight& updatedLight = world.registry().get<hbn::PlanarLight>(entity);
+    CHECK(updatedLight.shape == hbn::PlanarLightShape::Sprite);
+    CHECK(updatedLight.color.x == doctest::Approx(0.25F));
+    CHECK(updatedLight.color.y == doctest::Approx(0.5F));
+    CHECK(updatedLight.color.z == doctest::Approx(0.75F));
+    CHECK(updatedLight.intensity == doctest::Approx(2.5F));
+    CHECK(updatedLight.falloffIntensity == doctest::Approx(0.25F));
+    CHECK(updatedLight.falloffDistance == doctest::Approx(0.75F));
+    REQUIRE(updatedLight.shapePath.size() == 3);
+    CHECK(updatedLight.shapePath[0] == (hbn::Vec2{-1.0F, -1.0F}));
+    CHECK(updatedLight.shapePath[1] == (hbn::Vec2{2.0F, -1.0F}));
+    CHECK(updatedLight.shapePath[2] == (hbn::Vec2{2.0F, 3.0F}));
+    CHECK(updatedLight.targetSortingLayerCount == 2);
+    CHECK(updatedLight.targetSortingLayers[0] == 9);
+    CHECK(updatedLight.targetSortingLayers[1] == 11);
+    CHECK(updatedLight.targetSortingLayers[2] == 0);
+    CHECK(updatedLight.blendStyle == 2);
+    CHECK(updatedLight.lightOrder == -4);
+    CHECK(updatedLight.overlapOperation == hbn::PlanarLightOverlapOperation::AlphaBlend);
+    CHECK(updatedLight.useNormalMap);
+    CHECK_FALSE(updatedLight.shadowsEnabled);
+    CHECK(updatedLight.shadowIntensity == doctest::Approx(0.5F));
+    CHECK(updatedLight.shadowSoftness == doctest::Approx(0.25F));
+    CHECK(updatedLight.shadowSoftnessFalloff == doctest::Approx(0.75F));
+    CHECK(updatedLight.volumetricEnabled);
+    CHECK(updatedLight.volumeIntensity == doctest::Approx(2.0F));
+    CHECK(updatedLight.volumetricShadows);
+    CHECK(updatedLight.shadowVolumeIntensity == doctest::Approx(0.5F));
+    CHECK(updatedLight.lightLayerMask == 0x1234U);
+    CHECK_FALSE(updatedLight.enabled);
+    const std::array<std::uint8_t, 16> expectedCookie{0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa,
+                                                      0x99, 0x88, 0x77, 0x66, 0x55, 0x44,
+                                                      0x33, 0x22, 0x11, 0x00};
+    CHECK(std::equal(expectedCookie.begin(), expectedCookie.end(),
+                     updatedLight.cookie.bytes.begin()));
+
+    const hbn::PlanarShadowCaster& updatedCaster =
+        world.registry().get<hbn::PlanarShadowCaster>(entity);
+    CHECK(updatedCaster.shapePath.size() == 2);
+    CHECK(updatedCaster.shapePath[0] == (hbn::Vec2{0.0F, 0.0F}));
+    CHECK(updatedCaster.shapePath[1] == (hbn::Vec2{1.0F, 2.0F}));
+    CHECK_FALSE(updatedCaster.castsShadows);
+    CHECK(updatedCaster.selfShadows);
+    CHECK(updatedCaster.targetSortingLayerCount == 1);
+    CHECK(updatedCaster.targetSortingLayers[0] == 5);
+    CHECK(updatedCaster.lightLayerMask == 0x00ffU);
+    CHECK(updatedCaster.enabled);
+
+    const hbn::PlanarLightSettings& updatedSettings =
+        world.registry().get<hbn::PlanarLightSettings>(entity);
+    CHECK_FALSE(updatedSettings.styles[0].enabled);
+    CHECK(updatedSettings.styles[0].blendMode == hbn::PlanarLightBlendMode::Multiply);
+    CHECK(updatedSettings.styles[0].maskChannel == hbn::PlanarLightMaskChannel::G);
+    CHECK_FALSE(updatedSettings.styles[2].enabled);
+    CHECK(updatedSettings.styles[2].blendMode == hbn::PlanarLightBlendMode::Subtractive);
+    CHECK(updatedSettings.styles[2].maskChannel == hbn::PlanarLightMaskChannel::OneMinusA);
 }
 
 TEST_CASE("managed entity APIs read and write sprite renderers") {

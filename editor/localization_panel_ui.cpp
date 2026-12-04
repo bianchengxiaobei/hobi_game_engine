@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,6 +37,49 @@ bool inputTextMultilineString(const char* label, std::string& value, ImVec2 size
     value.reserve(std::max<std::size_t>(value.capacity(), 256U));
     return ImGui::InputTextMultiline(label, value.data(), value.capacity() + 1U, size,
                                      ImGuiInputTextFlags_CallbackResize, resizeCallback, &value);
+}
+
+std::string lowercase(std::string_view value);
+
+ImVec4 resourceStatusColor(LocalizationResourceStatus status) {
+    switch (status) {
+    case LocalizationResourceStatus::Ok:
+        return ImVec4(0.62F, 0.86F, 0.62F, 1.0F);
+    case LocalizationResourceStatus::Missing:
+    case LocalizationResourceStatus::MissingDefault:
+        return ImVec4(0.96F, 0.52F, 0.52F, 1.0F);
+    case LocalizationResourceStatus::Fallback:
+        return ImVec4(0.96F, 0.72F, 0.40F, 1.0F);
+    case LocalizationResourceStatus::UnknownType:
+        return ImVec4(0.72F, 0.62F, 0.96F, 1.0F);
+    }
+    return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+}
+
+bool resourceMatchesFilter(const LocalizationResourceRow& row, std::string_view filter) {
+    const std::string loweredFilter = lowercase(filter);
+    if (loweredFilter.empty()) {
+        return true;
+    }
+    if (lowercase(row.address).find(loweredFilter) != std::string::npos) {
+        return true;
+    }
+    if (lowercase(row.defaultSource).find(loweredFilter) != std::string::npos) {
+        return true;
+    }
+    for (const std::string& source : row.sources) {
+        if (lowercase(source).find(loweredFilter) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool inputTextMultilineStringReadOnly(const char* label, std::string& value, ImVec2 size) {
+    value.reserve(std::max<std::size_t>(value.capacity(), 256U));
+    return ImGui::InputTextMultiline(
+        label, value.data(), value.capacity() + 1U, size,
+        ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_ReadOnly, resizeCallback, &value);
 }
 
 std::string lowercase(std::string_view value) {
@@ -76,10 +120,215 @@ ImVec4 statusColor(LocalizationStatus status) {
     return ImGui::GetStyleColorVec4(ImGuiCol_Text);
 }
 
+void drawResourcesPanel(LocalizationProject& project, LocalizationPanelState& state,
+                        const LocalizationPanelConfig& config) {
+    const auto setStatus = [&](std::string message) { state.status = tr(message.c_str()); };
+
+    if (!project.loaded()) {
+        ImGui::TextDisabled(tr("Localization project is not loaded"));
+        return;
+    }
+
+    if (ImGui::Button(tr("Reload resources"))) {
+        std::string error;
+        if (!project.loadResources(config.rmlRoot, &error)) {
+            setStatus(std::move(error));
+        } else {
+            state.selectedResource.clear();
+            setStatus("resources loaded");
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Save resources"))) {
+        std::string error;
+        setStatus(project.saveResources(&error) ? std::string("resources saved") : error);
+    }
+    if (!project.resourcesLoaded()) {
+        ImGui::TextDisabled(tr("Resources are not loaded"));
+        ImGui::TextDisabled(
+            "%s",
+            (std::filesystem::path(config.localizationRoot) / "resources.json").string().c_str());
+        return;
+    }
+
+    LocalizationResourceValidation validation;
+    project.validateResources(validation, config.assetExists);
+    ImGui::Text(tr("missing default %zu  missing source %zu  fallback %zu  unknown type %zu  "
+                   "missing address %zu"),
+                validation.missingDefaults, validation.missingSources, validation.fallbackSources,
+                validation.unknownTypes, validation.missingAddresses);
+    if (!state.status.empty()) {
+        ImGui::TextWrapped("%s", state.status.c_str());
+    }
+
+    ImGui::TextUnformatted(tr("filter"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(240.0F);
+    inputTextString("##localization-resource-filter", state.resourceFilter);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120.0F);
+    if (state.buildLocale.empty()) {
+        state.buildLocale = std::string(project.defaultLocale());
+    }
+    inputTextString("##localization-build-locale", state.buildLocale);
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Build language pack"))) {
+        LocalizationBuildOptions options;
+        options.toolPath = config.languagePackTool;
+        options.basePackage = config.basePackage;
+        options.outputRoot = config.languageOutput;
+        options.sourceRoot = config.rmlRoot;
+        options.target = config.target;
+        options.jobs = config.jobs;
+        options.force = config.force;
+        std::string error;
+        state.buildCommand = project.buildCommand(state.buildLocale, options, &error);
+        if (state.buildCommand.empty()) {
+            state.buildStatus = std::move(error);
+            setStatus(state.buildStatus);
+        } else if (!config.runBuild) {
+            state.buildStatus = "language pack build runner is not configured";
+            setStatus(state.buildStatus);
+        } else {
+            const LocalizationBuildResult result = config.runBuild(state.buildCommand);
+            state.buildStatus = result.error;
+            if (!result.started) {
+                if (state.buildStatus.empty()) {
+                    state.buildStatus = "language pack build did not start";
+                }
+            } else if (result.exitCode != 0) {
+                if (state.buildStatus.empty()) {
+                    state.buildStatus =
+                        "language pack build exited with code " + std::to_string(result.exitCode);
+                }
+            } else if (state.buildStatus.empty()) {
+                state.buildStatus = "language pack build succeeded";
+            }
+            if (!result.output.empty()) {
+                state.buildStatus += "\n" + result.output;
+            }
+            setStatus(state.buildStatus);
+        }
+    }
+
+    if (!state.buildCommand.empty()) {
+        ImGui::TextUnformatted(tr("CLI command"));
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Copy"))) {
+            ImGui::SetClipboardText(state.buildCommand.c_str());
+            setStatus("CLI command copied");
+        }
+        inputTextMultilineStringReadOnly("##localization-build-command", state.buildCommand,
+                                         ImVec2(-1.0F, 64.0F));
+    }
+
+    const std::span<const LocalizationLocale> locales = project.locales();
+    const int columnCount = 3 + static_cast<int>(locales.size()) + 1;
+    constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                           ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY |
+                                           ImGuiTableFlags_SizingStretchProp;
+    if (ImGui::BeginTable("##localization-resources", columnCount, tableFlags,
+                          ImVec2(0.0F, 260.0F))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(tr("Address"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(tr("Type"), ImGuiTableColumnFlags_WidthFixed, 80.0F);
+        ImGui::TableSetupColumn(tr("Default"), ImGuiTableColumnFlags_WidthStretch);
+        for (const LocalizationLocale& locale : locales) {
+            ImGui::TableSetupColumn(locale.tag.c_str(), ImGuiTableColumnFlags_WidthStretch);
+        }
+        ImGui::TableSetupColumn(tr("Status"), ImGuiTableColumnFlags_WidthFixed, 110.0F);
+        ImGui::TableHeadersRow();
+
+        for (const LocalizationResourceRow& row : project.resources()) {
+            if (!resourceMatchesFilter(row, state.resourceFilter)) {
+                continue;
+            }
+            ImGui::PushID(row.address.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (ImGui::Selectable(row.address.c_str(), state.selectedResource == row.address,
+                                  ImGuiSelectableFlags_SpanAllColumns)) {
+                state.selectedResource = row.address;
+            }
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(row.typeName.c_str());
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(row.defaultSource.c_str());
+            std::size_t issues = 0;
+            for (std::size_t index = 0; index < locales.size(); ++index) {
+                ImGui::TableSetColumnIndex(static_cast<int>(index) + 3);
+                ImGui::PushStyleColor(ImGuiCol_Text, resourceStatusColor(row.statuses[index]));
+                ImGui::TextUnformatted(row.sources[index].empty() ? "-"
+                                                                  : row.sources[index].c_str());
+                ImGui::PopStyleColor();
+                if (row.statuses[index] != LocalizationResourceStatus::Ok &&
+                    row.statuses[index] != LocalizationResourceStatus::Fallback) {
+                    ++issues;
+                }
+            }
+            ImGui::TableSetColumnIndex(static_cast<int>(locales.size()) + 3);
+            if (issues == 0) {
+                ImGui::TextColored(ImVec4(0.62F, 0.86F, 0.62F, 1.0F), "%s", tr("ok"));
+            } else {
+                ImGui::Text(tr("%zu issue(s)"), issues);
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    if (state.selectedResource.empty()) {
+        return;
+    }
+    const auto found = std::find_if(
+        project.resources().begin(), project.resources().end(),
+        [&](const LocalizationResourceRow& row) { return row.address == state.selectedResource; });
+    if (found == project.resources().end()) {
+        state.selectedResource.clear();
+        return;
+    }
+
+    ImGui::Separator();
+    ImGui::Text(tr("Selected resource: %s"), found->address.c_str());
+    ImGui::Text(tr("Type: %s"), found->typeName.c_str());
+    ImGui::Text(tr("Default source: %s"),
+                found->defaultSource.empty() ? "-" : found->defaultSource.c_str());
+    for (std::size_t index = 0; index < locales.size(); ++index) {
+        ImGui::Text("%s: %s", locales[index].tag.c_str(),
+                    found->sources[index].empty() ? "-" : found->sources[index].c_str());
+    }
+    if (config.previewResource) {
+        if (ImGui::Button(tr("Preview"))) {
+            std::string error;
+            setStatus(config.previewResource(*found, &error)
+                          ? std::string("resource preview opened")
+                          : error);
+        }
+    } else {
+        ImGui::TextDisabled(tr("Preview is not available"));
+    }
+}
+
 } // namespace
 
 void drawLocalizationPanel(LocalizationProject& project, LocalizationPanelState& state,
                            const LocalizationPanelConfig& config) {
+    bool showResources = false;
+    if (ImGui::BeginTabBar("##localization-tabs")) {
+        if (ImGui::BeginTabItem(tr("Strings"))) {
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(tr("Resources"))) {
+            showResources = true;
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    if (showResources) {
+        drawResourcesPanel(project, state, config);
+        return;
+    }
+
     const auto setStatus = [&](std::string message) { state.status = tr(message.c_str()); };
     const auto clearSelection = [&]() {
         state.selectedKey.clear();

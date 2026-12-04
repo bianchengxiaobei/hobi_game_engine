@@ -4,9 +4,11 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace hbn {
 class World;
+struct InputService;
 
 namespace asset {
 class AssetService;
@@ -32,7 +34,9 @@ namespace hbn::editor {
 struct EditorPieConfig {
     std::string projectRoot;
     std::string assetsRoot;
+    std::string scene;
     hbn::asset::AssetService* assets = nullptr;
+    hbn::InputService* input = nullptr;
     hbn::script::ScriptService* scripts = nullptr;
     bool headless = true;
     bool realtime = false;
@@ -60,6 +64,11 @@ class EditorPieSession {
     bool initializeScripts(std::string* error = nullptr);
     bool step(float deltaSeconds, std::string* error = nullptr);
     void stop();
+
+    bool requestSceneLoad(std::string_view path, std::string* error = nullptr);
+    bool requestSceneReload(std::string* error = nullptr);
+    bool requestSceneUnload(std::string* error = nullptr);
+    bool sceneLoaded() const noexcept;
 
     bool active() const noexcept;
     hbn::World* playWorld() noexcept;

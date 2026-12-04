@@ -169,8 +169,12 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
     const auto resolveSkinQuads = [&](const entt::entity entity, const asset::SpriteView& view,
                                       const SpriteRenderer& renderer, const Mat4& worldMatrix,
                                       const SpriteGeometry& geometry,
-                                      std::vector<SpriteSkinQuad>& skinnedQuads) {
+                                      std::vector<SpriteSkinQuad>& skinnedQuads,
+                                      std::vector<Mat4>* boneWorldOut) {
         skinnedQuads.clear();
+        if (boneWorldOut != nullptr) {
+            boneWorldOut->clear();
+        }
         const SkinBinding* binding = registryWorld.try_get<SkinBinding>(entity);
         if (binding == nullptr || binding->joints.empty() || view.bones.empty() ||
             view.skin.vertices.empty()) {
@@ -178,7 +182,7 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
         }
         std::vector<Mat4> bindMatrices;
         if (!buildSpriteBoneBindMatrices(view, worldMatrix, geometry.targetSize, bindMatrices,
-                                         nullptr)) {
+                                         nullptr, renderer.flipX, renderer.flipY)) {
             return false;
         }
         std::vector<Mat4> boneWorld(view.bones.size(), Mat4::identity());
@@ -217,6 +221,9 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
                                                  nullptr)) {
             skinnedQuads.clear();
             return false;
+        }
+        if (boneWorldOut != nullptr) {
+            *boneWorldOut = std::move(boneWorld);
         }
         return true;
     };
@@ -258,7 +265,8 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
             continue;
         }
         std::vector<SpriteSkinQuad> skinnedQuads;
-        resolveSkinQuads(entity, *view, sourceRenderer, *worldMatrix, geometry, skinnedQuads);
+        resolveSkinQuads(entity, *view, sourceRenderer, *worldMatrix, geometry, skinnedQuads,
+                         nullptr);
         std::vector<SpriteMaskSourceQuad> sourceQuads;
         std::string sourceError;
         if (!buildSpriteMaskSourceQuads(geometry, *worldMatrix, skinnedQuads, sourceQuads,
@@ -358,10 +366,25 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
              (collider != nullptr && collider->shape == ColliderShape::Mesh)) &&
             registryWorld.try_get<MeshRenderer>(entity) == nullptr &&
             registryWorld.try_get<CompoundCollider>(entity) == nullptr;
+        const SpriteGeometry geometry = buildSpriteGeometry(*view, renderer);
+        std::vector<SpriteSkinQuad> skinnedQuads;
+        std::vector<Mat4> skinBoneWorld;
+        const bool skinActive =
+            !geometry.quads.empty() &&
+            resolveSkinQuads(entity, *view, renderer, *worldMatrix, geometry, skinnedQuads,
+                             &skinBoneWorld);
         if (canBakeCollision) {
             MeshCollision collision;
             if (buildSpriteCollisionMesh(*view, renderer, registry.revision(), collision,
                                          nullptr)) {
+                if (skinActive && !skinBoneWorld.empty()) {
+                    MeshCollision skinnedCollision;
+                    if (buildSpriteSkinnedCollisionMesh(
+                            *view, geometry, *worldMatrix, renderer.flipX, renderer.flipY,
+                            skinBoneWorld, collision, skinnedCollision, nullptr)) {
+                        collision = std::move(skinnedCollision);
+                    }
+                }
                 const bool changed = existingCollision == nullptr ||
                                      existingCollision->mesh != collision.mesh ||
                                      existingCollision->revision != collision.revision ||
@@ -378,15 +401,10 @@ bool SpriteResolveSystem::update(World& world, asset::AssetService& assets,
         } else if (existingCollision != nullptr && existingCollision->mesh == renderer.sprite) {
             world.commands().removeComponent<MeshCollision>(entity);
         }
-
-        const SpriteGeometry geometry = buildSpriteGeometry(*view, renderer);
         if (geometry.quads.empty()) {
             ++impl_->stats.skipped;
             continue;
         }
-        std::vector<SpriteSkinQuad> skinnedQuads;
-        const bool skinActive =
-            resolveSkinQuads(entity, *view, renderer, *worldMatrix, geometry, skinnedQuads);
         const SpriteLighting lighting = resolveSpriteLighting(*view, renderer);
         const hbg::Vec3 sortPosition = hbg::transformPoint(
             *worldMatrix, hbg::Vec3{geometry.sortOffset.x, geometry.sortOffset.y, 0.0f});

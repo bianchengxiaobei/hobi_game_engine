@@ -1,4 +1,4 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+﻿#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -61,6 +61,8 @@ VegetationAsset makeAsset() {
     species.maxSlopeDegrees = 45.0f;
     species.heightRange = Vec2{-100.0f, 100.0f};
     species.lodDistances = {40.0f, 120.0f};
+    species.wind.strength = 0.5f;
+    species.wind.speed = 2.0f;
     layer.species.push_back(species);
     asset.layers.push_back(layer);
     return asset;
@@ -167,7 +169,8 @@ TEST_CASE("vegetation asset JSON round trips") {
           "scale": [0.8, 1.3],
           "maxSlopeDegrees": 35.0,
           "heightRange": [0.0, 250.0],
-          "lodDistances": [40.0, 120.0]
+          "lodDistances": [40.0, 120.0],
+          "wind": { "strength": 0.5, "speed": 2.0 }
         }
       ]
     }
@@ -191,6 +194,8 @@ TEST_CASE("vegetation asset JSON round trips") {
     CHECK(parsed.layers[0].species[0].heightRange.y == doctest::Approx(250.0f));
     REQUIRE(parsed.layers[0].species[0].lodDistances.size() == 2);
     CHECK(parsed.layers[0].species[0].lodDistances[1] == doctest::Approx(120.0f));
+    CHECK(parsed.layers[0].species[0].wind.strength == doctest::Approx(0.5f));
+    CHECK(parsed.layers[0].species[0].wind.speed == doctest::Approx(2.0f));
 
     const std::string serialized = serializeVegetationAsset(parsed);
     VegetationAsset roundTripped;
@@ -203,6 +208,8 @@ TEST_CASE("vegetation asset JSON round trips") {
           doctest::Approx(parsed.layers[0].species[0].densityPerSquareMeter));
     CHECK(roundTripped.layers[0].species[0].lodDistances[0] ==
           doctest::Approx(parsed.layers[0].species[0].lodDistances[0]));
+    CHECK(roundTripped.layers[0].species[0].wind.strength == doctest::Approx(0.5f));
+    CHECK(roundTripped.layers[0].species[0].wind.speed == doctest::Approx(2.0f));
 #else
     CHECK(true);
 #endif
@@ -422,6 +429,76 @@ TEST_CASE("vegetation chunk mesh merges prototypes with transform and lod stride
     CHECK_FALSE(error.empty());
 }
 
+TEST_CASE("vegetation prototype lods decimate triangles deterministically") {
+    VegetationPrototype prototype = makeTrianglePrototype();
+    prototype.lodDistances = {12.0f, 24.0f};
+    prototype.windStrengthScale = 0.5f;
+    prototype.windSpeedScale = 2.0f;
+    VegetationPrototype lod0;
+    VegetationPrototype lod1;
+    std::string error;
+    REQUIRE_MESSAGE(buildVegetationPrototypeLod(prototype, 0, lod0, &error), error);
+    REQUIRE_MESSAGE(buildVegetationPrototypeLod(prototype, 1, lod1, &error), error);
+    CHECK(lod0.indices == prototype.indices);
+    CHECK(lod0.lodDistances == prototype.lodDistances);
+    CHECK(lod1.lodDistances == prototype.lodDistances);
+    CHECK(lod0.windStrengthScale == prototype.windStrengthScale);
+    CHECK(lod1.windStrengthScale == prototype.windStrengthScale);
+    CHECK(lod0.windSpeedScale == prototype.windSpeedScale);
+    CHECK(lod1.windSpeedScale == prototype.windSpeedScale);
+    CHECK(lod1.vertices.size() == prototype.vertices.size());
+    CHECK(lod1.indices.size() == prototype.indices.size());
+
+    VegetationPrototype twoTriangles = prototype;
+    twoTriangles.indices.insert(twoTriangles.indices.end(), prototype.indices.begin(),
+                                prototype.indices.end());
+    VegetationPrototype decimated;
+    REQUIRE_MESSAGE(buildVegetationPrototypeLod(twoTriangles, 1, decimated, &error), error);
+    CHECK(decimated.indices.size() == 3);
+    CHECK(decimated.indices[0] == twoTriangles.indices[0]);
+
+    VegetationPrototype empty;
+    CHECK_FALSE(buildVegetationPrototypeLod(empty, 0, decimated, &error));
+    CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("vegetation wind requires the instanced render path") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    VegetationRenderConfig config;
+    config.wind = true;
+    config.instancing = false;
+    VegetationChunkRenderSystem system;
+    std::string error;
+    CHECK_FALSE(system.initialize(renderAssets, makeGuid(0x74), makeGuid(0x64), config, &error));
+    CHECK(error.find("instanced") != std::string::npos);
+}
+
+TEST_CASE("vegetation prototypes reject invalid lod distances") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    VegetationRenderConfig config;
+    config.instancing = true;
+    VegetationChunkRenderSystem system;
+    std::string error;
+    REQUIRE_MESSAGE(system.initialize(renderAssets, makeGuid(0x75), makeGuid(0x65), config, &error),
+                    error);
+
+    VegetationPrototype prototype = makeTrianglePrototype();
+    prototype.lodDistances = {0.0f};
+    CHECK_FALSE(system.setPrototype(0, 0, prototype, &error));
+    CHECK(error.find("lodDistances") != std::string::npos);
+
+    prototype.lodDistances = {20.0f, 10.0f};
+    CHECK_FALSE(system.setPrototype(0, 0, prototype, &error));
+    CHECK(error.find("lodDistances") != std::string::npos);
+
+    prototype.lodDistances = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+    CHECK_FALSE(system.setPrototype(0, 0, prototype, &error));
+    CHECK(error.find("lodDistances") != std::string::npos);
+
+    prototype.lodDistances = {10.0f, 20.0f};
+    CHECK_MESSAGE(system.setPrototype(0, 0, prototype, &error), error);
+}
+
 TEST_CASE("vegetation render system builds lod meshes and culls by distance") {
     hbn::asset::RenderAssetRegistry renderAssets;
     hbn::World world;
@@ -523,6 +600,119 @@ TEST_CASE("vegetation render system budgets mesh builds per update") {
     CHECK(system.stats().builtMeshes == 2);
     CHECK(system.stats().entities == 2);
 }
+#if defined(HBN_VEGETATION_TEST_HAS_RENDER)
+TEST_CASE("vegetation merged chunks fade in switched lods") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    hbn::World world;
+    const hbn::asset::AssetGuid materialGuid = makeGuid(0x66);
+    const hbn::asset::AssetGuid baseGuid = makeGuid(0x76);
+    std::string error;
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "vegetation-fade-material";
+    REQUIRE_MESSAGE(renderAssets.addProceduralMaterial(materialGuid, material, &error), error);
+
+    VegetationRenderConfig config;
+    config.lodDistances = {10.0f, 20.0f};
+    config.drawDistance = 100.0f;
+    config.hysteresis = 0.0f;
+    config.lodFadeSeconds = 0.5f;
+    VegetationChunkRenderSystem system;
+    REQUIRE_MESSAGE(system.initialize(renderAssets, baseGuid, materialGuid, config, &error), error);
+    REQUIRE_MESSAGE(system.setPrototype(0, 0, makeTrianglePrototype(), &error), error);
+    const VegetationChunkKey key{0, 0};
+    REQUIRE_MESSAGE(system.addChunk(world, makeRenderChunk(0, 0, 1), &error), error);
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{8.0f, 0.0f, 8.0f}, 0.1f, &error), error);
+    world.endFrame();
+    REQUIRE(system.activeLod(key) == 0);
+    auto fadeView = world.registry().view<hbn::RenderLodFade>();
+    REQUIRE(std::distance(fadeView.begin(), fadeView.end()) == 1);
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{20.0f, 0.0f, 8.0f}, 0.1f, &error), error);
+    world.endFrame();
+    REQUIRE(system.activeLod(key) == 1);
+    CHECK(system.stats().fadingInstances == 1);
+    for (const entt::entity entity : world.registry().view<hbn::RenderLodFade>()) {
+        const auto* fade = world.registry().try_get<hbn::RenderLodFade>(entity);
+        REQUIRE(fade != nullptr);
+        CHECK(fade->value.x == doctest::Approx(0.2f));
+    }
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{20.0f, 0.0f, 8.0f}, 0.2f, &error), error);
+    world.endFrame();
+    CHECK(system.stats().fadingInstances == 1);
+    REQUIRE_MESSAGE(system.update(world, Vec3{20.0f, 0.0f, 8.0f}, 0.2f, &error), error);
+    world.endFrame();
+    CHECK(system.stats().fadingInstances == 0);
+}
+
+TEST_CASE("material textures follow chunk residency") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    hbn::World world;
+    const hbn::asset::AssetGuid materialGuid = makeGuid(0x68);
+    const hbn::asset::AssetGuid baseGuid = makeGuid(0x78);
+    const hbn::asset::AssetGuid baseColorGuid = makeGuid(0x28);
+    const hbn::asset::AssetGuid normalGuid = makeGuid(0x29);
+    std::string error;
+
+    std::vector<std::uint8_t> pixels(8 * 8 * 4, 255);
+    for (const hbn::asset::AssetGuid imageGuid : {baseColorGuid, normalGuid}) {
+        hbn::asset::ProceduralImageDesc image;
+        image.name = "vegetation.texture";
+        image.width = 8;
+        image.height = 8;
+        image.pixels = pixels;
+        REQUIRE_MESSAGE(renderAssets.addProceduralImage(imageGuid, image, &error), error);
+    }
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "vegetation-textured";
+    material.baseColorTexture = baseColorGuid;
+    material.normalTexture = normalGuid;
+    REQUIRE_MESSAGE(renderAssets.addProceduralMaterial(materialGuid, material, &error), error);
+
+    const std::vector<hbn::asset::AssetGuid> textures = renderAssets.materialTextures(materialGuid);
+    REQUIRE(textures.size() == 2);
+    CHECK(textures[0] == baseColorGuid);
+    CHECK(textures[1] == normalGuid);
+
+    VegetationRenderConfig config;
+    config.lodDistances = {16.0f, 32.0f};
+    config.drawDistance = 200.0f;
+    config.textureFullDetailDistance = 16.0f;
+    config.textureMinimumDetailDistance = 128.0f;
+    VegetationChunkRenderSystem system;
+    REQUIRE_MESSAGE(system.initialize(renderAssets, baseGuid, materialGuid, config, &error), error);
+    REQUIRE_MESSAGE(system.setPrototype(0, 0, makeTrianglePrototype(), &error), error);
+    REQUIRE_MESSAGE(system.addChunk(world, makeRenderChunk(0, 0, 4), &error), error);
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{8.0f, 0.0f, 8.0f}, &error), error);
+    for (const hbn::asset::AssetGuid imageGuid : {baseColorGuid, normalGuid}) {
+        const auto info = renderAssets.textureResidency().info(imageGuid);
+        REQUIRE(info.has_value());
+        CHECK(info->usage == hbn::asset::TextureUsage::Vegetation);
+        CHECK(info->cell.has_value());
+        CHECK(*info->cell == 0);
+        CHECK(info->requestedMip == 0);
+    }
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{140.0f, 0.0f, 8.0f}, &error), error);
+    REQUIRE_MESSAGE(renderAssets.applyTextureResidency(&error), error);
+    for (const hbn::asset::AssetGuid imageGuid : {baseColorGuid, normalGuid}) {
+        const auto info = renderAssets.textureResidency().info(imageGuid);
+        REQUIRE(info.has_value());
+        CHECK(info->residentMip > 0);
+    }
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{8.0f, 0.0f, 8.0f}, &error), error);
+    REQUIRE_MESSAGE(renderAssets.applyTextureResidency(&error), error);
+    for (const hbn::asset::AssetGuid imageGuid : {baseColorGuid, normalGuid}) {
+        const auto info = renderAssets.textureResidency().info(imageGuid);
+        REQUIRE(info.has_value());
+        CHECK(info->residentMip == 0);
+    }
+}
+#endif
+
 TEST_CASE("vegetation render system enforces the nearest-first instance budget") {
     hbn::asset::RenderAssetRegistry renderAssets;
     hbn::World world;
@@ -556,6 +746,230 @@ TEST_CASE("vegetation render system enforces the nearest-first instance budget")
     CHECK(system.stats().budgetCulled == 1);
 }
 
+#if defined(HBN_VEGETATION_TEST_HAS_RENDER)
+TEST_CASE("vegetation instanced renderer creates batched entities with wind and lod fade") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    hbn::World world;
+    const hbn::asset::AssetGuid materialGuid = makeGuid(0x65);
+    const hbn::asset::AssetGuid baseGuid = makeGuid(0x75);
+    std::string error;
+
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "vegetation-instanced-material";
+    REQUIRE_MESSAGE(renderAssets.addProceduralMaterial(materialGuid, material, &error), error);
+
+    VegetationRenderConfig config;
+    config.instancing = true;
+    config.lodDistances = {25.0f, 50.0f};
+    config.drawDistance = 100.0f;
+    config.hysteresis = 0.0f;
+    config.lodFadeSeconds = 0.5f;
+    config.wind = true;
+    config.windStrength = 0.2f;
+    config.windSpeed = 1.0f;
+
+    VegetationChunkRenderSystem system;
+    REQUIRE_MESSAGE(system.initialize(renderAssets, baseGuid, materialGuid, config, &error), error);
+    REQUIRE_MESSAGE(system.setPrototype(0, 0, makeTrianglePrototype(), &error), error);
+    VegetationChunk chunk = makeRenderChunk(0, 0, 2);
+    chunk.instances[0].position = Vec3{2.0f, 0.0f, 0.0f};
+    chunk.instances[1].position = Vec3{20.0f, 0.0f, 0.0f};
+    const VegetationChunkKey key{0, 0};
+    REQUIRE_MESSAGE(system.addChunk(world, std::move(chunk), key, &error), error);
+
+    const auto rotationAt = [&world](const float x) {
+        for (const entt::entity entity : world.registry().view<hbn::LocalTransform>()) {
+            const auto* transform = world.registry().try_get<hbn::LocalTransform>(entity);
+            if (transform != nullptr && std::abs(transform->position.x - x) < 0.01f) {
+                return transform->rotation;
+            }
+        }
+        return hbn::Quat{};
+    };
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{0.0f, 0.0f, 0.0f}, 0.0f, &error), error);
+    world.endFrame();
+    CHECK(system.instanced());
+    CHECK(system.stats().instanceEntities == 2);
+    CHECK(system.stats().entities == 2);
+    CHECK(system.stats().windInstances == 2);
+    auto meshView = world.registry().view<hbn::MeshRenderer>();
+    CHECK(std::distance(meshView.begin(), meshView.end()) == 2);
+    auto fadeView = world.registry().view<hbn::RenderLodFade>();
+    CHECK(std::distance(fadeView.begin(), fadeView.end()) == 2);
+    REQUIRE(system.activeLod(key) == 0);
+
+    const hbn::Quat beforeWind = rotationAt(2.0f);
+    REQUIRE_MESSAGE(system.update(world, Vec3{70.0f, 0.0f, 0.0f}, 0.25f, &error), error);
+    world.endFrame();
+    const hbn::Quat afterWind = rotationAt(2.0f);
+    CHECK_FALSE(beforeWind == afterWind);
+    CHECK(system.stats().lodSwitches >= 2);
+    CHECK(system.stats().fadingInstances == 2);
+    REQUIRE(system.activeLod(key) == 1);
+    CHECK(system.activeMesh(key).has_value());
+
+    for (const entt::entity entity : world.registry().view<hbn::RenderLodFade>()) {
+        const auto* fade = world.registry().try_get<hbn::RenderLodFade>(entity);
+        REQUIRE(fade != nullptr);
+        CHECK(fade->value.x == doctest::Approx(0.5f));
+    }
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{70.0f, 0.0f, 0.0f}, 0.25f, &error), error);
+    world.endFrame();
+    CHECK(system.stats().fadingInstances == 0);
+    for (const entt::entity entity : world.registry().view<hbn::RenderLodFade>()) {
+        const auto* fade = world.registry().try_get<hbn::RenderLodFade>(entity);
+        REQUIRE(fade != nullptr);
+        CHECK(fade->value.x == doctest::Approx(1.0f));
+    }
+
+    CHECK(system.removeChunk(world, key));
+    world.endFrame();
+    CHECK(world.registry().view<hbn::MeshRenderer>().empty());
+    CHECK(system.stats().entities == 0);
+}
+
+TEST_CASE("vegetation instanced wind honors the species strength scale") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    hbn::World world;
+    const hbn::asset::AssetGuid materialGuid = makeGuid(0x68);
+    const hbn::asset::AssetGuid baseGuid = makeGuid(0x78);
+    std::string error;
+
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "vegetation-instanced-wind-scale";
+    REQUIRE_MESSAGE(renderAssets.addProceduralMaterial(materialGuid, material, &error), error);
+
+    VegetationRenderConfig config;
+    config.instancing = true;
+    config.lodDistances = {100.0f};
+    config.drawDistance = 100.0f;
+    config.wind = true;
+    config.windStrength = 0.2f;
+
+    VegetationChunkRenderSystem system;
+    REQUIRE_MESSAGE(system.initialize(renderAssets, baseGuid, materialGuid, config, &error), error);
+    VegetationPrototype prototype = makeTrianglePrototype();
+    prototype.windStrengthScale = 0.0f;
+    REQUIRE_MESSAGE(system.setPrototype(0, 0, std::move(prototype), &error), error);
+    REQUIRE_MESSAGE(
+        system.addChunk(world, makeRenderChunk(0, 0, 1), VegetationChunkKey{0, 0}, &error), error);
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{0.0f, 0.0f, 0.0f}, 0.5f, &error), error);
+    world.endFrame();
+    REQUIRE(system.stats().instanceEntities == 1);
+    const auto* transform = world.registry().try_get<hbn::LocalTransform>(
+        world.registry().view<hbn::MeshRenderer>().front());
+    REQUIRE(transform != nullptr);
+    CHECK(transform->rotation == hbn::Quat{0.0f, 0.0f, 0.0f, 1.0f});
+}
+
+TEST_CASE("vegetation instanced renderer chooses lod per instance") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    hbn::World world;
+    const hbn::asset::AssetGuid materialGuid = makeGuid(0x66);
+    const hbn::asset::AssetGuid baseGuid = makeGuid(0x76);
+    std::string error;
+
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "vegetation-instanced-per-instance-lod";
+    REQUIRE_MESSAGE(renderAssets.addProceduralMaterial(materialGuid, material, &error), error);
+
+    VegetationRenderConfig config;
+    config.instancing = true;
+    config.lodDistances = {1000.0f};
+    config.drawDistance = 100.0f;
+    config.hysteresis = 0.0f;
+
+    VegetationChunkRenderSystem system;
+    REQUIRE_MESSAGE(system.initialize(renderAssets, baseGuid, materialGuid, config, &error), error);
+    VegetationPrototype prototype = makeTrianglePrototype();
+    prototype.lodDistances = {8.0f, 80.0f};
+    REQUIRE_MESSAGE(system.setPrototype(0, 0, std::move(prototype), &error), error);
+    VegetationChunk chunk = makeRenderChunk(0, 0, 2);
+    chunk.instances[0].position = Vec3{2.0f, 0.0f, 2.0f};
+    chunk.instances[1].position = Vec3{14.0f, 0.0f, 2.0f};
+    const VegetationChunkKey key{0, 0};
+    REQUIRE_MESSAGE(system.addChunk(world, std::move(chunk), key, &error), error);
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{0.0f, 0.0f, 0.0f}, 0.0f, &error), error);
+    world.endFrame();
+    CHECK(system.stats().instanceEntities == 2);
+    REQUIRE(system.activeLod(key) == 0);
+
+    const auto meshAt = [&world](const float x) {
+        for (const entt::entity entity : world.registry().view<hbn::MeshRenderer>()) {
+            const auto* transform = world.registry().try_get<hbn::LocalTransform>(entity);
+            const auto* renderer = world.registry().try_get<hbn::MeshRenderer>(entity);
+            if (transform != nullptr && renderer != nullptr &&
+                std::abs(transform->position.x - x) < 0.01f) {
+                return renderer->mesh;
+            }
+        }
+        return hbn::asset::AssetGuid{};
+    };
+
+    const hbn::asset::AssetGuid nearMesh = meshAt(2.0f);
+    const hbn::asset::AssetGuid farMesh = meshAt(14.0f);
+    REQUIRE(nearMesh.valid());
+    REQUIRE(farMesh.valid());
+    CHECK(nearMesh.bytes != farMesh.bytes);
+}
+
+TEST_CASE("vegetation instanced renderer honors the 100k instance budget") {
+    hbn::asset::RenderAssetRegistry renderAssets;
+    hbn::World world;
+    const hbn::asset::AssetGuid materialGuid = makeGuid(0x67);
+    const hbn::asset::AssetGuid baseGuid = makeGuid(0x77);
+    std::string error;
+
+    hbn::asset::ProceduralMaterialDesc material;
+    material.name = "vegetation-instanced-100k";
+    REQUIRE_MESSAGE(renderAssets.addProceduralMaterial(materialGuid, material, &error), error);
+
+    VegetationRenderConfig config;
+    config.instancing = true;
+    config.lodDistances = {4000.0f};
+    config.drawDistance = 4000.0f;
+    config.maxVisibleInstances = 100'000;
+    config.hysteresis = 0.0f;
+
+    VegetationChunkRenderSystem system;
+    REQUIRE_MESSAGE(system.initialize(renderAssets, baseGuid, materialGuid, config, &error), error);
+    REQUIRE_MESSAGE(system.setPrototype(0, 0, makeTrianglePrototype(), &error), error);
+
+    constexpr std::uint32_t chunkCount = 100;
+    constexpr std::uint32_t instancesPerChunk = 1000;
+    for (std::uint32_t chunkIndex = 0; chunkIndex < chunkCount; ++chunkIndex) {
+        VegetationChunk chunk;
+        chunk.x = chunkIndex;
+        chunk.z = 0;
+        chunk.boundsMin = Vec3{static_cast<float>(chunkIndex) * 32.0f, 0.0f, 0.0f};
+        chunk.boundsMax = Vec3{chunk.boundsMin.x + 32.0f, 3.0f, 32.0f};
+        chunk.instances.reserve(instancesPerChunk);
+        for (std::uint32_t index = 0; index < instancesPerChunk; ++index) {
+            VegetationInstance instance;
+            instance.position = Vec3{chunk.boundsMin.x + static_cast<float>(index % 32U) * 0.9f,
+                                     0.0f, static_cast<float>(index / 32U) * 0.9f};
+            chunk.instances.push_back(instance);
+        }
+        REQUIRE_MESSAGE(
+            system.addChunk(world, std::move(chunk), VegetationChunkKey{chunkIndex, 0}, &error),
+            error);
+    }
+
+    REQUIRE_MESSAGE(system.update(world, Vec3{0.0f, 0.0f, 0.0f}, 0.0f, &error), error);
+    world.endFrame();
+    CHECK(system.stats().visibleChunks == chunkCount);
+    CHECK(system.stats().visibleInstances == 100'000);
+    CHECK(system.stats().instanceEntities == 100'000);
+    CHECK(system.stats().entities == 100'000);
+    CHECK(system.stats().budgetCulled == 0);
+    CHECK(world.registry().view<hbn::MeshRenderer>().size() == 100'000);
+}
+#endif
+
 TEST_CASE("vegetation density editor paints, undoes and saves") {
     VegetationDensity density;
     density.width = 8;
@@ -568,7 +982,7 @@ TEST_CASE("vegetation density editor paints, undoes and saves") {
     VegetationBrushSettings brush;
     brush.radius = 2.0f;
     brush.strength = 1.0f;
-    brush.hardness = 0.0f;
+    brush.hardness = 1.0f;
     brush.density = 1.0f;
     editor.setBrush(brush);
     editor.beginStroke();
@@ -590,6 +1004,34 @@ TEST_CASE("vegetation density editor paints, undoes and saves") {
     CHECK_FALSE(editor.dirty());
     CHECK(std::filesystem::file_size(output) == 64);
     std::filesystem::remove(output);
+}
+TEST_CASE("vegetation density editor maps world brush positions") {
+    VegetationDensity density;
+    density.width = 8;
+    density.height = 8;
+    density.format = VegetationDensityFormat::R8;
+    density.texels.assign(64, 0);
+
+    VegetationDensityEditor editor;
+    REQUIRE(editor.loadDensity(density, "test-density"));
+    VegetationBrushSettings brush;
+    brush.radius = 1.0f;
+    brush.strength = 1.0f;
+    brush.hardness = 1.0f;
+    brush.density = 1.0f;
+    editor.setBrush(brush);
+
+    editor.beginStroke();
+    REQUIRE(editor.paintWorld(4.0f, 4.0f, Vec2{0.0f, 0.0f}, 8.0f, false));
+    editor.endStroke();
+    CHECK(editor.density().sample(0.5f, 0.5f) > 0.9f);
+    CHECK_FALSE(editor.paintWorld(-1.0f, 4.0f, Vec2{0.0f, 0.0f}, 8.0f, false));
+    CHECK_FALSE(editor.paintWorld(4.0f, 4.0f, Vec2{0.0f, 0.0f}, 0.0f, false));
+
+    editor.beginStroke();
+    REQUIRE(editor.paintWorld(4.0f, 4.0f, Vec2{0.0f, 0.0f}, 8.0f, true));
+    editor.endStroke();
+    CHECK(editor.density().sample(0.5f, 0.5f) < 0.1f);
 }
 TEST_CASE("vegetation render system groups chunk entities by prototype material") {
     hbn::asset::RenderAssetRegistry renderAssets;
@@ -686,6 +1128,11 @@ TEST_CASE("vegetation prototypes load from registered mesh GUIDs") {
     REQUIRE(prototypes[0].size() == 1);
     CHECK(prototypes[0][0].vertices.size() == triangle.vertices.size());
     CHECK(prototypes[0][0].indices.size() == triangle.indices.size());
+    CHECK(prototypes[0][0].lodDistances == asset.layers[0].species[0].lodDistances);
+    CHECK(prototypes[0][0].windStrengthScale ==
+          doctest::Approx(asset.layers[0].species[0].wind.strength));
+    CHECK(prototypes[0][0].windSpeedScale ==
+          doctest::Approx(asset.layers[0].species[0].wind.speed));
     CHECK(prototypes[0][0].vertices[2].position.x == doctest::Approx(1.0f));
 
     const hbn::asset::AssetGuid missingGuid = makeGuid(0x94);

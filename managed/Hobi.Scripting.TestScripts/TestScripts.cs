@@ -64,11 +64,13 @@ public sealed class TransformDriverScript : ScriptBehaviour
         var body2d = Entity.Get<RigidBody2D>();
         State["rigidbody2d"] = Entity.Has<RigidBody2D>() ? 1 : 0;
         State["rigidbody2d_mass"] = (int)MathF.Round(body2d.Mass * 10.0F);
+        State["rigidbody2d_continuous"] = body2d.Continuous;
         body2d.MotionType = MotionType.Kinematic;
         body2d.Mass = 4.5F;
         body2d.GravityScale = 0.5F;
         body2d.FixedRotation = 1;
         body2d.Enabled = 0;
+        body2d.Continuous = 0;
         State["rigidbody2d_set"] = Entity.Set(body2d) ? 1 : 0;
         var collider2d = Entity.Get<Collider2D>();
         State["collider2d"] = Entity.Has<Collider2D>() ? 1 : 0;
@@ -179,6 +181,93 @@ public sealed class SpriteDriverScript : ScriptBehaviour
     }
 }
 
+public sealed class PlanarDriverScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        var light = Entity.Get<PlanarLight>();
+        var lightFound = Entity.TryGet<PlanarLight>(out var lightTry);
+        State["planar_light"] =
+            Entity.Has<PlanarLight>() && lightFound && lightTry.ShapePointCount > 0 ? 1 : 0;
+        State["planar_light_shape"] = (int)light.Shape;
+        State["planar_light_color_x"] = (int)MathF.Round(light.Color.X * 100.0F);
+        State["planar_light_intensity"] = (int)MathF.Round(light.Intensity * 100.0F);
+        State["planar_light_path_count"] = light.ShapePointCount;
+        State["planar_light_path1_x"] = (int)MathF.Round(light.GetShapePathPoint(1).X * 100.0F);
+        State["planar_light_layer_count"] = light.TargetSortingLayerCount;
+        State["planar_light_layer0"] = light.GetTargetSortingLayer(0);
+        State["planar_light_cookie"] = light.Cookie.ToString();
+        State["planar_light_normal"] = (int)light.UseNormalMap;
+        State["planar_light_shadows"] = (int)light.ShadowsEnabled;
+        State["planar_light_volumetric"] = (int)light.VolumetricShadows;
+        State["planar_light_mask"] = (int)light.LightLayerMask;
+        State["planar_light_enabled"] = (int)light.Enabled;
+
+        light.Shape = PlanarLightShape.Sprite;
+        light.Color = new Vector4(0.25F, 0.5F, 0.75F, 1.0F);
+        light.Intensity = 2.5F;
+        light.FalloffIntensity = 0.25F;
+        light.FalloffDistance = 0.75F;
+        light.PointInnerRadius = 0.5F;
+        light.PointOuterRadius = 3.0F;
+        light.PointInnerAngle = 15.0F;
+        light.PointOuterAngle = 120.0F;
+        light.ShapePointCount = 3;
+        light.SetShapePathPoint(0, new Vector2(-1.0F, -1.0F));
+        light.SetShapePathPoint(1, new Vector2(2.0F, -1.0F));
+        light.SetShapePathPoint(2, new Vector2(2.0F, 3.0F));
+        light.Cookie = Guid128.FromHex("ffeeddccbbaa99887766554433221100");
+        light.BlendStyle = 2;
+        light.LightOrder = -4;
+        light.OverlapOperation = PlanarLightOverlapOperation.AlphaBlend;
+        light.UseNormalMap = 1;
+        light.NormalMapDistance = 4.5F;
+        light.ShadowsEnabled = 0;
+        light.ShadowIntensity = 0.5F;
+        light.ShadowSoftness = 0.25F;
+        light.ShadowSoftnessFalloff = 0.75F;
+        light.VolumetricEnabled = 1;
+        light.VolumeIntensity = 2.0F;
+        light.VolumetricShadows = 1;
+        light.ShadowVolumeIntensity = 0.5F;
+        light.TargetSortingLayerCount = 2;
+        light.SetTargetSortingLayer(0, 9);
+        light.SetTargetSortingLayer(1, 11);
+        light.LightLayerMask = 0x1234;
+        light.Enabled = 0;
+        State["planar_light_set"] = Entity.Set(light) ? 1 : 0;
+
+        var caster = Entity.Get<PlanarShadowCaster>();
+        State["planar_caster"] = Entity.Has<PlanarShadowCaster>() ? 1 : 0;
+        State["planar_caster_path_count"] = caster.ShapePointCount;
+        State["planar_caster_layer0"] = caster.GetTargetSortingLayer(0);
+        caster.Sprite = Guid128.FromHex("00112233445566778899aabbccddeeff");
+        caster.ShapePointCount = 2;
+        caster.SetShapePathPoint(0, new Vector2(0.0F, 0.0F));
+        caster.SetShapePathPoint(1, new Vector2(1.0F, 2.0F));
+        caster.AlphaCutoff = 0.2F;
+        caster.CastsShadows = 0;
+        caster.SelfShadows = 1;
+        caster.TargetSortingLayerCount = 1;
+        caster.SetTargetSortingLayer(0, 5);
+        caster.LightLayerMask = 0x00ff;
+        caster.Enabled = 1;
+        State["planar_caster_set"] = Entity.Set(caster) ? 1 : 0;
+
+        var settings = Entity.Get<PlanarLightSettings>();
+        State["planar_settings"] = Entity.Has<PlanarLightSettings>() ? 1 : 0;
+        State["planar_settings_style0_blend"] = (int)settings.Style0BlendMode;
+        settings.Style0Enabled = 0;
+        settings.Style0BlendMode = PlanarLightBlendMode.Multiply;
+        settings.Style0MaskChannel = PlanarLightMaskChannel.G;
+        settings.Style2Enabled = 0;
+        settings.Style2BlendMode = PlanarLightBlendMode.Subtractive;
+        settings.Style2MaskChannel = PlanarLightMaskChannel.OneMinusA;
+        State["planar_settings_set"] = Entity.Set(settings) ? 1 : 0;
+    }
+}
+
 public sealed class DestroySelfScript : ScriptBehaviour
 {
     public override void OnUpdate(float deltaSeconds)
@@ -222,6 +311,37 @@ public sealed class TimeEchoScript : ScriptBehaviour
         State["frame"] = (long)Time.Frame;
     }
 }
+public sealed class TimeControlScript : ScriptBehaviour
+{
+    public override void OnCreate()
+    {
+        Time.TimeScale = 2.0F;
+    }
+
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        State["dt_ms"] = (int)MathF.Round(Time.DeltaTime * 1000.0F);
+        State["unscaled_ms"] = (int)MathF.Round(Time.UnscaledDeltaTime * 1000.0F);
+        State["elapsed_ms"] = (int)MathF.Round((float)(Time.Elapsed * 1000.0));
+        State["frame"] = (long)Time.Frame;
+        State["scale_x100"] = (int)MathF.Round(Time.TimeScale * 100.0F);
+        State["paused"] = Time.Paused ? 1 : 0;
+        if (Time.Frame == 2)
+        {
+            Time.Paused = true;
+        }
+        else if (Time.Frame == 4)
+        {
+            Time.Paused = false;
+            Time.TimeScale = 0.5F;
+        }
+        else if (Time.Frame == 5)
+        {
+            Time.TimeScale = 200.0F;
+        }
+    }
+}
 public sealed class InputEchoScript : ScriptBehaviour
 {
     public override void OnUpdate(float deltaSeconds)
@@ -235,6 +355,45 @@ public sealed class InputEchoScript : ScriptBehaviour
         State["frame"] = (long)Input.Frame;
     }
 }
+public sealed class InputProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        var hasMove = Input.TryGetAction("Move", out var move);
+        State["action_found"] = hasMove ? 1 : 0;
+        State["action_available"] = move.Available ? 1 : 0;
+        State["action_pressed"] = move.Pressed ? 1 : 0;
+        State["action_held"] = move.Held ? 1 : 0;
+        State["action_released"] = move.Released ? 1 : 0;
+        State["action_value_x100"] = (int)MathF.Round(move.Value * 100.0F);
+        State["action_axis_x100"] = (int)MathF.Round(move.Axis.X * 100.0F);
+        State["action_axis_y100"] = (int)MathF.Round(move.Axis.Y * 100.0F);
+        State["unknown_action"] = Input.TryGetAction("Missing", out _) ? 1 : 0;
+        State["axis_x100"] = (int)MathF.Round(Input.GetAxis("Move") * 100.0F);
+        State["axis2d_x100"] = (int)MathF.Round(Input.GetAxis2D("Move").X * 100.0F);
+        State["button"] = Input.GetButton("Move") ? 1 : 0;
+        State["button_down"] = Input.GetButtonDown("Move") ? 1 : 0;
+        State["button_up"] = Input.GetButtonUp("Move") ? 1 : 0;
+        State["mouse_x"] = (int)MathF.Round(Input.MousePosition.X);
+        State["mouse_y"] = (int)MathF.Round(Input.MousePosition.Y);
+        State["mouse_dx"] = (int)MathF.Round(Input.MouseDelta.X);
+        State["mouse_dy"] = (int)MathF.Round(Input.MouseDelta.Y);
+        State["mouse_wheel_x100"] = (int)MathF.Round(Input.MouseWheel * 100.0F);
+        State["mouse_left"] = Input.GetMouseButton(MouseButton.Left) ? 1 : 0;
+        State["mouse_left_down"] = Input.GetMouseButtonDown(MouseButton.Left) ? 1 : 0;
+        State["key_space"] = Input.GetKey(KeyCode.Space) ? 1 : 0;
+        State["key_space_down"] = Input.GetKeyDown(KeyCode.Space) ? 1 : 0;
+        State["pad_axis_x100"] = (int)MathF.Round(Input.GetGamepadAxis(GamepadAxis.LeftX) * 100.0F);
+        State["pad_south"] = Input.GetGamepadButton(GamepadButton.South) ? 1 : 0;
+        State["pad_south_down"] = Input.GetGamepadButtonDown(GamepadButton.South) ? 1 : 0;
+        State["ui_pointer"] = Input.UiCapturesPointer ? 1 : 0;
+        State["ui_keyboard"] = Input.UiCapturesKeyboard ? 1 : 0;
+        State["ui_text"] = Input.UiCapturesText ? 1 : 0;
+        State["focused"] = Input.Focused ? 1 : 0;
+        State["pointer_over"] = Input.PointerOverUi ? 1 : 0;
+    }
+}
 public sealed class SceneLoadScript : ScriptBehaviour
 {
     public override void OnUpdate(float deltaSeconds)
@@ -243,12 +402,41 @@ public sealed class SceneLoadScript : ScriptBehaviour
         State["scene_loaded"] = Scene.Load("levels/test.scene") ? 1 : 0;
     }
 }
+public sealed class SceneControlScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        State["current_path"] = Scene.CurrentPath == "levels/next.hbnscene" ? 1 : 0;
+        State["loaded"] = Scene.IsLoaded ? 1 : 0;
+        State["loading"] = Scene.IsLoading ? 1 : 0;
+        State["last_error_empty"] = string.IsNullOrEmpty(Scene.LastError) ? 1 : 0;
+        State["load"] = Scene.Load("levels/next.hbnscene") ? 1 : 0;
+        State["reload"] = Scene.Reload() ? 1 : 0;
+        State["unload"] = Scene.Unload() ? 1 : 0;
+    }
+}
 public sealed class AssetEchoScript : ScriptBehaviour
 {
     public override void OnUpdate(float deltaSeconds)
     {
         _ = deltaSeconds;
         State["asset_exists"] = Assets.Exists("materials/checker") ? 1 : 0;
+    }
+}
+public sealed class AssetVariantProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        const string guid = "00112233445566778899aabbccddeeff";
+        State["variant_set"] = Assets.SetVariant(guid, "low") ? 1 : 0;
+        State["variant_group"] = Assets.SetGroupVariant("quality", "high") ? 1 : 0;
+        State["variant_active"] = Assets.ActiveVariant(guid) == "low" ? 1 : 0;
+        State["variant_status"] = Assets.TryGetVariantStatus(guid, out var status) ? 1 : 0;
+        State["variant_state"] = (int)status.State;
+        State["variant_status_variant"] = status.Variant == "low" ? 1 : 0;
+        State["variant_status_error"] = status.Error == "ready" ? 1 : 0;
     }
 }
 public sealed class AudioEchoScript : ScriptBehaviour
@@ -266,6 +454,132 @@ public sealed class UiEchoScript : ScriptBehaviour
         _ = deltaSeconds;
         State["ui_text"] = Ui.SetText("status", "ready") ? 1 : 0;
         State["ui_visible"] = Ui.SetVisible("panel", false) ? 1 : 0;
+    }
+}
+public sealed class UiRebindProbeScript : ScriptBehaviour
+{
+    private int _clicks;
+    private bool _rebound;
+
+    public override void OnCreate()
+    {
+        var document = Ui.FindDocument("first.rml");
+        State["sub"] = document.OnClick("apply", () => _clicks++) ? 1 : 0;
+    }
+
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        if (!_rebound)
+        {
+            State["rebind"] = Ui.RebindAll() ? 1 : 0;
+            _rebound = true;
+        }
+        State["clicks"] = _clicks;
+    }
+}
+
+public sealed class UiEventProbeScript : ScriptBehaviour
+{
+    private int _clicks;
+    private int _delegatedClicks;
+    private int _valueChanges;
+    private string _lastValue = string.Empty;
+
+    public override void OnCreate()
+    {
+        var document = Ui.FindDocument("first.rml");
+        State["click_sub"] = document.OnClick("apply", () => _clicks++) ? 1 : 0;
+        State["delegated_sub"] = document.OnClickDelegated("container",
+            _ => _delegatedClicks++) ? 1 : 0;
+        State["change_sub"] = document.OnValueChanged("field", value =>
+        {
+            _valueChanges++;
+            _lastValue = value;
+        }) ? 1 : 0;
+    }
+
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        State["clicks"] = _clicks;
+        State["delegated_clicks"] = _delegatedClicks;
+        State["value_changes"] = _valueChanges;
+        State["value_ok"] = _lastValue == "42" ? 1 : 0;
+    }
+}
+
+public sealed class AnimationEventProbeScript : ScriptBehaviour
+{
+    public override void OnAnimationEvent(AnimationEvent animationEvent)
+    {
+        var count = State.TryGetValue("event_count", out var value) ? (int)value : 0;
+        State["event_count"] = count + 1;
+        State["event_kind"] = (int)animationEvent.Kind;
+        State["event_hash_ok"] =
+            animationEvent.NameHash == Animator.HashName("Footstep") ? 1 : 0;
+        State["event_entity_ok"] = animationEvent.Entity.Id == Entity.Id ? 1 : 0;
+        State["event_normalized"] =
+            (int)MathF.Round(animationEvent.NormalizedTime * 100.0F);
+        State["event_time"] = (int)MathF.Round(animationEvent.Time * 100.0F);
+    }
+}
+
+public sealed class AnimatorProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        State["has"] = Animator.Has(Entity) ? 1 : 0;
+        State["count"] = Animator.GetClipCount(Entity);
+        State["play"] = Animator.Play(Entity, 1, 0.25F) ? 1 : 0;
+        State["clip"] = Animator.TryGetState(Entity, out var state) ? state.ClipIndex : -1;
+        State["playing"] = state.Playing ? 1 : 0;
+        State["layers"] = state.LayerCount;
+        State["time"] = Animator.SetTime(Entity, 0.5F) ? 1 : 0;
+        State["speed"] = Animator.SetSpeed(Entity, 2.0F) ? 1 : 0;
+        State["root"] = Animator.SetApplyRootMotion(Entity, true) ? 1 : 0;
+        State["pause"] = Animator.Pause(Entity) ? 1 : 0;
+        State["resume"] = Animator.Resume(Entity) ? 1 : 0;
+        State["layer_speed"] = Animator.SetLayerSpeed(Entity, 1, 3.0F) ? 1 : 0;
+        State["layer_weight"] = Animator.SetLayerWeight(Entity, 1, 0.5F) ? 1 : 0;
+        State["layer_clip"] = Animator.SetLayerClip(Entity, 1, 0) ? 1 : 0;
+        State["layer_read"] = Animator.TryGetLayer(Entity, 1, out var layerState) ? 1 : 0;
+        State["layer_read_speed"] = (int)MathF.Round(layerState.Speed * 100.0F);
+        State["layer_read_weight"] = (int)MathF.Round(layerState.Weight * 100.0F);
+        State["layer_read_clip"] = layerState.ClipIndex;
+        State["clip0"] = Animator.TryGetClip(Entity, 0, out var clip) ? 1 : 0;
+        State["clip_index"] = Animator.TryGetClipIndex(Entity, clip, out var index) ? index : -1;
+        State["stop"] = Animator.Stop(Entity) ? 1 : 0;
+    }
+}
+
+public sealed class UiDocumentProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        var document = Ui.FindDocument("first.rml");
+        State["valid"] = document.IsValid ? 1 : 0;
+        State["count"] = Ui.DocumentCount;
+        State["at0"] = Ui.GetDocument(0).Handle == document.Handle ? 1 : 0;
+        State["exists"] = document.Exists("status") ? 1 : 0;
+        State["text_ok"] = document.GetText("status") == "first" ? 1 : 0;
+        State["set_text"] = document.SetText("status", "document") ? 1 : 0;
+        State["visible"] = document.IsVisible ? 1 : 0;
+        State["set_visible"] = document.SetVisible(false) ? 1 : 0;
+        State["value_ok"] = document.SetValue("field", "42") &&
+                             document.GetValue("field") == "42" ? 1 : 0;
+        State["style"] = document.SetStyle("status", "width", "300px") ? 1 : 0;
+        var created = Ui.LoadDocumentFromMemory(
+            "<rml><head/><body><div id=\"created\">created</div></body></rml>",
+            "script.rml", true);
+        State["loaded"] = created.IsValid ? 1 : 0;
+        State["loaded_exists"] = created.Exists("created") ? 1 : 0;
+        Ui.UnloadDocument(created);
+        State["unloaded"] = created.IsValid ? 0 : 1;
+        State["captures_pointer"] = Ui.CapturesPointer ? 1 : 0;
+        State["pointer_over_ui"] = Ui.PointerOverUi ? 1 : 0;
     }
 }
 public sealed class TypedStateScript : ScriptBehaviour
@@ -398,14 +712,48 @@ public sealed class Physics2DProbeScript : ScriptBehaviour
         State["physics2d_point_y"] = found ? (int)MathF.Round(hit.Point.Y * 100.0F) : -1;
         State["physics2d_normal_y"] = found ? (int)MathF.Round(hit.Normal.Y * 100.0F) : -1;
         State["physics2d_distance"] = found ? (int)MathF.Round(hit.Distance * 100.0F) : -1;
+        var allHits = new RaycastHit2D[4];
+        var allCount = Physics2D.RaycastAll(new Vector2(1.0F, 2.0F), new Vector2(0.0F, -1.0F),
+            allHits, 10.0F, 4U, Entity);
+        State["physics2d_ray_all"] = allCount;
+        State["physics2d_ray_all_first"] = allCount > 0 ? (long)allHits[0].Entity.Id : -1L;
+        State["physics2d_ray_all_second"] = allCount > 1 ? (long)allHits[1].Entity.Id : -1L;
+        var overlaps = new Entity[4];
+        var overlapCount = Physics2D.OverlapCircle(new Vector2(1.0F, 2.0F), 2.5F, overlaps,
+            4U, Entity);
+        State["physics2d_overlap"] = overlapCount;
+        State["physics2d_overlap_first"] = overlapCount > 0 ? (long)overlaps[0].Id : -1L;
+        State["physics2d_overlap_second"] = overlapCount > 1 ? (long)overlaps[1].Id : -1L;
         State["physics2d_force"] = Physics2D.AddForce(Entity, new Vector2(1.0F, 2.0F)) ? 1 : 0;
         State["physics2d_impulse"] =
             Physics2D.AddImpulse(Entity, new Vector2(3.0F, 4.0F)) ? 1 : 0;
+        State["physics2d_force_at"] = Physics2D.AddForceAtPosition(Entity,
+            new Vector2(10.0F, 20.0F), new Vector2(0.5F, 1.5F)) ? 1 : 0;
+        State["physics2d_impulse_at"] = Physics2D.AddImpulseAtPosition(Entity,
+            new Vector2(30.0F, 40.0F), new Vector2(2.5F, 3.5F)) ? 1 : 0;
         State["physics2d_set_linear"] =
             Physics2D.SetLinearVelocity(Entity, new Vector2(5.0F, 6.0F)) ? 1 : 0;
         var hasLinear = Physics2D.TryGetLinearVelocity(Entity, out var linear);
         State["physics2d_linear_x"] = hasLinear ? (int)MathF.Round(linear.X * 100.0F) : -1;
         State["physics2d_linear_y"] = hasLinear ? (int)MathF.Round(linear.Y * 100.0F) : -1;
+        State["physics2d_torque"] = Physics2D.AddTorque(Entity, 7.5F) ? 1 : 0;
+        State["physics2d_angular_impulse"] =
+            Physics2D.AddAngularImpulse(Entity, 8.5F) ? 1 : 0;
+        State["physics2d_set_angular"] =
+            Physics2D.SetAngularVelocity(Entity, 9.5F) ? 1 : 0;
+        var hasAngular = Physics2D.TryGetAngularVelocity(Entity, out var angular);
+        State["physics2d_angular"] =
+            hasAngular ? (int)MathF.Round(angular * 100.0F) : -1;
+        State["physics2d_continuous_set_off"] =
+            Physics2D.SetContinuousCollision(false) ? 1 : 0;
+        State["physics2d_continuous_off"] = Physics2D.ContinuousCollision ? 1 : 0;
+        State["physics2d_continuous_set_on"] =
+            Physics2D.SetContinuousCollision(true) ? 1 : 0;
+        State["physics2d_continuous_on"] = Physics2D.ContinuousCollision ? 1 : 0;
+        State["physics2d_gravity_set"] =
+            Physics2D.SetGravity(new Vector2(0.0F, -5.0F)) ? 1 : 0;
+        State["physics2d_gravity_restore"] =
+            Physics2D.SetGravity(new Vector2(0.0F, -9.81F)) ? 1 : 0;
         State["physics2d_layer_set"] = Physics2D.SetLayerCollision(0, 1, false) ? 1 : 0;
         State["physics2d_layer_off"] = Physics2D.GetLayerCollision(0, 1) ? 1 : 0;
         State["physics2d_layer_invalid"] = Physics2D.SetLayerCollision(32, 0, true) ? 1 : 0;
@@ -431,6 +779,10 @@ public sealed class Physics2DProbeScript : ScriptBehaviour
         State["physics2d_joint_created"] =
             Physics2D.CreateJoint(joint, Entity, new Entity(91), jointSettings) ? 1 : 0;
         State["physics2d_joint_has"] = Physics2D.HasJoint(joint) ? 1 : 0;
+        State["physics2d_joint_motor"] =
+            Physics2D.SetJointMotor(joint, true, 4.5F, 250.0F) ? 1 : 0;
+        State["physics2d_joint_limits"] =
+            Physics2D.SetJointLimits(joint, true, -1.25F, 2.5F) ? 1 : 0;
         State["physics2d_joint_destroyed"] = Physics2D.DestroyJoint(joint) ? 1 : 0;
         var wheelJoint = new Entity(92);
         var wheelSettings = new Joint2DSettings(Joint2DType.Wheel, Vector2.Zero, Vector2.Zero,
@@ -667,15 +1019,67 @@ public sealed class CustomNodeScript : ScriptBehaviour
     }
 }
 
+public struct UnregisteredProbeComponent
+{
+    public int Value;
+}
+
 public sealed class EntityCreateProbeScript : ScriptBehaviour
 {
     public override void OnCreate()
     {
+        var invalid = default(Entity);
+        State["invalid_exists"] = invalid.Exists() ? 1 : 0;
+        State["invalid_name"] = string.IsNullOrEmpty(invalid.Name) ? 1 : 0;
+        invalid.Name = "Ignored";
+        State["invalid_name_write"] = string.IsNullOrEmpty(invalid.Name) ? 1 : 0;
+        State["invalid_parent"] = invalid.Parent.IsValid ? 1 : 0;
+        State["invalid_parent_set"] = invalid.SetParent(default) ? 1 : 0;
+        State["invalid_children"] = invalid.GetChildren(Array.Empty<Entity>());
+        State["invalid_transform_get"] =
+            invalid.TryGetTransform(out _, out _, out _) ? 1 : 0;
+        State["invalid_transform_set"] =
+            invalid.SetTransform(Vector3.Zero, Quaternion.Identity, Vector3.One) ? 1 : 0;
+        State["invalid_get"] = invalid.Get<Layer>().Value == 0 ? 1 : 0;
+        State["invalid_try_get"] = invalid.TryGet<Layer>(out _) ? 1 : 0;
+        State["invalid_set"] = invalid.Set(new Layer { Value = 1 }) ? 1 : 0;
+        State["invalid_add"] = invalid.Add(new Layer { Value = 1 }) ? 1 : 0;
+        State["invalid_remove"] = invalid.Remove<Layer>() ? 1 : 0;
+        State["invalid_has"] = invalid.Has<Layer>() ? 1 : 0;
+        State["invalid_destroy"] = invalid.Destroy() ? 1 : 0;
+        State["invalid_script_attach"] =
+            Scripts.Attach(invalid, "CounterScript") ? 1 : 0;
+        State["invalid_script_detach"] = Scripts.Detach(invalid) ? 1 : 0;
+        State["invalid_script_has"] = Scripts.Has(invalid) ? 1 : 0;
+        State["invalid_find"] = Entities.Find(0).IsValid ? 1 : 0;
+        State["invalid_find_unknown"] = Entities.Find(ulong.MaxValue).IsValid ? 1 : 0;
+
         var created = Entities.Create("Created", default, new Vector3(1.0F, 2.0F, 3.0F),
             Quaternion.Identity, new Vector3(2.0F, 3.0F, 4.0F));
         State["created_id"] = (long)created.Id;
         State["created_valid"] = created.IsValid ? 1 : 0;
         State["created_exists"] = created.Exists() ? 1 : 0;
+        State["created_find_before"] = Entities.Find(created.Id).IsValid ? 1 : 0;
+
+        try
+        {
+            _ = Entities.Count<UnregisteredProbeComponent>();
+            State["registry_unknown_count"] = 0;
+        }
+        catch (NotSupportedException)
+        {
+            State["registry_unknown_count"] = 1;
+        }
+
+        try
+        {
+            _ = created.Has<UnregisteredProbeComponent>();
+            State["registry_unknown_has"] = 0;
+        }
+        catch (NotSupportedException)
+        {
+            State["registry_unknown_has"] = 1;
+        }
 
         var addTarget = Entities.Create("AddTarget", default, Vector3.Zero, Quaternion.Identity);
         State["add_result"] = addTarget.Add(new Layer { Value = 7 }) ? 1 : 0;
@@ -686,6 +1090,19 @@ public sealed class EntityCreateProbeScript : ScriptBehaviour
             Quaternion.Identity);
         State["remove_result"] = removeTarget.Remove<LocalTransform>() ? 1 : 0;
         State["bridge_remove"] = removeTarget.Remove<Collider2D>() ? 1 : 0;
+    }
+
+    public override void OnUpdate(float deltaSeconds)
+    {
+        if (State.ContainsKey("created_find_after"))
+        {
+            return;
+        }
+
+        var created = new Entity((ulong)(long)State["created_id"]);
+        var found = Entities.Find(created.Id);
+        State["created_find_after"] = found.IsValid && found.Id == created.Id ? 1 : 0;
+        State["created_find_after_name"] = found.Name == "Created" ? 1 : 0;
     }
 }
 
@@ -773,5 +1190,142 @@ public sealed class EntityHierarchyProbeScript : ScriptBehaviour
         State["parent_cycle"] = alphaAfter.SetParent(childAAfter) ? 1 : 0;
         State["parent_root_after"] = alphaAfter.Parent.IsValid ? 1 : 0;
         State["hierarchy_done"] = 1;
+    }
+}
+
+public sealed class ScriptsProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        var phase = State.TryGetValue("scripts_phase", out var raw) ? Convert.ToInt32(raw) : 0;
+        if (phase == 0)
+        {
+            if (!Entities.TryFindByName("ScriptTarget", out var target))
+            {
+                State["scripts_failed"] = 1;
+                State["scripts_phase"] = 1;
+                return;
+            }
+
+            State["scripts_target"] = (long)target.Id;
+            State["scripts_attach"] =
+                Scripts.Attach(target, "Hobi.Scripting.TestScripts.CounterScript") ? 1 : 0;
+            State["scripts_has_before"] = Scripts.Has(target) ? 1 : 0;
+            State["scripts_phase"] = 1;
+            return;
+        }
+
+        var targetEntity = new Entity((ulong)(long)State["scripts_target"]);
+        if (phase == 1)
+        {
+            State["scripts_has_after_attach"] = Scripts.Has(targetEntity) ? 1 : 0;
+            State["scripts_has_before_detach"] = Scripts.Has(targetEntity) ? 1 : 0;
+            State["scripts_detach"] = Scripts.Detach(targetEntity) ? 1 : 0;
+            State["scripts_phase"] = 2;
+            return;
+        }
+
+        State["scripts_has_after_detach"] = Scripts.Has(targetEntity) ? 1 : 0;
+        State["scripts_done"] = 1;
+        State["scripts_phase"] = 3;
+    }
+}
+
+public sealed class PrefabProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        if (!State.ContainsKey("prefab_phase"))
+        {
+            State["prefab_exists"] = Prefab.Exists("test/prefab") ? 1 : 0;
+            State["prefab_missing"] = Prefab.Exists("missing/prefab") ? 1 : 0;
+            var root = Prefab.Instantiate("test/prefab", default, new Vector3(4.0F, 5.0F, 6.0F),
+                Quaternion.Identity, new Vector3(2.0F, 3.0F, 4.0F));
+            State["prefab_id"] = (long)root.Id;
+            State["prefab_valid"] = root.IsValid ? 1 : 0;
+            State["prefab_exists_before"] = root.Exists() ? 1 : 0;
+            var missing = Prefab.Instantiate("missing/prefab", default, Vector3.Zero,
+                Quaternion.Identity);
+            State["prefab_missing_instantiate"] = missing.IsValid ? 1 : 0;
+            State["prefab_phase"] = 1;
+            return;
+        }
+
+        if (State.ContainsKey("prefab_done"))
+        {
+            return;
+        }
+
+        var rootAfter = new Entity((ulong)(long)State["prefab_id"]);
+        State["prefab_root_exists"] = rootAfter.Exists() ? 1 : 0;
+        State["prefab_root_name"] = rootAfter.Name == "PrefabRoot" ? 1 : 0;
+        var children = new Entity[2];
+        State["prefab_children"] = rootAfter.GetChildren(children);
+        State["prefab_child_exists"] = children[0].Exists() ? 1 : 0;
+        State["prefab_child_parent"] =
+            children[0].IsValid && children[0].Parent.Id == rootAfter.Id ? 1 : 0;
+        State["prefab_child_name"] = children[0].Name == "PrefabChild" ? 1 : 0;
+        State["prefab_done"] = 1;
+    }
+}
+
+public sealed class DebugDrawProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        Debug.Line(new Vector3(1.0F, 2.0F, 3.0F), new Vector3(4.0F, 5.0F, 6.0F),
+            new Vector4(0.1F, 0.2F, 0.3F, 0.4F), 1.5F, false);
+        Debug.Sphere(new Vector3(-1.0F, -2.0F, -3.0F), 2.5F,
+            new Vector4(0.5F, 0.6F, 0.7F, 0.8F), 12, 2.5F, false);
+        State["debug_draw_done"] = 1;
+    }
+}
+public sealed class AnimatorP42ProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        State["morph_count"] = Animator.MorphCount(Entity);
+        State["morph_get"] = Animator.TryGetMorphWeight(Entity, 0, out var morph) ? 1 : 0;
+        State["morph_value"] = (int)MathF.Round(morph * 100.0F);
+        State["morph_set"] = Animator.SetMorphWeight(Entity, 1, 0.75F) ? 1 : 0;
+        State["state_set"] = Animator.SetStateMachineState(Entity, 1) ? 1 : 0;
+        State["state_disabled"] = Animator.SetStateMachineEnabled(Entity, false) ? 1 : 0;
+        State["blend_x"] = Animator.SetBlendTreeX(Entity, 3.5F) ? 1 : 0;
+        State["blend_y"] = Animator.SetBlendTreeY(Entity, 4.5F) ? 1 : 0;
+        State["blend_disabled"] = Animator.SetBlendTreeEnabled(Entity, false) ? 1 : 0;
+        var left = new AnimatorIKTarget(new Vector3(1.0F, 2.0F, 3.0F), Quaternion.Identity);
+        var right = new AnimatorIKTarget(new Vector3(4.0F, 5.0F, 6.0F), Quaternion.Identity);
+        State["ik_foot"] = Animator.SetFootIK(Entity, left, right, 0.75F) ? 1 : 0;
+        State["ik_look"] = Animator.SetLookAtIK(Entity, left, 0.5F) ? 1 : 0;
+        if (Animator.TryGetState(Entity, out var animator))
+        {
+            State["root_valid"] = animator.RootMotionValid ? 1 : 0;
+            State["root_x"] = (int)MathF.Round(animator.RootMotionTranslation.X * 100.0F);
+            State["ik_issue"] = animator.LastIKIssue;
+        }
+    }
+}
+
+public sealed class ServiceProbeScript : ScriptBehaviour
+{
+    public override void OnUpdate(float deltaSeconds)
+    {
+        _ = deltaSeconds;
+        State["asset_guid"] = Assets.TryGetGuid("assets/demo.prefab", out var guid) &&
+                              guid.ToString() == "00000000000000000000000000000001"
+            ? 1
+            : 0;
+        State["asset_preload"] = Assets.Preload("assets/demo.prefab") ? 1 : 0;
+        State["asset_state"] = (int)Assets.GetState("assets/demo.prefab");
+        var voice = Audio.Play("assets/demo.wav", false, false, 0.5F);
+        State["audio_voice"] = voice != 0 ? 1 : 0;
+        Audio.SetVolume(voice, 0.25F);
+        Audio.SetBusGain(AudioBus.Sfx, 0.5F);
+        State["locale"] = L10n.Locale;
+        State["translated"] = L10n.Translate("hello");
+        State["set_locale"] = L10n.SetLocale("zh-Hans") ? 1 : 0;
+        State["scene_save"] = Scene.Save();
     }
 }

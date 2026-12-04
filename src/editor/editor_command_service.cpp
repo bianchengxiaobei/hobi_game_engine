@@ -2,6 +2,8 @@
 
 #include <hbn/asset/asset.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/timeline_config.hpp>
+#include <hbn/scene/video_components.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/world.hpp>
 
@@ -520,6 +522,25 @@ bool readAssetGuidArray(const JsonValue& value, const hbn::asset::AssetService* 
     return true;
 }
 
+bool readVec2Array(const JsonValue& value, std::vector<hbn::Vec2>& out,
+                   const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        hbn::Vec2 point;
+        if (!readVec2(value.array_value[index], fieldName(field, std::to_string(index)), point,
+                      issue)) {
+            return false;
+        }
+        out.push_back(point);
+    }
+    return true;
+}
+
 bool readInt32Array(const JsonValue& value, std::vector<std::int32_t>& out,
                     const std::string_view field, Issue* issue) {
     if (!value.IsArray()) {
@@ -539,6 +560,64 @@ bool readInt32Array(const JsonValue& value, std::vector<std::int32_t>& out,
             return false;
         }
         out.push_back(static_cast<std::int32_t>(item.number_value));
+    }
+    return true;
+}
+
+bool readFloatArray(const JsonValue& value, std::vector<float>& out, const std::string_view field,
+                    Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        double number = 0.0;
+        if (!readFiniteNumber(value.array_value[index], fieldName(field, std::to_string(index)),
+                              number, issue)) {
+            return false;
+        }
+        out.push_back(static_cast<float>(number));
+    }
+    return true;
+}
+
+bool readStringArray(const JsonValue& value, std::vector<std::string>& out,
+                     const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        const JsonValue& item = value.array_value[index];
+        if (!item.IsString()) {
+            setIssue(issue, "invalid_argument",
+                     fieldName(field, std::to_string(index)) + " must be a string");
+            return false;
+        }
+        out.push_back(item.string_value);
+    }
+    return true;
+}
+
+bool readIdArray(const JsonValue& value, std::vector<hbn::PersistentId>& out,
+                 const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        hbn::PersistentId id;
+        if (!parseIdValue(value.array_value[index], fieldName(field, std::to_string(index)), id,
+                          issue)) {
+            return false;
+        }
+        out.push_back(id);
     }
     return true;
 }
@@ -676,6 +755,14 @@ JsonValue vec4Json(const hbn::Vec4& value) {
     return array;
 }
 
+JsonValue vec2ArrayJson(const std::vector<hbn::Vec2>& values) {
+    JsonValue array = makeArray();
+    for (const hbn::Vec2& value : values) {
+        addElement(array, vec2Json(value));
+    }
+    return array;
+}
+
 JsonValue assetGuidJson(const hbn::asset::AssetGuid& guid) {
     return makeString(guid.valid() ? guid.toHex() : std::string{});
 }
@@ -692,6 +779,30 @@ JsonValue int32ArrayJson(const std::vector<std::int32_t>& values) {
     JsonValue array = makeArray();
     for (const std::int32_t value : values) {
         addElement(array, makeNumber(value));
+    }
+    return array;
+}
+
+JsonValue floatArrayJson(const std::vector<float>& values) {
+    JsonValue array = makeArray();
+    for (const float value : values) {
+        addElement(array, makeNumber(value));
+    }
+    return array;
+}
+
+JsonValue stringArrayJson(const std::vector<std::string>& values) {
+    JsonValue array = makeArray();
+    for (const std::string& value : values) {
+        addElement(array, makeString(value));
+    }
+    return array;
+}
+
+JsonValue idArrayJson(const std::vector<hbn::PersistentId>& values) {
+    JsonValue array = makeArray();
+    for (const hbn::PersistentId& value : values) {
+        addElement(array, makeNumber(static_cast<double>(value.value)));
     }
     return array;
 }
@@ -1066,6 +1177,33 @@ constexpr std::array<std::pair<std::string_view, hbn::SpriteSortPoint>, 2> kSpri
     std::pair{"center", hbn::SpriteSortPoint::Center},
     std::pair{"pivot", hbn::SpriteSortPoint::Pivot}};
 
+constexpr std::array<std::pair<std::string_view, hbn::PlanarLightShape>, 4> kPlanarLightShapeNames =
+    {std::pair{"freeform", hbn::PlanarLightShape::Freeform},
+     std::pair{"sprite", hbn::PlanarLightShape::Sprite},
+     std::pair{"point", hbn::PlanarLightShape::Point},
+     std::pair{"global", hbn::PlanarLightShape::Global}};
+
+constexpr std::array<std::pair<std::string_view, hbn::PlanarLightBlendMode>, 3>
+    kPlanarLightBlendModeNames = {std::pair{"additive", hbn::PlanarLightBlendMode::Additive},
+                                  std::pair{"multiply", hbn::PlanarLightBlendMode::Multiply},
+                                  std::pair{"subtractive", hbn::PlanarLightBlendMode::Subtractive}};
+
+constexpr std::array<std::pair<std::string_view, hbn::PlanarLightMaskChannel>, 9>
+    kPlanarLightMaskChannelNames = {std::pair{"none", hbn::PlanarLightMaskChannel::None},
+                                    std::pair{"r", hbn::PlanarLightMaskChannel::R},
+                                    std::pair{"g", hbn::PlanarLightMaskChannel::G},
+                                    std::pair{"b", hbn::PlanarLightMaskChannel::B},
+                                    std::pair{"a", hbn::PlanarLightMaskChannel::A},
+                                    std::pair{"oneMinusR", hbn::PlanarLightMaskChannel::OneMinusR},
+                                    std::pair{"oneMinusG", hbn::PlanarLightMaskChannel::OneMinusG},
+                                    std::pair{"oneMinusB", hbn::PlanarLightMaskChannel::OneMinusB},
+                                    std::pair{"oneMinusA", hbn::PlanarLightMaskChannel::OneMinusA}};
+
+constexpr std::array<std::pair<std::string_view, hbn::PlanarLightOverlapOperation>, 2>
+    kPlanarLightOverlapOperationNames = {
+        std::pair{"additive", hbn::PlanarLightOverlapOperation::Additive},
+        std::pair{"alphaBlend", hbn::PlanarLightOverlapOperation::AlphaBlend}};
+
 constexpr std::array<std::pair<std::string_view, hbn::MotionType>, 3> kMotionTypeNames = {
     std::pair{"static", hbn::MotionType::Static},
     std::pair{"kinematic", hbn::MotionType::Kinematic},
@@ -1085,6 +1223,87 @@ constexpr std::array<std::pair<std::string_view, hbn::ColliderShape>, 5> kCollid
 constexpr std::array<std::pair<std::string_view, hbn::AudioBus>, 4> kAudioBusNames = {
     std::pair{"master", hbn::AudioBus::Master}, std::pair{"music", hbn::AudioBus::Music},
     std::pair{"sfx", hbn::AudioBus::Sfx}, std::pair{"voice", hbn::AudioBus::Voice}};
+
+constexpr std::array<std::pair<std::string_view, hbn::AudioRolloffMode>, 2> kAudioRolloffModeNames =
+    {std::pair{"logarithmic", hbn::AudioRolloffMode::Logarithmic},
+     std::pair{"linear", hbn::AudioRolloffMode::Linear}};
+
+constexpr std::array<std::pair<std::string_view, hbn::AudioReverbPreset>, 6>
+    kAudioReverbPresetNames = {std::pair{"off", hbn::AudioReverbPreset::Off},
+                               std::pair{"generic", hbn::AudioReverbPreset::Generic},
+                               std::pair{"room", hbn::AudioReverbPreset::Room},
+                               std::pair{"hall", hbn::AudioReverbPreset::Hall},
+                               std::pair{"cave", hbn::AudioReverbPreset::Cave},
+                               std::pair{"outdoor", hbn::AudioReverbPreset::Outdoor}};
+
+constexpr std::array<std::pair<std::string_view, hbn::AnimationFadeMode>, 6>
+    kAnimationFadeModeNames = {
+        std::pair{"fixedSpeed", hbn::AnimationFadeMode::FixedSpeed},
+        std::pair{"fixedDuration", hbn::AnimationFadeMode::FixedDuration},
+        std::pair{"fromStart", hbn::AnimationFadeMode::FromStart},
+        std::pair{"normalizedSpeed", hbn::AnimationFadeMode::NormalizedSpeed},
+        std::pair{"normalizedDuration", hbn::AnimationFadeMode::NormalizedDuration},
+        std::pair{"normalizedFromStart", hbn::AnimationFadeMode::NormalizedFromStart}};
+
+constexpr std::array<std::pair<std::string_view, hbn::AnimationSequenceMode>, 3>
+    kAnimationSequenceModeNames = {std::pair{"single", hbn::AnimationSequenceMode::Single},
+                                   std::pair{"once", hbn::AnimationSequenceMode::Once},
+                                   std::pair{"loop", hbn::AnimationSequenceMode::Loop}};
+
+constexpr std::array<std::pair<std::string_view, hbn::AnimationBlendMode>, 3>
+    kAnimationBlendModeNames = {std::pair{"linear1D", hbn::AnimationBlendMode::Linear1D},
+                                std::pair{"directional2D", hbn::AnimationBlendMode::Directional2D},
+                                std::pair{"cartesian2D", hbn::AnimationBlendMode::Cartesian2D}};
+
+constexpr std::array<std::pair<std::string_view, hbn::AnimationIKSpace>, 2> kAnimationIKSpaceNames =
+    {std::pair{"entity", hbn::AnimationIKSpace::Entity},
+     std::pair{"world", hbn::AnimationIKSpace::World}};
+
+constexpr std::array<std::pair<std::string_view, hbn::AnimationBoneRole>, 19>
+    kAnimationBoneRoleNames = {std::pair{"hips", hbn::AnimationBoneRole::Hips},
+                               std::pair{"spine", hbn::AnimationBoneRole::Spine},
+                               std::pair{"chest", hbn::AnimationBoneRole::Chest},
+                               std::pair{"neck", hbn::AnimationBoneRole::Neck},
+                               std::pair{"head", hbn::AnimationBoneRole::Head},
+                               std::pair{"leftUpperArm", hbn::AnimationBoneRole::LeftUpperArm},
+                               std::pair{"leftLowerArm", hbn::AnimationBoneRole::LeftLowerArm},
+                               std::pair{"leftHand", hbn::AnimationBoneRole::LeftHand},
+                               std::pair{"rightUpperArm", hbn::AnimationBoneRole::RightUpperArm},
+                               std::pair{"rightLowerArm", hbn::AnimationBoneRole::RightLowerArm},
+                               std::pair{"rightHand", hbn::AnimationBoneRole::RightHand},
+                               std::pair{"leftUpperLeg", hbn::AnimationBoneRole::LeftUpperLeg},
+                               std::pair{"leftLowerLeg", hbn::AnimationBoneRole::LeftLowerLeg},
+                               std::pair{"leftFoot", hbn::AnimationBoneRole::LeftFoot},
+                               std::pair{"rightUpperLeg", hbn::AnimationBoneRole::RightUpperLeg},
+                               std::pair{"rightLowerLeg", hbn::AnimationBoneRole::RightLowerLeg},
+                               std::pair{"rightFoot", hbn::AnimationBoneRole::RightFoot},
+                               std::pair{"leftEye", hbn::AnimationBoneRole::LeftEye},
+                               std::pair{"rightEye", hbn::AnimationBoneRole::RightEye}};
+
+constexpr std::array<std::pair<std::string_view, hbn::NavAgentAvoidance>, 3>
+    kNavAgentAvoidanceNames = {std::pair{"none", hbn::NavAgentAvoidance::None},
+                               std::pair{"steering", hbn::NavAgentAvoidance::Steering},
+                               std::pair{"crowd", hbn::NavAgentAvoidance::Crowd}};
+
+constexpr std::array<std::pair<std::string_view, hbn::NavMeshVolumeSource>, 3>
+    kNavMeshVolumeSourceNames = {std::pair{"render", hbn::NavMeshVolumeSource::Render},
+                                 std::pair{"collision", hbn::NavMeshVolumeSource::Collision},
+                                 std::pair{"both", hbn::NavMeshVolumeSource::Both}};
+
+constexpr std::array<std::pair<std::string_view, hbn::BlackboardValueType>, 5>
+    kBlackboardValueTypeNames = {std::pair{"bool", hbn::BlackboardValueType::Bool},
+                                 std::pair{"int", hbn::BlackboardValueType::Int},
+                                 std::pair{"float", hbn::BlackboardValueType::Float},
+                                 std::pair{"string", hbn::BlackboardValueType::String},
+                                 std::pair{"vec3", hbn::BlackboardValueType::Vec3}};
+
+constexpr std::array<std::pair<std::string_view, hbn::VideoRenderMode>, 2> kVideoRenderModeNames = {
+    std::pair{"fullscreen", hbn::VideoRenderMode::Fullscreen},
+    std::pair{"surface", hbn::VideoRenderMode::Surface}};
+
+constexpr std::array<std::pair<std::string_view, hbn::VideoAspectMode>, 3> kVideoAspectModeNames = {
+    std::pair{"fit", hbn::VideoAspectMode::Fit}, std::pair{"cover", hbn::VideoAspectMode::Cover},
+    std::pair{"stretch", hbn::VideoAspectMode::Stretch}};
 
 bool validateMeshRenderer(const JsonValue& values, const hbn::asset::AssetService* assets,
                           Issue* issue) {
@@ -1282,6 +1501,476 @@ bool getSpriteRenderer(const entt::registry& registry, const entt::entity entity
     addMember(out, "drawMode", makeString(enumName(renderer->drawMode, kSpriteDrawModeNames)));
     addMember(out, "tileMode", makeString(enumName(renderer->tileMode, kSpriteTileModeNames)));
     addMember(out, "sortPoint", makeString(enumName(renderer->sortPoint, kSpriteSortPointNames)));
+    return true;
+}
+
+JsonValue planarLightStyleJson(const hbn::PlanarLightStyle& style) {
+    JsonValue out = makeObject();
+    addMember(out, "enabled", makeBool(style.enabled));
+    addMember(out, "blendMode", makeString(enumName(style.blendMode, kPlanarLightBlendModeNames)));
+    addMember(out, "maskChannel",
+              makeString(enumName(style.maskChannel, kPlanarLightMaskChannelNames)));
+    return out;
+}
+
+JsonValue
+planarLightStylesJson(const std::array<hbn::PlanarLightStyle, hbn::kMaxPlanarLightStyles>& styles) {
+    JsonValue array = makeArray();
+    for (const hbn::PlanarLightStyle& style : styles) {
+        addElement(array, planarLightStyleJson(style));
+    }
+    return array;
+}
+
+bool readPlanarLightStyle(const JsonValue& value, hbn::PlanarLightStyle& out,
+                          const std::string_view field, Issue* issue) {
+    if (!validateFields(value, {"enabled", "blendMode", "maskChannel"}, field, issue)) {
+        return false;
+    }
+    return readBool(value, "enabled", out.enabled, false, fieldName(field, "enabled"), issue) &&
+           readEnum(value, "blendMode", kPlanarLightBlendModeNames, out.blendMode, false,
+                    fieldName(field, "blendMode"), issue) &&
+           readEnum(value, "maskChannel", kPlanarLightMaskChannelNames, out.maskChannel, false,
+                    fieldName(field, "maskChannel"), issue);
+}
+
+bool readPlanarLightStyles(const JsonValue& value,
+                           std::array<hbn::PlanarLightStyle, hbn::kMaxPlanarLightStyles>& out,
+                           const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    if (value.array_value.size() > out.size()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " has too many entries");
+        return false;
+    }
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        if (!readPlanarLightStyle(value.array_value[index], out[index],
+                                  fieldName(field, std::to_string(index)), issue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validatePlanarLight(const JsonValue& values, const hbn::asset::AssetService* assets,
+                         Issue* issue) {
+    if (!validateFields(values,
+                        {"shape",
+                         "color",
+                         "intensity",
+                         "falloffIntensity",
+                         "falloffDistance",
+                         "pointInnerRadius",
+                         "pointOuterRadius",
+                         "pointInnerAngle",
+                         "pointOuterAngle",
+                         "shapePath",
+                         "cookie",
+                         "blendStyle",
+                         "lightOrder",
+                         "overlapOperation",
+                         "useNormalMap",
+                         "normalMapDistance",
+                         "shadowsEnabled",
+                         "shadowIntensity",
+                         "shadowSoftness",
+                         "shadowSoftnessFalloff",
+                         "volumetricEnabled",
+                         "volumeIntensity",
+                         "volumetricShadows",
+                         "shadowVolumeIntensity",
+                         "targetSortingLayers",
+                         "lightLayerMask",
+                         "enabled"},
+                        "PlanarLight", issue)) {
+        return false;
+    }
+    hbn::PlanarLight light;
+    if (!readEnum(values, "shape", kPlanarLightShapeNames, light.shape, false, "PlanarLight.shape",
+                  issue) ||
+        !readEnum(values, "overlapOperation", kPlanarLightOverlapOperationNames,
+                  light.overlapOperation, false, "PlanarLight.overlapOperation", issue) ||
+        !readFloat(values, "intensity", light.intensity, "PlanarLight.intensity", issue) ||
+        !readFloat(values, "falloffIntensity", light.falloffIntensity,
+                   "PlanarLight.falloffIntensity", issue) ||
+        !readFloat(values, "falloffDistance", light.falloffDistance, "PlanarLight.falloffDistance",
+                   issue) ||
+        !readFloat(values, "pointInnerRadius", light.pointInnerRadius,
+                   "PlanarLight.pointInnerRadius", issue) ||
+        !readFloat(values, "pointOuterRadius", light.pointOuterRadius,
+                   "PlanarLight.pointOuterRadius", issue) ||
+        !readFloat(values, "pointInnerAngle", light.pointInnerAngle, "PlanarLight.pointInnerAngle",
+                   issue) ||
+        !readFloat(values, "pointOuterAngle", light.pointOuterAngle, "PlanarLight.pointOuterAngle",
+                   issue) ||
+        !readI32(values, "blendStyle", light.blendStyle, false, "PlanarLight.blendStyle", issue) ||
+        !readI32(values, "lightOrder", light.lightOrder, false, "PlanarLight.lightOrder", issue) ||
+        !readBool(values, "useNormalMap", light.useNormalMap, false, "PlanarLight.useNormalMap",
+                  issue) ||
+        !readFloat(values, "normalMapDistance", light.normalMapDistance,
+                   "PlanarLight.normalMapDistance", issue) ||
+        !readBool(values, "shadowsEnabled", light.shadowsEnabled, false,
+                  "PlanarLight.shadowsEnabled", issue) ||
+        !readFloat(values, "shadowIntensity", light.shadowIntensity, "PlanarLight.shadowIntensity",
+                   issue) ||
+        !readFloat(values, "shadowSoftness", light.shadowSoftness, "PlanarLight.shadowSoftness",
+                   issue) ||
+        !readFloat(values, "shadowSoftnessFalloff", light.shadowSoftnessFalloff,
+                   "PlanarLight.shadowSoftnessFalloff", issue) ||
+        !readBool(values, "volumetricEnabled", light.volumetricEnabled, false,
+                  "PlanarLight.volumetricEnabled", issue) ||
+        !readFloat(values, "volumeIntensity", light.volumeIntensity, "PlanarLight.volumeIntensity",
+                   issue) ||
+        !readBool(values, "volumetricShadows", light.volumetricShadows, false,
+                  "PlanarLight.volumetricShadows", issue) ||
+        !readFloat(values, "shadowVolumeIntensity", light.shadowVolumeIntensity,
+                   "PlanarLight.shadowVolumeIntensity", issue) ||
+        !readU16(values, "lightLayerMask", light.lightLayerMask, false,
+                 "PlanarLight.lightLayerMask", issue) ||
+        !readBool(values, "enabled", light.enabled, false, "PlanarLight.enabled", issue)) {
+        return false;
+    }
+    if (const JsonValue* color = values.Find("color")) {
+        if (!readVec4(*color, "PlanarLight.color", light.color, issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* cookie = values.Find("cookie")) {
+        hbn::asset::AssetGuid guid;
+        if (!readAssetGuid(*cookie, assets, guid, "PlanarLight.cookie", issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* path = values.Find("shapePath")) {
+        std::vector<hbn::Vec2> shapePath;
+        if (!readVec2Array(*path, shapePath, "PlanarLight.shapePath", issue)) {
+            return false;
+        }
+        if (shapePath.size() > hbn::kMaxPlanarShapePoints) {
+            setIssue(issue, "invalid_argument", "PlanarLight.shapePath exceeds 256 points");
+            return false;
+        }
+    }
+    if (const JsonValue* layers = values.Find("targetSortingLayers")) {
+        std::vector<std::int32_t> targetLayers;
+        if (!readInt32Array(*layers, targetLayers, "PlanarLight.targetSortingLayers", issue)) {
+            return false;
+        }
+        if (targetLayers.size() > hbn::kMaxPlanarTargetSortingLayers) {
+            setIssue(issue, "invalid_argument",
+                     "PlanarLight.targetSortingLayers exceeds 16 entries");
+            return false;
+        }
+    }
+    if (light.blendStyle < 0 ||
+        light.blendStyle >= static_cast<std::int32_t>(hbn::kMaxPlanarLightStyles)) {
+        setIssue(issue, "invalid_argument", "PlanarLight.blendStyle must be in [0, 3]");
+        return false;
+    }
+    if (!std::isfinite(light.intensity) || light.intensity < 0.0F ||
+        !std::isfinite(light.falloffIntensity) || light.falloffIntensity < 0.0F ||
+        light.falloffIntensity > 1.0F || !std::isfinite(light.falloffDistance) ||
+        light.falloffDistance < 0.0F || !std::isfinite(light.pointInnerRadius) ||
+        light.pointInnerRadius < 0.0F || !std::isfinite(light.pointOuterRadius) ||
+        light.pointOuterRadius < 0.0F || light.pointInnerRadius > light.pointOuterRadius) {
+        setIssue(issue, "invalid_argument", "PlanarLight radius/falloff values are invalid");
+        return false;
+    }
+    if (!std::isfinite(light.pointInnerAngle) || !std::isfinite(light.pointOuterAngle) ||
+        light.pointInnerAngle < 0.0F || light.pointOuterAngle < 0.0F ||
+        light.pointOuterAngle > 360.0F || light.pointInnerAngle > light.pointOuterAngle) {
+        setIssue(issue, "invalid_argument", "PlanarLight point angles are invalid");
+        return false;
+    }
+    if (!std::isfinite(light.normalMapDistance) || light.normalMapDistance < 0.0F ||
+        !std::isfinite(light.shadowIntensity) || light.shadowIntensity < 0.0F ||
+        light.shadowIntensity > 1.0F || !std::isfinite(light.shadowSoftness) ||
+        light.shadowSoftness < 0.0F || light.shadowSoftness > 1.0F ||
+        !std::isfinite(light.shadowSoftnessFalloff) || light.shadowSoftnessFalloff < 0.0F ||
+        light.shadowSoftnessFalloff > 1.0F || !std::isfinite(light.volumeIntensity) ||
+        light.volumeIntensity < 0.0F || !std::isfinite(light.shadowVolumeIntensity) ||
+        light.shadowVolumeIntensity < 0.0F || light.shadowVolumeIntensity > 1.0F) {
+        setIssue(issue, "invalid_argument", "PlanarLight shadow/volume values are invalid");
+        return false;
+    }
+    if (!std::isfinite(light.color.x) || !std::isfinite(light.color.y) ||
+        !std::isfinite(light.color.z) || !std::isfinite(light.color.w)) {
+        setIssue(issue, "invalid_argument", "PlanarLight.color contains a non-finite value");
+        return false;
+    }
+    return true;
+}
+
+bool setPlanarLight(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                    const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validatePlanarLight(values, assets, issue)) {
+        return false;
+    }
+    hbn::PlanarLight& light = registry.get_or_emplace<hbn::PlanarLight>(entity);
+    static_cast<void>(readEnum(values, "shape", kPlanarLightShapeNames, light.shape, false,
+                               "PlanarLight.shape", issue));
+    if (const JsonValue* color = values.Find("color")) {
+        static_cast<void>(readVec4(*color, "PlanarLight.color", light.color, issue));
+    }
+    static_cast<void>(
+        readFloat(values, "intensity", light.intensity, "PlanarLight.intensity", issue));
+    static_cast<void>(readFloat(values, "falloffIntensity", light.falloffIntensity,
+                                "PlanarLight.falloffIntensity", issue));
+    static_cast<void>(readFloat(values, "falloffDistance", light.falloffDistance,
+                                "PlanarLight.falloffDistance", issue));
+    static_cast<void>(readFloat(values, "pointInnerRadius", light.pointInnerRadius,
+                                "PlanarLight.pointInnerRadius", issue));
+    static_cast<void>(readFloat(values, "pointOuterRadius", light.pointOuterRadius,
+                                "PlanarLight.pointOuterRadius", issue));
+    static_cast<void>(readFloat(values, "pointInnerAngle", light.pointInnerAngle,
+                                "PlanarLight.pointInnerAngle", issue));
+    static_cast<void>(readFloat(values, "pointOuterAngle", light.pointOuterAngle,
+                                "PlanarLight.pointOuterAngle", issue));
+    if (const JsonValue* path = values.Find("shapePath")) {
+        static_cast<void>(readVec2Array(*path, light.shapePath, "PlanarLight.shapePath", issue));
+    }
+    if (const JsonValue* cookie = values.Find("cookie")) {
+        static_cast<void>(
+            readAssetGuid(*cookie, assets, light.cookie, "PlanarLight.cookie", issue));
+    }
+    static_cast<void>(
+        readI32(values, "blendStyle", light.blendStyle, false, "PlanarLight.blendStyle", issue));
+    static_cast<void>(
+        readI32(values, "lightOrder", light.lightOrder, false, "PlanarLight.lightOrder", issue));
+    static_cast<void>(readEnum(values, "overlapOperation", kPlanarLightOverlapOperationNames,
+                               light.overlapOperation, false, "PlanarLight.overlapOperation",
+                               issue));
+    static_cast<void>(readBool(values, "useNormalMap", light.useNormalMap, false,
+                               "PlanarLight.useNormalMap", issue));
+    static_cast<void>(readFloat(values, "normalMapDistance", light.normalMapDistance,
+                                "PlanarLight.normalMapDistance", issue));
+    static_cast<void>(readBool(values, "shadowsEnabled", light.shadowsEnabled, false,
+                               "PlanarLight.shadowsEnabled", issue));
+    static_cast<void>(readFloat(values, "shadowIntensity", light.shadowIntensity,
+                                "PlanarLight.shadowIntensity", issue));
+    static_cast<void>(readFloat(values, "shadowSoftness", light.shadowSoftness,
+                                "PlanarLight.shadowSoftness", issue));
+    static_cast<void>(readFloat(values, "shadowSoftnessFalloff", light.shadowSoftnessFalloff,
+                                "PlanarLight.shadowSoftnessFalloff", issue));
+    static_cast<void>(readBool(values, "volumetricEnabled", light.volumetricEnabled, false,
+                               "PlanarLight.volumetricEnabled", issue));
+    static_cast<void>(readFloat(values, "volumeIntensity", light.volumeIntensity,
+                                "PlanarLight.volumeIntensity", issue));
+    static_cast<void>(readBool(values, "volumetricShadows", light.volumetricShadows, false,
+                               "PlanarLight.volumetricShadows", issue));
+    static_cast<void>(readFloat(values, "shadowVolumeIntensity", light.shadowVolumeIntensity,
+                                "PlanarLight.shadowVolumeIntensity", issue));
+    if (const JsonValue* layers = values.Find("targetSortingLayers")) {
+        std::vector<std::int32_t> targetLayers;
+        static_cast<void>(
+            readInt32Array(*layers, targetLayers, "PlanarLight.targetSortingLayers", issue));
+        light.targetSortingLayerCount = static_cast<std::uint8_t>(targetLayers.size());
+        light.targetSortingLayers.fill(0);
+        std::copy(targetLayers.begin(), targetLayers.end(), light.targetSortingLayers.begin());
+    }
+    static_cast<void>(readU16(values, "lightLayerMask", light.lightLayerMask, false,
+                              "PlanarLight.lightLayerMask", issue));
+    static_cast<void>(
+        readBool(values, "enabled", light.enabled, false, "PlanarLight.enabled", issue));
+    return true;
+}
+
+bool getPlanarLight(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                    Issue* issue) {
+    const auto* light = registry.try_get<hbn::PlanarLight>(entity);
+    if (light == nullptr) {
+        setIssue(issue, "not_found", "component not found: PlanarLight");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "shape", makeString(enumName(light->shape, kPlanarLightShapeNames)));
+    addMember(out, "color", vec4Json(light->color));
+    addMember(out, "intensity", makeNumber(light->intensity));
+    addMember(out, "falloffIntensity", makeNumber(light->falloffIntensity));
+    addMember(out, "falloffDistance", makeNumber(light->falloffDistance));
+    addMember(out, "pointInnerRadius", makeNumber(light->pointInnerRadius));
+    addMember(out, "pointOuterRadius", makeNumber(light->pointOuterRadius));
+    addMember(out, "pointInnerAngle", makeNumber(light->pointInnerAngle));
+    addMember(out, "pointOuterAngle", makeNumber(light->pointOuterAngle));
+    addMember(out, "shapePath", vec2ArrayJson(light->shapePath));
+    addMember(out, "cookie", assetGuidJson(light->cookie));
+    addMember(out, "blendStyle", makeNumber(light->blendStyle));
+    addMember(out, "lightOrder", makeNumber(light->lightOrder));
+    addMember(out, "overlapOperation",
+              makeString(enumName(light->overlapOperation, kPlanarLightOverlapOperationNames)));
+    addMember(out, "useNormalMap", makeBool(light->useNormalMap));
+    addMember(out, "normalMapDistance", makeNumber(light->normalMapDistance));
+    addMember(out, "shadowsEnabled", makeBool(light->shadowsEnabled));
+    addMember(out, "shadowIntensity", makeNumber(light->shadowIntensity));
+    addMember(out, "shadowSoftness", makeNumber(light->shadowSoftness));
+    addMember(out, "shadowSoftnessFalloff", makeNumber(light->shadowSoftnessFalloff));
+    addMember(out, "volumetricEnabled", makeBool(light->volumetricEnabled));
+    addMember(out, "volumeIntensity", makeNumber(light->volumeIntensity));
+    addMember(out, "volumetricShadows", makeBool(light->volumetricShadows));
+    addMember(out, "shadowVolumeIntensity", makeNumber(light->shadowVolumeIntensity));
+    const std::size_t layerCount =
+        std::min<std::size_t>(light->targetSortingLayerCount, light->targetSortingLayers.size());
+    std::vector<std::int32_t> targetLayers(light->targetSortingLayers.begin(),
+                                           light->targetSortingLayers.begin() + layerCount);
+    addMember(out, "targetSortingLayers", int32ArrayJson(targetLayers));
+    addMember(out, "lightLayerMask", makeNumber(light->lightLayerMask));
+    addMember(out, "enabled", makeBool(light->enabled));
+    return true;
+}
+
+bool validatePlanarShadowCaster(const JsonValue& values, const hbn::asset::AssetService* assets,
+                                Issue* issue) {
+    if (!validateFields(values,
+                        {"sprite", "shapePath", "alphaCutoff", "castsShadows", "selfShadows",
+                         "targetSortingLayers", "lightLayerMask", "enabled"},
+                        "PlanarShadowCaster", issue)) {
+        return false;
+    }
+    if (const JsonValue* sprite = values.Find("sprite")) {
+        hbn::asset::AssetGuid guid;
+        if (!readAssetGuid(*sprite, assets, guid, "PlanarShadowCaster.sprite", issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* path = values.Find("shapePath")) {
+        std::vector<hbn::Vec2> shapePath;
+        if (!readVec2Array(*path, shapePath, "PlanarShadowCaster.shapePath", issue)) {
+            return false;
+        }
+        if (shapePath.size() > hbn::kMaxPlanarShapePoints) {
+            setIssue(issue, "invalid_argument", "PlanarShadowCaster.shapePath exceeds 256 points");
+            return false;
+        }
+    }
+    if (const JsonValue* layers = values.Find("targetSortingLayers")) {
+        std::vector<std::int32_t> targetLayers;
+        if (!readInt32Array(*layers, targetLayers, "PlanarShadowCaster.targetSortingLayers",
+                            issue)) {
+            return false;
+        }
+        if (targetLayers.size() > hbn::kMaxPlanarTargetSortingLayers) {
+            setIssue(issue, "invalid_argument",
+                     "PlanarShadowCaster.targetSortingLayers exceeds 16 entries");
+            return false;
+        }
+    }
+    bool flag = false;
+    float alphaCutoff = 0.1F;
+    std::uint16_t mask = 0;
+    if (!readBool(values, "castsShadows", flag, false, "PlanarShadowCaster.castsShadows", issue) ||
+        !readBool(values, "selfShadows", flag, false, "PlanarShadowCaster.selfShadows", issue) ||
+        !readFloat(values, "alphaCutoff", alphaCutoff, "PlanarShadowCaster.alphaCutoff", issue) ||
+        !readU16(values, "lightLayerMask", mask, false, "PlanarShadowCaster.lightLayerMask",
+                 issue) ||
+        !readBool(values, "enabled", flag, false, "PlanarShadowCaster.enabled", issue)) {
+        return false;
+    }
+    if (!std::isfinite(alphaCutoff) || alphaCutoff < 0.0F || alphaCutoff > 1.0F) {
+        setIssue(issue, "invalid_argument", "PlanarShadowCaster.alphaCutoff must be in [0, 1]");
+        return false;
+    }
+    return true;
+}
+
+bool setPlanarShadowCaster(entt::registry& registry, const entt::entity entity,
+                           const JsonValue& values, const hbn::asset::AssetService* assets,
+                           Issue* issue) {
+    if (!validatePlanarShadowCaster(values, assets, issue)) {
+        return false;
+    }
+    hbn::PlanarShadowCaster& caster = registry.get_or_emplace<hbn::PlanarShadowCaster>(entity);
+    if (const JsonValue* sprite = values.Find("sprite")) {
+        static_cast<void>(
+            readAssetGuid(*sprite, assets, caster.sprite, "PlanarShadowCaster.sprite", issue));
+    }
+    if (const JsonValue* path = values.Find("shapePath")) {
+        static_cast<void>(
+            readVec2Array(*path, caster.shapePath, "PlanarShadowCaster.shapePath", issue));
+    }
+    static_cast<void>(readFloat(values, "alphaCutoff", caster.alphaCutoff,
+                                "PlanarShadowCaster.alphaCutoff", issue));
+    static_cast<void>(readBool(values, "castsShadows", caster.castsShadows, false,
+                               "PlanarShadowCaster.castsShadows", issue));
+    static_cast<void>(readBool(values, "selfShadows", caster.selfShadows, false,
+                               "PlanarShadowCaster.selfShadows", issue));
+    if (const JsonValue* layers = values.Find("targetSortingLayers")) {
+        std::vector<std::int32_t> targetLayers;
+        static_cast<void>(
+            readInt32Array(*layers, targetLayers, "PlanarShadowCaster.targetSortingLayers", issue));
+        caster.targetSortingLayerCount = static_cast<std::uint8_t>(targetLayers.size());
+        caster.targetSortingLayers.fill(0);
+        std::copy(targetLayers.begin(), targetLayers.end(), caster.targetSortingLayers.begin());
+    }
+    static_cast<void>(readU16(values, "lightLayerMask", caster.lightLayerMask, false,
+                              "PlanarShadowCaster.lightLayerMask", issue));
+    static_cast<void>(
+        readBool(values, "enabled", caster.enabled, false, "PlanarShadowCaster.enabled", issue));
+    return true;
+}
+
+bool getPlanarShadowCaster(const entt::registry& registry, const entt::entity entity,
+                           JsonValue& out, Issue* issue) {
+    const auto* caster = registry.try_get<hbn::PlanarShadowCaster>(entity);
+    if (caster == nullptr) {
+        setIssue(issue, "not_found", "component not found: PlanarShadowCaster");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "sprite", assetGuidJson(caster->sprite));
+    addMember(out, "shapePath", vec2ArrayJson(caster->shapePath));
+    addMember(out, "alphaCutoff", makeNumber(caster->alphaCutoff));
+    addMember(out, "castsShadows", makeBool(caster->castsShadows));
+    addMember(out, "selfShadows", makeBool(caster->selfShadows));
+    const std::size_t layerCount =
+        std::min<std::size_t>(caster->targetSortingLayerCount, caster->targetSortingLayers.size());
+    std::vector<std::int32_t> targetLayers(caster->targetSortingLayers.begin(),
+                                           caster->targetSortingLayers.begin() + layerCount);
+    addMember(out, "targetSortingLayers", int32ArrayJson(targetLayers));
+    addMember(out, "lightLayerMask", makeNumber(caster->lightLayerMask));
+    addMember(out, "enabled", makeBool(caster->enabled));
+    return true;
+}
+
+bool validatePlanarLightSettings(const JsonValue& values, const hbn::asset::AssetService* assets,
+                                 Issue* issue) {
+    (void)assets;
+    if (!validateFields(values, {"styles"}, "PlanarLightSettings", issue)) {
+        return false;
+    }
+    if (const JsonValue* styles = values.Find("styles")) {
+        std::array<hbn::PlanarLightStyle, hbn::kMaxPlanarLightStyles> parsed{};
+        if (!readPlanarLightStyles(*styles, parsed, "PlanarLightSettings.styles", issue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool setPlanarLightSettings(entt::registry& registry, const entt::entity entity,
+                            const JsonValue& values, const hbn::asset::AssetService* assets,
+                            Issue* issue) {
+    if (!validatePlanarLightSettings(values, assets, issue)) {
+        return false;
+    }
+    hbn::PlanarLightSettings& settings = registry.get_or_emplace<hbn::PlanarLightSettings>(entity);
+    if (const JsonValue* styles = values.Find("styles")) {
+        static_cast<void>(
+            readPlanarLightStyles(*styles, settings.styles, "PlanarLightSettings.styles", issue));
+    }
+    return true;
+}
+
+bool getPlanarLightSettings(const entt::registry& registry, const entt::entity entity,
+                            JsonValue& out, Issue* issue) {
+    const auto* settings = registry.try_get<hbn::PlanarLightSettings>(entity);
+    if (settings == nullptr) {
+        setIssue(issue, "not_found", "component not found: PlanarLightSettings");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "styles", planarLightStylesJson(settings->styles));
     return true;
 }
 
@@ -1699,8 +2388,10 @@ bool getScript(const entt::registry& registry, const entt::entity entity, JsonVa
 bool validateAudioSource(const JsonValue& values, const hbn::asset::AssetService* assets,
                          Issue* issue) {
     if (!validateFields(values,
-                        {"clip", "bus", "volume", "pitch", "loop", "playOnAwake", "spatial",
-                         "minDistance", "maxDistance"},
+                        {"clip", "bus", "priority", "volume", "pitch", "loop", "playOnAwake",
+                         "spatial", "minDistance", "maxDistance", "rolloff", "occlusionEnabled",
+                         "occlusionGain", "occlusionLowPassGain",
+                         "occlusionLowPassGainHighFrequency"},
                         "AudioSource", issue)) {
         return false;
     }
@@ -1712,6 +2403,7 @@ bool validateAudioSource(const JsonValue& values, const hbn::asset::AssetService
     }
     hbn::AudioSource source;
     if (!readEnum(values, "bus", kAudioBusNames, source.bus, false, "AudioSource.bus", issue) ||
+        !readI32(values, "priority", source.priority, false, "AudioSource.priority", issue) ||
         !readFloat(values, "volume", source.volume, "AudioSource.volume", issue) ||
         !readFloat(values, "pitch", source.pitch, "AudioSource.pitch", issue) ||
         !readBool(values, "loop", source.loop, false, "AudioSource.loop", issue) ||
@@ -1719,12 +2411,27 @@ bool validateAudioSource(const JsonValue& values, const hbn::asset::AssetService
                   issue) ||
         !readBool(values, "spatial", source.spatial, false, "AudioSource.spatial", issue) ||
         !readFloat(values, "minDistance", source.minDistance, "AudioSource.minDistance", issue) ||
-        !readFloat(values, "maxDistance", source.maxDistance, "AudioSource.maxDistance", issue)) {
+        !readFloat(values, "maxDistance", source.maxDistance, "AudioSource.maxDistance", issue) ||
+        !readEnum(values, "rolloff", kAudioRolloffModeNames, source.rolloff, false,
+                  "AudioSource.rolloff", issue) ||
+        !readBool(values, "occlusionEnabled", source.occlusionEnabled, false,
+                  "AudioSource.occlusionEnabled", issue) ||
+        !readFloat(values, "occlusionGain", source.occlusionGain, "AudioSource.occlusionGain",
+                   issue) ||
+        !readFloat(values, "occlusionLowPassGain", source.occlusionLowPassGain,
+                   "AudioSource.occlusionLowPassGain", issue) ||
+        !readFloat(values, "occlusionLowPassGainHighFrequency",
+                   source.occlusionLowPassGainHighFrequency,
+                   "AudioSource.occlusionLowPassGainHighFrequency", issue)) {
         return false;
     }
+    const auto inUnitRange = [](const float value) { return value >= 0.0F && value <= 1.0F; };
     if (source.volume < 0.0F || !(source.pitch > 0.0F) || source.minDistance < 0.0F ||
-        !(source.maxDistance > source.minDistance)) {
-        setIssue(issue, "invalid_argument", "AudioSource volume/pitch/distance is invalid");
+        !(source.maxDistance > source.minDistance) || !inUnitRange(source.occlusionGain) ||
+        !inUnitRange(source.occlusionLowPassGain) ||
+        !inUnitRange(source.occlusionLowPassGainHighFrequency)) {
+        setIssue(issue, "invalid_argument",
+                 "AudioSource volume/pitch/distance/occlusion is invalid");
         return false;
     }
     return true;
@@ -1741,6 +2448,8 @@ bool setAudioSource(entt::registry& registry, const entt::entity entity, const J
     }
     static_cast<void>(
         readEnum(values, "bus", kAudioBusNames, source.bus, false, "AudioSource.bus", issue));
+    static_cast<void>(
+        readI32(values, "priority", source.priority, false, "AudioSource.priority", issue));
     static_cast<void>(readFloat(values, "volume", source.volume, "AudioSource.volume", issue));
     static_cast<void>(readFloat(values, "pitch", source.pitch, "AudioSource.pitch", issue));
     static_cast<void>(readBool(values, "loop", source.loop, false, "AudioSource.loop", issue));
@@ -1752,6 +2461,17 @@ bool setAudioSource(entt::registry& registry, const entt::entity entity, const J
         readFloat(values, "minDistance", source.minDistance, "AudioSource.minDistance", issue));
     static_cast<void>(
         readFloat(values, "maxDistance", source.maxDistance, "AudioSource.maxDistance", issue));
+    static_cast<void>(readEnum(values, "rolloff", kAudioRolloffModeNames, source.rolloff, false,
+                               "AudioSource.rolloff", issue));
+    static_cast<void>(readBool(values, "occlusionEnabled", source.occlusionEnabled, false,
+                               "AudioSource.occlusionEnabled", issue));
+    static_cast<void>(readFloat(values, "occlusionGain", source.occlusionGain,
+                                "AudioSource.occlusionGain", issue));
+    static_cast<void>(readFloat(values, "occlusionLowPassGain", source.occlusionLowPassGain,
+                                "AudioSource.occlusionLowPassGain", issue));
+    static_cast<void>(readFloat(values, "occlusionLowPassGainHighFrequency",
+                                source.occlusionLowPassGainHighFrequency,
+                                "AudioSource.occlusionLowPassGainHighFrequency", issue));
     return true;
 }
 
@@ -1765,6 +2485,7 @@ bool getAudioSource(const entt::registry& registry, const entt::entity entity, J
     out = makeObject();
     addMember(out, "clip", assetGuidJson(source->clip));
     addMember(out, "bus", makeString(enumName(source->bus, kAudioBusNames)));
+    addMember(out, "priority", makeNumber(source->priority));
     addMember(out, "volume", makeNumber(source->volume));
     addMember(out, "pitch", makeNumber(source->pitch));
     addMember(out, "loop", makeBool(source->loop));
@@ -1772,19 +2493,205 @@ bool getAudioSource(const entt::registry& registry, const entt::entity entity, J
     addMember(out, "spatial", makeBool(source->spatial));
     addMember(out, "minDistance", makeNumber(source->minDistance));
     addMember(out, "maxDistance", makeNumber(source->maxDistance));
+    addMember(out, "rolloff", makeString(enumName(source->rolloff, kAudioRolloffModeNames)));
+    addMember(out, "occlusionEnabled", makeBool(source->occlusionEnabled));
+    addMember(out, "occlusionGain", makeNumber(source->occlusionGain));
+    addMember(out, "occlusionLowPassGain", makeNumber(source->occlusionLowPassGain));
+    addMember(out, "occlusionLowPassGainHighFrequency",
+              makeNumber(source->occlusionLowPassGainHighFrequency));
     return true;
+}
+
+bool validateAudioListener(const JsonValue& values, const hbn::asset::AssetService* assets,
+                           Issue* issue) {
+    (void)assets;
+    if (!validateFields(values, {"enabled"}, "AudioListener", issue)) {
+        return false;
+    }
+    bool enabled = true;
+    return readBool(values, "enabled", enabled, false, "AudioListener.enabled", issue);
+}
+
+bool setAudioListener(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                      const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validateAudioListener(values, assets, issue)) {
+        return false;
+    }
+    hbn::AudioListener& listener = registry.get_or_emplace<hbn::AudioListener>(entity);
+    static_cast<void>(
+        readBool(values, "enabled", listener.enabled, false, "AudioListener.enabled", issue));
+    return true;
+}
+
+bool getAudioListener(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                      Issue* issue) {
+    const auto* listener = registry.try_get<hbn::AudioListener>(entity);
+    if (listener == nullptr) {
+        setIssue(issue, "not_found", "component not found: AudioListener");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "enabled", makeBool(listener->enabled));
+    return true;
+}
+
+bool validateAudioReverbZone(const JsonValue& values, const hbn::asset::AssetService* assets,
+                             Issue* issue) {
+    (void)assets;
+    if (!validateFields(values,
+                        {"halfExtents", "preset", "priority", "transitionSeconds", "enabled"},
+                        "AudioReverbZone", issue)) {
+        return false;
+    }
+    hbn::AudioReverbZone zone;
+    if (const JsonValue* halfExtents = values.Find("halfExtents")) {
+        if (!readVec3(*halfExtents, "AudioReverbZone.halfExtents", zone.halfExtents, issue)) {
+            return false;
+        }
+    }
+    if (!readEnum(values, "preset", kAudioReverbPresetNames, zone.preset, false,
+                  "AudioReverbZone.preset", issue) ||
+        !readI32(values, "priority", zone.priority, false, "AudioReverbZone.priority", issue) ||
+        !readFloat(values, "transitionSeconds", zone.transitionSeconds,
+                   "AudioReverbZone.transitionSeconds", issue) ||
+        !readBool(values, "enabled", zone.enabled, false, "AudioReverbZone.enabled", issue)) {
+        return false;
+    }
+    if (zone.halfExtents.x < 0.0F || zone.halfExtents.y < 0.0F || zone.halfExtents.z < 0.0F ||
+        zone.transitionSeconds < 0.0F) {
+        setIssue(issue, "invalid_argument", "AudioReverbZone extents/transition is invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setAudioReverbZone(entt::registry& registry, const entt::entity entity,
+                        const JsonValue& values, const hbn::asset::AssetService* assets,
+                        Issue* issue) {
+    if (!validateAudioReverbZone(values, assets, issue)) {
+        return false;
+    }
+    hbn::AudioReverbZone& zone = registry.get_or_emplace<hbn::AudioReverbZone>(entity);
+    if (const JsonValue* halfExtents = values.Find("halfExtents")) {
+        static_cast<void>(
+            readVec3(*halfExtents, "AudioReverbZone.halfExtents", zone.halfExtents, issue));
+    }
+    static_cast<void>(readEnum(values, "preset", kAudioReverbPresetNames, zone.preset, false,
+                               "AudioReverbZone.preset", issue));
+    static_cast<void>(
+        readI32(values, "priority", zone.priority, false, "AudioReverbZone.priority", issue));
+    static_cast<void>(readFloat(values, "transitionSeconds", zone.transitionSeconds,
+                                "AudioReverbZone.transitionSeconds", issue));
+    static_cast<void>(
+        readBool(values, "enabled", zone.enabled, false, "AudioReverbZone.enabled", issue));
+    return true;
+}
+
+bool getAudioReverbZone(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                        Issue* issue) {
+    const auto* zone = registry.try_get<hbn::AudioReverbZone>(entity);
+    if (zone == nullptr) {
+        setIssue(issue, "not_found", "component not found: AudioReverbZone");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "halfExtents", vec3Json(zone->halfExtents));
+    addMember(out, "preset", makeString(enumName(zone->preset, kAudioReverbPresetNames)));
+    addMember(out, "priority", makeNumber(zone->priority));
+    addMember(out, "transitionSeconds", makeNumber(zone->transitionSeconds));
+    addMember(out, "enabled", makeBool(zone->enabled));
+    return true;
+}
+
+bool readAnimationLayers(const JsonValue& value, std::vector<hbn::AnimationLayer>& out,
+                         const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        const JsonValue& item = value.array_value[index];
+        const std::string layerField = fieldName(field, std::to_string(index));
+        if (!item.IsObject()) {
+            setIssue(issue, "invalid_argument", layerField + " must be an object");
+            return false;
+        }
+        if (!validateFields(item,
+                            {"clipIndex", "time", "speed", "weight", "targetWeight", "fadeSpeed",
+                             "additive", "boneMask"},
+                            layerField, issue)) {
+            return false;
+        }
+        hbn::AnimationLayer layer;
+        if (!readI32(item, "clipIndex", layer.clipIndex, false, fieldName(layerField, "clipIndex"),
+                     issue) ||
+            !readFloat(item, "time", layer.time, fieldName(layerField, "time"), issue) ||
+            !readFloat(item, "speed", layer.speed, fieldName(layerField, "speed"), issue) ||
+            !readFloat(item, "weight", layer.weight, fieldName(layerField, "weight"), issue) ||
+            !readFloat(item, "targetWeight", layer.targetWeight,
+                       fieldName(layerField, "targetWeight"), issue) ||
+            !readFloat(item, "fadeSpeed", layer.fadeSpeed, fieldName(layerField, "fadeSpeed"),
+                       issue) ||
+            !readBool(item, "additive", layer.additive, false, fieldName(layerField, "additive"),
+                      issue)) {
+            return false;
+        }
+        if (const JsonValue* boneMask = item.Find("boneMask")) {
+            if (!readFloatArray(*boneMask, layer.boneMask, fieldName(layerField, "boneMask"),
+                                issue)) {
+                return false;
+            }
+        }
+        if (layer.clipIndex < 0 || layer.speed < 0.0F || !std::isfinite(layer.time) ||
+            layer.weight < 0.0F || layer.targetWeight < 0.0F || layer.fadeSpeed < 0.0F) {
+            setIssue(issue, "invalid_argument", layerField + " has invalid values");
+            return false;
+        }
+        out.push_back(std::move(layer));
+    }
+    return true;
+}
+
+JsonValue animationLayerJson(const hbn::AnimationLayer& layer) {
+    JsonValue object = makeObject();
+    addMember(object, "clipIndex", makeNumber(layer.clipIndex));
+    addMember(object, "time", makeNumber(layer.time));
+    addMember(object, "speed", makeNumber(layer.speed));
+    addMember(object, "weight", makeNumber(layer.weight));
+    addMember(object, "targetWeight", makeNumber(layer.targetWeight));
+    addMember(object, "fadeSpeed", makeNumber(layer.fadeSpeed));
+    addMember(object, "additive", makeBool(layer.additive));
+    addMember(object, "boneMask", floatArrayJson(layer.boneMask));
+    return object;
+}
+
+JsonValue animationLayersJson(const std::vector<hbn::AnimationLayer>& layers) {
+    JsonValue array = makeArray();
+    for (const hbn::AnimationLayer& layer : layers) {
+        addElement(array, animationLayerJson(layer));
+    }
+    return array;
 }
 
 bool validateAnimationPlayer(const JsonValue& values, const hbn::asset::AssetService* assets,
                              Issue* issue) {
-    if (!validateFields(
-            values, {"clips", "clipIndex", "speed", "time", "playing", "loop", "applyRootMotion"},
-            "AnimationPlayer", issue)) {
+    if (!validateFields(values,
+                        {"clips", "layers", "clipIndex", "speed", "time", "fadeDuration",
+                         "fadeMode", "sequenceMode", "playing", "loop", "applyRootMotion"},
+                        "AnimationPlayer", issue)) {
         return false;
     }
     if (const JsonValue* clips = values.Find("clips")) {
         std::vector<hbn::asset::AssetGuid> guids;
         if (!readAssetGuidArray(*clips, assets, guids, "AnimationPlayer.clips", issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* layers = values.Find("layers")) {
+        std::vector<hbn::AnimationLayer> parsed;
+        if (!readAnimationLayers(*layers, parsed, "AnimationPlayer.layers", issue)) {
             return false;
         }
     }
@@ -1794,14 +2701,21 @@ bool validateAnimationPlayer(const JsonValue& values, const hbn::asset::AssetSer
                  issue) ||
         !readFloat(values, "speed", player.speed, "AnimationPlayer.speed", issue) ||
         !readFloat(values, "time", player.time, "AnimationPlayer.time", issue) ||
+        !readFloat(values, "fadeDuration", player.fadeDuration, "AnimationPlayer.fadeDuration",
+                   issue) ||
+        !readEnum(values, "fadeMode", kAnimationFadeModeNames, player.fadeMode, false,
+                  "AnimationPlayer.fadeMode", issue) ||
+        !readEnum(values, "sequenceMode", kAnimationSequenceModeNames, player.sequenceMode, false,
+                  "AnimationPlayer.sequenceMode", issue) ||
         !readBool(values, "playing", player.playing, false, "AnimationPlayer.playing", issue) ||
         !readBool(values, "loop", loop, false, "AnimationPlayer.loop", issue) ||
         !readBool(values, "applyRootMotion", player.applyRootMotion, false,
                   "AnimationPlayer.applyRootMotion", issue)) {
         return false;
     }
-    if (player.clipIndex < 0 || !std::isfinite(player.speed) || !std::isfinite(player.time)) {
-        setIssue(issue, "invalid_argument", "AnimationPlayer clipIndex/speed/time is invalid");
+    if (player.clipIndex < 0 || !std::isfinite(player.speed) || !std::isfinite(player.time) ||
+        player.fadeDuration < 0.0F || player.speed < 0.0F) {
+        setIssue(issue, "invalid_argument", "AnimationPlayer clipIndex/speed/time/fade is invalid");
         return false;
     }
     return true;
@@ -1818,14 +2732,26 @@ bool setAnimationPlayer(entt::registry& registry, const entt::entity entity,
         static_cast<void>(
             readAssetGuidArray(*clips, assets, player.clips, "AnimationPlayer.clips", issue));
     }
+    if (const JsonValue* layers = values.Find("layers")) {
+        static_cast<void>(
+            readAnimationLayers(*layers, player.layers, "AnimationPlayer.layers", issue));
+    }
     static_cast<void>(
         readI32(values, "clipIndex", player.clipIndex, false, "AnimationPlayer.clipIndex", issue));
     static_cast<void>(readFloat(values, "speed", player.speed, "AnimationPlayer.speed", issue));
     static_cast<void>(readFloat(values, "time", player.time, "AnimationPlayer.time", issue));
+    static_cast<void>(readFloat(values, "fadeDuration", player.fadeDuration,
+                                "AnimationPlayer.fadeDuration", issue));
+    static_cast<void>(readEnum(values, "fadeMode", kAnimationFadeModeNames, player.fadeMode, false,
+                               "AnimationPlayer.fadeMode", issue));
     static_cast<void>(
         readBool(values, "playing", player.playing, false, "AnimationPlayer.playing", issue));
-    bool loop = player.sequenceMode == hbn::AnimationSequenceMode::Loop;
-    if (values.Find("loop") != nullptr) {
+    if (values.Find("sequenceMode") != nullptr) {
+        static_cast<void>(readEnum(values, "sequenceMode", kAnimationSequenceModeNames,
+                                   player.sequenceMode, true, "AnimationPlayer.sequenceMode",
+                                   issue));
+    } else if (values.Find("loop") != nullptr) {
+        bool loop = player.sequenceMode == hbn::AnimationSequenceMode::Loop;
         static_cast<void>(readBool(values, "loop", loop, true, "AnimationPlayer.loop", issue));
         player.sequenceMode =
             loop ? hbn::AnimationSequenceMode::Loop : hbn::AnimationSequenceMode::Single;
@@ -1844,12 +2770,1248 @@ bool getAnimationPlayer(const entt::registry& registry, const entt::entity entit
     }
     out = makeObject();
     addMember(out, "clips", assetGuidArrayJson(player->clips));
+    addMember(out, "layers", animationLayersJson(player->layers));
     addMember(out, "clipIndex", makeNumber(player->clipIndex));
     addMember(out, "speed", makeNumber(player->speed));
     addMember(out, "time", makeNumber(player->time));
+    addMember(out, "fadeDuration", makeNumber(player->fadeDuration));
+    addMember(out, "fadeMode", makeString(enumName(player->fadeMode, kAnimationFadeModeNames)));
+    addMember(out, "sequenceMode",
+              makeString(enumName(player->sequenceMode, kAnimationSequenceModeNames)));
     addMember(out, "playing", makeBool(player->playing));
     addMember(out, "loop", makeBool(player->sequenceMode == hbn::AnimationSequenceMode::Loop));
     addMember(out, "applyRootMotion", makeBool(player->applyRootMotion));
+    return true;
+}
+
+bool readAnimationTarget(const JsonValue& value, hbn::AnimationIKTarget& out,
+                         const std::string_view field, Issue* issue) {
+    if (!value.IsObject()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an object");
+        return false;
+    }
+    if (!validateFields(
+            value, {"space", "entity", "position", "rotation", "positionWeight", "rotationWeight"},
+            field, issue)) {
+        return false;
+    }
+    if (!readEnum(value, "space", kAnimationIKSpaceNames, out.space, false,
+                  fieldName(field, "space"), issue) ||
+        !readFloat(value, "positionWeight", out.positionWeight, fieldName(field, "positionWeight"),
+                   issue) ||
+        !readFloat(value, "rotationWeight", out.rotationWeight, fieldName(field, "rotationWeight"),
+                   issue)) {
+        return false;
+    }
+    bool entityPresent = false;
+    if (!readId(value, "entity", out.entity, false, entityPresent, fieldName(field, "entity"),
+                issue)) {
+        return false;
+    }
+    if (const JsonValue* position = value.Find("position")) {
+        if (!readVec3(*position, fieldName(field, "position"), out.position, issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* rotation = value.Find("rotation")) {
+        if (!readQuat(*rotation, fieldName(field, "rotation"), out.rotation, issue)) {
+            return false;
+        }
+    }
+    if (out.positionWeight < 0.0F || out.positionWeight > 1.0F || out.rotationWeight < 0.0F ||
+        out.rotationWeight > 1.0F) {
+        setIssue(issue, "invalid_argument", std::string(field) + " weights must be in [0, 1]");
+        return false;
+    }
+    return true;
+}
+
+JsonValue animationTargetJson(const hbn::AnimationIKTarget& target) {
+    JsonValue object = makeObject();
+    addMember(object, "space", makeString(enumName(target.space, kAnimationIKSpaceNames)));
+    addMember(object, "entity", makeNumber(static_cast<double>(target.entity.value)));
+    addMember(object, "position", vec3Json(target.position));
+    addMember(object, "rotation", quatJson(target.rotation));
+    addMember(object, "positionWeight", makeNumber(target.positionWeight));
+    addMember(object, "rotationWeight", makeNumber(target.rotationWeight));
+    return object;
+}
+
+bool readAnimationRigBindings(const JsonValue& value, std::vector<hbn::AnimationBoneBinding>& out,
+                              const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        const JsonValue& item = value.array_value[index];
+        const std::string bindingField = fieldName(field, std::to_string(index));
+        if (!item.IsObject()) {
+            setIssue(issue, "invalid_argument", bindingField + " must be an object");
+            return false;
+        }
+        if (!validateFields(item, {"role", "bone"}, bindingField, issue)) {
+            return false;
+        }
+        hbn::AnimationBoneBinding binding;
+        if (!readEnum(item, "role", kAnimationBoneRoleNames, binding.role, true,
+                      fieldName(bindingField, "role"), issue) ||
+            !readString(item, "bone", binding.bone, true, fieldName(bindingField, "bone"), issue)) {
+            return false;
+        }
+        if (binding.bone.empty()) {
+            setIssue(issue, "invalid_argument",
+                     fieldName(bindingField, "bone") + " must not be empty");
+            return false;
+        }
+        out.push_back(std::move(binding));
+    }
+    return true;
+}
+
+JsonValue animationRigJson(const std::vector<hbn::AnimationBoneBinding>& bones) {
+    JsonValue array = makeArray();
+    for (const hbn::AnimationBoneBinding& binding : bones) {
+        JsonValue object = makeObject();
+        addMember(object, "role", makeString(enumName(binding.role, kAnimationBoneRoleNames)));
+        addMember(object, "bone", makeString(binding.bone));
+        addElement(array, std::move(object));
+    }
+    return array;
+}
+
+bool readAnimationBlendSamples(const JsonValue& value, std::vector<hbn::AnimationBlendSample>& out,
+                               const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        const JsonValue& item = value.array_value[index];
+        const std::string sampleField = fieldName(field, std::to_string(index));
+        if (!item.IsObject()) {
+            setIssue(issue, "invalid_argument", sampleField + " must be an object");
+            return false;
+        }
+        if (!validateFields(item, {"clipIndex", "x", "y"}, sampleField, issue)) {
+            return false;
+        }
+        hbn::AnimationBlendSample sample;
+        if (!readI32(item, "clipIndex", sample.clipIndex, true, fieldName(sampleField, "clipIndex"),
+                     issue) ||
+            !readFloat(item, "x", sample.x, fieldName(sampleField, "x"), issue) ||
+            !readFloat(item, "y", sample.y, fieldName(sampleField, "y"), issue)) {
+            return false;
+        }
+        if (sample.clipIndex < 0) {
+            setIssue(issue, "invalid_argument", sampleField + ".clipIndex must be non-negative");
+            return false;
+        }
+        out.push_back(sample);
+    }
+    return true;
+}
+
+JsonValue animationBlendSamplesJson(const std::vector<hbn::AnimationBlendSample>& samples) {
+    JsonValue array = makeArray();
+    for (const hbn::AnimationBlendSample& sample : samples) {
+        JsonValue object = makeObject();
+        addMember(object, "clipIndex", makeNumber(sample.clipIndex));
+        addMember(object, "x", makeNumber(sample.x));
+        addMember(object, "y", makeNumber(sample.y));
+        addElement(array, std::move(object));
+    }
+    return array;
+}
+
+bool validateAnimationBlendTree(const JsonValue& values, const hbn::asset::AssetService* assets,
+                                Issue* issue) {
+    (void)assets;
+    if (!validateFields(
+            values, {"enabled", "mode", "parameterX", "parameterY", "synchronizePhase", "samples"},
+            "AnimationBlendTree", issue)) {
+        return false;
+    }
+    hbn::AnimationBlendTree tree;
+    if (!readBool(values, "enabled", tree.enabled, false, "AnimationBlendTree.enabled", issue) ||
+        !readEnum(values, "mode", kAnimationBlendModeNames, tree.mode, false,
+                  "AnimationBlendTree.mode", issue) ||
+        !readFloat(values, "parameterX", tree.parameterX, "AnimationBlendTree.parameterX", issue) ||
+        !readFloat(values, "parameterY", tree.parameterY, "AnimationBlendTree.parameterY", issue) ||
+        !readBool(values, "synchronizePhase", tree.synchronizePhase, false,
+                  "AnimationBlendTree.synchronizePhase", issue)) {
+        return false;
+    }
+    if (const JsonValue* samples = values.Find("samples")) {
+        if (!readAnimationBlendSamples(*samples, tree.samples, "AnimationBlendTree.samples",
+                                       issue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool setAnimationBlendTree(entt::registry& registry, const entt::entity entity,
+                           const JsonValue& values, const hbn::asset::AssetService* assets,
+                           Issue* issue) {
+    if (!validateAnimationBlendTree(values, assets, issue)) {
+        return false;
+    }
+    hbn::AnimationBlendTree& tree = registry.get_or_emplace<hbn::AnimationBlendTree>(entity);
+    static_cast<void>(
+        readBool(values, "enabled", tree.enabled, false, "AnimationBlendTree.enabled", issue));
+    static_cast<void>(readEnum(values, "mode", kAnimationBlendModeNames, tree.mode, false,
+                               "AnimationBlendTree.mode", issue));
+    static_cast<void>(
+        readFloat(values, "parameterX", tree.parameterX, "AnimationBlendTree.parameterX", issue));
+    static_cast<void>(
+        readFloat(values, "parameterY", tree.parameterY, "AnimationBlendTree.parameterY", issue));
+    static_cast<void>(readBool(values, "synchronizePhase", tree.synchronizePhase, false,
+                               "AnimationBlendTree.synchronizePhase", issue));
+    if (const JsonValue* samples = values.Find("samples")) {
+        static_cast<void>(
+            readAnimationBlendSamples(*samples, tree.samples, "AnimationBlendTree.samples", issue));
+    }
+    return true;
+}
+
+bool getAnimationBlendTree(const entt::registry& registry, const entt::entity entity,
+                           JsonValue& out, Issue* issue) {
+    const auto* tree = registry.try_get<hbn::AnimationBlendTree>(entity);
+    if (tree == nullptr) {
+        setIssue(issue, "not_found", "component not found: AnimationBlendTree");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "enabled", makeBool(tree->enabled));
+    addMember(out, "mode", makeString(enumName(tree->mode, kAnimationBlendModeNames)));
+    addMember(out, "parameterX", makeNumber(tree->parameterX));
+    addMember(out, "parameterY", makeNumber(tree->parameterY));
+    addMember(out, "synchronizePhase", makeBool(tree->synchronizePhase));
+    addMember(out, "samples", animationBlendSamplesJson(tree->samples));
+    return true;
+}
+
+bool validateAnimationLOD(const JsonValue& values, const hbn::asset::AssetService* assets,
+                          Issue* issue) {
+    (void)assets;
+    if (!validateFields(values,
+                        {"enabled", "fullRateDistance", "halfRateDistance", "lowRateDistance",
+                         "cullDistance", "maxUpdateStride"},
+                        "AnimationLOD", issue)) {
+        return false;
+    }
+    hbn::AnimationLOD lod;
+    std::uint32_t maxStride = lod.maxUpdateStride;
+    if (!readBool(values, "enabled", lod.enabled, false, "AnimationLOD.enabled", issue) ||
+        !readFloat(values, "fullRateDistance", lod.fullRateDistance,
+                   "AnimationLOD.fullRateDistance", issue) ||
+        !readFloat(values, "halfRateDistance", lod.halfRateDistance,
+                   "AnimationLOD.halfRateDistance", issue) ||
+        !readFloat(values, "lowRateDistance", lod.lowRateDistance, "AnimationLOD.lowRateDistance",
+                   issue) ||
+        !readFloat(values, "cullDistance", lod.cullDistance, "AnimationLOD.cullDistance", issue) ||
+        !readU32(values, "maxUpdateStride", maxStride, false, "AnimationLOD.maxUpdateStride",
+                 issue)) {
+        return false;
+    }
+    if (lod.fullRateDistance < 0.0F || lod.halfRateDistance < lod.fullRateDistance ||
+        lod.lowRateDistance < lod.halfRateDistance || lod.cullDistance < lod.lowRateDistance ||
+        maxStride < 1U || maxStride > 255U) {
+        setIssue(issue, "invalid_argument", "AnimationLOD distances/stride is invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setAnimationLOD(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                     const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validateAnimationLOD(values, assets, issue)) {
+        return false;
+    }
+    hbn::AnimationLOD& lod = registry.get_or_emplace<hbn::AnimationLOD>(entity);
+    static_cast<void>(
+        readBool(values, "enabled", lod.enabled, false, "AnimationLOD.enabled", issue));
+    static_cast<void>(readFloat(values, "fullRateDistance", lod.fullRateDistance,
+                                "AnimationLOD.fullRateDistance", issue));
+    static_cast<void>(readFloat(values, "halfRateDistance", lod.halfRateDistance,
+                                "AnimationLOD.halfRateDistance", issue));
+    static_cast<void>(readFloat(values, "lowRateDistance", lod.lowRateDistance,
+                                "AnimationLOD.lowRateDistance", issue));
+    static_cast<void>(
+        readFloat(values, "cullDistance", lod.cullDistance, "AnimationLOD.cullDistance", issue));
+    std::uint32_t maxStride = lod.maxUpdateStride;
+    static_cast<void>(readU32(values, "maxUpdateStride", maxStride, false,
+                              "AnimationLOD.maxUpdateStride", issue));
+    lod.maxUpdateStride = static_cast<std::uint8_t>(maxStride);
+    return true;
+}
+
+bool getAnimationLOD(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                     Issue* issue) {
+    const auto* lod = registry.try_get<hbn::AnimationLOD>(entity);
+    if (lod == nullptr) {
+        setIssue(issue, "not_found", "component not found: AnimationLOD");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "enabled", makeBool(lod->enabled));
+    addMember(out, "fullRateDistance", makeNumber(lod->fullRateDistance));
+    addMember(out, "halfRateDistance", makeNumber(lod->halfRateDistance));
+    addMember(out, "lowRateDistance", makeNumber(lod->lowRateDistance));
+    addMember(out, "cullDistance", makeNumber(lod->cullDistance));
+    addMember(out, "maxUpdateStride", makeNumber(lod->maxUpdateStride));
+    return true;
+}
+
+bool validateAnimationRig(const JsonValue& values, const hbn::asset::AssetService* assets,
+                          Issue* issue) {
+    (void)assets;
+    if (!validateFields(values, {"bones"}, "AnimationRig", issue)) {
+        return false;
+    }
+    if (const JsonValue* bones = values.Find("bones")) {
+        std::vector<hbn::AnimationBoneBinding> parsed;
+        if (!readAnimationRigBindings(*bones, parsed, "AnimationRig.bones", issue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool setAnimationRig(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                     const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validateAnimationRig(values, assets, issue)) {
+        return false;
+    }
+    hbn::AnimationRig& rig = registry.get_or_emplace<hbn::AnimationRig>(entity);
+    if (const JsonValue* bones = values.Find("bones")) {
+        static_cast<void>(readAnimationRigBindings(*bones, rig.bones, "AnimationRig.bones", issue));
+    }
+    return true;
+}
+
+bool getAnimationRig(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                     Issue* issue) {
+    const auto* rig = registry.try_get<hbn::AnimationRig>(entity);
+    if (rig == nullptr) {
+        setIssue(issue, "not_found", "component not found: AnimationRig");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "bones", animationRigJson(rig->bones));
+    return true;
+}
+
+bool validateAnimationFootIK(const JsonValue& values, const hbn::asset::AssetService* assets,
+                             Issue* issue) {
+    (void)assets;
+    if (!validateFields(values,
+                        {"enabled", "left", "right", "useGroundQuery", "groundLayerMask",
+                         "maxStepHeight", "footOffset", "hipOffset", "weight"},
+                        "AnimationFootIK", issue)) {
+        return false;
+    }
+    hbn::AnimationFootIK foot;
+    if (!readBool(values, "enabled", foot.enabled, false, "AnimationFootIK.enabled", issue) ||
+        !readBool(values, "useGroundQuery", foot.useGroundQuery, false,
+                  "AnimationFootIK.useGroundQuery", issue) ||
+        !readU32(values, "groundLayerMask", foot.groundLayerMask, false,
+                 "AnimationFootIK.groundLayerMask", issue) ||
+        !readFloat(values, "maxStepHeight", foot.maxStepHeight, "AnimationFootIK.maxStepHeight",
+                   issue) ||
+        !readFloat(values, "footOffset", foot.footOffset, "AnimationFootIK.footOffset", issue) ||
+        !readFloat(values, "hipOffset", foot.hipOffset, "AnimationFootIK.hipOffset", issue) ||
+        !readFloat(values, "weight", foot.weight, "AnimationFootIK.weight", issue)) {
+        return false;
+    }
+    if (const JsonValue* left = values.Find("left")) {
+        if (!readAnimationTarget(*left, foot.left, "AnimationFootIK.left", issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* right = values.Find("right")) {
+        if (!readAnimationTarget(*right, foot.right, "AnimationFootIK.right", issue)) {
+            return false;
+        }
+    }
+    if (foot.maxStepHeight < 0.0F || foot.footOffset < 0.0F || foot.hipOffset < 0.0F ||
+        foot.weight < 0.0F || foot.weight > 1.0F) {
+        setIssue(issue, "invalid_argument", "AnimationFootIK values are invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setAnimationFootIK(entt::registry& registry, const entt::entity entity,
+                        const JsonValue& values, const hbn::asset::AssetService* assets,
+                        Issue* issue) {
+    if (!validateAnimationFootIK(values, assets, issue)) {
+        return false;
+    }
+    hbn::AnimationFootIK& foot = registry.get_or_emplace<hbn::AnimationFootIK>(entity);
+    static_cast<void>(
+        readBool(values, "enabled", foot.enabled, false, "AnimationFootIK.enabled", issue));
+    static_cast<void>(readBool(values, "useGroundQuery", foot.useGroundQuery, false,
+                               "AnimationFootIK.useGroundQuery", issue));
+    static_cast<void>(readU32(values, "groundLayerMask", foot.groundLayerMask, false,
+                              "AnimationFootIK.groundLayerMask", issue));
+    static_cast<void>(readFloat(values, "maxStepHeight", foot.maxStepHeight,
+                                "AnimationFootIK.maxStepHeight", issue));
+    static_cast<void>(
+        readFloat(values, "footOffset", foot.footOffset, "AnimationFootIK.footOffset", issue));
+    static_cast<void>(
+        readFloat(values, "hipOffset", foot.hipOffset, "AnimationFootIK.hipOffset", issue));
+    static_cast<void>(readFloat(values, "weight", foot.weight, "AnimationFootIK.weight", issue));
+    if (const JsonValue* left = values.Find("left")) {
+        static_cast<void>(readAnimationTarget(*left, foot.left, "AnimationFootIK.left", issue));
+    }
+    if (const JsonValue* right = values.Find("right")) {
+        static_cast<void>(readAnimationTarget(*right, foot.right, "AnimationFootIK.right", issue));
+    }
+    return true;
+}
+
+bool getAnimationFootIK(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                        Issue* issue) {
+    const auto* foot = registry.try_get<hbn::AnimationFootIK>(entity);
+    if (foot == nullptr) {
+        setIssue(issue, "not_found", "component not found: AnimationFootIK");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "enabled", makeBool(foot->enabled));
+    addMember(out, "left", animationTargetJson(foot->left));
+    addMember(out, "right", animationTargetJson(foot->right));
+    addMember(out, "useGroundQuery", makeBool(foot->useGroundQuery));
+    addMember(out, "groundLayerMask", makeNumber(foot->groundLayerMask));
+    addMember(out, "maxStepHeight", makeNumber(foot->maxStepHeight));
+    addMember(out, "footOffset", makeNumber(foot->footOffset));
+    addMember(out, "hipOffset", makeNumber(foot->hipOffset));
+    addMember(out, "weight", makeNumber(foot->weight));
+    return true;
+}
+
+bool validateAnimationHandIK(const JsonValue& values, const hbn::asset::AssetService* assets,
+                             Issue* issue) {
+    (void)assets;
+    if (!validateFields(values, {"enabled", "left", "right", "weight"}, "AnimationHandIK", issue)) {
+        return false;
+    }
+    hbn::AnimationHandIK hand;
+    if (!readBool(values, "enabled", hand.enabled, false, "AnimationHandIK.enabled", issue) ||
+        !readFloat(values, "weight", hand.weight, "AnimationHandIK.weight", issue)) {
+        return false;
+    }
+    if (const JsonValue* left = values.Find("left")) {
+        if (!readAnimationTarget(*left, hand.left, "AnimationHandIK.left", issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* right = values.Find("right")) {
+        if (!readAnimationTarget(*right, hand.right, "AnimationHandIK.right", issue)) {
+            return false;
+        }
+    }
+    if (hand.weight < 0.0F || hand.weight > 1.0F) {
+        setIssue(issue, "invalid_argument", "AnimationHandIK.weight must be in [0, 1]");
+        return false;
+    }
+    return true;
+}
+
+bool setAnimationHandIK(entt::registry& registry, const entt::entity entity,
+                        const JsonValue& values, const hbn::asset::AssetService* assets,
+                        Issue* issue) {
+    if (!validateAnimationHandIK(values, assets, issue)) {
+        return false;
+    }
+    hbn::AnimationHandIK& hand = registry.get_or_emplace<hbn::AnimationHandIK>(entity);
+    static_cast<void>(
+        readBool(values, "enabled", hand.enabled, false, "AnimationHandIK.enabled", issue));
+    static_cast<void>(readFloat(values, "weight", hand.weight, "AnimationHandIK.weight", issue));
+    if (const JsonValue* left = values.Find("left")) {
+        static_cast<void>(readAnimationTarget(*left, hand.left, "AnimationHandIK.left", issue));
+    }
+    if (const JsonValue* right = values.Find("right")) {
+        static_cast<void>(readAnimationTarget(*right, hand.right, "AnimationHandIK.right", issue));
+    }
+    return true;
+}
+
+bool getAnimationHandIK(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                        Issue* issue) {
+    const auto* hand = registry.try_get<hbn::AnimationHandIK>(entity);
+    if (hand == nullptr) {
+        setIssue(issue, "not_found", "component not found: AnimationHandIK");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "enabled", makeBool(hand->enabled));
+    addMember(out, "left", animationTargetJson(hand->left));
+    addMember(out, "right", animationTargetJson(hand->right));
+    addMember(out, "weight", makeNumber(hand->weight));
+    return true;
+}
+
+bool validateAnimationLookAtIK(const JsonValue& values, const hbn::asset::AssetService* assets,
+                               Issue* issue) {
+    (void)assets;
+    if (!validateFields(values,
+                        {"enabled", "target", "bodyWeight", "headWeight", "eyesWeight",
+                         "clampWeight", "maxYawDegrees", "maxPitchDegrees"},
+                        "AnimationLookAtIK", issue)) {
+        return false;
+    }
+    hbn::AnimationLookAtIK lookAt;
+    if (!readBool(values, "enabled", lookAt.enabled, false, "AnimationLookAtIK.enabled", issue) ||
+        !readFloat(values, "bodyWeight", lookAt.bodyWeight, "AnimationLookAtIK.bodyWeight",
+                   issue) ||
+        !readFloat(values, "headWeight", lookAt.headWeight, "AnimationLookAtIK.headWeight",
+                   issue) ||
+        !readFloat(values, "eyesWeight", lookAt.eyesWeight, "AnimationLookAtIK.eyesWeight",
+                   issue) ||
+        !readFloat(values, "clampWeight", lookAt.clampWeight, "AnimationLookAtIK.clampWeight",
+                   issue) ||
+        !readFloat(values, "maxYawDegrees", lookAt.maxYawDegrees, "AnimationLookAtIK.maxYawDegrees",
+                   issue) ||
+        !readFloat(values, "maxPitchDegrees", lookAt.maxPitchDegrees,
+                   "AnimationLookAtIK.maxPitchDegrees", issue)) {
+        return false;
+    }
+    if (const JsonValue* target = values.Find("target")) {
+        if (!readAnimationTarget(*target, lookAt.target, "AnimationLookAtIK.target", issue)) {
+            return false;
+        }
+    }
+    const auto inUnitRange = [](const float value) { return value >= 0.0F && value <= 1.0F; };
+    if (!inUnitRange(lookAt.bodyWeight) || !inUnitRange(lookAt.headWeight) ||
+        !inUnitRange(lookAt.eyesWeight) || !inUnitRange(lookAt.clampWeight) ||
+        lookAt.maxYawDegrees < 0.0F || lookAt.maxPitchDegrees < 0.0F) {
+        setIssue(issue, "invalid_argument", "AnimationLookAtIK values are invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setAnimationLookAtIK(entt::registry& registry, const entt::entity entity,
+                          const JsonValue& values, const hbn::asset::AssetService* assets,
+                          Issue* issue) {
+    if (!validateAnimationLookAtIK(values, assets, issue)) {
+        return false;
+    }
+    hbn::AnimationLookAtIK& lookAt = registry.get_or_emplace<hbn::AnimationLookAtIK>(entity);
+    static_cast<void>(
+        readBool(values, "enabled", lookAt.enabled, false, "AnimationLookAtIK.enabled", issue));
+    static_cast<void>(
+        readFloat(values, "bodyWeight", lookAt.bodyWeight, "AnimationLookAtIK.bodyWeight", issue));
+    static_cast<void>(
+        readFloat(values, "headWeight", lookAt.headWeight, "AnimationLookAtIK.headWeight", issue));
+    static_cast<void>(
+        readFloat(values, "eyesWeight", lookAt.eyesWeight, "AnimationLookAtIK.eyesWeight", issue));
+    static_cast<void>(readFloat(values, "clampWeight", lookAt.clampWeight,
+                                "AnimationLookAtIK.clampWeight", issue));
+    static_cast<void>(readFloat(values, "maxYawDegrees", lookAt.maxYawDegrees,
+                                "AnimationLookAtIK.maxYawDegrees", issue));
+    static_cast<void>(readFloat(values, "maxPitchDegrees", lookAt.maxPitchDegrees,
+                                "AnimationLookAtIK.maxPitchDegrees", issue));
+    if (const JsonValue* target = values.Find("target")) {
+        static_cast<void>(
+            readAnimationTarget(*target, lookAt.target, "AnimationLookAtIK.target", issue));
+    }
+    return true;
+}
+
+bool getAnimationLookAtIK(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                          Issue* issue) {
+    const auto* lookAt = registry.try_get<hbn::AnimationLookAtIK>(entity);
+    if (lookAt == nullptr) {
+        setIssue(issue, "not_found", "component not found: AnimationLookAtIK");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "enabled", makeBool(lookAt->enabled));
+    addMember(out, "target", animationTargetJson(lookAt->target));
+    addMember(out, "bodyWeight", makeNumber(lookAt->bodyWeight));
+    addMember(out, "headWeight", makeNumber(lookAt->headWeight));
+    addMember(out, "eyesWeight", makeNumber(lookAt->eyesWeight));
+    addMember(out, "clampWeight", makeNumber(lookAt->clampWeight));
+    addMember(out, "maxYawDegrees", makeNumber(lookAt->maxYawDegrees));
+    addMember(out, "maxPitchDegrees", makeNumber(lookAt->maxPitchDegrees));
+    return true;
+}
+
+bool validateMorphWeights(const JsonValue& values, const hbn::asset::AssetService* assets,
+                          Issue* issue) {
+    (void)assets;
+    if (!validateFields(values, {"weights", "targetNames"}, "MorphWeights", issue)) {
+        return false;
+    }
+    std::vector<float> weights;
+    std::vector<std::string> names;
+    if (const JsonValue* value = values.Find("weights")) {
+        if (!readFloatArray(*value, weights, "MorphWeights.weights", issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* value = values.Find("targetNames")) {
+        if (!readStringArray(*value, names, "MorphWeights.targetNames", issue)) {
+            return false;
+        }
+    }
+    if (!weights.empty() && !names.empty() && weights.size() != names.size()) {
+        setIssue(issue, "invalid_argument", "MorphWeights weights/targetNames length mismatch");
+        return false;
+    }
+    return true;
+}
+
+bool setMorphWeights(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                     const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validateMorphWeights(values, assets, issue)) {
+        return false;
+    }
+    hbn::MorphWeights& morph = registry.get_or_emplace<hbn::MorphWeights>(entity);
+    if (const JsonValue* weights = values.Find("weights")) {
+        static_cast<void>(readFloatArray(*weights, morph.weights, "MorphWeights.weights", issue));
+    }
+    if (const JsonValue* names = values.Find("targetNames")) {
+        static_cast<void>(
+            readStringArray(*names, morph.targetNames, "MorphWeights.targetNames", issue));
+    }
+    return true;
+}
+
+bool getMorphWeights(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                     Issue* issue) {
+    const auto* morph = registry.try_get<hbn::MorphWeights>(entity);
+    if (morph == nullptr) {
+        setIssue(issue, "not_found", "component not found: MorphWeights");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "weights", floatArrayJson(morph->weights));
+    addMember(out, "targetNames", stringArrayJson(morph->targetNames));
+    return true;
+}
+
+bool validatePrefabSource(const JsonValue& values, const hbn::asset::AssetService* assets,
+                          Issue* issue) {
+    if (!validateFields(values, {"guid", "sourceId", "root"}, "PrefabSource", issue)) {
+        return false;
+    }
+    if (const JsonValue* guid = values.Find("guid")) {
+        hbn::asset::AssetGuid parsed;
+        if (!readAssetGuid(*guid, assets, parsed, "PrefabSource.guid", issue)) {
+            return false;
+        }
+    }
+    hbn::PersistentId sourceId;
+    bool present = false;
+    if (!readId(values, "sourceId", sourceId, false, present, "PrefabSource.sourceId", issue)) {
+        return false;
+    }
+    bool root = false;
+    return readBool(values, "root", root, false, "PrefabSource.root", issue);
+}
+
+bool setPrefabSource(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                     const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validatePrefabSource(values, assets, issue)) {
+        return false;
+    }
+    hbn::PrefabSource& source = registry.get_or_emplace<hbn::PrefabSource>(entity);
+    if (const JsonValue* guid = values.Find("guid")) {
+        static_cast<void>(readAssetGuid(*guid, assets, source.guid, "PrefabSource.guid", issue));
+    }
+    bool present = false;
+    static_cast<void>(readId(values, "sourceId", source.sourceId, false, present,
+                             "PrefabSource.sourceId", issue));
+    static_cast<void>(readBool(values, "root", source.root, false, "PrefabSource.root", issue));
+    return true;
+}
+
+bool getPrefabSource(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                     Issue* issue) {
+    const auto* source = registry.try_get<hbn::PrefabSource>(entity);
+    if (source == nullptr) {
+        setIssue(issue, "not_found", "component not found: PrefabSource");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "guid", assetGuidJson(source->guid));
+    addMember(out, "sourceId", makeNumber(static_cast<double>(source->sourceId.value)));
+    addMember(out, "root", makeBool(source->root));
+    return true;
+}
+
+bool validateNavAgent(const JsonValue& values, const hbn::asset::AssetService* assets,
+                      Issue* issue) {
+    (void)assets;
+    if (!validateFields(values,
+                        {"agentType", "radius", "height", "speed", "acceleration", "angularSpeed",
+                         "stoppingDistance", "areaMask", "avoidance", "enabled", "destination",
+                         "destinationSet"},
+                        "NavAgent", issue)) {
+        return false;
+    }
+    hbn::NavAgent agent;
+    if (!readU32(values, "agentType", agent.agentType, false, "NavAgent.agentType", issue) ||
+        !readFloat(values, "radius", agent.radius, "NavAgent.radius", issue) ||
+        !readFloat(values, "height", agent.height, "NavAgent.height", issue) ||
+        !readFloat(values, "speed", agent.speed, "NavAgent.speed", issue) ||
+        !readFloat(values, "acceleration", agent.acceleration, "NavAgent.acceleration", issue) ||
+        !readFloat(values, "angularSpeed", agent.angularSpeed, "NavAgent.angularSpeed", issue) ||
+        !readFloat(values, "stoppingDistance", agent.stoppingDistance, "NavAgent.stoppingDistance",
+                   issue) ||
+        !readU32(values, "areaMask", agent.areaMask, false, "NavAgent.areaMask", issue) ||
+        !readEnum(values, "avoidance", kNavAgentAvoidanceNames, agent.avoidance, false,
+                  "NavAgent.avoidance", issue) ||
+        !readBool(values, "enabled", agent.enabled, false, "NavAgent.enabled", issue) ||
+        !readBool(values, "destinationSet", agent.destinationSet, false, "NavAgent.destinationSet",
+                  issue)) {
+        return false;
+    }
+    if (const JsonValue* destination = values.Find("destination")) {
+        if (!readVec3(*destination, "NavAgent.destination", agent.destination, issue)) {
+            return false;
+        }
+    }
+    if (agent.radius < 0.0F || agent.height < 0.0F || agent.speed < 0.0F ||
+        agent.acceleration < 0.0F || agent.angularSpeed < 0.0F || agent.stoppingDistance < 0.0F) {
+        setIssue(issue, "invalid_argument", "NavAgent dimensions/speeds are invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setNavAgent(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                 const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validateNavAgent(values, assets, issue)) {
+        return false;
+    }
+    hbn::NavAgent& agent = registry.get_or_emplace<hbn::NavAgent>(entity);
+    static_cast<void>(
+        readU32(values, "agentType", agent.agentType, false, "NavAgent.agentType", issue));
+    static_cast<void>(readFloat(values, "radius", agent.radius, "NavAgent.radius", issue));
+    static_cast<void>(readFloat(values, "height", agent.height, "NavAgent.height", issue));
+    static_cast<void>(readFloat(values, "speed", agent.speed, "NavAgent.speed", issue));
+    static_cast<void>(
+        readFloat(values, "acceleration", agent.acceleration, "NavAgent.acceleration", issue));
+    static_cast<void>(
+        readFloat(values, "angularSpeed", agent.angularSpeed, "NavAgent.angularSpeed", issue));
+    static_cast<void>(readFloat(values, "stoppingDistance", agent.stoppingDistance,
+                                "NavAgent.stoppingDistance", issue));
+    static_cast<void>(
+        readU32(values, "areaMask", agent.areaMask, false, "NavAgent.areaMask", issue));
+    static_cast<void>(readEnum(values, "avoidance", kNavAgentAvoidanceNames, agent.avoidance, false,
+                               "NavAgent.avoidance", issue));
+    static_cast<void>(readBool(values, "enabled", agent.enabled, false, "NavAgent.enabled", issue));
+    static_cast<void>(readBool(values, "destinationSet", agent.destinationSet, false,
+                               "NavAgent.destinationSet", issue));
+    if (const JsonValue* destination = values.Find("destination")) {
+        static_cast<void>(readVec3(*destination, "NavAgent.destination", agent.destination, issue));
+    }
+    return true;
+}
+
+bool getNavAgent(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                 Issue* issue) {
+    const auto* agent = registry.try_get<hbn::NavAgent>(entity);
+    if (agent == nullptr) {
+        setIssue(issue, "not_found", "component not found: NavAgent");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "agentType", makeNumber(agent->agentType));
+    addMember(out, "radius", makeNumber(agent->radius));
+    addMember(out, "height", makeNumber(agent->height));
+    addMember(out, "speed", makeNumber(agent->speed));
+    addMember(out, "acceleration", makeNumber(agent->acceleration));
+    addMember(out, "angularSpeed", makeNumber(agent->angularSpeed));
+    addMember(out, "stoppingDistance", makeNumber(agent->stoppingDistance));
+    addMember(out, "areaMask", makeNumber(agent->areaMask));
+    addMember(out, "avoidance", makeString(enumName(agent->avoidance, kNavAgentAvoidanceNames)));
+    addMember(out, "enabled", makeBool(agent->enabled));
+    addMember(out, "destination", vec3Json(agent->destination));
+    addMember(out, "destinationSet", makeBool(agent->destinationSet));
+    return true;
+}
+
+bool validateNavMeshVolume(const JsonValue& values, const hbn::asset::AssetService* assets,
+                           Issue* issue) {
+    (void)assets;
+    if (!validateFields(values,
+                        {"center", "extents", "agentType", "area", "includeLayers", "excludeLayers",
+                         "source", "enabled"},
+                        "NavMeshVolume", issue)) {
+        return false;
+    }
+    hbn::NavMeshVolume volume;
+    std::uint32_t area = volume.area;
+    if (!readU32(values, "agentType", volume.agentType, false, "NavMeshVolume.agentType", issue) ||
+        !readU32(values, "area", area, false, "NavMeshVolume.area", issue) ||
+        !readU32(values, "includeLayers", volume.includeLayers, false,
+                 "NavMeshVolume.includeLayers", issue) ||
+        !readU32(values, "excludeLayers", volume.excludeLayers, false,
+                 "NavMeshVolume.excludeLayers", issue) ||
+        !readEnum(values, "source", kNavMeshVolumeSourceNames, volume.source, false,
+                  "NavMeshVolume.source", issue) ||
+        !readBool(values, "enabled", volume.enabled, false, "NavMeshVolume.enabled", issue)) {
+        return false;
+    }
+    volume.area = static_cast<std::uint8_t>(area);
+    if (const JsonValue* center = values.Find("center")) {
+        if (!readVec3(*center, "NavMeshVolume.center", volume.center, issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* extents = values.Find("extents")) {
+        if (!readVec3(*extents, "NavMeshVolume.extents", volume.extents, issue)) {
+            return false;
+        }
+    }
+    if (area > 255U || volume.extents.x < 0.0F || volume.extents.y < 0.0F ||
+        volume.extents.z < 0.0F) {
+        setIssue(issue, "invalid_argument", "NavMeshVolume area/extents is invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setNavMeshVolume(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                      const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validateNavMeshVolume(values, assets, issue)) {
+        return false;
+    }
+    hbn::NavMeshVolume& volume = registry.get_or_emplace<hbn::NavMeshVolume>(entity);
+    static_cast<void>(
+        readU32(values, "agentType", volume.agentType, false, "NavMeshVolume.agentType", issue));
+    std::uint32_t area = volume.area;
+    static_cast<void>(readU32(values, "area", area, false, "NavMeshVolume.area", issue));
+    volume.area = static_cast<std::uint8_t>(area);
+    static_cast<void>(readU32(values, "includeLayers", volume.includeLayers, false,
+                              "NavMeshVolume.includeLayers", issue));
+    static_cast<void>(readU32(values, "excludeLayers", volume.excludeLayers, false,
+                              "NavMeshVolume.excludeLayers", issue));
+    static_cast<void>(readEnum(values, "source", kNavMeshVolumeSourceNames, volume.source, false,
+                               "NavMeshVolume.source", issue));
+    static_cast<void>(
+        readBool(values, "enabled", volume.enabled, false, "NavMeshVolume.enabled", issue));
+    if (const JsonValue* center = values.Find("center")) {
+        static_cast<void>(readVec3(*center, "NavMeshVolume.center", volume.center, issue));
+    }
+    if (const JsonValue* extents = values.Find("extents")) {
+        static_cast<void>(readVec3(*extents, "NavMeshVolume.extents", volume.extents, issue));
+    }
+    return true;
+}
+
+bool getNavMeshVolume(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                      Issue* issue) {
+    const auto* volume = registry.try_get<hbn::NavMeshVolume>(entity);
+    if (volume == nullptr) {
+        setIssue(issue, "not_found", "component not found: NavMeshVolume");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "center", vec3Json(volume->center));
+    addMember(out, "extents", vec3Json(volume->extents));
+    addMember(out, "agentType", makeNumber(volume->agentType));
+    addMember(out, "area", makeNumber(volume->area));
+    addMember(out, "includeLayers", makeNumber(volume->includeLayers));
+    addMember(out, "excludeLayers", makeNumber(volume->excludeLayers));
+    addMember(out, "source", makeString(enumName(volume->source, kNavMeshVolumeSourceNames)));
+    addMember(out, "enabled", makeBool(volume->enabled));
+    return true;
+}
+
+bool readBlackboardValue(const JsonValue& value, hbn::BlackboardValue& out,
+                         const std::string_view field, Issue* issue) {
+    if (!value.IsObject()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an object");
+        return false;
+    }
+    if (!validateFields(value, {"name", "type", "value"}, field, issue)) {
+        return false;
+    }
+    if (!readString(value, "name", out.name, true, fieldName(field, "name"), issue) ||
+        !readEnum(value, "type", kBlackboardValueTypeNames, out.type, true,
+                  fieldName(field, "type"), issue)) {
+        return false;
+    }
+    if (out.name.empty()) {
+        setIssue(issue, "invalid_argument", fieldName(field, "name") + " must not be empty");
+        return false;
+    }
+    const JsonValue* entry = value.Find("value");
+    if (entry == nullptr) {
+        return true;
+    }
+    switch (out.type) {
+    case hbn::BlackboardValueType::Bool:
+        return readBool(value, "value", out.boolValue, true, fieldName(field, "value"), issue);
+    case hbn::BlackboardValueType::Int: {
+        if (!entry->IsNumber() || !std::isfinite(entry->number_value) ||
+            std::floor(entry->number_value) != entry->number_value ||
+            entry->number_value < -9007199254740991.0 || entry->number_value > 9007199254740991.0) {
+            setIssue(issue, "invalid_argument", fieldName(field, "value") + " must be an integer");
+            return false;
+        }
+        out.intValue = static_cast<std::int64_t>(entry->number_value);
+        return true;
+    }
+    case hbn::BlackboardValueType::Float: {
+        double number = 0.0;
+        if (!readFiniteNumber(*entry, fieldName(field, "value"), number, issue)) {
+            return false;
+        }
+        out.floatValue = static_cast<float>(number);
+        return true;
+    }
+    case hbn::BlackboardValueType::String:
+        return readString(value, "value", out.stringValue, true, fieldName(field, "value"), issue);
+    case hbn::BlackboardValueType::Vec3:
+        return readVec3(*entry, fieldName(field, "value"), out.vec3Value, issue);
+    }
+    return false;
+}
+
+JsonValue blackboardValueJson(const hbn::BlackboardValue& value) {
+    JsonValue object = makeObject();
+    addMember(object, "name", makeString(value.name));
+    addMember(object, "type", makeString(enumName(value.type, kBlackboardValueTypeNames)));
+    switch (value.type) {
+    case hbn::BlackboardValueType::Bool:
+        addMember(object, "value", makeBool(value.boolValue));
+        break;
+    case hbn::BlackboardValueType::Int:
+        addMember(object, "value", makeNumber(static_cast<double>(value.intValue)));
+        break;
+    case hbn::BlackboardValueType::Float:
+        addMember(object, "value", makeNumber(value.floatValue));
+        break;
+    case hbn::BlackboardValueType::String:
+        addMember(object, "value", makeString(value.stringValue));
+        break;
+    case hbn::BlackboardValueType::Vec3:
+        addMember(object, "value", vec3Json(value.vec3Value));
+        break;
+    }
+    return object;
+}
+
+bool readBlackboard(const JsonValue& value, std::vector<hbn::BlackboardValue>& out,
+                    const std::string_view field, Issue* issue) {
+    if (!value.IsArray()) {
+        setIssue(issue, "invalid_argument", std::string(field) + " must be an array");
+        return false;
+    }
+    out.clear();
+    out.reserve(value.array_value.size());
+    for (std::size_t index = 0; index < value.array_value.size(); ++index) {
+        hbn::BlackboardValue entry;
+        if (!readBlackboardValue(value.array_value[index], entry,
+                                 fieldName(field, std::to_string(index)), issue)) {
+            return false;
+        }
+        out.push_back(std::move(entry));
+    }
+    return true;
+}
+
+JsonValue blackboardJson(const std::vector<hbn::BlackboardValue>& values) {
+    JsonValue array = makeArray();
+    for (const hbn::BlackboardValue& value : values) {
+        addElement(array, blackboardValueJson(value));
+    }
+    return array;
+}
+
+bool validateBehaviorTreeAgent(const JsonValue& values, const hbn::asset::AssetService* assets,
+                               Issue* issue) {
+    if (!validateFields(values, {"asset", "tickInterval", "enabled", "blackboard"},
+                        "BehaviorTreeAgent", issue)) {
+        return false;
+    }
+    if (const JsonValue* asset = values.Find("asset")) {
+        hbn::asset::AssetGuid guid;
+        if (!readAssetGuid(*asset, assets, guid, "BehaviorTreeAgent.asset", issue)) {
+            return false;
+        }
+    }
+    hbn::BehaviorTreeAgent agent;
+    if (!readFloat(values, "tickInterval", agent.tickInterval, "BehaviorTreeAgent.tickInterval",
+                   issue) ||
+        !readBool(values, "enabled", agent.enabled, false, "BehaviorTreeAgent.enabled", issue)) {
+        return false;
+    }
+    if (const JsonValue* blackboard = values.Find("blackboard")) {
+        std::vector<hbn::BlackboardValue> parsed;
+        if (!readBlackboard(*blackboard, parsed, "BehaviorTreeAgent.blackboard", issue)) {
+            return false;
+        }
+    }
+    if (!(agent.tickInterval > 0.0F)) {
+        setIssue(issue, "invalid_argument", "BehaviorTreeAgent.tickInterval must be positive");
+        return false;
+    }
+    return true;
+}
+
+bool setBehaviorTreeAgent(entt::registry& registry, const entt::entity entity,
+                          const JsonValue& values, const hbn::asset::AssetService* assets,
+                          Issue* issue) {
+    if (!validateBehaviorTreeAgent(values, assets, issue)) {
+        return false;
+    }
+    hbn::BehaviorTreeAgent& agent = registry.get_or_emplace<hbn::BehaviorTreeAgent>(entity);
+    if (const JsonValue* asset = values.Find("asset")) {
+        static_cast<void>(
+            readAssetGuid(*asset, assets, agent.asset, "BehaviorTreeAgent.asset", issue));
+    }
+    static_cast<void>(readFloat(values, "tickInterval", agent.tickInterval,
+                                "BehaviorTreeAgent.tickInterval", issue));
+    static_cast<void>(
+        readBool(values, "enabled", agent.enabled, false, "BehaviorTreeAgent.enabled", issue));
+    if (const JsonValue* blackboard = values.Find("blackboard")) {
+        static_cast<void>(
+            readBlackboard(*blackboard, agent.blackboard, "BehaviorTreeAgent.blackboard", issue));
+    }
+    return true;
+}
+
+bool getBehaviorTreeAgent(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                          Issue* issue) {
+    const auto* agent = registry.try_get<hbn::BehaviorTreeAgent>(entity);
+    if (agent == nullptr) {
+        setIssue(issue, "not_found", "component not found: BehaviorTreeAgent");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "asset", assetGuidJson(agent->asset));
+    addMember(out, "tickInterval", makeNumber(agent->tickInterval));
+    addMember(out, "enabled", makeBool(agent->enabled));
+    addMember(out, "blackboard", blackboardJson(agent->blackboard));
+    return true;
+}
+
+bool validateTimelinePlayerConfig(const JsonValue& values, const hbn::asset::AssetService* assets,
+                                  Issue* issue) {
+    if (!validateFields(values, {"asset", "loop", "speed", "bindings", "startTime"},
+                        "TimelinePlayerConfig", issue)) {
+        return false;
+    }
+    if (const JsonValue* asset = values.Find("asset")) {
+        hbn::asset::AssetGuid guid;
+        if (!readAssetGuid(*asset, assets, guid, "TimelinePlayerConfig.asset", issue)) {
+            return false;
+        }
+    }
+    hbn::TimelinePlayerConfig config;
+    if (!readBool(values, "loop", config.loop, false, "TimelinePlayerConfig.loop", issue) ||
+        !readFloat(values, "speed", config.speed, "TimelinePlayerConfig.speed", issue)) {
+        return false;
+    }
+    if (const JsonValue* bindings = values.Find("bindings")) {
+        std::vector<hbn::PersistentId> parsed;
+        if (!readIdArray(*bindings, parsed, "TimelinePlayerConfig.bindings", issue)) {
+            return false;
+        }
+    }
+    if (const JsonValue* startTime = values.Find("startTime")) {
+        if (!readFiniteNumber(*startTime, "TimelinePlayerConfig.startTime", config.startTime,
+                              issue)) {
+            return false;
+        }
+    }
+    if (!(config.speed >= 0.0F) || config.startTime < 0.0) {
+        setIssue(issue, "invalid_argument", "TimelinePlayerConfig speed/startTime is invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setTimelinePlayerConfig(entt::registry& registry, const entt::entity entity,
+                             const JsonValue& values, const hbn::asset::AssetService* assets,
+                             Issue* issue) {
+    if (!validateTimelinePlayerConfig(values, assets, issue)) {
+        return false;
+    }
+    hbn::TimelinePlayerConfig& config = registry.get_or_emplace<hbn::TimelinePlayerConfig>(entity);
+    if (const JsonValue* asset = values.Find("asset")) {
+        static_cast<void>(
+            readAssetGuid(*asset, assets, config.asset, "TimelinePlayerConfig.asset", issue));
+    }
+    static_cast<void>(
+        readBool(values, "loop", config.loop, false, "TimelinePlayerConfig.loop", issue));
+    static_cast<void>(
+        readFloat(values, "speed", config.speed, "TimelinePlayerConfig.speed", issue));
+    if (const JsonValue* bindings = values.Find("bindings")) {
+        static_cast<void>(
+            readIdArray(*bindings, config.bindings, "TimelinePlayerConfig.bindings", issue));
+    }
+    if (const JsonValue* startTime = values.Find("startTime")) {
+        static_cast<void>(readFiniteNumber(*startTime, "TimelinePlayerConfig.startTime",
+                                           config.startTime, issue));
+    }
+    return true;
+}
+
+bool getTimelinePlayerConfig(const entt::registry& registry, const entt::entity entity,
+                             JsonValue& out, Issue* issue) {
+    const auto* config = registry.try_get<hbn::TimelinePlayerConfig>(entity);
+    if (config == nullptr) {
+        setIssue(issue, "not_found", "component not found: TimelinePlayerConfig");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "asset", assetGuidJson(config->asset));
+    addMember(out, "loop", makeBool(config->loop));
+    addMember(out, "speed", makeNumber(config->speed));
+    addMember(out, "bindings", idArrayJson(config->bindings));
+    addMember(out, "startTime", makeNumber(config->startTime));
+    return true;
+}
+
+bool validateVideoPlayer(const JsonValue& values, const hbn::asset::AssetService* assets,
+                         Issue* issue) {
+    if (!validateFields(values,
+                        {"asset", "assetPath", "playOnAwake", "paused", "loop", "muted",
+                         "muteEmbeddedAudio", "volume", "playbackSpeed", "renderMode", "aspectMode",
+                         "surfaceSize", "doubleSided", "receiveScenePostProcess", "subtitlePath",
+                         "subtitlesEnabled", "sortingLayer", "sortingOrder", "rendererPriority"},
+                        "VideoPlayer", issue)) {
+        return false;
+    }
+    if (const JsonValue* asset = values.Find("asset")) {
+        hbn::asset::AssetGuid guid;
+        if (!readAssetGuid(*asset, assets, guid, "VideoPlayer.asset", issue)) {
+            return false;
+        }
+    }
+    hbn::VideoPlayer player;
+    if (!readString(values, "assetPath", player.assetPath, false, "VideoPlayer.assetPath", issue) ||
+        !readBool(values, "playOnAwake", player.playOnAwake, false, "VideoPlayer.playOnAwake",
+                  issue) ||
+        !readBool(values, "paused", player.paused, false, "VideoPlayer.paused", issue) ||
+        !readBool(values, "loop", player.loop, false, "VideoPlayer.loop", issue) ||
+        !readBool(values, "muted", player.muted, false, "VideoPlayer.muted", issue) ||
+        !readBool(values, "muteEmbeddedAudio", player.muteEmbeddedAudio, false,
+                  "VideoPlayer.muteEmbeddedAudio", issue) ||
+        !readFloat(values, "volume", player.volume, "VideoPlayer.volume", issue) ||
+        !readFloat(values, "playbackSpeed", player.playbackSpeed, "VideoPlayer.playbackSpeed",
+                   issue) ||
+        !readEnum(values, "renderMode", kVideoRenderModeNames, player.renderMode, false,
+                  "VideoPlayer.renderMode", issue) ||
+        !readEnum(values, "aspectMode", kVideoAspectModeNames, player.aspectMode, false,
+                  "VideoPlayer.aspectMode", issue) ||
+        !readBool(values, "doubleSided", player.doubleSided, false, "VideoPlayer.doubleSided",
+                  issue) ||
+        !readBool(values, "receiveScenePostProcess", player.receiveScenePostProcess, false,
+                  "VideoPlayer.receiveScenePostProcess", issue) ||
+        !readString(values, "subtitlePath", player.subtitlePath, false, "VideoPlayer.subtitlePath",
+                    issue) ||
+        !readBool(values, "subtitlesEnabled", player.subtitlesEnabled, false,
+                  "VideoPlayer.subtitlesEnabled", issue) ||
+        !readI32(values, "sortingLayer", player.sortingLayer, false, "VideoPlayer.sortingLayer",
+                 issue) ||
+        !readI32(values, "sortingOrder", player.sortingOrder, false, "VideoPlayer.sortingOrder",
+                 issue) ||
+        !readI32(values, "rendererPriority", player.rendererPriority, false,
+                 "VideoPlayer.rendererPriority", issue)) {
+        return false;
+    }
+    if (const JsonValue* surfaceSize = values.Find("surfaceSize")) {
+        if (!readVec2(*surfaceSize, "VideoPlayer.surfaceSize", player.surfaceSize, issue)) {
+            return false;
+        }
+    }
+    if (player.volume < 0.0F || player.volume > 1.0F || !(player.playbackSpeed > 0.0F)) {
+        setIssue(issue, "invalid_argument", "VideoPlayer volume/playbackSpeed is invalid");
+        return false;
+    }
+    return true;
+}
+
+bool setVideoPlayer(entt::registry& registry, const entt::entity entity, const JsonValue& values,
+                    const hbn::asset::AssetService* assets, Issue* issue) {
+    if (!validateVideoPlayer(values, assets, issue)) {
+        return false;
+    }
+    hbn::VideoPlayer& player = registry.get_or_emplace<hbn::VideoPlayer>(entity);
+    if (const JsonValue* asset = values.Find("asset")) {
+        static_cast<void>(readAssetGuid(*asset, assets, player.clip, "VideoPlayer.asset", issue));
+    }
+    static_cast<void>(
+        readString(values, "assetPath", player.assetPath, false, "VideoPlayer.assetPath", issue));
+    static_cast<void>(readBool(values, "playOnAwake", player.playOnAwake, false,
+                               "VideoPlayer.playOnAwake", issue));
+    static_cast<void>(
+        readBool(values, "paused", player.paused, false, "VideoPlayer.paused", issue));
+    static_cast<void>(readBool(values, "loop", player.loop, false, "VideoPlayer.loop", issue));
+    static_cast<void>(readBool(values, "muted", player.muted, false, "VideoPlayer.muted", issue));
+    static_cast<void>(readBool(values, "muteEmbeddedAudio", player.muteEmbeddedAudio, false,
+                               "VideoPlayer.muteEmbeddedAudio", issue));
+    static_cast<void>(readFloat(values, "volume", player.volume, "VideoPlayer.volume", issue));
+    static_cast<void>(readFloat(values, "playbackSpeed", player.playbackSpeed,
+                                "VideoPlayer.playbackSpeed", issue));
+    static_cast<void>(readEnum(values, "renderMode", kVideoRenderModeNames, player.renderMode,
+                               false, "VideoPlayer.renderMode", issue));
+    static_cast<void>(readEnum(values, "aspectMode", kVideoAspectModeNames, player.aspectMode,
+                               false, "VideoPlayer.aspectMode", issue));
+    if (const JsonValue* surfaceSize = values.Find("surfaceSize")) {
+        static_cast<void>(
+            readVec2(*surfaceSize, "VideoPlayer.surfaceSize", player.surfaceSize, issue));
+    }
+    static_cast<void>(readBool(values, "doubleSided", player.doubleSided, false,
+                               "VideoPlayer.doubleSided", issue));
+    static_cast<void>(readBool(values, "receiveScenePostProcess", player.receiveScenePostProcess,
+                               false, "VideoPlayer.receiveScenePostProcess", issue));
+    static_cast<void>(readString(values, "subtitlePath", player.subtitlePath, false,
+                                 "VideoPlayer.subtitlePath", issue));
+    static_cast<void>(readBool(values, "subtitlesEnabled", player.subtitlesEnabled, false,
+                               "VideoPlayer.subtitlesEnabled", issue));
+    static_cast<void>(readI32(values, "sortingLayer", player.sortingLayer, false,
+                              "VideoPlayer.sortingLayer", issue));
+    static_cast<void>(readI32(values, "sortingOrder", player.sortingOrder, false,
+                              "VideoPlayer.sortingOrder", issue));
+    static_cast<void>(readI32(values, "rendererPriority", player.rendererPriority, false,
+                              "VideoPlayer.rendererPriority", issue));
+    return true;
+}
+
+bool getVideoPlayer(const entt::registry& registry, const entt::entity entity, JsonValue& out,
+                    Issue* issue) {
+    const auto* player = registry.try_get<hbn::VideoPlayer>(entity);
+    if (player == nullptr) {
+        setIssue(issue, "not_found", "component not found: VideoPlayer");
+        return false;
+    }
+    out = makeObject();
+    addMember(out, "asset", assetGuidJson(player->clip));
+    addMember(out, "assetPath", makeString(player->assetPath));
+    addMember(out, "playOnAwake", makeBool(player->playOnAwake));
+    addMember(out, "paused", makeBool(player->paused));
+    addMember(out, "loop", makeBool(player->loop));
+    addMember(out, "muted", makeBool(player->muted));
+    addMember(out, "muteEmbeddedAudio", makeBool(player->muteEmbeddedAudio));
+    addMember(out, "volume", makeNumber(player->volume));
+    addMember(out, "playbackSpeed", makeNumber(player->playbackSpeed));
+    addMember(out, "renderMode", makeString(enumName(player->renderMode, kVideoRenderModeNames)));
+    addMember(out, "aspectMode", makeString(enumName(player->aspectMode, kVideoAspectModeNames)));
+    addMember(out, "surfaceSize", vec2Json(player->surfaceSize));
+    addMember(out, "doubleSided", makeBool(player->doubleSided));
+    addMember(out, "receiveScenePostProcess", makeBool(player->receiveScenePostProcess));
+    addMember(out, "subtitlePath", makeString(player->subtitlePath));
+    addMember(out, "subtitlesEnabled", makeBool(player->subtitlesEnabled));
+    addMember(out, "sortingLayer", makeNumber(player->sortingLayer));
+    addMember(out, "sortingOrder", makeNumber(player->sortingOrder));
+    addMember(out, "rendererPriority", makeNumber(player->rendererPriority));
     return true;
 }
 
@@ -1857,23 +4019,70 @@ bool getAnimationPlayer(const entt::registry& registry, const entt::entity entit
 bool validateVfxEmitter(const JsonValue& values, const hbn::asset::AssetService* assets,
                         Issue* issue) {
     (void)assets;
-    if (!validateFields(
-            values,
-            {"assetPath", "emissionRate", "lifetime", "startSpeed", "size", "color", "playing"},
-            "VfxEmitter", issue)) {
+    if (!validateFields(values,
+                        {"name",
+                         "assetPath",
+                         "emissionRate",
+                         "lifetime",
+                         "startSpeed",
+                         "gravity",
+                         "size",
+                         "duration",
+                         "looping",
+                         "maxParticles",
+                         "seed",
+                         "color",
+                         "softParticles",
+                         "softDistance",
+                         "unlit",
+                         "playing",
+                         "playOnAwake",
+                         "playRate",
+                         "gpuUseEffectDesc",
+                         "sortingLayer",
+                         "sortingOrder",
+                         "rendererPriority"},
+                        "VfxEmitter", issue)) {
         return false;
     }
-    std::string assetPath;
     hbn::vfx::VfxEmitter emitter;
-    if (!readString(values, "assetPath", assetPath, false, "VfxEmitter.assetPath", issue) ||
+    std::uint32_t maxParticles = emitter.effect.maxParticles;
+    if (!readString(values, "name", emitter.effect.name, false, "VfxEmitter.name", issue) ||
+        !readString(values, "assetPath", emitter.assetPath, false, "VfxEmitter.assetPath", issue) ||
         !readFloat(values, "emissionRate", emitter.effect.emissionRate, "VfxEmitter.emissionRate",
                    issue) ||
         !readFloat(values, "lifetime", emitter.effect.lifetime, "VfxEmitter.lifetime", issue) ||
         !readFloat(values, "startSpeed", emitter.effect.startSpeed, "VfxEmitter.startSpeed",
                    issue) ||
         !readFloat(values, "size", emitter.effect.size, "VfxEmitter.size", issue) ||
-        !readBool(values, "playing", emitter.playing, false, "VfxEmitter.playing", issue)) {
+        !readFloat(values, "duration", emitter.effect.duration, "VfxEmitter.duration", issue) ||
+        !readBool(values, "looping", emitter.effect.looping, false, "VfxEmitter.looping", issue) ||
+        !readU32(values, "maxParticles", maxParticles, false, "VfxEmitter.maxParticles", issue) ||
+        !readU32(values, "seed", emitter.effect.seed, false, "VfxEmitter.seed", issue) ||
+        !readBool(values, "softParticles", emitter.effect.softParticles, false,
+                  "VfxEmitter.softParticles", issue) ||
+        !readFloat(values, "softDistance", emitter.effect.softDistance, "VfxEmitter.softDistance",
+                   issue) ||
+        !readBool(values, "unlit", emitter.effect.unlit, false, "VfxEmitter.unlit", issue) ||
+        !readBool(values, "playing", emitter.playing, false, "VfxEmitter.playing", issue) ||
+        !readBool(values, "playOnAwake", emitter.playOnAwake, false, "VfxEmitter.playOnAwake",
+                  issue) ||
+        !readFloat(values, "playRate", emitter.playRate, "VfxEmitter.playRate", issue) ||
+        !readBool(values, "gpuUseEffectDesc", emitter.gpuUseEffectDesc, false,
+                  "VfxEmitter.gpuUseEffectDesc", issue) ||
+        !readI32(values, "sortingLayer", emitter.sortingLayer, false, "VfxEmitter.sortingLayer",
+                 issue) ||
+        !readI32(values, "sortingOrder", emitter.sortingOrder, false, "VfxEmitter.sortingOrder",
+                 issue) ||
+        !readI32(values, "rendererPriority", emitter.rendererPriority, false,
+                 "VfxEmitter.rendererPriority", issue)) {
         return false;
+    }
+    emitter.effect.maxParticles = maxParticles;
+    if (const JsonValue* gravity = values.Find("gravity")) {
+        if (!readVec3(*gravity, "VfxEmitter.gravity", emitter.effect.gravity, issue)) {
+            return false;
+        }
     }
     if (const JsonValue* color = values.Find("color")) {
         if (!readVec4(*color, "VfxEmitter.color", emitter.effect.color, issue)) {
@@ -1881,8 +4090,11 @@ bool validateVfxEmitter(const JsonValue& values, const hbn::asset::AssetService*
         }
     }
     if (emitter.effect.emissionRate < 0.0F || !(emitter.effect.lifetime > 0.0F) ||
-        emitter.effect.startSpeed < 0.0F || emitter.effect.size < 0.0F) {
-        setIssue(issue, "invalid_argument", "VfxEmitter emission/lifetime/speed/size is invalid");
+        emitter.effect.startSpeed < 0.0F || emitter.effect.size < 0.0F ||
+        !(emitter.effect.duration > 0.0F) || maxParticles == 0U ||
+        emitter.effect.softDistance < 0.0F || !(emitter.playRate >= 0.0F)) {
+        setIssue(issue, "invalid_argument",
+                 "VfxEmitter rate/lifetime/speed/size/duration/playRate is invalid");
         return false;
     }
     return true;
@@ -1895,6 +4107,8 @@ bool setVfxEmitter(entt::registry& registry, const entt::entity entity, const Js
     }
     hbn::vfx::VfxEmitter& emitter = registry.get_or_emplace<hbn::vfx::VfxEmitter>(entity);
     static_cast<void>(
+        readString(values, "name", emitter.effect.name, false, "VfxEmitter.name", issue));
+    static_cast<void>(
         readString(values, "assetPath", emitter.assetPath, false, "VfxEmitter.assetPath", issue));
     static_cast<void>(readFloat(values, "emissionRate", emitter.effect.emissionRate,
                                 "VfxEmitter.emissionRate", issue));
@@ -1903,11 +4117,40 @@ bool setVfxEmitter(entt::registry& registry, const entt::entity entity, const Js
     static_cast<void>(
         readFloat(values, "startSpeed", emitter.effect.startSpeed, "VfxEmitter.startSpeed", issue));
     static_cast<void>(readFloat(values, "size", emitter.effect.size, "VfxEmitter.size", issue));
+    static_cast<void>(
+        readFloat(values, "duration", emitter.effect.duration, "VfxEmitter.duration", issue));
+    static_cast<void>(
+        readBool(values, "looping", emitter.effect.looping, false, "VfxEmitter.looping", issue));
+    static_cast<void>(readU32(values, "maxParticles", emitter.effect.maxParticles, false,
+                              "VfxEmitter.maxParticles", issue));
+    static_cast<void>(
+        readU32(values, "seed", emitter.effect.seed, false, "VfxEmitter.seed", issue));
+    static_cast<void>(readBool(values, "softParticles", emitter.effect.softParticles, false,
+                               "VfxEmitter.softParticles", issue));
+    static_cast<void>(readFloat(values, "softDistance", emitter.effect.softDistance,
+                                "VfxEmitter.softDistance", issue));
+    static_cast<void>(
+        readBool(values, "unlit", emitter.effect.unlit, false, "VfxEmitter.unlit", issue));
+    if (const JsonValue* gravity = values.Find("gravity")) {
+        static_cast<void>(readVec3(*gravity, "VfxEmitter.gravity", emitter.effect.gravity, issue));
+    }
     if (const JsonValue* color = values.Find("color")) {
         static_cast<void>(readVec4(*color, "VfxEmitter.color", emitter.effect.color, issue));
     }
     static_cast<void>(
         readBool(values, "playing", emitter.playing, false, "VfxEmitter.playing", issue));
+    static_cast<void>(readBool(values, "playOnAwake", emitter.playOnAwake, false,
+                               "VfxEmitter.playOnAwake", issue));
+    static_cast<void>(
+        readFloat(values, "playRate", emitter.playRate, "VfxEmitter.playRate", issue));
+    static_cast<void>(readBool(values, "gpuUseEffectDesc", emitter.gpuUseEffectDesc, false,
+                               "VfxEmitter.gpuUseEffectDesc", issue));
+    static_cast<void>(readI32(values, "sortingLayer", emitter.sortingLayer, false,
+                              "VfxEmitter.sortingLayer", issue));
+    static_cast<void>(readI32(values, "sortingOrder", emitter.sortingOrder, false,
+                              "VfxEmitter.sortingOrder", issue));
+    static_cast<void>(readI32(values, "rendererPriority", emitter.rendererPriority, false,
+                              "VfxEmitter.rendererPriority", issue));
     return true;
 }
 
@@ -1919,13 +4162,28 @@ bool getVfxEmitter(const entt::registry& registry, const entt::entity entity, Js
         return false;
     }
     out = makeObject();
+    addMember(out, "name", makeString(emitter->effect.name));
     addMember(out, "assetPath", makeString(emitter->assetPath));
     addMember(out, "emissionRate", makeNumber(emitter->effect.emissionRate));
     addMember(out, "lifetime", makeNumber(emitter->effect.lifetime));
     addMember(out, "startSpeed", makeNumber(emitter->effect.startSpeed));
+    addMember(out, "gravity", vec3Json(emitter->effect.gravity));
     addMember(out, "size", makeNumber(emitter->effect.size));
+    addMember(out, "duration", makeNumber(emitter->effect.duration));
+    addMember(out, "looping", makeBool(emitter->effect.looping));
+    addMember(out, "maxParticles", makeNumber(emitter->effect.maxParticles));
+    addMember(out, "seed", makeNumber(emitter->effect.seed));
     addMember(out, "color", vec4Json(emitter->effect.color));
+    addMember(out, "softParticles", makeBool(emitter->effect.softParticles));
+    addMember(out, "softDistance", makeNumber(emitter->effect.softDistance));
+    addMember(out, "unlit", makeBool(emitter->effect.unlit));
     addMember(out, "playing", makeBool(emitter->playing));
+    addMember(out, "playOnAwake", makeBool(emitter->playOnAwake));
+    addMember(out, "playRate", makeNumber(emitter->playRate));
+    addMember(out, "gpuUseEffectDesc", makeBool(emitter->gpuUseEffectDesc));
+    addMember(out, "sortingLayer", makeNumber(emitter->sortingLayer));
+    addMember(out, "sortingOrder", makeNumber(emitter->sortingOrder));
+    addMember(out, "rendererPriority", makeNumber(emitter->rendererPriority));
     return true;
 }
 #endif
@@ -1988,6 +4246,38 @@ constexpr FieldSpec kSpriteRendererFields[] = {
     {"flipY", "bool"},         {"alphaClip", "bool"},     {"alphaCutoff", "number"},
     {"sortingLayer", "int32"}, {"sortingOrder", "int32"}, {"size", "vec2"},
     {"drawMode", "string"},    {"tileMode", "string"},    {"sortPoint", "string"}};
+constexpr FieldSpec kPlanarLightFields[] = {{"shape", "string"},
+                                            {"color", "vec4"},
+                                            {"intensity", "number"},
+                                            {"falloffIntensity", "number"},
+                                            {"falloffDistance", "number"},
+                                            {"pointInnerRadius", "number"},
+                                            {"pointOuterRadius", "number"},
+                                            {"pointInnerAngle", "number"},
+                                            {"pointOuterAngle", "number"},
+                                            {"shapePath", "vec2[]"},
+                                            {"cookie", "asset"},
+                                            {"blendStyle", "int32"},
+                                            {"lightOrder", "int32"},
+                                            {"overlapOperation", "string"},
+                                            {"useNormalMap", "bool"},
+                                            {"normalMapDistance", "number"},
+                                            {"shadowsEnabled", "bool"},
+                                            {"shadowIntensity", "number"},
+                                            {"shadowSoftness", "number"},
+                                            {"shadowSoftnessFalloff", "number"},
+                                            {"volumetricEnabled", "bool"},
+                                            {"volumeIntensity", "number"},
+                                            {"volumetricShadows", "bool"},
+                                            {"shadowVolumeIntensity", "number"},
+                                            {"targetSortingLayers", "int32[]"},
+                                            {"lightLayerMask", "uint16"},
+                                            {"enabled", "bool"}};
+constexpr FieldSpec kPlanarShadowCasterFields[] = {
+    {"sprite", "asset"},          {"shapePath", "vec2[]"}, {"alphaCutoff", "number"},
+    {"castsShadows", "bool"},     {"selfShadows", "bool"}, {"targetSortingLayers", "int32[]"},
+    {"lightLayerMask", "uint16"}, {"enabled", "bool"}};
+constexpr FieldSpec kPlanarLightSettingsFields[] = {{"styles", "object[]"}};
 constexpr FieldSpec kRigidBodyFields[] = {{"type", "string"},        {"motionType", "string"},
                                           {"mass", "number"},        {"drag", "number"},
                                           {"angularDrag", "number"}, {"useGravity", "bool"},
@@ -2001,18 +4291,103 @@ constexpr FieldSpec kCharacterControllerFields[] = {
     {"useGravity", "bool"}};
 constexpr FieldSpec kScriptFields[] = {
     {"className", "string"}, {"enabled", "bool"}, {"properties", "object[]"}};
-constexpr FieldSpec kAudioSourceFields[] = {
-    {"clip", "asset"},   {"bus", "string"},         {"volume", "number"},
-    {"pitch", "number"}, {"loop", "bool"},          {"playOnAwake", "bool"},
-    {"spatial", "bool"}, {"minDistance", "number"}, {"maxDistance", "number"}};
+constexpr FieldSpec kPrefabSourceFields[] = {
+    {"guid", "asset"}, {"sourceId", "entity"}, {"root", "bool"}};
+constexpr FieldSpec kAudioSourceFields[] = {{"clip", "asset"},
+                                            {"bus", "string"},
+                                            {"priority", "int32"},
+                                            {"volume", "number"},
+                                            {"pitch", "number"},
+                                            {"loop", "bool"},
+                                            {"playOnAwake", "bool"},
+                                            {"spatial", "bool"},
+                                            {"minDistance", "number"},
+                                            {"maxDistance", "number"},
+                                            {"rolloff", "string"},
+                                            {"occlusionEnabled", "bool"},
+                                            {"occlusionGain", "number"},
+                                            {"occlusionLowPassGain", "number"},
+                                            {"occlusionLowPassGainHighFrequency", "number"}};
+constexpr FieldSpec kAudioListenerFields[] = {{"enabled", "bool"}};
+constexpr FieldSpec kAudioReverbZoneFields[] = {{"halfExtents", "vec3"},
+                                                {"preset", "string"},
+                                                {"priority", "int32"},
+                                                {"transitionSeconds", "number"},
+                                                {"enabled", "bool"}};
 constexpr FieldSpec kAnimationPlayerFields[] = {
-    {"clips", "asset[]"}, {"clipIndex", "int32"}, {"speed", "number"},        {"time", "number"},
-    {"playing", "bool"},  {"loop", "bool"},       {"applyRootMotion", "bool"}};
+    {"clips", "asset[]"},   {"layers", "object[]"},     {"clipIndex", "int32"},
+    {"speed", "number"},    {"time", "number"},         {"fadeDuration", "number"},
+    {"fadeMode", "string"}, {"sequenceMode", "string"}, {"playing", "bool"},
+    {"loop", "bool"},       {"applyRootMotion", "bool"}};
+constexpr FieldSpec kAnimationBlendTreeFields[] = {
+    {"enabled", "bool"},      {"mode", "string"},           {"parameterX", "number"},
+    {"parameterY", "number"}, {"synchronizePhase", "bool"}, {"samples", "object[]"}};
+constexpr FieldSpec kAnimationLODFields[] = {
+    {"enabled", "bool"},           {"fullRateDistance", "number"}, {"halfRateDistance", "number"},
+    {"lowRateDistance", "number"}, {"cullDistance", "number"},     {"maxUpdateStride", "uint32"}};
+constexpr FieldSpec kAnimationRigFields[] = {{"bones", "object[]"}};
+constexpr FieldSpec kAnimationFootIKFields[] = {
+    {"enabled", "bool"},           {"left", "object"},
+    {"right", "object"},           {"useGroundQuery", "bool"},
+    {"groundLayerMask", "uint32"}, {"maxStepHeight", "number"},
+    {"footOffset", "number"},      {"hipOffset", "number"},
+    {"weight", "number"}};
+constexpr FieldSpec kAnimationHandIKFields[] = {
+    {"enabled", "bool"}, {"left", "object"}, {"right", "object"}, {"weight", "number"}};
+constexpr FieldSpec kAnimationLookAtIKFields[] = {
+    {"enabled", "bool"},         {"target", "object"},         {"bodyWeight", "number"},
+    {"headWeight", "number"},    {"eyesWeight", "number"},     {"clampWeight", "number"},
+    {"maxYawDegrees", "number"}, {"maxPitchDegrees", "number"}};
+constexpr FieldSpec kMorphWeightsFields[] = {{"weights", "number[]"}, {"targetNames", "string[]"}};
+constexpr FieldSpec kNavAgentFields[] = {
+    {"agentType", "uint32"},        {"radius", "number"},
+    {"height", "number"},           {"speed", "number"},
+    {"acceleration", "number"},     {"angularSpeed", "number"},
+    {"stoppingDistance", "number"}, {"areaMask", "uint32"},
+    {"avoidance", "string"},        {"enabled", "bool"},
+    {"destination", "vec3"},        {"destinationSet", "bool"}};
+constexpr FieldSpec kNavMeshVolumeFields[] = {
+    {"center", "vec3"},   {"extents", "vec3"},         {"agentType", "uint32"},
+    {"area", "uint32"},   {"includeLayers", "uint32"}, {"excludeLayers", "uint32"},
+    {"source", "string"}, {"enabled", "bool"}};
+constexpr FieldSpec kBehaviorTreeAgentFields[] = {{"asset", "asset"},
+                                                  {"tickInterval", "number"},
+                                                  {"enabled", "bool"},
+                                                  {"blackboard", "object[]"}};
+constexpr FieldSpec kTimelinePlayerConfigFields[] = {{"asset", "asset"},
+                                                     {"loop", "bool"},
+                                                     {"speed", "number"},
+                                                     {"bindings", "entity[]"},
+                                                     {"startTime", "number"}};
+constexpr FieldSpec kVideoPlayerFields[] = {{"asset", "asset"},
+                                            {"assetPath", "string"},
+                                            {"playOnAwake", "bool"},
+                                            {"paused", "bool"},
+                                            {"loop", "bool"},
+                                            {"muted", "bool"},
+                                            {"muteEmbeddedAudio", "bool"},
+                                            {"volume", "number"},
+                                            {"playbackSpeed", "number"},
+                                            {"renderMode", "string"},
+                                            {"aspectMode", "string"},
+                                            {"surfaceSize", "vec2"},
+                                            {"doubleSided", "bool"},
+                                            {"receiveScenePostProcess", "bool"},
+                                            {"subtitlePath", "string"},
+                                            {"subtitlesEnabled", "bool"},
+                                            {"sortingLayer", "int32"},
+                                            {"sortingOrder", "int32"},
+                                            {"rendererPriority", "int32"}};
 #if defined(HBN_EDITOR_HAS_VFX)
-constexpr FieldSpec kVfxEmitterFields[] = {{"assetPath", "string"}, {"emissionRate", "number"},
-                                           {"lifetime", "number"},  {"startSpeed", "number"},
-                                           {"size", "number"},      {"color", "vec4"},
-                                           {"playing", "bool"}};
+constexpr FieldSpec kVfxEmitterFields[] = {
+    {"name", "string"},           {"assetPath", "string"},    {"emissionRate", "number"},
+    {"lifetime", "number"},       {"startSpeed", "number"},   {"gravity", "vec3"},
+    {"size", "number"},           {"duration", "number"},     {"looping", "bool"},
+    {"maxParticles", "uint32"},   {"seed", "uint32"},         {"color", "vec4"},
+    {"softParticles", "bool"},    {"softDistance", "number"}, {"unlit", "bool"},
+    {"playing", "bool"},          {"playOnAwake", "bool"},    {"playRate", "number"},
+    {"gpuUseEffectDesc", "bool"}, {"sortingLayer", "int32"},  {"sortingOrder", "int32"},
+    {"rendererPriority", "int32"}};
 #endif
 
 const ComponentSpec kComponentSpecs[] = {
@@ -2022,6 +4397,10 @@ const ComponentSpec kComponentSpecs[] = {
     ComponentSpec{"Layer", true, std::span<const FieldSpec>(kLayerFields), &validateLayer,
                   &setLayer, &getLayer, &hasComponent<hbn::Layer>, &addDefaultComponent<hbn::Layer>,
                   &removeComponent<hbn::Layer>},
+    ComponentSpec{"PrefabSource", true, std::span<const FieldSpec>(kPrefabSourceFields),
+                  &validatePrefabSource, &setPrefabSource, &getPrefabSource,
+                  &hasComponent<hbn::PrefabSource>, &addDefaultComponent<hbn::PrefabSource>,
+                  &removeComponent<hbn::PrefabSource>},
     ComponentSpec{"Disabled", true, std::span<const FieldSpec>(kDisabledFields), &validateDisabled,
                   &setDisabled, &getDisabled, &hasComponent<hbn::Disabled>,
                   &addDefaultComponent<hbn::Disabled>, &removeComponent<hbn::Disabled>},
@@ -2043,6 +4422,20 @@ const ComponentSpec kComponentSpecs[] = {
                   &validateSpriteRenderer, &setSpriteRenderer, &getSpriteRenderer,
                   &hasComponent<hbn::SpriteRenderer>, &addDefaultComponent<hbn::SpriteRenderer>,
                   &removeComponent<hbn::SpriteRenderer>},
+    ComponentSpec{"PlanarLight", true, std::span<const FieldSpec>(kPlanarLightFields),
+                  &validatePlanarLight, &setPlanarLight, &getPlanarLight,
+                  &hasComponent<hbn::PlanarLight>, &addDefaultComponent<hbn::PlanarLight>,
+                  &removeComponent<hbn::PlanarLight>},
+    ComponentSpec{"PlanarShadowCaster", true, std::span<const FieldSpec>(kPlanarShadowCasterFields),
+                  &validatePlanarShadowCaster, &setPlanarShadowCaster, &getPlanarShadowCaster,
+                  &hasComponent<hbn::PlanarShadowCaster>,
+                  &addDefaultComponent<hbn::PlanarShadowCaster>,
+                  &removeComponent<hbn::PlanarShadowCaster>},
+    ComponentSpec{
+        "PlanarLightSettings", true, std::span<const FieldSpec>(kPlanarLightSettingsFields),
+        &validatePlanarLightSettings, &setPlanarLightSettings, &getPlanarLightSettings,
+        &hasComponent<hbn::PlanarLightSettings>, &addDefaultComponent<hbn::PlanarLightSettings>,
+        &removeComponent<hbn::PlanarLightSettings>},
     ComponentSpec{"RigidBody", true, std::span<const FieldSpec>(kRigidBodyFields),
                   &validateRigidBody, &setRigidBody, &getRigidBody, &hasComponent<hbn::RigidBody>,
                   &addDefaultComponent<hbn::RigidBody>, &removeComponent<hbn::RigidBody>},
@@ -2061,10 +4454,69 @@ const ComponentSpec kComponentSpecs[] = {
                   &validateAudioSource, &setAudioSource, &getAudioSource,
                   &hasComponent<hbn::AudioSource>, &addDefaultComponent<hbn::AudioSource>,
                   &removeComponent<hbn::AudioSource>},
+    ComponentSpec{"AudioListener", true, std::span<const FieldSpec>(kAudioListenerFields),
+                  &validateAudioListener, &setAudioListener, &getAudioListener,
+                  &hasComponent<hbn::AudioListener>, &addDefaultComponent<hbn::AudioListener>,
+                  &removeComponent<hbn::AudioListener>},
+    ComponentSpec{"AudioReverbZone", true, std::span<const FieldSpec>(kAudioReverbZoneFields),
+                  &validateAudioReverbZone, &setAudioReverbZone, &getAudioReverbZone,
+                  &hasComponent<hbn::AudioReverbZone>, &addDefaultComponent<hbn::AudioReverbZone>,
+                  &removeComponent<hbn::AudioReverbZone>},
     ComponentSpec{"AnimationPlayer", true, std::span<const FieldSpec>(kAnimationPlayerFields),
                   &validateAnimationPlayer, &setAnimationPlayer, &getAnimationPlayer,
                   &hasComponent<hbn::AnimationPlayer>, &addDefaultComponent<hbn::AnimationPlayer>,
                   &removeComponent<hbn::AnimationPlayer>},
+    ComponentSpec{"AnimationBlendTree", true, std::span<const FieldSpec>(kAnimationBlendTreeFields),
+                  &validateAnimationBlendTree, &setAnimationBlendTree, &getAnimationBlendTree,
+                  &hasComponent<hbn::AnimationBlendTree>,
+                  &addDefaultComponent<hbn::AnimationBlendTree>,
+                  &removeComponent<hbn::AnimationBlendTree>},
+    ComponentSpec{"AnimationLOD", true, std::span<const FieldSpec>(kAnimationLODFields),
+                  &validateAnimationLOD, &setAnimationLOD, &getAnimationLOD,
+                  &hasComponent<hbn::AnimationLOD>, &addDefaultComponent<hbn::AnimationLOD>,
+                  &removeComponent<hbn::AnimationLOD>},
+    ComponentSpec{"AnimationRig", true, std::span<const FieldSpec>(kAnimationRigFields),
+                  &validateAnimationRig, &setAnimationRig, &getAnimationRig,
+                  &hasComponent<hbn::AnimationRig>, &addDefaultComponent<hbn::AnimationRig>,
+                  &removeComponent<hbn::AnimationRig>},
+    ComponentSpec{"AnimationFootIK", true, std::span<const FieldSpec>(kAnimationFootIKFields),
+                  &validateAnimationFootIK, &setAnimationFootIK, &getAnimationFootIK,
+                  &hasComponent<hbn::AnimationFootIK>, &addDefaultComponent<hbn::AnimationFootIK>,
+                  &removeComponent<hbn::AnimationFootIK>},
+    ComponentSpec{"AnimationHandIK", true, std::span<const FieldSpec>(kAnimationHandIKFields),
+                  &validateAnimationHandIK, &setAnimationHandIK, &getAnimationHandIK,
+                  &hasComponent<hbn::AnimationHandIK>, &addDefaultComponent<hbn::AnimationHandIK>,
+                  &removeComponent<hbn::AnimationHandIK>},
+    ComponentSpec{"AnimationLookAtIK", true, std::span<const FieldSpec>(kAnimationLookAtIKFields),
+                  &validateAnimationLookAtIK, &setAnimationLookAtIK, &getAnimationLookAtIK,
+                  &hasComponent<hbn::AnimationLookAtIK>,
+                  &addDefaultComponent<hbn::AnimationLookAtIK>,
+                  &removeComponent<hbn::AnimationLookAtIK>},
+    ComponentSpec{"MorphWeights", true, std::span<const FieldSpec>(kMorphWeightsFields),
+                  &validateMorphWeights, &setMorphWeights, &getMorphWeights,
+                  &hasComponent<hbn::MorphWeights>, &addDefaultComponent<hbn::MorphWeights>,
+                  &removeComponent<hbn::MorphWeights>},
+    ComponentSpec{"NavAgent", true, std::span<const FieldSpec>(kNavAgentFields), &validateNavAgent,
+                  &setNavAgent, &getNavAgent, &hasComponent<hbn::NavAgent>,
+                  &addDefaultComponent<hbn::NavAgent>, &removeComponent<hbn::NavAgent>},
+    ComponentSpec{"NavMeshVolume", true, std::span<const FieldSpec>(kNavMeshVolumeFields),
+                  &validateNavMeshVolume, &setNavMeshVolume, &getNavMeshVolume,
+                  &hasComponent<hbn::NavMeshVolume>, &addDefaultComponent<hbn::NavMeshVolume>,
+                  &removeComponent<hbn::NavMeshVolume>},
+    ComponentSpec{"BehaviorTreeAgent", true, std::span<const FieldSpec>(kBehaviorTreeAgentFields),
+                  &validateBehaviorTreeAgent, &setBehaviorTreeAgent, &getBehaviorTreeAgent,
+                  &hasComponent<hbn::BehaviorTreeAgent>,
+                  &addDefaultComponent<hbn::BehaviorTreeAgent>,
+                  &removeComponent<hbn::BehaviorTreeAgent>},
+    ComponentSpec{
+        "TimelinePlayerConfig", true, std::span<const FieldSpec>(kTimelinePlayerConfigFields),
+        &validateTimelinePlayerConfig, &setTimelinePlayerConfig, &getTimelinePlayerConfig,
+        &hasComponent<hbn::TimelinePlayerConfig>, &addDefaultComponent<hbn::TimelinePlayerConfig>,
+        &removeComponent<hbn::TimelinePlayerConfig>},
+    ComponentSpec{"VideoPlayer", true, std::span<const FieldSpec>(kVideoPlayerFields),
+                  &validateVideoPlayer, &setVideoPlayer, &getVideoPlayer,
+                  &hasComponent<hbn::VideoPlayer>, &addDefaultComponent<hbn::VideoPlayer>,
+                  &removeComponent<hbn::VideoPlayer>},
 #if defined(HBN_EDITOR_HAS_VFX)
     ComponentSpec{"VfxEmitter", true, std::span<const FieldSpec>(kVfxEmitterFields),
                   &validateVfxEmitter, &setVfxEmitter, &getVfxEmitter,
@@ -2398,7 +4850,21 @@ void copyKnownComponents(const entt::registry& sourceRegistry, const entt::entit
     copyComponent<hbn::CharacterController>(sourceRegistry, source, targetRegistry, target);
     copyComponent<hbn::Script>(sourceRegistry, source, targetRegistry, target);
     copyComponent<hbn::AudioSource>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AudioListener>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AudioReverbZone>(sourceRegistry, source, targetRegistry, target);
     copyComponent<hbn::AnimationPlayer>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AnimationBlendTree>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AnimationLOD>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AnimationRig>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AnimationFootIK>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AnimationHandIK>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::AnimationLookAtIK>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::MorphWeights>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::NavAgent>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::NavMeshVolume>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::BehaviorTreeAgent>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::TimelinePlayerConfig>(sourceRegistry, source, targetRegistry, target);
+    copyComponent<hbn::VideoPlayer>(sourceRegistry, source, targetRegistry, target);
     copyComponent<hbn::PrefabSource>(sourceRegistry, source, targetRegistry, target);
 #if defined(HBN_EDITOR_HAS_VFX)
     copyComponent<hbn::vfx::VfxEmitter>(sourceRegistry, source, targetRegistry, target);
@@ -3308,6 +5774,27 @@ CommandResult EditorCommandService::execute(const std::string_view command,
     setIssue(&issue, "unknown_command", "unknown command: " + std::string(command));
     return failure(command, issue);
 #endif
+}
+
+std::vector<EditorCommandInfo> EditorCommandService::commands() const {
+    return {
+        {"schema", "describe command and component schema", false},
+        {"entity.create", "create an entity", true},
+        {"entity.destroy", "destroy an entity", true},
+        {"entity.duplicate", "duplicate an entity", true},
+        {"entity.reparent", "change an entity parent", true},
+        {"entity.rename", "rename an entity", true},
+        {"entity.transform", "edit entity transform", true},
+        {"entity.enable", "enable or disable an entity", true},
+        {"entity.get", "read an entity", false},
+        {"entity.list", "list entities", false},
+        {"component.schema", "describe a component", false},
+        {"component.list", "list entity components", false},
+        {"component.get", "read an entity component", false},
+        {"component.set", "edit an entity component", true},
+        {"component.add", "add an entity component", true},
+        {"component.remove", "remove an entity component", true},
+    };
 }
 
 std::string EditorCommandService::schemaJson() const {

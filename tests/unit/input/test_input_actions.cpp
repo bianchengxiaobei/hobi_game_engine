@@ -4,6 +4,7 @@
 
 #include <hbn/input/input.hpp>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <span>
@@ -64,6 +65,7 @@ TEST_CASE("input action asset loads actions bindings and schemes") {
     std::string error;
     hbn::InputActionAsset asset = loadFixture(&error);
     CHECK(error.empty());
+    CHECK(asset.name() == "hbn-input-test");
 
     const std::vector<hbn::InputActionInfo> actions = asset.actions();
     REQUIRE(actions.size() == 8);
@@ -115,6 +117,7 @@ TEST_CASE("input default action asset loads with stable ids") {
     std::string error;
     hbn::InputActionAsset asset;
     REQUIRE_MESSAGE(hbn::InputActionAsset::loadFromDefault(asset, &error), error);
+    CHECK(asset.name() == "hbn-default");
     CHECK(asset.actions().size() == 11);
     CHECK(asset.bindings().size() == 30);
     CHECK(asset.schemes().size() == 2);
@@ -517,6 +520,259 @@ TEST_CASE("input service queues action events and suppresses gameplay under UI c
     service.shutdown();
 }
 
+TEST_CASE("input service switches action maps and enables them") {
+    hbn::InputService service;
+    hbn::InputConfig config;
+    config.enableInHeadless = true;
+    config.backends.rawInput = false;
+    config.backends.xinput = false;
+    config.backends.hid = false;
+
+    std::string error;
+    REQUIRE_MESSAGE(service.initialize(config, nullptr, &error), error);
+    CHECK(service.currentActionMap() == "Player");
+
+    const hbn::InputActionHandle submitHandle = service.findAction("Submit");
+    REQUIRE(static_cast<bool>(submitHandle));
+    CHECK_FALSE(service.action(submitHandle).available);
+
+    REQUIRE(service.switchActionMap("UI"));
+    CHECK(service.currentActionMap() == "UI");
+    CHECK(service.action(submitHandle).available);
+    CHECK_FALSE(service.action("Move").available);
+
+    REQUIRE(service.switchActionMap("player"));
+    CHECK(service.currentActionMap() == "Player");
+    CHECK(service.action("Move").available);
+    CHECK_FALSE(service.action(submitHandle).available);
+    CHECK_FALSE(service.switchActionMap("Missing"));
+    CHECK(service.currentActionMap() == "Player");
+
+    REQUIRE(service.setActionMapEnabled("Player", false));
+    CHECK(service.currentActionMap().empty());
+    CHECK_FALSE(service.action("Move").available);
+    REQUIRE(service.setActionMapEnabled("Player", true));
+    CHECK(service.currentActionMap() == "Player");
+    CHECK(service.action("Move").available);
+
+    service.shutdown();
+}
+
+TEST_CASE("input service applies control scheme binding filters") {
+    hbn::InputService service;
+    hbn::InputConfig config;
+    config.enableInHeadless = true;
+    config.backends.rawInput = false;
+    config.backends.xinput = false;
+    config.backends.hid = false;
+
+    std::string error;
+    REQUIRE_MESSAGE(service.initialize(config, nullptr, &error), error);
+
+    REQUIRE(service.setControlScheme("Keyboard&Mouse"));
+    REQUIRE(service.injectKey('w', true));
+    service.update(1.0 / 60.0);
+    CHECK(service.axis2D("Move").y == doctest::Approx(1.0f));
+    REQUIRE(service.injectKey('w', false));
+    service.update(1.0 / 60.0);
+
+    REQUIRE(service.setControlScheme("Gamepad"));
+    REQUIRE(service.injectKey('w', true));
+    service.update(1.0 / 60.0);
+    CHECK(service.axis2D("Move").y == doctest::Approx(0.0f));
+    REQUIRE(service.injectKey('w', false));
+    service.update(1.0 / 60.0);
+
+    REQUIRE(service.setControlScheme("Keyboard&Mouse"));
+    REQUIRE(service.injectKey('w', true));
+    service.update(1.0 / 60.0);
+    CHECK(service.axis2D("Move").y == doctest::Approx(1.0f));
+    REQUIRE(service.injectKey('w', false));
+    service.update(1.0 / 60.0);
+
+    CHECK_FALSE(service.setControlScheme("Missing"));
+
+    service.shutdown();
+}
+
+TEST_CASE("input service routes gamepads to independent local players") {
+    hbn::InputService service;
+    hbn::InputConfig config;
+    config.enableInHeadless = true;
+    config.backends.rawInput = false;
+    config.backends.xinput = false;
+    config.backends.hid = false;
+    config.localPlayers = 2;
+
+    std::string error;
+    REQUIRE_MESSAGE(service.initialize(config, nullptr, &error), error);
+    CHECK(service.localPlayerCount() == 2);
+    CHECK(service.findAction("Move", 1));
+    CHECK(service.action("Move", 1).available);
+    CHECK(service.currentActionMap(1) == "Player");
+    CHECK(service.gamepad(0).available);
+    CHECK(service.gamepad(1).available);
+
+    const std::size_t south = static_cast<std::size_t>(hbn::InputGamepadButton::South);
+    hbn::InputGamepadState first;
+    first.available = true;
+    first.down[south] = true;
+    REQUIRE(service.injectGamepadState(first, 0));
+    service.update(1.0 / 60.0);
+    CHECK(service.button("Jump", 0));
+    CHECK_FALSE(service.button("Jump", 1));
+
+    hbn::InputGamepadState second;
+    second.available = true;
+    second.down[south] = true;
+    REQUIRE(service.injectGamepadState(second, 1));
+    service.update(1.0 / 60.0);
+    CHECK(service.button("Jump", 0));
+    CHECK(service.button("Jump", 1));
+
+    first.down[south] = false;
+    REQUIRE(service.injectGamepadState(first, 0));
+    service.update(1.0 / 60.0);
+    CHECK_FALSE(service.button("Jump", 0));
+    CHECK(service.button("Jump", 1));
+
+    second.down[south] = false;
+    REQUIRE(service.injectGamepadState(second, 1));
+    service.update(1.0 / 60.0);
+    CHECK_FALSE(service.button("Jump", 0));
+    CHECK_FALSE(service.button("Jump", 1));
+
+    CHECK(service.switchActionMap("UI", 1));
+    CHECK(service.currentActionMap(1) == "UI");
+    CHECK(service.currentActionMap(0) == "Player");
+    CHECK(service.switchActionMap("Player", 1));
+    CHECK_FALSE(service.findAction("Missing", 2));
+    CHECK_FALSE(service.setActionMapEnabled("Player", true, 2));
+
+    service.shutdown();
+}
+TEST_CASE("input service applies persistent button injections") {
+    hbn::InputService service;
+    hbn::InputConfig config;
+    config.enableInHeadless = true;
+    config.backends.rawInput = false;
+    config.backends.xinput = false;
+    config.backends.hid = false;
+
+    std::string error;
+    REQUIRE_MESSAGE(service.initialize(config, nullptr, &error), error);
+
+    hbn::InputInjection jump;
+    jump.action = "Jump";
+    jump.hasValue = true;
+    jump.value = 1.0f;
+    service.queueInjection(jump);
+    service.update(1.0 / 60.0);
+    const hbn::InputActionState jumpDown = service.action("Jump");
+    CHECK(jumpDown.available);
+    CHECK(jumpDown.pressed);
+    CHECK(jumpDown.held);
+    CHECK_FALSE(jumpDown.released);
+    CHECK(jumpDown.value == doctest::Approx(1.0f));
+    CHECK(service.snapshot().jumpPressed);
+    CHECK(service.snapshot().jumpHeld);
+
+    service.update(1.0 / 60.0);
+    CHECK_FALSE(service.action("Jump").pressed);
+    CHECK(service.action("Jump").held);
+    CHECK(service.snapshot().jumpHeld);
+
+    service.queueInjection(jump);
+    service.update(1.0 / 60.0);
+    CHECK_FALSE(service.action("Jump").pressed);
+    CHECK(service.action("Jump").held);
+
+    jump.value = 0.0f;
+    service.queueInjection(jump);
+    service.update(1.0 / 60.0);
+    const hbn::InputActionState jumpUp = service.action("Jump");
+    CHECK_FALSE(jumpUp.held);
+    CHECK(jumpUp.released);
+    CHECK(jumpUp.value == doctest::Approx(0.0f));
+    CHECK(service.snapshot().jumpReleased);
+
+    service.update(1.0 / 60.0);
+    CHECK_FALSE(service.action("Jump").released);
+
+    hbn::InputInjection fire;
+    fire.action = "Fire";
+    fire.hasButton = true;
+    fire.button = true;
+    service.queueInjection(fire);
+    service.update(1.0 / 60.0);
+    const hbn::InputActionState fireDown = service.action("Fire");
+    CHECK(fireDown.pressed);
+    CHECK(fireDown.held);
+    CHECK(fireDown.value == doctest::Approx(1.0f));
+
+    fire.button = false;
+    service.queueInjection(fire);
+    service.update(1.0 / 60.0);
+    CHECK(service.action("Fire").released);
+    CHECK_FALSE(service.action("Fire").held);
+
+    service.shutdown();
+}
+
+TEST_CASE("input service injects axes in batches and ignores unknown players") {
+    hbn::InputService service;
+    hbn::InputConfig config;
+    config.enableInHeadless = true;
+    config.backends.rawInput = false;
+    config.backends.xinput = false;
+    config.backends.hid = false;
+
+    std::string error;
+    REQUIRE_MESSAGE(service.initialize(config, nullptr, &error), error);
+
+    std::array<hbn::InputInjection, 2> batch;
+    batch[0].action = "Move";
+    batch[0].hasAxis = true;
+    batch[0].axis = hbn::InputVector2{0.0f, 1.0f};
+    batch[1].action = "Jump";
+    batch[1].hasButton = true;
+    batch[1].button = true;
+    service.queueInjection(std::span<const hbn::InputInjection>(batch));
+    service.update(1.0 / 60.0);
+    CHECK(service.axis2D("Move").y == doctest::Approx(1.0f));
+    CHECK(service.action("Jump").held);
+
+    service.update(1.0 / 60.0);
+    CHECK(service.axis2D("Move").y == doctest::Approx(1.0f));
+    CHECK_FALSE(service.action("Jump").pressed);
+    CHECK(service.action("Jump").held);
+
+    batch[0].axis = hbn::InputVector2{};
+    batch[1].button = false;
+    service.queueInjection(std::span<const hbn::InputInjection>(batch));
+    service.update(1.0 / 60.0);
+    CHECK(service.axis2D("Move").y == doctest::Approx(0.0f));
+    CHECK(service.action("Jump").released);
+
+    hbn::InputInjection unknown;
+    unknown.action = "NoSuchAction";
+    unknown.hasButton = true;
+    unknown.button = true;
+    service.queueInjection(unknown);
+    service.update(1.0 / 60.0);
+
+    hbn::InputInjection otherPlayer;
+    otherPlayer.player = 1;
+    otherPlayer.action = "Jump";
+    otherPlayer.hasButton = true;
+    otherPlayer.button = true;
+    service.queueInjection(otherPlayer);
+    service.update(1.0 / 60.0);
+    CHECK_FALSE(service.action("Jump").held);
+
+    service.shutdown();
+}
+
 TEST_CASE("input service loads configured action asset path") {
     hbn::InputService service;
     hbn::InputConfig config;
@@ -671,4 +927,97 @@ TEST_CASE("input action asset reports validation warnings without failing") {
     CHECK(hasIssue(report, "action.unbound", hbn::InputValidationIssue::Severity::Warning));
     CHECK(hasIssue(report, "scheme.binding_group.missing",
                    hbn::InputValidationIssue::Severity::Warning));
+}
+
+TEST_CASE("input service rebinds saves reloads and resets overrides") {
+    const std::filesystem::path overrides =
+        std::filesystem::temp_directory_path() / "hbn_input_rebind_overrides.bindings.json";
+    removeFile(overrides);
+
+    hbn::InputConfig config;
+    config.enableInHeadless = true;
+    config.bindingOverridesPath = overrides.string();
+
+    hbn::InputService service;
+    std::string error;
+    REQUIRE(service.initialize(config, nullptr, &error));
+
+    const std::vector<hbn::InputBindingInfo> jumpBindings = service.bindings("Jump");
+    const hbn::InputBindingInfo* keyboardJump = findBinding(jumpBindings, "<Keyboard>/space");
+    REQUIRE(keyboardJump != nullptr);
+
+    hbn::InputRebindRequest request;
+    request.action = "Jump";
+    request.bindingId = keyboardJump->id;
+    REQUIRE(service.startRebind(request, &error));
+    CHECK(service.pollRebind().status == hbn::InputRebindStatus::Waiting);
+
+    REQUIRE(service.injectKey('w', true));
+    service.update(1.0 / 60.0);
+    const hbn::InputRebindResult rebound = service.pollRebind();
+    CHECK(rebound.status == hbn::InputRebindStatus::Completed);
+    CHECK(rebound.action == "Jump");
+    CHECK(rebound.path == "<Keyboard>/w");
+    CHECK(!rebound.conflicts.empty());
+
+    REQUIRE(service.startRebind(request, &error));
+    service.cancelRebind();
+    CHECK(service.pollRebind().status == hbn::InputRebindStatus::Canceled);
+
+    REQUIRE(service.saveBindingOverrides(&error));
+    CHECK(std::filesystem::is_regular_file(overrides));
+
+    service.shutdown();
+    hbn::InputService reloaded;
+    REQUIRE(reloaded.initialize(config, nullptr, &error));
+    REQUIRE(reloaded.loadBindingOverrides(&error));
+    const std::vector<hbn::InputBindingInfo> persistedBindings = reloaded.bindings("Jump");
+    const hbn::InputBindingInfo* persisted = findBinding(persistedBindings, "<Keyboard>/space");
+    REQUIRE(persisted != nullptr);
+    CHECK(persisted->path == "<Keyboard>/w");
+
+    REQUIRE(reloaded.resetAllBindings(&error));
+    CHECK(findBinding(reloaded.bindings("Jump"), "<Keyboard>/space") != nullptr);
+    reloaded.shutdown();
+    removeFile(overrides);
+}
+
+TEST_CASE("input service records saves loads and replays low-level trace") {
+    hbn::InputConfig config;
+    config.enableInHeadless = true;
+    config.backends.rawInput = false;
+    config.backends.xinput = false;
+    config.backends.hid = false;
+
+    hbn::InputService service;
+    std::string error;
+    REQUIRE_MESSAGE(service.initialize(config, nullptr, &error), error);
+    REQUIRE(service.startInputTrace(&error));
+    CHECK(service.inputTraceInfo().recording);
+
+    REQUIRE(service.injectKey(' ', true));
+    service.update(1.0 / 60.0);
+    const hbn::InputTraceInfo recorded = service.inputTraceInfo();
+    CHECK(recorded.events > 0);
+    CHECK(recorded.bytes > 0);
+    service.stopInputTrace();
+    CHECK_FALSE(service.inputTraceInfo().recording);
+
+    const std::filesystem::path trace =
+        std::filesystem::temp_directory_path() / "hbn_input_trace_test.hbntrace";
+    REQUIRE_MESSAGE(service.saveInputTrace(trace.string(), &error), error);
+    CHECK(std::filesystem::is_regular_file(trace));
+
+    REQUIRE(service.injectKey(' ', false));
+    service.update(1.0 / 60.0);
+    CHECK_FALSE(service.button("Jump"));
+
+    REQUIRE_MESSAGE(service.loadInputTrace(trace.string(), &error), error);
+    CHECK(service.inputTraceInfo().events > 0);
+    REQUIRE_MESSAGE(service.replayInputTrace(1.0, &error), error);
+    service.update(1.0 / 60.0);
+    CHECK(service.button("Jump"));
+
+    service.shutdown();
+    removeFile(trace);
 }

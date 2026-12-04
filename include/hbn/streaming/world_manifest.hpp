@@ -25,6 +25,8 @@ struct WorldSettingsRefs {
     std::string postProcess;
     std::string shadow;
     std::string volumetricFog;
+    // Optional settings-only .hbnwater used as defaults for cell water sidecars.
+    std::string water;
 };
 
 struct WorldStreamingSettings {
@@ -77,7 +79,7 @@ std::string serializeWorldManifest(const WorldManifest& manifest);
 // Binary cache used by the bake tool. It stores the same manifest fields
 // without Parcel JSON; the JSON format remains the source of truth.
 inline constexpr char kWorldManifestBinaryMagic[4] = {'H', 'B', 'W', 'M'};
-inline constexpr std::uint16_t kWorldManifestBinaryVersion = 2;
+inline constexpr std::uint16_t kWorldManifestBinaryVersion = 3;
 std::vector<std::byte> serializeWorldManifestBinary(const WorldManifest& manifest);
 bool parseWorldManifestBinary(std::span<const std::byte> bytes, WorldManifest& out,
                               std::string* error = nullptr);

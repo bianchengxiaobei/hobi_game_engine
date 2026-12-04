@@ -23,6 +23,9 @@ enum class ComponentType : std::uint32_t {
     Collider2D = 9,
     Joint2D = 10,
     WheeledVehicle2D = 11,
+    PlanarLight = 33,
+    PlanarShadowCaster = 34,
+    PlanarLightSettings = 35,
 };
 
 int componentHas(hbn::World& world, std::uint64_t entity, ComponentType type);

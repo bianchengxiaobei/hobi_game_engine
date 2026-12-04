@@ -13,9 +13,10 @@ namespace hbn::editor {
 // Current .spritesheet source schema. Version 1 files have no shape arrays,
 // version 2 added outline/physicsShape, version 3 added secondary textures,
 // version 4 added per-sprite bones, version 5 added atlas settings, version 6
-// added the atlas cook mode, and version 7 adds the CPU skin lattice. Older
-// versions remain readable; saving always writes the current version.
-inline constexpr std::uint32_t kSpriteSheetFormatVersion = 7;
+// added the atlas cook mode, version 7 adds the CPU skin lattice, and version 8
+// adds disconnected physics shape arrays. Older versions remain readable;
+// saving always writes the current version.
+inline constexpr std::uint32_t kSpriteSheetFormatVersion = 8;
 inline constexpr std::size_t kMaxSpriteShapePoints = 4096;
 inline constexpr std::size_t kMaxSpriteSecondaryTextures = 8;
 inline constexpr std::size_t kMaxSpriteBones = 256;
@@ -156,7 +157,10 @@ struct SpriteSheetEntry {
     // Empty means "not authored"; physicsShape also accepts an empty fallback
     // rectangle when a planar sprite collider is baked.
     std::vector<Vec2> outline;
+    // Primary contour retained for older files; physicsShapes, when non-empty,
+    // is the authoritative set of disconnected collision contours.
     std::vector<Vec2> physicsShape;
+    std::vector<std::vector<Vec2>> physicsShapes;
     // Optional per-sprite skeleton. Bone ids and names are unique within the
     // entry; parentId is empty for roots.
     std::vector<SpriteBone> bones;
@@ -243,6 +247,8 @@ struct SpriteSheetDocument {
     bool setOutline(std::string_view id, std::vector<Vec2> points, std::string* error = nullptr);
     bool setPhysicsShape(std::string_view id, std::vector<Vec2> points,
                          std::string* error = nullptr);
+    bool setPhysicsShapes(std::string_view id, std::vector<std::vector<Vec2>> shapes,
+                          std::string* error = nullptr);
     bool setAlignment(std::string_view id, SpriteAlignment alignment, std::string* error = nullptr);
 
     bool sliceGridByCellSize(float cellWidth, float cellHeight, std::string namePrefix = "sprite",
@@ -256,9 +262,9 @@ struct SpriteSheetDocument {
 // .spritesheet text format. Version 1 files (without a version field) remain
 // readable; version 2 adds normalized outline/physicsShape point arrays,
 // version 3 adds secondary textures, version 4 adds per-sprite bones,
-// version 5 adds atlas settings, version 6 adds atlas.mode, and version 7 adds
-// the per-sprite skin lattice. Unknown fields are ignored for backward
-// compatibility.
+// version 5 adds atlas settings, version 6 adds atlas.mode, version 7 adds
+// the per-sprite skin lattice, and version 8 adds physicsShapes. Unknown fields
+// are ignored for backward compatibility.
 bool loadSpriteSheetJson(std::string_view json, SpriteSheetDocument& document,
                          std::string* error = nullptr);
 bool saveSpriteSheetJson(const SpriteSheetDocument& document, std::string& out, bool pretty = true,

@@ -1,5 +1,6 @@
 #include <hbn/app/frame_loop.hpp>
 
+#include <cmath>
 #include <cstdio>
 #include <string_view>
 #include <vector>
@@ -94,6 +95,32 @@ int main() {
             return 11;
         }
     }
+
+    hbn::World inputWorld;
+    hbn::app::FrameLoop inputLoop(inputWorld);
+    hbn::app::FrameLoopConfig inputConfig;
+    inputConfig.headless = true;
+    inputConfig.requireInput = true;
+    inputConfig.input.enableInHeadless = true;
+    if (!inputLoop.initialize(inputConfig, &error)) {
+        std::fprintf(stderr, "frame loop headless input init failed: %s\n", error.c_str());
+        return 12;
+    }
+    if (!inputLoop.input().initialized() || !inputLoop.input().injectKey('w', true)) {
+        std::fprintf(stderr, "frame loop headless input unavailable\n");
+        return 13;
+    }
+    if (!inputLoop.step(1.0 / 60.0)) {
+        std::fprintf(stderr, "frame loop headless input step failed\n");
+        return 14;
+    }
+    if (!inputLoop.inputSnapshot().available ||
+        std::fabs(inputLoop.inputSnapshot().move.y - 1.0f) > 0.01f ||
+        !inputLoop.input().keyDown(hbn::InputKey::W)) {
+        std::fprintf(stderr, "frame loop headless input was not sampled\n");
+        return 15;
+    }
+    inputLoop.shutdown();
 
     std::puts("frame loop smoke: ok");
     return 0;

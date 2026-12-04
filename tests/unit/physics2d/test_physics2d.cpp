@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -358,6 +359,39 @@ TEST_CASE("physics2d layer matrix filters collisions and updates filters") {
     CHECK(ground.valid());
 }
 
+TEST_CASE("physics2d overlap circle queries bodies with filters") {
+    hbn::World world;
+    const hbn::PersistentId first = createBox(world, {0.0F, 0.0F}, false, {1.0F, 1.0F});
+    const hbn::PersistentId second = createBox(world, {2.0F, 0.0F}, false, {1.0F, 1.0F}, 1);
+    world.endFrame();
+
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+
+    std::vector<hbn::PersistentId> targets;
+    REQUIRE(physics.overlapCircle({0.0F, 0.0F}, 0.75F, 0xffffffffU, {}, targets, 8U));
+    REQUIRE(targets.size() == 1U);
+    CHECK(targets[0] == first);
+
+    REQUIRE(physics.overlapCircle({1.0F, 0.0F}, 2.0F, 0xffffffffU, {}, targets, 8U));
+    CHECK(std::find(targets.begin(), targets.end(), first) != targets.end());
+    CHECK(std::find(targets.begin(), targets.end(), second) != targets.end());
+
+    REQUIRE(physics.overlapCircle({1.0F, 0.0F}, 2.0F, 0xffffffffU, first, targets, 8U));
+    REQUIRE(targets.size() == 1U);
+    CHECK(targets[0] == second);
+
+    REQUIRE(physics.overlapCircle({1.0F, 0.0F}, 2.0F, 1U << 1U, {}, targets, 8U));
+    REQUIRE(targets.size() == 1U);
+    CHECK(targets[0] == second);
+
+    REQUIRE(physics.overlapCircle({1.0F, 0.0F}, 2.0F, 0xffffffffU, {}, targets, 1U));
+    CHECK(targets.size() == 1U);
+    CHECK_FALSE(physics.overlapCircle({0.0F, 0.0F}, 0.0F, 0xffffffffU, {}, targets, 8U));
+}
+
 TEST_CASE("physics2d polygon collision and distance joint") {
 
     hbn::World world;
@@ -387,6 +421,17 @@ TEST_CASE("physics2d polygon collision and distance joint") {
     const float jointDistance = distance2D(position(world, anchor), position(world, joined));
     CHECK(jointDistance > 1.8F);
     CHECK(jointDistance < 2.2F);
+    CHECK(physics.stats().joints == 1);
+
+    auto& joint = world.registry().get<hbn::Joint2D>(world.lookup(joined));
+    joint.length = 3.0F;
+    for (int frame = 0; frame < 120; ++frame) {
+        REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    }
+    const float updatedDistance =
+        distance2D(position(world, anchor), position(world, joined));
+    CHECK(updatedDistance > 2.8F);
+    CHECK(updatedDistance < 3.2F);
     CHECK(physics.stats().joints == 1);
     CHECK(platform.valid());
 }
@@ -582,6 +627,20 @@ TEST_CASE("physics2d wheel joint drives a dynamic wheel") {
     CHECK(std::fabs(transform->rotation.z) > 0.1F);
     CHECK(std::fabs(transform->position.x - 1.0F) < 0.2F);
     CHECK(std::fabs(transform->position.y - 3.0F) < 0.3F);
+
+    float angular = 0.0F;
+    REQUIRE(physics.tryAngularVelocity(wheel, angular));
+    CHECK(angular < -1.5F);
+    REQUIRE(physics.setJointMotor(joint, true, 1.0F, 100.0F));
+    REQUIRE(physics.setJointLimits(joint, true, -0.5F, 0.5F));
+    for (int frame = 0; frame < 60; ++frame) {
+        REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    }
+    REQUIRE(physics.tryAngularVelocity(wheel, angular));
+    CHECK(angular > -1.5F);
+    CHECK(angular < -0.5F);
+    CHECK_FALSE(physics.setJointMotor(hbn::PersistentId(999), true, 1.0F, 1.0F));
+    CHECK_FALSE(physics.setJointLimits(hbn::PersistentId(999), true, 0.0F, 1.0F));
     CHECK(physics.destroyJoint(joint));
 }
 
@@ -672,10 +731,219 @@ TEST_CASE("physics2d vehicle component assembles and removes wheel joints") {
     REQUIRE(transform != nullptr);
     CHECK(std::fabs(transform->rotation.z) > 0.1F);
 
+    float angular = 0.0F;
+    REQUIRE(physics.tryAngularVelocity(wheel, angular));
+    auto& vehicle = world.registry().get<hbn::WheeledVehicle2D>(world.lookup(chassis));
+    vehicle.motorSpeed = -2.0F;
+    for (int frame = 0; frame < 60; ++frame) {
+        REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    }
+    REQUIRE(physics.tryAngularVelocity(wheel, angular));
+    CHECK(angular < -0.1F);
+    CHECK(physics.stats().joints == 1);
+
     world.registry().remove<hbn::WheeledVehicle2D>(world.lookup(chassis));
     REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
     CHECK_FALSE(physics.hasVehicle(chassis));
     CHECK(physics.stats().joints == 0);
+}
+
+TEST_CASE("physics2d angular velocity and torque drive dynamic bodies") {
+    hbn::World world;
+    const hbn::PersistentId bodyId = createBox(world, {0.0F, 10.0F}, true, {1.0F, 1.0F});
+    world.endFrame();
+    world.registry().get<hbn::RigidBody2D>(world.lookup(bodyId)).gravityScale = 0.0F;
+
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.setAngularVelocity(bodyId, 2.0F));
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+
+    float angular = 0.0F;
+    REQUIRE(physics.tryAngularVelocity(bodyId, angular));
+    CHECK(angular == doctest::Approx(2.0F).epsilon(0.01));
+    CHECK(physics.angularVelocity(bodyId) == doctest::Approx(2.0F).epsilon(0.01));
+
+    REQUIRE(physics.addAngularImpulse(bodyId, 1.0F));
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.tryAngularVelocity(bodyId, angular));
+    CHECK(angular > 2.0F);
+
+    const float beforeTorque = angular;
+    REQUIRE(physics.addTorque(bodyId, 1.0F));
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.tryAngularVelocity(bodyId, angular));
+    CHECK(angular > beforeTorque);
+    CHECK_FALSE(physics.addTorque(hbn::PersistentId(999), 1.0F));
+    CHECK_FALSE(physics.setAngularVelocity(bodyId, std::numeric_limits<float>::infinity()));
+}
+
+TEST_CASE("physics2d force and impulse at world point create torque") {
+    hbn::World world;
+    const hbn::PersistentId bodyId = createBox(world, {0.0F, 10.0F}, true, {1.0F, 1.0F});
+    world.endFrame();
+    world.registry().get<hbn::RigidBody2D>(world.lookup(bodyId)).gravityScale = 0.0F;
+
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.applyForce(bodyId, {1.0F, 0.0F}, {0.5F, 10.5F}));
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    float angular = 0.0F;
+    REQUIRE(physics.tryAngularVelocity(bodyId, angular));
+    CHECK(std::fabs(angular) > 1.0e-4F);
+
+    const float beforeImpulse = angular;
+    REQUIRE(physics.applyLinearImpulse(bodyId, {-1.0F, 0.0F}, {0.5F, 10.5F}));
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.tryAngularVelocity(bodyId, angular));
+    CHECK(angular > beforeImpulse);
+    CHECK_FALSE(physics.applyForce(hbn::PersistentId(999), {1.0F, 0.0F}, {}));
+}
+
+TEST_CASE("physics2d body settings update in place preserves velocity") {
+    hbn::World world;
+    const hbn::PersistentId bodyId = createBox(world, {0.0F, 10.0F}, true, {1.0F, 1.0F});
+    world.endFrame();
+
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.setLinearVelocity(bodyId, {2.0F, 0.0F}));
+    REQUIRE(physics.setAngularVelocity(bodyId, 1.0F));
+
+    auto& body = world.registry().get<hbn::RigidBody2D>(world.lookup(bodyId));
+    body.mass = 2.0F;
+    body.gravityScale = 0.0F;
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+
+    hbn::Vec2 velocity;
+    REQUIRE(physics.linearVelocity(bodyId, velocity));
+    CHECK(velocity.x == doctest::Approx(2.0F));
+    CHECK(velocity.y == doctest::Approx(0.0F).epsilon(0.01));
+    float angular = 0.0F;
+    REQUIRE(physics.tryAngularVelocity(bodyId, angular));
+    CHECK(angular == doctest::Approx(1.0F).epsilon(0.01));
+
+    body.fixedRotation = true;
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.tryAngularVelocity(bodyId, angular));
+    CHECK(angular == doctest::Approx(0.0F).epsilon(0.01));
+
+    CHECK_FALSE(physics.isContinuous(bodyId));
+    body.continuous = true;
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    CHECK(physics.isContinuous(bodyId));
+    body.continuous = false;
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    CHECK_FALSE(physics.isContinuous(bodyId));
+    CHECK_FALSE(physics.isContinuous(hbn::PersistentId(999)));
+}
+
+TEST_CASE("physics2d global continuous collision toggles at runtime") {
+    hbn::physics2d::Physics2DConfig config;
+    config.enableContinuous = false;
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize(config, &error), error);
+    CHECK_FALSE(physics.continuousCollision());
+    CHECK(physics.setContinuousCollision(true));
+    CHECK(physics.continuousCollision());
+    CHECK(physics.setContinuousCollision(false));
+    CHECK_FALSE(physics.continuousCollision());
+
+    hbn::physics2d::Physics2DWorld uninitialized;
+    CHECK_FALSE(uninitialized.continuousCollision());
+    CHECK_FALSE(uninitialized.setContinuousCollision(true));
+}
+
+TEST_CASE("physics2d debug shapes expose fixture geometry") {
+    hbn::World world;
+    const hbn::PersistentId box =
+        createBox(world, {2.0F, 3.0F}, false, {1.0F, 0.5F}, 0, 0xffffffffU, true);
+    const hbn::PersistentId circle = createCircle(world, {-2.0F, 1.0F}, true, 0.75F);
+    world.endFrame();
+
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+
+    const auto shapes = physics.debugShapes();
+    REQUIRE(shapes.size() == 2U);
+    const auto boxShape =
+        std::find_if(shapes.begin(), shapes.end(), [box](const auto& shape) {
+            return shape.owner == box;
+        });
+    REQUIRE(boxShape != shapes.end());
+    CHECK(boxShape->kind == hbn::physics2d::Physics2DShapeKind::Polygon);
+    CHECK(boxShape->sensor);
+    REQUIRE(boxShape->points.size() == 4U);
+    CHECK(boxShape->center.x == doctest::Approx(2.0F));
+    CHECK(boxShape->center.y == doctest::Approx(3.0F));
+
+    const auto circleShape =
+        std::find_if(shapes.begin(), shapes.end(), [circle](const auto& shape) {
+            return shape.owner == circle;
+        });
+    REQUIRE(circleShape != shapes.end());
+    CHECK(circleShape->kind == hbn::physics2d::Physics2DShapeKind::Circle);
+    CHECK_FALSE(circleShape->sensor);
+    CHECK(circleShape->radius == doctest::Approx(0.75F));
+    CHECK(circleShape->center.x == doctest::Approx(-2.0F));
+    CHECK(circleShape->center.y == doctest::Approx(1.0F).epsilon(0.05));
+}
+
+TEST_CASE("physics2d world gravity updates at runtime") {
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    CHECK(physics.gravity().x == doctest::Approx(0.0F));
+    CHECK(physics.gravity().y == doctest::Approx(-9.81F));
+    REQUIRE(physics.setGravity({1.5F, -3.0F}));
+    CHECK(physics.gravity().x == doctest::Approx(1.5F));
+    CHECK(physics.gravity().y == doctest::Approx(-3.0F));
+    CHECK_FALSE(physics.setGravity({std::numeric_limits<float>::infinity(), 0.0F}));
+    CHECK(physics.gravity().x == doctest::Approx(1.5F));
+
+    hbn::physics2d::Physics2DWorld uninitialized;
+    CHECK(uninitialized.gravity() == hbn::Vec2{});
+    CHECK_FALSE(uninitialized.setGravity({0.0F, -1.0F}));
+}
+
+TEST_CASE("physics2d motion type update reuses body") {
+    hbn::World world;
+    const hbn::PersistentId bodyId = createBox(world, {0.0F, 10.0F}, true, {1.0F, 1.0F});
+    world.endFrame();
+    world.registry().get<hbn::RigidBody2D>(world.lookup(bodyId)).gravityScale = 0.0F;
+
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    REQUIRE(physics.setLinearVelocity(bodyId, {2.0F, 0.0F}));
+
+    auto& body = world.registry().get<hbn::RigidBody2D>(world.lookup(bodyId));
+    body.motionType = hbn::MotionType::Kinematic;
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    CHECK(physics.stats().dynamicBodies == 0);
+    CHECK(physics.stats().kinematicBodies == 1);
+    hbn::Vec2 velocity;
+    REQUIRE(physics.linearVelocity(bodyId, velocity));
+    CHECK(velocity.x == doctest::Approx(2.0F).epsilon(0.01));
+    const auto* transform = world.registry().try_get<hbn::LocalTransform>(world.lookup(bodyId));
+    REQUIRE(transform != nullptr);
+    CHECK(transform->position.x > 0.0F);
+
+    body.motionType = hbn::MotionType::Static;
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    CHECK(physics.stats().dynamicBodies == 0);
+    CHECK(physics.stats().kinematicBodies == 0);
+    CHECK(physics.stats().staticBodies == 1);
 }
 
 TEST_CASE("physics2d collider shape update preserves body velocity") {
@@ -730,6 +998,35 @@ TEST_CASE("physics2d mesh update preserves body velocity") {
     hbn::Vec2 velocity;
     REQUIRE(physics.linearVelocity(bodyId, velocity));
     CHECK(velocity.x == doctest::Approx(2.0F));
+}
+
+TEST_CASE("physics2d keeps disconnected sprite mesh contours separate") {
+    hbn::World world;
+    world.commands().create({}, [&world](const entt::entity entity) {
+        hbn::LocalTransform transform;
+        transform.position = {0.0F, 0.0F, 0.0F};
+        world.registry().emplace<hbn::LocalTransform>(entity, transform);
+        hbn::RigidBody2D body;
+        body.motionType = hbn::MotionType::Dynamic;
+        world.registry().emplace<hbn::RigidBody2D>(entity, body);
+        hbn::Collider2D collider;
+        collider.shape = hbn::Collider2DShape::Sprite;
+        world.registry().emplace<hbn::Collider2D>(entity, collider);
+        hbn::MeshCollision mesh;
+        mesh.vertices = {
+            {-1.0F, -1.0F, 0.0F}, {0.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {-1.0F, 0.0F, 0.0F},
+            {0.1F, 0.1F, 0.0F},   {1.0F, 0.1F, 0.0F},  {1.0F, 1.0F, 0.0F},  {0.1F, 1.0F, 0.0F}};
+        mesh.indices = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+        world.registry().emplace<hbn::MeshCollision>(entity, std::move(mesh));
+    });
+    world.endFrame();
+
+    hbn::physics2d::Physics2DWorld physics;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize({}, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    CHECK(physics.stats().bodies == 1);
+    CHECK(physics.stats().shapes == 2);
 }
 
 TEST_CASE("physics2d uses baked sprite mesh when no collider component is present") {

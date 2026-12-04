@@ -243,6 +243,9 @@ class SandboxHostSession {
             if (!chunk.hasValue()) {
                 return Result<IpcFrame>::failure(chunk.error());
             }
+            if (chunk.value().empty()) {
+                return Result<IpcFrame>::failure("sandbox child output closed");
+            }
             const Result<void> appended = frames_.append(std::span<const std::byte>(chunk.value()));
             if (!appended.hasValue()) {
                 return Result<IpcFrame>::failure(appended.error());

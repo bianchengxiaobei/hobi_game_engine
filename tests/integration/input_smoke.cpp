@@ -110,6 +110,32 @@ int main() {
         return 1;
     }
 
+    hbn::InputMouseState mouse = input.mouse();
+    mouse.down[static_cast<std::size_t>(hbn::InputMouseButton::Left)] = true;
+    if (!input.injectMouseState(mouse)) {
+        std::fprintf(stderr, "input smoke: mouse injection unavailable\n");
+        return 1;
+    }
+    input.update(1.0 / 60.0);
+    snapshot = input.snapshot();
+    if (!snapshot.firePressed || !snapshot.fireHeld || !input.mouse().available ||
+        !input.mouse().down[static_cast<std::size_t>(hbn::InputMouseButton::Left)]) {
+        std::fprintf(stderr, "input smoke: fire press not observed\n");
+        return 1;
+    }
+
+    mouse.down[static_cast<std::size_t>(hbn::InputMouseButton::Left)] = false;
+    if (!input.injectMouseState(mouse)) {
+        std::fprintf(stderr, "input smoke: mouse release injection unavailable\n");
+        return 1;
+    }
+    input.update(1.0 / 60.0);
+    snapshot = input.snapshot();
+    if (!snapshot.fireReleased || snapshot.fireHeld) {
+        std::fprintf(stderr, "input smoke: fire release not observed\n");
+        return 1;
+    }
+
     input.shutdown();
     platform.shutdown();
     std::puts("input smoke: ok");

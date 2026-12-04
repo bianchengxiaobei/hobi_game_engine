@@ -26,6 +26,8 @@ namespace {
 std::atomic<LogLevel> g_level{LogLevel::Info};
 std::mutex g_sinkMutex;
 LogSink g_sink;
+std::map<LogSinkId, LogSink> g_sinks;
+LogSinkId g_nextSinkId = 1;
 
 std::mutex g_loggerMutex;
 std::shared_ptr<spdlog::sinks::sink> g_consoleSink;
@@ -183,19 +185,48 @@ void setSink(LogSink sink) {
     g_sink = std::move(sink);
 }
 
+LogSinkId addSink(LogSink sink) {
+    if (!sink) {
+        return 0;
+    }
+    std::lock_guard lock(g_sinkMutex);
+    const LogSinkId id = g_nextSinkId++;
+    g_sinks.emplace(id, std::move(sink));
+    return id;
+}
+
+void removeSink(LogSinkId id) {
+    if (id == 0) {
+        return;
+    }
+    std::lock_guard lock(g_sinkMutex);
+    g_sinks.erase(id);
+}
+
 void write(LogLevel level, std::string_view category, std::string_view message) noexcept {
     if (!enabled(level, category)) {
         return;
     }
 
+    std::vector<LogSink> sinks;
     LogSink sink;
     try {
         std::lock_guard lock(g_sinkMutex);
+        sinks.reserve(g_sinks.size());
+        for (const auto& entry : g_sinks) {
+            sinks.push_back(entry.second);
+        }
         sink = g_sink;
     } catch (...) {
         return;
     }
     const LogRecord record{level, category, message};
+    for (const LogSink& additional : sinks) {
+        try {
+            additional(record);
+        } catch (...) {
+        }
+    }
     if (sink) {
         try {
             sink(record);

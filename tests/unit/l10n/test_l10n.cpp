@@ -38,6 +38,20 @@ constexpr std::string_view kJapaneseTable = R"json({
 
 } // namespace
 
+TEST_CASE("package manifest exposes its default locale") {
+    std::string locale;
+    std::string error;
+    REQUIRE(hbn::l10n::parsePackageDefaultLocale(
+        R"json({"locale":{"default":"en","available":["zh-Hans","en"]}})json", locale, &error));
+    CHECK(error.empty());
+    CHECK(locale == "en");
+
+    CHECK_FALSE(hbn::l10n::parsePackageDefaultLocale(
+        R"json({"locale":{"available":["en"]}})json", locale, &error));
+    CHECK_FALSE(error.empty());
+    CHECK(locale == "en");
+}
+
 TEST_CASE("catalog parses default locale and metadata") {
     hbn::l10n::Catalog catalog;
     std::string error;

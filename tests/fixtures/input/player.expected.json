@@ -1,0 +1,9 @@
+{
+  "name": "hbn-input-test",
+  "actions": 8,
+  "bindings": 20,
+  "schemes": 2,
+  "hasMove": true,
+  "hasJump": true,
+  "hasFire": true
+}

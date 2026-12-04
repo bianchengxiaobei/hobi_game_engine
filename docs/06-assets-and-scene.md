@@ -2,6 +2,9 @@
 
 > 后 Beta 资产管线（导入设置/依赖图/运行时变体/`.hbnmaterial` 材质源/自动 LOD）的
 > 需求、schema、任务与验收见 `docs/44-asset-pipeline.md`（D050/D051）。
+> P2 渲染现代化新增 `.hbnvt`（VT 页表/页 blob）、`.hbnrt`（RenderTarget）与
+> `CameraOutput`（scene metadata v9）；需求与 schema 见
+> `docs/50-rendering-modernization.md`，落地时补入本文。
 
 ## 1. Parcel 使用范围
 
@@ -44,6 +47,11 @@ AssetService (主线程 Update 预算 2-4ms)
 实现状态（2026-11-24）：`hbn_asset::AssetService` 已封装 Parcel 初始化、package
 创建、异步 load、优先级、帧预算、manifest 查询、句柄 generation/slot、RawFile
 字节读取、损坏 bundle 失败路径与泄漏报告；无 Parcel 时提供 stub。
+2026-12-03 增加 `AssetConfig.playMode = EditorSimulate`（`simulateRoot`/`simulateManifest`）
+与 `AssetService::reloadManifest()`：EditorSimulate reload 先重扫 loose cooked GUID 索引，
+新增 `.prca` + manifest 条目可直接加载；Package 模式保持仅 reload manifest。
+`RenderAssetRegistry::reloadTexture/Material/Sprite` 可用新 handle 覆盖已注册数据，保持
+image/material index 与 stable id，递增 revision；失败保留旧数据。
 
 `hbn::asset::RenderAssetRegistry` 已实现 Parcel Mesh/Texture/Material 到
 `hbg::render::RenderScene` 的注册：TextureAsset 的完整 mip chain 物化后交给
@@ -98,7 +106,7 @@ x 向右、y 向下），末点自动连回首点。Sprite Editor 提供 Outline
 
 Secondary Textures（2026-12-01）：`.spritesheet` v3 增加文档级
 `secondaryTextures` 数组，最多 8 项，每项为 shader property 名与项目内纹理路径；
-`_MainTex` 保留，`_AlphaTex` 为内置 alpha mask，名字必须唯一。Parcel `SpriteAsset` v5 把同样条目
+`_MainTex` 保留，`_AlphaTex` 为内置 alpha mask，名字必须唯一。Parcel `SpriteAsset` v6 把同样条目
 cook 为 `{name, texture GUID}` 并纳入依赖；`RenderAssetRegistry` 将纹理注册为
 scene image，`SpriteView::secondaryTextures` 暴露 name/GUID/imageIndex/slot/valid。
 内置 unlit sprite pass 已绑定 8 个 slot：`_AlphaTex` 固定 slot 0，其 R 通道在
@@ -111,17 +119,17 @@ sprite rect 左上角，子骨骼相对父骨骼 head 并随父旋转；`rotatio
 顺时针角度。加载/保存会校验重复 id/name、缺失父级、父子环和非正 length。
 `computeSpriteBonePoses` 将局部骨骼解析为 sprite-local head/tail 姿态；Sprite Editor
 提供 Bones 面板、画布骨骼绘制、拖拽 head、右键删除叶节点和 Undo/Redo。
-`SpriteBoneDataProvider`（id `bones`）按 sprite id 读写骨骼。Parcel importer v5
-把 bones 和 skin 一起 cook 到 `SpriteAsset` v5；v1-v6 `.spritesheet` 仍可读取，
+`SpriteBoneDataProvider`（id `bones`）按 sprite id 读写骨骼。Parcel importer v6
+把 bones、skin 和 physicsShapes 一起 cook 到 `SpriteAsset` v6；v1-v8 `.spritesheet` 仍可读取，
 缺少 `bones`/`skin` 时按空数组/静态 sprite 处理。
 
-Sprite Skin（2026-12-02）：`.spritesheet` v7 为每个 sprite 增加可选 `skin`：
+Sprite Skin（2026-12-02）：`.spritesheet` v7 为每个 sprite 增加可选 `skin`；v8 再增加 `physicsShapes`：
 `columns`/`rows`（各 1-16 cell）和 `(columns+1)*(rows+1)` 个控制点，控制点按
 top-left 行主序，每点 1-4 个 `{bone, weight}`，权重和为 1。Parcel `SpriteAsset`
-v5 保存 bones + skin；Hobi `SpriteView` 暴露 `bones`/`skin`，
+v6 保存 bones、skin 和 physics_shapes；Hobi `SpriteView` 暴露 `bones`/`skin`/`physicsShapes`，
 `SpriteResolveSystem` 用 `SkinBinding.joints` 的 Name 优先匹配 bone name/id，
 以 asset rest bones 作为 bind pose 在 CPU 上变形最终 quad。无 skin、无匹配
-joint 或权重无效时保持静态 sprite；物理仍使用 rest `physicsShape`。编辑器
+joint 或权重无效时保持静态 sprite；物理仍使用 rest 物理轮廓。编辑器
 Skin 面板提供 columns/rows、Auto weight 和 Clear，并随 Undo/Apply/Revert 保存。
 
 Sprite Atlas（2026-12-01）：`.spritesheet` v6 增加 `atlas.mode`（`none`/
@@ -129,7 +137,7 @@ Sprite Atlas（2026-12-01）：`.spritesheet` v6 增加 `atlas.mode`（`none`/
 排序的 shelf 算法把当前 sheet 的 sprite rect 确定性排入一页或多页，输出每页
 尺寸和 sprite 的 page-pixel rect。Sprite Editor 提供 Atlas 模式、Pack 和分页
 rect 预览；`SpriteAtlasDataProvider`（id `atlas`）暴露 settings/layout 并支持重算。
-Parcel importer v5 在 `none` 时保持原 sheet texture；在 `single`/`multi` 时生成
+Parcel importer v6 在 `none` 时保持原 sheet texture；在 `single`/`multi` 时生成
 RGBA8 page `TextureAsset`，把每个 `SpriteAsset.texture/rect` 指向 page 和
 page-pixel rect，并写 `source_texture/source_rect/atlas_page`。page texture 作为
 sheet 子资产进入依赖，原 sheet texture 不再作为运行时依赖；Hobi 的 UV 仍由
@@ -139,7 +147,7 @@ sheet 子资产进入依赖，原 sheet texture 不再作为运行时依赖；Ho
 `docs/26-sprite-pipeline.md`。
 
 默认 Sprite 源资产（2026-12-01）：编辑器 `Create Sprite` 菜单在 `--source-root`
-下生成 128×128 未压缩 TGA 与同名 `.spritesheet` v7。Square/Circle/Capsule/
+下生成 128×128 未压缩 TGA 与同名 `.spritesheet` v8。Square/Circle/Capsule/
 Hexagon Flat-Top 使用对应的归一化 outline/physicsShape；9-Sliced 使用 16px
 四边 border；Static/Dynamic Sprite 分别复用矩形/圆形数据模板；Sprite Mask 使用
 圆形遮罩纹理且不写 physics shape。文件名冲突时追加数字后缀，已有资产不被覆盖。
@@ -149,7 +157,7 @@ Sprite 的 2D 物理组件和 Sprite Mask 运行时遮罩已由后续 S4A/S4B �
 物理接入（2026-12-01）：Jolt 5.6 没有独立 2D collider，因此采用“平面 MeshShape”
 方案。实体同时具有 `SpriteRenderer` 和 `ColliderShape::Mesh` 时，
 `SpriteResolveSystem` 用共享 `hbn::scene::buildSpriteCollisionMesh` 将
-`SpriteView::physicsShape`（空形状回退为整张 sprite 矩形）三角化为局部 XY
+`SpriteView::physicsShapes`（缺失时回退 `physicsShape`，再回退整张 sprite 矩形）三角化为局部 XY
 平面、`z=0` 的 `MeshCollision`，`doubleSided=true`；顶点按 pivot、目标 `size` 和
 flipX/flipY 对齐渲染 quad。物理侧继续使用 Jolt `MeshShape`，从而让多边形碰撞体
 与 Sprite 渲染几何共享同一套局部坐标和 Transform。该方案是 planar collision；
@@ -366,6 +374,12 @@ profile；引用存在但资产缺失、类型不匹配或映射校验失败时�
 `Parent`/`Children`/Skin 关节/Joint connected/WheeledVehicle chassis/Ragdoll bones，保留名称/变换/全部场景组件，并写入
 `PrefabSource{guid, sourceId, root}`。`Prefab::encode/decode` 以 HBPF v2 头保存/恢复根 ID、GUID、场景子集和嵌套 `PrefabSource` 表；编辑器资产浏览器会扫描 assets root 下的 `.hbnprefab` 并以 `PrefabAsset` 拖入场景。`Prefab::world` 暴露 staging World 供编辑器独立 Prefab World 编辑，保存时直接编码 staging；`applyInstanceOverrides`/`revertInstanceOverrides` 对已有属性做实例到模板/模板到实例的复制（根节点摆放变换保留给实例），并同步支持组件增删与实例子实体增删 Apply 到模板；`rebuildInstance` 可从模板完整重建实例并保留父级/摆放；嵌套实例在 HBPF 保存/加载和实例化时保留来源；编辑器 `Refresh nested` 按 GUID 扫描 assets root 并重建顶层嵌套实例；`PrefabSource` 作为 HBNS 元数据随场景保存/加载，嵌套实例属性覆盖可按层级匹配 Apply/Revert；`instantiateDeferred` 通过目标 World 的 `CommandBuffer` 排队创建/组件/父子关系，调用方在 EndFrame flush；目标父节点与根局部变换由调用方指定；100 个实例
 的稳定性和 ID 唯一性已测试。场景内 `PrefabSource` 已随 HBNS 元数据保存/加载；嵌套实例的属性覆盖也能 Apply/Revert 到外层模板，嵌套内部结构调整后置。
+
+C# 侧（2026-12-04）：`Prefab.Exists(address)` 只查资产；`Prefab.Instantiate` 由
+`hbn::session::ScriptRuntimeBindings` 注入的 `AssetService` 读取 raw `.hbnprefab`，
+`Prefab::decode` 后调用 `instantiateDeferred`，返回根实体，子实体与 `PrefabSource`
+在 `EndFrame` 后可见。未注入 `AssetService`、资产缺失或字节损坏时返回 `Entity(0)`，
+不修改目标 World；C# 不维护独立 Prefab 解析器或缓存。
 
 ## 9. 错误处理
 

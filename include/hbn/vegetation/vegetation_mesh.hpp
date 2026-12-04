@@ -19,6 +19,12 @@ struct VegetationPrototype {
     std::vector<std::uint32_t> indices;
     // Empty falls back to the render system default material.
     asset::AssetGuid material{};
+    // Empty falls back to VegetationRenderConfig::lodDistances. The instanced
+    // path applies these per-species thresholds to each instance.
+    std::vector<float> lodDistances;
+    // Multipliers applied to the render system's global wind settings.
+    float windStrengthScale = 1.0f;
+    float windSpeedScale = 1.0f;
 };
 
 // Indexed by [layer][species]. Missing or empty entries are reported as an
@@ -40,5 +46,11 @@ bool buildVegetationChunkMesh(const VegetationChunk& chunk,
                               const VegetationPrototypeTable& prototypes, std::uint32_t lod,
                               std::uint32_t instanceStride, VegetationChunkMesh& out,
                               std::string* error = nullptr);
+
+// Produces a prototype mesh for an instanced LOD. LOD 0 keeps all triangles;
+// LOD n keeps every 1 << n triangles deterministically. The output keeps the
+// source material and vertex buffer, only indices are decimated.
+bool buildVegetationPrototypeLod(const VegetationPrototype& prototype, std::uint32_t lod,
+                                 VegetationPrototype& out, std::string* error = nullptr);
 
 } // namespace hbn::vegetation

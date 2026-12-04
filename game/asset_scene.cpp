@@ -1,4 +1,5 @@
 #include "asset_scene.hpp"
+#include <hbn/animation/animation.hpp>
 #include <hbn/core/log.hpp>
 #include <hbn/core/profile.hpp>
 #include <hbn/render/ecs_bridge.hpp>
@@ -18,10 +19,21 @@
 
 #include <tracy/Tracy.hpp>
 
+#if defined(HBN_GAME_HAS_ANIM_IMPORT)
+#include <anim/clip/Clip.h>
+#include <anim/clip/ClipIO.h>
+#endif
+
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,6 +66,316 @@ class UpdateTimer {
     double& lastMs_;
     double& maxMs_;
 };
+
+#if defined(HBN_GAME_HAS_ANIM_IMPORT)
+
+bool loadAnimationClipData(hbn::asset::AssetService& service, const hbn::asset::AssetGuid& guid,
+                           hbn::asset::AnimationClipData& out, std::string* error) {
+    const std::optional<hbn::asset::AssetInfo> info = service.findByGuid(guid);
+    if (!info || info->type != "AnimationClipAsset") {
+        if (error != nullptr) {
+            *error = "animation clip is not an AnimationClipAsset";
+        }
+        return false;
+    }
+    const hbn::asset::AssetHandle handle =
+        service.load(info->address, hbn::asset::AssetKind::AnimationClip);
+    if (!handle.valid()) {
+        if (error != nullptr) {
+            *error = "animation clip asset could not be loaded";
+        }
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (service.state(handle) == AssetState::Loading &&
+           std::chrono::steady_clock::now() < deadline) {
+        service.update(2.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (service.state(handle) != AssetState::Ready) {
+        service.release(handle);
+        if (error != nullptr) {
+            *error = "animation clip asset did not become ready";
+        }
+        return false;
+    }
+    const bool read = service.readAnimationClip(handle, out, error);
+    service.release(handle);
+    return read;
+}
+
+anim::Curve makeAnimationCurve(const hbn::asset::AnimationChannelData& channel,
+                               const std::size_t component, const bool looping) {
+    anim::Curve curve;
+    curve.preWrap = looping ? anim::WrapMode::Loop : anim::WrapMode::ClampForever;
+    curve.postWrap = curve.preWrap;
+    const std::size_t count = channel.times.size();
+    curve.keys.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        anim::Keyframe key;
+        key.time = channel.times[index];
+        key.value = channel.values[index][component];
+        const bool hasNext = index + 1 < count;
+        const bool hasPrevious = index > 0;
+        if (channel.step) {
+            key.constant = hasNext;
+        } else if (channel.cubic && channel.inTangents.size() == count &&
+                   channel.outTangents.size() == count) {
+            key.inSlope = channel.inTangents[index][component];
+            key.outSlope = channel.outTangents[index][component];
+        } else {
+            float outSlope = 0.0F;
+            float inSlope = 0.0F;
+            if (hasNext && channel.times[index + 1] > key.time) {
+                outSlope = (channel.values[index + 1][component] - key.value) /
+                           (channel.times[index + 1] - key.time);
+            } else if (hasPrevious && channel.times[index] > channel.times[index - 1]) {
+                outSlope = (key.value - channel.values[index - 1][component]) /
+                           (channel.times[index] - channel.times[index - 1]);
+            }
+            if (hasPrevious && channel.times[index] > channel.times[index - 1]) {
+                inSlope = (key.value - channel.values[index - 1][component]) /
+                          (channel.times[index] - channel.times[index - 1]);
+            } else {
+                inSlope = outSlope;
+            }
+            key.inSlope = inSlope;
+            key.outSlope = outSlope;
+        }
+        curve.keys.push_back(key);
+    }
+    return curve;
+}
+
+bool convertAnimationClip(const hbn::asset::AnimationClipData& source,
+                          const std::vector<hbn::PersistentId>& joints,
+                          std::unique_ptr<hbn::animation::AnimationClip>& out, std::string* error) {
+    if (joints.empty()) {
+        if (error != nullptr) {
+            *error = "skin binding has no joints";
+        }
+        return false;
+    }
+    auto clip = std::make_unique<anim::BoneLocalClip>();
+    clip->looping = true;
+    clip->averageSpeed = 1.0F;
+    clip->channels.resize(joints.size());
+    for (std::size_t index = 0; index < clip->channels.size(); ++index) {
+        clip->channels[index].boneIndex = static_cast<std::int32_t>(index);
+    }
+
+    std::unordered_map<std::uint64_t, std::size_t> jointIndices;
+    jointIndices.reserve(joints.size());
+    for (std::size_t index = 0; index < joints.size(); ++index) {
+        jointIndices.emplace(joints[index].value, index);
+    }
+
+    float maximumTime = 0.0F;
+    for (const hbn::asset::AnimationChannelData& channel : source.channels) {
+        if (channel.path == hbn::asset::AnimationChannelPath::Weights || channel.times.empty()) {
+            continue;
+        }
+        const auto target = jointIndices.find(channel.target);
+        if (target == jointIndices.end()) {
+            continue;
+        }
+        anim::BoneChannel& bone = clip->channels[target->second];
+        if (channel.path == hbn::asset::AnimationChannelPath::Translation) {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                bone.position[axis] = makeAnimationCurve(channel, axis, clip->looping);
+            }
+            bone.hasPosition = 1;
+        } else if (channel.path == hbn::asset::AnimationChannelPath::Rotation) {
+            for (std::size_t axis = 0; axis < 4; ++axis) {
+                bone.rotation[axis] = makeAnimationCurve(channel, axis, clip->looping);
+            }
+            bone.hasRotation = 1;
+        } else if (channel.path == hbn::asset::AnimationChannelPath::Scale) {
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                bone.scale[axis] = makeAnimationCurve(channel, axis, clip->looping);
+            }
+            bone.hasScale = 1;
+        }
+        maximumTime = std::max(maximumTime, channel.times.back());
+    }
+    clip->length = source.duration > 0.0F ? source.duration : maximumTime;
+    if (!(clip->length > 0.0F)) {
+        if (error != nullptr) {
+            *error = "animation clip has no duration";
+        }
+        return false;
+    }
+    std::string encodeError;
+    const std::vector<std::uint8_t> encoded = anim::encodeClip(*clip, &encodeError);
+    if (encoded.empty()) {
+        if (error != nullptr) {
+            *error = encodeError.empty() ? "animation clip encoding failed" : encodeError;
+        }
+        return false;
+    }
+    std::vector<std::byte> bytes(encoded.size());
+    std::memcpy(bytes.data(), encoded.data(), encoded.size());
+    std::string decodeError;
+    out = hbn::animation::AnimationClip::decode(bytes, &decodeError);
+    if (out == nullptr) {
+        if (error != nullptr) {
+            *error = decodeError.empty() ? "animation clip decode failed" : decodeError;
+        }
+        return false;
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+hbn::asset::AssetGuid derivedAnimationGuid(const hbn::asset::AssetGuid& source,
+                                           const std::size_t groupIndex) {
+    hbn::asset::AssetGuid result = source;
+    std::uint64_t salt = 1469598103934665603ull;
+    for (const std::uint8_t byte : source.bytes) {
+        salt = (salt ^ static_cast<std::uint64_t>(byte)) * 1099511628211ull;
+    }
+    salt ^= static_cast<std::uint64_t>(groupIndex + 1) * 0x9e3779b97f4a7c15ull;
+    for (std::size_t index = 0; index < sizeof(salt); ++index) {
+        result.bytes[result.bytes.size() - 1 - index] ^=
+            static_cast<std::uint8_t>((salt >> (index * 8)) & 0xff);
+    }
+    if (!result.valid()) {
+        result.bytes[0] = 1;
+    }
+    return result;
+}
+
+bool installSceneAnimationClips(hbn::World& world, hbn::asset::AssetService& service,
+                                hbn::scene::AnimatorSystem& animator, std::string* error) {
+    entt::registry& registry = world.registry();
+    std::vector<hbn::asset::AssetGuid> sourceClips;
+    std::vector<entt::entity> sourcePlayers;
+    AnimationPlayer sourceTemplate;
+    bool hasSourceTemplate = false;
+    for (const entt::entity entity : registry.view<AnimationPlayer>()) {
+        const AnimationPlayer& player = registry.get<AnimationPlayer>(entity);
+        if (registry.try_get<SkinBinding>(entity) == nullptr) {
+            sourcePlayers.push_back(entity);
+        }
+        if (!hasSourceTemplate) {
+            sourceTemplate = player;
+            sourceTemplate.clips.clear();
+            hasSourceTemplate = true;
+        }
+        for (const hbn::asset::AssetGuid& clip : player.clips) {
+            if (!clip.valid()) {
+                continue;
+            }
+            const std::optional<hbn::asset::AssetInfo> info = service.findByGuid(clip);
+            if (!info || info->type != "AnimationClipAsset") {
+                continue;
+            }
+            if (std::find(sourceClips.begin(), sourceClips.end(), clip) == sourceClips.end()) {
+                sourceClips.push_back(clip);
+            }
+        }
+    }
+    if (sourceClips.empty()) {
+        return true;
+    }
+
+    struct SkeletonGroup {
+        std::vector<hbn::PersistentId> joints;
+        std::vector<std::pair<hbn::asset::AssetGuid, hbn::asset::AssetGuid>> converted;
+    };
+    std::vector<SkeletonGroup> groups;
+    std::string firstError;
+    bool installed = false;
+    for (const entt::entity entity : registry.view<SkinBinding>()) {
+        const SkinBinding& binding = registry.get<SkinBinding>(entity);
+        if (binding.joints.empty()) {
+            continue;
+        }
+        auto group =
+            std::find_if(groups.begin(), groups.end(), [&binding](const SkeletonGroup& candidate) {
+                return candidate.joints == binding.joints;
+            });
+        if (group == groups.end()) {
+            groups.push_back(SkeletonGroup{binding.joints, {}});
+            group = groups.end() - 1;
+        }
+        const std::size_t groupIndex =
+            static_cast<std::size_t>(std::distance(groups.begin(), group));
+        AnimationPlayer* existingPlayer = registry.try_get<AnimationPlayer>(entity);
+        AnimationPlayer player = existingPlayer != nullptr
+                                     ? *existingPlayer
+                                     : (hasSourceTemplate ? sourceTemplate : AnimationPlayer{});
+        bool changed = false;
+        for (const hbn::asset::AssetGuid& sourceGuid : sourceClips) {
+            auto existing = std::find_if(
+                group->converted.begin(), group->converted.end(),
+                [&sourceGuid](const auto& entry) { return entry.first == sourceGuid; });
+            hbn::asset::AssetGuid convertedGuid;
+            if (existing != group->converted.end()) {
+                convertedGuid = existing->second;
+            } else {
+                hbn::asset::AnimationClipData data;
+                std::string loadError;
+                if (!loadAnimationClipData(service, sourceGuid, data, &loadError)) {
+                    continue;
+                }
+                std::unique_ptr<hbn::animation::AnimationClip> clip;
+                if (!convertAnimationClip(data, binding.joints, clip, &loadError)) {
+                    if (firstError.empty()) {
+                        firstError = std::move(loadError);
+                    }
+                    continue;
+                }
+                convertedGuid = derivedAnimationGuid(sourceGuid, groupIndex);
+                if (!animator.setClip(convertedGuid, std::move(clip), &loadError)) {
+                    if (firstError.empty()) {
+                        firstError = std::move(loadError);
+                    }
+                    continue;
+                }
+                group->converted.emplace_back(sourceGuid, convertedGuid);
+            }
+            auto replaced = std::find(player.clips.begin(), player.clips.end(), sourceGuid);
+            if (replaced != player.clips.end()) {
+                if (*replaced != convertedGuid) {
+                    *replaced = convertedGuid;
+                    changed = true;
+                }
+            } else if (std::find(player.clips.begin(), player.clips.end(), convertedGuid) ==
+                       player.clips.end()) {
+                player.clips.push_back(convertedGuid);
+                changed = true;
+            }
+        }
+        if (!changed) {
+            continue;
+        }
+        if (existingPlayer == nullptr) {
+            player.clipIndex = 0;
+            player.time = 0.0F;
+            player.playing = true;
+        }
+        world.commands().addComponent<AnimationPlayer>(entity, std::move(player));
+        installed = true;
+    }
+
+    if (installed) {
+        for (const entt::entity entity : sourcePlayers) {
+            world.commands().removeComponent<AnimationPlayer>(entity);
+        }
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    if (error != nullptr) {
+        *error = firstError.empty() ? "no scene animation clips could be installed" : firstError;
+    }
+    return false;
+}
+#endif
 
 } // namespace
 
@@ -378,10 +700,19 @@ bool AssetScene::activateScene(const hbn::scene::SceneData& sceneData, std::stri
         vfx_.reset();
         return false;
     }
+#if defined(HBN_GAME_HAS_ANIM_IMPORT)
+    std::string animationImportError;
+    if (!installSceneAnimationClips(vfx_->world, service_, vfx_->animator, &animationImportError)) {
+        HBN_LOG_WARN("game") << "asset scene animation import skipped: " << animationImportError;
+    }
+#endif
     vfx_->world.endFrame(0.0F);
     renderAssets_.clearSceneObjects();
     meshObjectAdded_ = false;
     animationWarningLogged_ = false;
+    animationPoseInitialized_ = false;
+    animationPoseBase_ = 0.0F;
+    animationPoseDelta_ = 0.0F;
     if (renderDevice_ != nullptr) {
         setRenderDevice(renderDevice_);
     }
@@ -428,6 +759,24 @@ bool AssetScene::syncVfxScene(const float deltaSeconds, std::string* error) {
     }
     if (!hbn::render::updateLocalToWorld(vfx_->world.registry(), error)) {
         return false;
+    }
+    if (vfx_->sceneDriven) {
+        float poseSum = 0.0F;
+        for (const auto [entity, transform] :
+             vfx_->world.registry().view<hbn::LocalTransform>().each()) {
+            (void)entity;
+            poseSum += transform.position.x + transform.position.y + transform.position.z +
+                       transform.rotation.x + transform.rotation.y + transform.rotation.z +
+                       transform.rotation.w + transform.scale.x + transform.scale.y +
+                       transform.scale.z;
+        }
+        if (animationPoseInitialized_) {
+            animationPoseDelta_ =
+                std::max(animationPoseDelta_, std::abs(poseSum - animationPoseBase_));
+        } else {
+            animationPoseInitialized_ = true;
+        }
+        animationPoseBase_ = poseSum;
     }
     if (vfx_->sceneDriven) {
         if (!vfx_->sceneResolve.update(vfx_->world, renderAssets_, error)) {
@@ -629,6 +978,8 @@ std::size_t AssetScene::animationPendingClips() const noexcept {
 std::size_t AssetScene::animationFailures() const noexcept {
     return vfx_ != nullptr ? vfx_->animator.stats().failed : 0;
 }
+
+float AssetScene::animationPoseDelta() const noexcept { return animationPoseDelta_; }
 
 std::size_t AssetScene::sceneResolvedObjects() const noexcept {
     return vfx_ != nullptr ? vfx_->sceneResolve.stats().resolved : 0;

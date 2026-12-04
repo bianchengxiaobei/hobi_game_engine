@@ -6,8 +6,11 @@
 - 依赖：`imgui` + `imgui_docking`（本地已有）；gizmo 使用 vendored ImGuizmo（MIT）或自研最小实现。
 - 编辑器作为可选模块 `hbn_editor`，发布运行时构建可关闭。
 - 编辑器 Localization 页签：`LocalizationProject` 读写 `localization/catalog.json`/`<locale>.json`，提供 key 表格、校验、RML `data-l10n` 用量扫描、原子保存与 Undo/Redo；目录默认 `<source-root>/localization`，可用 `--localization-root` 覆盖。
+- Resources 页签（EDITOR-004）：读取/保存 `localization/resources.json`，列出基础 address、类型、默认/分语言源文件和校验状态；图片/音频可预览；Build 直接调用 `hbn_lang_pack`，同时显示可复制的 CLI 命令，输出/错误进入编辑器控制台。`--lang-pack`/`--language-output` 可覆盖构建工具与输出目录。
 - 编辑器 UI 文案：`editor/l10n/zh-Hans.json` + `hbn::editor::tr()`；启动语言按 `--editor-language` → 工作目录 `editor-settings.ini` → 系统语言解析，缺表/缺 key 回退英文；CJK 字体按 `--editor-font` → 内置候选 → 系统字体加载，失败回退英文。
-- 当前已落地 `EditorConsole`（有界日志/过滤）和 `ScriptBuildPanel`（编译按钮模型、watch、
+- 当前已落地 `EditorConsole`（有界日志/过滤）、Console 命令输入/历史/Run/Dry run、
+  JSONL `Run batch`（`{"cmd","args"}` 逐条执行、失败行、Continue on error、Dry run batch）
+  和 `ScriptBuildPanel`（编译按钮模型、watch、
   build output/error），以及 `hobi_editor` ImGui 窗口壳：显示脚本编译按钮、状态和
   build output/error。层级列表（名称/父子深度/点击选择）和可编辑 LocalTransform 检查器
   （位置/旋转/缩放、数值校验和四元数归一化，支持 LocalTransform 组件增删，以及 Name/Layer/Disabled 元数据、Script 组件类/启用状态与 properties（含属性增删）、MeshRenderer（含材质 GUID/submesh slot 覆盖预览）/Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/RigidBody2D/Collider2D/Joint2D/WheeledVehicle2D/WheeledVehicle/Ragdoll/Animation/Morph/VfxEmitter（含曲线端点、softDistance、排序与播放参数）属性，并从已加载类型列表快速选择 Script 类、按类型增删 Camera/Light/MeshRenderer/Script/Audio/Decal/Probe/Fog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/RigidBody2D/Collider2D/Joint2D/WheeledVehicle2D/WheeledVehicle/Ragdoll/Animation/Morph 组件）、`EditorCommandStack` 快照式编辑 Undo/Redo，以及窗口键盘/文本到
@@ -20,7 +23,8 @@
   从资产浏览器选中 MeshAsset 回填）以及 Camera/Light/AudioSource/AudioListener/AudioReverbZone/Decal/ReflectionProbe/LocalFog/RigidBody/Collider/CompoundCollider/CharacterController/Joint/RigidBody2D/Collider2D/Joint2D/WheeledVehicle2D（含 wheel 引用/锚点/轴/悬挂/限位/电机）/WheeledVehicle（含每轮转向/刹车/悬挂/轮胎与引擎/差速器/防倾杆调参）/Ragdoll/Animation/Morph 的核心参数，以及 Mesh Collider 的 Double Sided、CompoundCollider parts 文本编辑/增删与材质/层设置；GPU 场景点选已接入，编辑器面板全部由 ImGui 绘制。
   层级按 Parent/Children 深度优先展示（无 Children 顺序时按 PersistentId），支持大小写不敏感过滤（保留匹配项祖先作为上下文）、树节点折叠/展开、[on]/[off] 启用切换与 Expand all/Collapse all、同父级 Up/Down 排序和拖拽改父级/拖到空白处回到根级，并通过环检测拒绝非法层级；Shift/Ctrl+点击行或视口对象可累加/移除选择，Multi 开关启用后普通点击也可切换，Ctrl+A 全选；所有选中对象显示独立 AABB 线框；Delete/Duplicate 对全部选择生效，多选 gizmo 位于选择中心并对全部选择做平移/旋转/缩放，检查器编辑主选择；当前视口支持 View camera 按选中 Camera 的世界朝向对齐并同步 FOV；鼠标
   右键（或 W/E/R 下左键）拖拽轨道/滚轮缩放，并对所有预览对象做 GPU 场景点选（CPU 回退）同步层级选择；选中实体显示世界坐标 X/Y/Z 变换 gizmo，W/E/R 切换移动/旋转/缩放，拖拽轴手柄沿轴操作并作为一个 Undo 步骤提交；New scene 清空场景并重建 Scene/Player 根；Add/Delete/Duplicate 通过
-  `EditorEntityOps` 和 CommandBuffer 增删/浅拷贝实体（Delete 递归删除子节点；增删/浅拷贝/重挂/组件/变换编辑均可 Undo/Redo，PIE 激活时暂停）。
+   `EditorEntityOps` 和 CommandBuffer 增删/浅拷贝实体（Delete 递归删除子节点；增删/浅拷贝/重挂/组件/变换编辑均可 Undo/Redo，PIE 激活时暂停）。
+- 调试绘制：edit/Prefab/Cell/PIE World 各自持有 `DebugDraw`，视口绘制世界坐标轴、选中实体 AABB 和场景 Camera 视锥；`View -> Debug Draw` 可关闭，渲染前由 `RenderDevice` 通过 external debug pass 合成。
 - Sprite：`SpriteAsset` 可从资产浏览器拖入场景生成带 `Name`/`LocalTransform`/`SpriteRenderer`
   的实体；Inspector 可编辑 sprite GUID、color、flip、alpha clip/cutoff、sorting layer/order、
   renderer priority、light layer mask、阴影、`size`、draw mode（Simple/Sliced/Tiled）、
@@ -65,8 +69,15 @@
   Mask 是源资产模板；运行时 SpriteMask 与 2D 物理组件/Inspector 已接入，Dynamic
   模板仍需手动添加 `RigidBody2D`/`Collider2D`（或让 Collider2D 使用 Sprite 形状）；
   同名文件自动追加数字后缀而不覆盖。
-- ImGui 壳：编辑器初始化 `hbg::DebugUI`，启用 `ImGuiConfigFlags_DockingEnable`；主菜单栏、工具栏、Hierarchy/Scene/Assets/Console 页签、Viewport、Inspector 与 Profiler 全部由 ImGui 绘制并可停靠，布局保存到 `editor-layout.ini`，`View -> Reset layout` 重建默认布局；F1 仍可打开 hdrp-bgfx 调试面板。Profiler 窗口显示多帧连续 scope 时间线、CPU/GPU/内存/Draw call 曲线与选中帧热点表，支持 Fit/Latest/Pause/Clear/过滤。HBG/ecs-graphics 构建中，Viewport 通过 `RenderDevice::setViewportRenderTarget` 渲染到独立 RGBA8 纹理，并用 `DebugUI::setExternalTexture` 在 ImGui 中显示；缩放/停靠时按窗口内容区域重建渲染目标。该路径依赖 ecs-graphics checkout 中的 `ForwardRenderer::setBackbufferTarget`、`PostProcessChain::addFinalPass` 目标纹理参数和 `DebugUI::setExternalTexture`。HDRP 回退构建仍使用整窗渲染，不创建可停靠 Viewport。
+- ImGui 壳：编辑器初始化 `hbg::DebugUI`，启用 `ImGuiConfigFlags_DockingEnable`；主菜单栏、工具栏、Hierarchy/Scene/Assets/Console 页签、Viewport、Inspector 与 Profiler 全部由 ImGui 绘制并可停靠，布局保存到 `editor-layout.ini`，`View -> Reset layout` 重建默认布局；F1 仍可打开 hdrp-bgfx 调试面板。Profiler 窗口显示多帧连续 scope 时间线、CPU/GPU/内存/Draw call 曲线与选中帧热点表，支持 Fit/Latest/Pause/Clear/过滤；工具栏 `Capture GPU frame`（`Ctrl+F11`，也见 `Tools` 菜单）在 RenderDoc 可用时捕获下一帧，缺失时禁用并显示原因。HBG/ecs-graphics 构建中，Viewport 通过 `RenderDevice::setViewportRenderTarget` 渲染到独立 RGBA8 纹理，并用 `DebugUI::setExternalTexture` 在 ImGui 中显示；缩放/停靠时按窗口内容区域重建渲染目标。该路径依赖 ecs-graphics checkout 中的 `ForwardRenderer::setBackbufferTarget`、`PostProcessChain::addFinalPass` 目标纹理参数和 `DebugUI::setExternalTexture`。HDRP 回退构建仍使用整窗渲染，不创建可停靠 Viewport。
 - C# 声明式 UI 原型：`Hobi.Editor.UI.Bootstrap` 通过 nethost 加载，并在可回收 `AssemblyLoadContext` 中从字节加载 `Hobi.Editor.UI`；`EditorUi.BuildModel` 返回 UTF-8 JSON，编辑器解析 `title/sections/rows` 并绘制 ImGui。`C# Tools` 与 Panels 同组停靠，内容在独立子窗口内滚动，按钮复用现有 editor action id；`selectable` 行使用 `hierarchy-<PersistentId>` 命令，经 `EditorUiStore::clickElement` 复用现有 hierarchy 委托选择实体；`input`/`checkbox`/`vec2`/`vec3`/`select`/`entity`/`hidden` 行把控件值保存在 `EditorUiStore`，首次同步后保留用户编辑，面板/实体变更刷新时清除缓存并在下一帧重新读取。C# context 通过 `attachedComponents`/`addComponentTypes` 暴露已挂载与可用组件；`apply-entity-csharp` 读取 `entity-name`/`entity-disabled` 并经 `EditorInspector::applyMetadata` 写回实体（保留 layer），`apply-csharp-transform` 读取 `csharp-position/rotation/scale-*` 并经 `EditorInspector::apply` 写回 LocalTransform（进入 Undo），`apply-csharp-mesh-renderer` 把 `csharp-mesh-*`/`csharp-mesh-sorting-*`/`csharp-mesh-light-layer` 复制到现有 MeshRenderer 字段后复用 `apply-mesh-renderer`（含 Undo），`apply-csharp-sprite-renderer` 同理复用 `apply-sprite-renderer`；`asset` 行的 `Pick...` 弹出带搜索框（按 address/path/type 不区分大小写过滤）且按 `assetType` 过滤的资产列表并回填 GUID，`csharp-mesh-material-from-asset` 追加资产浏览器当前 Material 选择，`apply-csharp-camera`/`apply-csharp-light` 分别把 Camera/Light 字段复制到现有 `camera-*`/`light-*` 后复用 `apply-camera`/`apply-light`（含 Undo），`AudioSource` 的 `apply-csharp-audio-source` 同样把 clip/bus/priority/volume/pitch/loop/awake/spatial/distance/rolloff 复制到 `audio-*` 后复用 `apply-audio-source`（含 Undo），`apply-csharp-rigidbody`/`apply-csharp-collider` 把运动/质量/阻尼/重力/约束/插值与形状/尺寸/中心/trigger/摩擦/弹性/layer/mask 复制到 `rb-*`/`collider-*` 后复用 `apply-rigidbody`/`apply-collider`（含 Undo），`apply-csharp-vfx-emitter` 把效果/资产路径、发射/生命周期/速度/重力/尺寸/持续时间、粒子上限/seed、颜色与曲线、soft/unlit/播放、GPU desc 与排序复制到 `vfx-*` 后复用 `apply-vfx-emitter`（含 Undo），`csharp-vfx-from-asset` 从资产浏览器当前 VfxEffectAsset 回填路径，`entity` 行用层级实体下拉写回 PersistentId（`Joint2D` 的 connected 使用），`apply-csharp-rigidbody2d`/`apply-csharp-collider2d`/`apply-csharp-joint2d` 把 2D 运动/碰撞体/关节字段复制到 `rb2-*`/`collider2-*`/`joint2-*` 后复用对应 `apply-*2d`（含 Undo），`apply-csharp-joint` 把 connected/kind/anchors/axis/limits 复制到 `joint-*` 后复用 `apply-joint`（含 Undo），`apply-csharp-character-controller` 把 radius/height/mass/strength/slope/mask/gravity 复制到 `character-*` 后复用 `apply-character-controller`（含 Undo），`apply-csharp-wheeled-vehicle` 把 chassis/up/forward/引擎/差速/防倾杆/torque curve/wheels 复制到 `vehicle-*` 后复用 `apply-wheeled-vehicle`（含 Undo），`apply-csharp-ragdoll` 读取隐藏的 bone count 和每根骨骼的 entity/parent/anchor/radius/half-height/mass，格式化为 `ragdoll-bones` 后复用 `apply-ragdoll`（含 Undo），C# 的 Generate from hierarchy 直接复用 `generate-ragdoll`，`apply-csharp-audio-listener`/`apply-csharp-audio-reverb` 把 enabled/preset/priority/transition/half extents 复制到 `listener-*`/`reverb-*` 后复用 `apply-audio-listener`/`apply-audio-reverb`（含 Undo），`apply-csharp-decal` 把 albedo/position/rotation/size/color/opacity/layer/channel 复制到 `decal-*` 后复用 `apply-decal`（含 Undo），`apply-csharp-reflection-probe` 把 image/position/rotation/box extents/blend distance/intensity 复制到 `probe-*` 后复用 `apply-reflection-probe`（含 Undo），`apply-csharp-local-fog` 把 shape/falloff/center/rotation/size/albedo/mean free path/anisotropy/distance fade/mask 复制到 `fog-*` 后复用 `apply-local-fog`（含 Undo），`apply-csharp-morph` 把 weights 复制到 `morph-weights` 后复用 `apply-morph`（含 Undo），`apply-csharp-animation` 把 playing/root motion/clip index/speed/time/fade duration/fade mode/sequence mode 复制到 `animation-*` 后复用 `apply-animation`（含 Undo），`apply-csharp-blend-tree` 把 enabled/sync/mode/parameters/samples 复制到 `blend-tree-*` 后复用 `apply-blend-tree`（含 Undo），`apply-csharp-animation-ik` 把 rig/foot/hand/look-at 的 present、targets、weights 与地面参数复制到 `ik-*` 后复用 `apply-animation-ik`（含 Undo），`apply-csharp-animation-lod` 把 enabled/full/half/low/cull/stride 复制到 `lod-*` 后复用 `apply-animation-lod`（含 Undo），`apply-csharp-compound` 把 trigger/friction/restitution/layer/mask/parts 复制到 `compound-*` 后复用 `apply-compound`（含 Undo），`apply-csharp-video-player` 把 asset/subtitle/clip、播放标志、volume/speed、render/aspect/surface、排序与后处理复制到 `video-*` 后复用 `apply-video-player`（含 Undo），`apply-csharp-script` 把 class/enabled 复制到 `script-*` 后复用 `apply-script`，`apply-csharp-script-properties` 按序号复制 `csharp-script-prop-*` 后复用 `apply-script-properties`，新增/删除属性复用 `add-script-property`/`remove-script-property`（均含 Undo），`apply-csharp-sprite-mask` 把 sprite/cutoff/front/back/enabled 复制到 `sprite-mask-*` 后复用 `apply-sprite-mask`（含 Undo），`apply-csharp-navagent` 把 type/radius/height/speed/stopping/avoidance/area mask/enabled 复制到 `navagent-*` 后复用 `apply-navagent`（含 Undo），`apply-csharp-navvolume` 把 center/extents/area/source/enabled 复制到 `navvolume-*` 后复用 `apply-navvolume`（含 Undo），`apply-csharp-behavior-tree` 把 enabled/tick interval 复制到 `bt-*` 后复用 `apply-behavior-tree`（blackboard 保留），`csharp-add-component`/`csharp-remove-component` 复用 `EditorInspector::addComponent/removeComponent` 与现有 Undo 快照。编辑器每 250ms 轮询 UI 程序集时间戳，构建成功后自动卸载旧 ALC 并加载新程序集；加载失败保留旧 UI 并在面板/日志显示错误。Bootstrap 自身变更仍需重启编辑器。
+- 项目启动：`hobi_editor --project <dir|hobi.project.json>`（也支持
+  `--project=<dir|file>`）读取项目的 scene、Assets/cooked、package 输出、脚本路径和
+  packager/game；项目未配置 toolchain 时读取编辑器同目录或项目根目录的
+  `hobi_toolchain.json`。窗口标题显示项目与场景，日志记录
+  `editor project loaded`/`editor toolchain loaded`/`editor scene loaded` 或明确失败原因。
+  toolchain 的 `renderer` 仅允许 `ecs`/`hdrp`/`stub`，`scripting.bootstrap` 与
+  `scripting.runtimeConfig` 必须同时配置，否则加载失败。
 - 启动示例：`hobi_editor --script-project=... --script-output-dir=...`
   `--script-runtime-config=... --script-bootstrap=... --script-watch`；PIE 冒烟可用
   `--script-assembly=... --script-class=... --pie --frames=N`。打包面板用
@@ -123,6 +134,7 @@
 | 2D 物理调试绘制 | `Joint2D` 锚点连线/手柄/选中高亮，PIE runtime joint，`WheeledVehicle2D` wheel 连接线/锚点/悬挂轴；View 菜单可开关 | Editor Viewport |
 | RigidBody2D / Collider2D / Joint2D / WheeledVehicle2D Inspector | motion/mass/gravity/damping/fixed rotation；Box/Circle/Capsule/Polygon/Edge/Sprite、size/radius/offset/points、trigger/material/layer/mask/one-way；Distance/Revolute/Prismatic/Weld/Wheel、anchors/limits/motor/spring；wheel entity/anchor/axis/suspension/limit/motor/drive | EditorInspector |
 | AnimationLOD Inspector | enabled、full/half/low/cull 距离、max update stride；Add/Remove 与 Undo | EditorInspector |
+| Localization | Strings/Resources 页签、key 表格、校验、RML 用量扫描、资源状态/预览、Build 与可复制 CLI | LocalizationProject、hbn_lang_pack |
 | 控制台 | 分级日志、过滤、堆栈 | Diagnostics |
 | 统计 | 帧时间、draw call、批次数、实例数、内存、资产加载队列 | RenderService/AssetService |
 | 打包 | 选择输出目录，调用 `hbn_packager` 并显示结果 | 编辑器 Package 面板已接 |
@@ -218,6 +230,10 @@ hbn_packager --game=build/win-release/game/Release/hobi_new_game.exe `
 - 输出目录非空时必须显式 `--force`；脚本/资产/运行时与输出目录重叠会被拒绝。
 - `run.bat` 使用 `%~dp0` 定位资产和脚本，额外参数追加在末尾；输出目录可从任意工作目录启动。
 - `--runtime-dir` 可覆盖 DLL 来源目录（默认取游戏 exe 所在目录）。
+- 语言包：`--languages=<dir>` 校验并复制有效语言包；`--languages-json` 读取
+  输入元数据，最终 `languages.json` 以复制结果重建；`--default-locale`/
+  `--remote-manifest`/`--base-url` 控制 `package.json` 的 `locale` 元数据与
+  包 URL。语言包构建仍由 `hbn_lang_pack` 或发布脚本完成。
 
 编辑器右侧 `Package` 按钮读取 `package-output` 输入框并调用同一 CLI；配置来自
 `--packager`/`--game-exe`/`--assets-root`/`--package`/`--package-output` 及现有脚本参数。
@@ -238,3 +254,7 @@ manifest bundle 依赖树（深度上限 3、循环保护）并可点击跳转�
 7. SpriteRenderer 使用同一带 border 的 Sprite，分别切换 Sliced/Tiled 并修改 size：
    Sliced 的角保持源尺寸、Tiled 连续重复源块；ECS 与 HDRP 截图一致，保存/重开后
    size、drawMode、tileMode、sortPoint 保持一致。
+8. Localization Resources 页签可读取/保存 `resources.json`，校验缺失/回退/地址，
+   并通过 Build 或复制的 CLI 命令生成语言包。
+9. 打包产物包含 `languages/`、根 `languages.json`，`package.json` 的
+   `locale.default/available/remoteManifest` 与输入一致。

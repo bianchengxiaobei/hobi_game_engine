@@ -36,6 +36,11 @@ b2Vec2 toBox2D(const Vec2 value) noexcept { return b2Vec2{value.x, value.y}; }
 
 Vec2 fromBox2D(const b2Vec2 value) noexcept { return Vec2{value.x, value.y}; }
 
+b2Vec2 transformPoint(const b2Transform& transform, const b2Vec2 point) noexcept {
+    return b2Vec2{transform.p.x + transform.q.c * point.x - transform.q.s * point.y,
+                  transform.p.y + transform.q.s * point.x + transform.q.c * point.y};
+}
+
 bool finite(const Vec2 value) noexcept { return std::isfinite(value.x) && std::isfinite(value.y); }
 
 float yawFromQuat(const Quat rotation) noexcept {
@@ -87,12 +92,6 @@ std::uint64_t bodyHash(const RigidBody2D* body) noexcept {
     std::uint64_t hash = 14695981039346656037ULL;
     mix(hash, body != nullptr ? 1ULL : 0ULL);
     if (body != nullptr) {
-        mix(hash, static_cast<std::uint64_t>(body->motionType));
-        mixFloat(hash, body->mass);
-        mixFloat(hash, body->gravityScale);
-        mixFloat(hash, body->linearDamping);
-        mixFloat(hash, body->angularDamping);
-        mix(hash, body->fixedRotation ? 1ULL : 0ULL);
         mix(hash, body->enabled ? 1ULL : 0ULL);
     }
     return hash;
@@ -141,14 +140,24 @@ std::uint64_t colliderShapeHash(const Collider2D* collider,
     return hash;
 }
 
-std::uint64_t jointHash(const Joint2D& joint, const b2BodyId first,
-                        const b2BodyId second) noexcept {
+std::uint64_t jointTopologyHash(const Joint2D& joint, const b2BodyId first,
+                                 const b2BodyId second) noexcept {
     std::uint64_t hash = 14695981039346656037ULL;
     mix(hash, joint.connected.value);
     mix(hash, static_cast<std::uint64_t>(joint.kind));
     mixVec2(hash, joint.anchorA);
     mixVec2(hash, joint.anchorB);
     mixVec2(hash, joint.axis);
+    mix(hash, joint.collideConnected ? 1ULL : 0ULL);
+    mix(hash, static_cast<std::uint64_t>(first.index1));
+    mix(hash, static_cast<std::uint64_t>(first.generation));
+    mix(hash, static_cast<std::uint64_t>(second.index1));
+    mix(hash, static_cast<std::uint64_t>(second.generation));
+    return hash;
+}
+
+std::uint64_t jointSettingsHash(const Joint2D& joint) noexcept {
+    std::uint64_t hash = 14695981039346656037ULL;
     mixFloat(hash, joint.length);
     mix(hash, joint.enableLimit ? 1ULL : 0ULL);
     mixFloat(hash, joint.minLimit);
@@ -158,11 +167,99 @@ std::uint64_t jointHash(const Joint2D& joint, const b2BodyId first,
     mixFloat(hash, joint.maxMotorForce);
     mixFloat(hash, joint.frequency);
     mixFloat(hash, joint.damping);
-    mix(hash, joint.collideConnected ? 1ULL : 0ULL);
-    mix(hash, static_cast<std::uint64_t>(first.index1));
-    mix(hash, static_cast<std::uint64_t>(first.generation));
-    mix(hash, static_cast<std::uint64_t>(second.index1));
-    mix(hash, static_cast<std::uint64_t>(second.generation));
+    return hash;
+}
+
+bool updateBox2DJointSettings(const Joint2D& joint, const b2JointId jointId) {
+    if (B2_IS_NULL(jointId)) {
+        return false;
+    }
+    const float minLimit = std::isfinite(joint.minLimit) ? joint.minLimit : 0.0F;
+    const float maxLimit = std::isfinite(joint.maxLimit) ? joint.maxLimit : minLimit;
+    const float maxForce = std::max(std::isfinite(joint.maxMotorForce) ? joint.maxMotorForce : 0.0F,
+                                    0.0F);
+    switch (joint.kind) {
+    case Joint2DKind::Distance: {
+        const float length = joint.length > kEpsilon ? joint.length : 1.0F;
+        b2DistanceJoint_SetLength(jointId, length);
+        const bool spring = joint.frequency > kEpsilon;
+        b2DistanceJoint_EnableSpring(jointId, spring);
+        if (spring) {
+            b2DistanceJoint_SetSpringHertz(jointId, joint.frequency);
+            b2DistanceJoint_SetSpringDampingRatio(jointId, joint.damping);
+        }
+        b2DistanceJoint_EnableLimit(jointId, joint.enableLimit);
+        b2DistanceJoint_SetLengthRange(jointId, std::max(minLimit, 0.0F),
+                                       std::max(maxLimit, std::max(minLimit, 0.0F)));
+        b2DistanceJoint_EnableMotor(jointId, joint.enableMotor);
+        if (joint.enableMotor) {
+            b2DistanceJoint_SetMotorSpeed(jointId, joint.motorSpeed);
+            b2DistanceJoint_SetMaxMotorForce(jointId, maxForce);
+        }
+        break;
+    }
+    case Joint2DKind::Revolute:
+        b2RevoluteJoint_EnableLimit(jointId, joint.enableLimit);
+        b2RevoluteJoint_SetLimits(jointId, minLimit, std::max(maxLimit, minLimit));
+        b2RevoluteJoint_EnableMotor(jointId, joint.enableMotor);
+        if (joint.enableMotor) {
+            b2RevoluteJoint_SetMotorSpeed(jointId, joint.motorSpeed);
+            b2RevoluteJoint_SetMaxMotorTorque(jointId, maxForce);
+        }
+        break;
+    case Joint2DKind::Prismatic:
+        b2PrismaticJoint_EnableLimit(jointId, joint.enableLimit);
+        b2PrismaticJoint_SetLimits(jointId, minLimit, std::max(maxLimit, minLimit));
+        b2PrismaticJoint_EnableMotor(jointId, joint.enableMotor);
+        if (joint.enableMotor) {
+            b2PrismaticJoint_SetMotorSpeed(jointId, joint.motorSpeed);
+            b2PrismaticJoint_SetMaxMotorForce(jointId, maxForce);
+        }
+        break;
+    case Joint2DKind::Weld:
+        b2WeldJoint_SetLinearHertz(jointId, joint.frequency);
+        b2WeldJoint_SetLinearDampingRatio(jointId, joint.damping);
+        b2WeldJoint_SetAngularHertz(jointId, joint.frequency);
+        b2WeldJoint_SetAngularDampingRatio(jointId, joint.damping);
+        break;
+    case Joint2DKind::Wheel: {
+        const bool spring = joint.frequency > kEpsilon;
+        b2WheelJoint_EnableSpring(jointId, spring);
+        if (spring) {
+            b2WheelJoint_SetSpringHertz(jointId, joint.frequency);
+            b2WheelJoint_SetSpringDampingRatio(jointId, joint.damping);
+        }
+        b2WheelJoint_EnableLimit(jointId, joint.enableLimit);
+        b2WheelJoint_SetLimits(jointId, minLimit, std::max(maxLimit, minLimit));
+        b2WheelJoint_EnableMotor(jointId, joint.enableMotor);
+        if (joint.enableMotor) {
+            b2WheelJoint_SetMotorSpeed(jointId, joint.motorSpeed);
+            b2WheelJoint_SetMaxMotorTorque(jointId, maxForce);
+        }
+        break;
+    }
+    }
+    return true;
+}
+
+std::uint64_t vehicleComponentHash(const WheeledVehicle2D& vehicle) noexcept {
+    std::uint64_t hash = 14695981039346656037ULL;
+    mixFloat(hash, vehicle.motorSpeed);
+    mix(hash, static_cast<std::uint64_t>(vehicle.wheels.size()));
+    for (const WheeledVehicle2DWheel& wheel : vehicle.wheels) {
+        mix(hash, wheel.wheel.value);
+        mixVec2(hash, wheel.anchorA);
+        mixVec2(hash, wheel.anchorB);
+        mixVec2(hash, wheel.axis);
+        mixFloat(hash, wheel.frequency);
+        mixFloat(hash, wheel.damping);
+        mix(hash, wheel.enableLimit ? 1ULL : 0ULL);
+        mixFloat(hash, wheel.minLimit);
+        mixFloat(hash, wheel.maxLimit);
+        mix(hash, wheel.enableMotor ? 1ULL : 0ULL);
+        mixFloat(hash, wheel.maxMotorTorque);
+        mix(hash, wheel.drive ? 1ULL : 0ULL);
+    }
     return hash;
 }
 
@@ -732,8 +829,15 @@ struct Physics2DWorld::Impl {
         b2BodyId body{};
         std::uint64_t configHash = 0;
         std::uint64_t shapeHash = 0;
+        MotionType motionType = MotionType::Static;
         bool dynamic = false;
         bool kinematic = false;
+        float mass = 0.0F;
+        float gravityScale = 0.0F;
+        float linearDamping = 0.0F;
+        float angularDamping = 0.0F;
+        bool fixedRotation = false;
+        bool continuous = false;
         Vec2 lastPosition{};
         float lastYaw = 0.0F;
         std::uint32_t layer = 0;
@@ -764,6 +868,7 @@ struct Physics2DWorld::Impl {
     struct JointRecord {
         b2JointId joint{};
         std::uint64_t hash = 0;
+        std::uint64_t settingsHash = 0;
         PersistentId first{};
         PersistentId second{};
         bool runtime = false;
@@ -780,6 +885,7 @@ struct Physics2DWorld::Impl {
         std::vector<b2JointId> joints;
         std::vector<bool> driven;
         bool component = false;
+        std::uint64_t componentHash = 0;
     };
 
     b2WorldId world{};
@@ -943,6 +1049,7 @@ bool syncBodies(World& world, Physics2DWorld::Impl& impl, std::string* error) {
             definition.angularDamping = body != nullptr ? body->angularDamping : 0.0F;
             definition.gravityScale = body != nullptr ? body->gravityScale : 0.0F;
             definition.fixedRotation = body != nullptr && body->fixedRotation;
+            definition.isBullet = body != nullptr && body->continuous;
             definition.enableSleep = impl.config.enableSleep;
             definition.isAwake = true;
             definition.userData = reinterpret_cast<void*>(static_cast<std::uintptr_t>(id.value));
@@ -959,8 +1066,15 @@ bool syncBodies(World& world, Physics2DWorld::Impl& impl, std::string* error) {
             record.body = created;
             record.configHash = configHash;
             record.shapeHash = shapeHash;
+            record.motionType = body != nullptr ? body->motionType : MotionType::Static;
             record.dynamic = body != nullptr && body->motionType == MotionType::Dynamic;
             record.kinematic = body != nullptr && body->motionType == MotionType::Kinematic;
+            record.mass = body != nullptr ? body->mass : 0.0F;
+            record.gravityScale = body != nullptr ? body->gravityScale : 0.0F;
+            record.linearDamping = body != nullptr ? body->linearDamping : 0.0F;
+            record.angularDamping = body != nullptr ? body->angularDamping : 0.0F;
+            record.fixedRotation = body != nullptr && body->fixedRotation;
+            record.continuous = body != nullptr && body->continuous;
             record.lastPosition = position;
             record.lastYaw = yaw;
             record.layer = layer;
@@ -985,6 +1099,60 @@ bool syncBodies(World& world, Physics2DWorld::Impl& impl, std::string* error) {
                 record.layer = layer;
                 record.mask = mask;
                 record.effectiveMask = static_cast<std::uint64_t>(mask) & layerMask;
+            }
+            if (body != nullptr) {
+                bool settingsChanged = false;
+                if (record.motionType != body->motionType) {
+                    b2Body_SetType(record.body, toBox2D(body->motionType));
+                    record.motionType = body->motionType;
+                    record.dynamic = body->motionType == MotionType::Dynamic;
+                    record.kinematic = body->motionType == MotionType::Kinematic;
+                    record.mass = -1.0F;
+                    settingsChanged = true;
+                }
+                if (record.gravityScale != body->gravityScale) {
+                    b2Body_SetGravityScale(record.body, body->gravityScale);
+                    record.gravityScale = body->gravityScale;
+                    settingsChanged = true;
+                }
+                if (record.linearDamping != body->linearDamping) {
+                    b2Body_SetLinearDamping(record.body, body->linearDamping);
+                    record.linearDamping = body->linearDamping;
+                    settingsChanged = true;
+                }
+                if (record.angularDamping != body->angularDamping) {
+                    b2Body_SetAngularDamping(record.body, body->angularDamping);
+                    record.angularDamping = body->angularDamping;
+                    settingsChanged = true;
+                }
+                if (record.fixedRotation != body->fixedRotation) {
+                    b2Body_SetFixedRotation(record.body, body->fixedRotation);
+                    record.fixedRotation = body->fixedRotation;
+                    settingsChanged = true;
+                }
+                if (record.continuous != body->continuous) {
+                    b2Body_SetBullet(record.body, body->continuous);
+                    record.continuous = body->continuous;
+                    settingsChanged = true;
+                }
+                if (record.mass != body->mass) {
+                    if (body->motionType == MotionType::Dynamic && body->mass > kEpsilon) {
+                        b2MassData mass = b2Body_GetMassData(record.body);
+                        if (mass.mass > kEpsilon) {
+                            const float scale = body->mass / mass.mass;
+                            mass.mass = body->mass;
+                            mass.rotationalInertia *= scale;
+                            b2Body_SetMassData(record.body, mass);
+                        }
+                    } else if (body->motionType == MotionType::Dynamic) {
+                        b2Body_ApplyMassFromShapes(record.body);
+                    }
+                    record.mass = body->mass;
+                    settingsChanged = true;
+                }
+                if (settingsChanged) {
+                    b2Body_SetAwake(record.body, true);
+                }
             }
             const bool moved = std::fabs(record.lastPosition.x - position.x) > kEpsilon ||
                                std::fabs(record.lastPosition.y - position.y) > kEpsilon ||
@@ -1132,6 +1300,14 @@ Physics2DJointType toPhysics2DType(const Joint2DKind kind) noexcept {
     return Physics2DJointType::Distance;
 }
 
+void wakeJointBodies(const b2JointId jointId) {
+    if (B2_IS_NULL(jointId)) {
+        return;
+    }
+    b2Body_SetAwake(b2Joint_GetBodyA(jointId), true);
+    b2Body_SetAwake(b2Joint_GetBodyB(jointId), true);
+}
+
 bool syncJoints(World& world, Physics2DWorld::Impl& impl, std::string* error) {
     entt::registry& registry = world.registry();
     std::unordered_set<PersistentId> seen;
@@ -1154,8 +1330,21 @@ bool syncJoints(World& world, Physics2DWorld::Impl& impl, std::string* error) {
             seen.insert(id);
             continue;
         }
-        const std::uint64_t hash = jointHash(joint, first->second.body, second->second.body);
-        if (found != impl.joints.end() && found->second.hash == hash) {
+        const std::uint64_t hash = jointTopologyHash(joint, first->second.body, second->second.body);
+        if (found != impl.joints.end() && found->second.hash == hash &&
+            B2_IS_NON_NULL(found->second.joint)) {
+            const std::uint64_t settingsHash = jointSettingsHash(joint);
+            if (found->second.settingsHash != settingsHash) {
+                if (!updateBox2DJointSettings(joint, found->second.joint)) {
+                    if (error != nullptr) {
+                        *error = "Box2D failed to update a 2D joint";
+                    }
+                    return false;
+                }
+                found->second.settingsHash = settingsHash;
+                found->second.length = joint.length;
+                wakeJointBodies(found->second.joint);
+            }
             seen.insert(id);
             continue;
         }
@@ -1172,10 +1361,12 @@ bool syncJoints(World& world, Physics2DWorld::Impl& impl, std::string* error) {
             }
             return false;
         }
-        impl.joints.emplace(
-            id, Physics2DWorld::Impl::JointRecord{created, hash, id, joint.connected, false,
+        auto [inserted, createdRecord] = impl.joints.emplace(
+            id, Physics2DWorld::Impl::JointRecord{created, hash, 0, id, joint.connected, false,
                                                   toPhysics2DType(joint.kind), joint.anchorA,
                                                   joint.anchorB, joint.axis, joint.length});
+        static_cast<void>(createdRecord);
+        inserted->second.settingsHash = jointSettingsHash(joint);
         seen.insert(id);
     }
     for (auto it = impl.joints.begin(); it != impl.joints.end();) {
@@ -1474,8 +1665,13 @@ bool Physics2DWorld::step(World& world, const float deltaSeconds, std::string* e
             continue;
         }
         componentVehicles.insert(id);
-        if (impl_->vehicles.contains(id)) {
-            continue;
+        const std::uint64_t componentHash = vehicleComponentHash(vehicle);
+        const auto existing = impl_->vehicles.find(id);
+        if (existing != impl_->vehicles.end()) {
+            if (!existing->second.component || existing->second.componentHash == componentHash) {
+                continue;
+            }
+            destroyVehicle(id);
         }
         Physics2DVehicleConfig config;
         config.motorSpeed = vehicle.motorSpeed;
@@ -1498,7 +1694,9 @@ bool Physics2DWorld::step(World& world, const float deltaSeconds, std::string* e
         }
         std::string ignored;
         if (createVehicle(id, id, config, &ignored)) {
-            impl_->vehicles[id].component = true;
+            auto& record = impl_->vehicles[id];
+            record.component = true;
+            record.componentHash = componentHash;
         }
     }
     for (auto it = impl_->vehicles.begin(); it != impl_->vehicles.end();) {
@@ -1551,12 +1749,62 @@ bool Physics2DWorld::raycast(const Vec2 origin, const Vec2 direction, const floa
     return true;
 }
 
+struct OverlapContext {
+    PersistentId ignore{};
+    std::vector<PersistentId> targets;
+    std::size_t maxResults = 0;
+};
+
+bool overlapCallback(const b2ShapeId shapeId, void* userData) {
+    auto* context = static_cast<OverlapContext*>(userData);
+    if (context == nullptr) {
+        return false;
+    }
+    const b2BodyId body = b2Shape_GetBody(shapeId);
+    if (B2_IS_NULL(body)) {
+        return true;
+    }
+    const auto raw = reinterpret_cast<std::uintptr_t>(b2Body_GetUserData(body));
+    const PersistentId target{static_cast<PersistentId::Value>(raw)};
+    if (target == context->ignore ||
+        std::find(context->targets.begin(), context->targets.end(), target) !=
+            context->targets.end()) {
+        return true;
+    }
+    context->targets.push_back(target);
+    return context->targets.size() < context->maxResults;
+}
+
 bool Physics2DWorld::setLinearVelocity(const PersistentId target, const Vec2 velocity) {
     const auto found = impl_->bodies.find(target);
     if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body)) {
         return false;
     }
     b2Body_SetLinearVelocity(found->second.body, toBox2D(velocity));
+    return true;
+}
+
+bool Physics2DWorld::overlapCircle(const Vec2 center, const float radius,
+                                    const std::uint32_t layerMask, const PersistentId ignore,
+                                    std::vector<PersistentId>& targets,
+                                    const std::size_t maxResults) const {
+    targets.clear();
+    if (!initialized() || !finite(center) || !std::isfinite(radius) || radius <= 0.0F) {
+        return false;
+    }
+    if (maxResults == 0U) {
+        return true;
+    }
+    OverlapContext context;
+    context.ignore = ignore;
+    context.maxResults = maxResults;
+    context.targets.reserve(std::min<std::size_t>(maxResults, 32U));
+    const b2Vec2 point = toBox2D(center);
+    const b2ShapeProxy proxy = b2MakeProxy(&point, 1, radius);
+    b2QueryFilter filter = b2DefaultQueryFilter();
+    filter.maskBits = layerMask;
+    b2World_OverlapShape(impl_->world, &proxy, filter, &overlapCallback, &context);
+    targets = std::move(context.targets);
     return true;
 }
 
@@ -1578,6 +1826,16 @@ bool Physics2DWorld::applyForce(const PersistentId target, const Vec2 force) {
     return true;
 }
 
+bool Physics2DWorld::applyForce(const PersistentId target, const Vec2 force,
+                               const Vec2 worldPoint) {
+    const auto found = impl_->bodies.find(target);
+    if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body)) {
+        return false;
+    }
+    b2Body_ApplyForce(found->second.body, toBox2D(force), toBox2D(worldPoint), true);
+    return true;
+}
+
 bool Physics2DWorld::applyLinearImpulse(const PersistentId target, const Vec2 impulse) {
     const auto found = impl_->bodies.find(target);
     if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body)) {
@@ -1585,6 +1843,98 @@ bool Physics2DWorld::applyLinearImpulse(const PersistentId target, const Vec2 im
     }
     b2Body_ApplyLinearImpulseToCenter(found->second.body, toBox2D(impulse), true);
     return true;
+}
+
+bool Physics2DWorld::applyLinearImpulse(const PersistentId target, const Vec2 impulse,
+                                        const Vec2 worldPoint) {
+    const auto found = impl_->bodies.find(target);
+    if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body)) {
+        return false;
+    }
+    b2Body_ApplyLinearImpulse(found->second.body, toBox2D(impulse), toBox2D(worldPoint), true);
+    return true;
+}
+
+bool Physics2DWorld::addTorque(const PersistentId target, const float torque) {
+    const auto found = impl_->bodies.find(target);
+    if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body) ||
+        !std::isfinite(torque)) {
+        return false;
+    }
+    b2Body_ApplyTorque(found->second.body, torque, true);
+    return true;
+}
+
+bool Physics2DWorld::addAngularImpulse(const PersistentId target, const float impulse) {
+    const auto found = impl_->bodies.find(target);
+    if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body) ||
+        !std::isfinite(impulse)) {
+        return false;
+    }
+    b2Body_ApplyAngularImpulse(found->second.body, impulse, true);
+    return true;
+}
+
+bool Physics2DWorld::setAngularVelocity(const PersistentId target, const float velocity) {
+    const auto found = impl_->bodies.find(target);
+    if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body) ||
+        !std::isfinite(velocity)) {
+        return false;
+    }
+    b2Body_SetAngularVelocity(found->second.body, velocity);
+    return true;
+}
+
+float Physics2DWorld::angularVelocity(const PersistentId target) const {
+    const auto found = impl_->bodies.find(target);
+    if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body)) {
+        return 0.0F;
+    }
+    return b2Body_GetAngularVelocity(found->second.body);
+}
+
+bool Physics2DWorld::tryAngularVelocity(const PersistentId target, float& velocity) const {
+    const auto found = impl_->bodies.find(target);
+    if (found == impl_->bodies.end() || !B2_IS_NON_NULL(found->second.body)) {
+        return false;
+    }
+    velocity = b2Body_GetAngularVelocity(found->second.body);
+    return true;
+}
+
+bool Physics2DWorld::isContinuous(const PersistentId target) const {
+    const auto found = impl_->bodies.find(target);
+    return found != impl_->bodies.end() && B2_IS_NON_NULL(found->second.body) &&
+           b2Body_IsBullet(found->second.body);
+}
+
+bool Physics2DWorld::setContinuousCollision(const bool enabled) {
+    if (!initialized()) {
+        return false;
+    }
+    impl_->config.enableContinuous = enabled;
+    b2World_EnableContinuous(impl_->world, enabled);
+    return true;
+}
+
+bool Physics2DWorld::continuousCollision() const {
+    return initialized() && b2World_IsContinuousEnabled(impl_->world);
+}
+
+bool Physics2DWorld::setGravity(const Vec2 gravity) {
+    if (!initialized() || !finite(gravity)) {
+        return false;
+    }
+    impl_->config.gravity = gravity;
+    b2World_SetGravity(impl_->world, toBox2D(gravity));
+    return true;
+}
+
+Vec2 Physics2DWorld::gravity() const {
+    if (!initialized()) {
+        return {};
+    }
+    return fromBox2D(b2World_GetGravity(impl_->world));
 }
 
 bool Physics2DWorld::setLayerCollision(const std::uint32_t layerA,
@@ -1821,12 +2171,102 @@ bool Physics2DWorld::createJoint(const PersistentId joint, const PersistentId fi
         }
         return false;
     }
-    impl_->joints.emplace(
+    auto [inserted, createdRecord] = impl_->joints.emplace(
         joint, Physics2DWorld::Impl::JointRecord{
-                   created, jointHash(component, firstBody->second.body, secondBody->second.body),
-                   first, second, true, config.type, config.anchorA, config.anchorB,
+                   created,
+                   jointTopologyHash(component, firstBody->second.body, secondBody->second.body),
+                   0, first, second, true, config.type, config.anchorA, config.anchorB,
                    config.axis, config.length});
+    static_cast<void>(createdRecord);
+    inserted->second.settingsHash = jointSettingsHash(component);
     ++impl_->stats.joints;
+    return true;
+}
+
+bool Physics2DWorld::setJointMotor(const PersistentId joint, const bool enable,
+                                   const float motorSpeed, const float maxMotorForce) {
+    if (!initialized() || !std::isfinite(motorSpeed) || !std::isfinite(maxMotorForce) ||
+        maxMotorForce < 0.0F) {
+        return false;
+    }
+    const auto found = impl_->joints.find(joint);
+    if (found == impl_->joints.end() || B2_IS_NULL(found->second.joint)) {
+        return false;
+    }
+    const b2JointId jointId = found->second.joint;
+    wakeJointBodies(jointId);
+    const float force = std::max(maxMotorForce, 0.0F);
+    switch (found->second.type) {
+    case Physics2DJointType::Distance:
+        b2DistanceJoint_EnableMotor(jointId, enable);
+        if (enable) {
+            b2DistanceJoint_SetMotorSpeed(jointId, motorSpeed);
+            b2DistanceJoint_SetMaxMotorForce(jointId, force);
+        }
+        break;
+    case Physics2DJointType::Revolute:
+        b2RevoluteJoint_EnableMotor(jointId, enable);
+        if (enable) {
+            b2RevoluteJoint_SetMotorSpeed(jointId, motorSpeed);
+            b2RevoluteJoint_SetMaxMotorTorque(jointId, force);
+        }
+        break;
+    case Physics2DJointType::Prismatic:
+        b2PrismaticJoint_EnableMotor(jointId, enable);
+        if (enable) {
+            b2PrismaticJoint_SetMotorSpeed(jointId, motorSpeed);
+            b2PrismaticJoint_SetMaxMotorForce(jointId, force);
+        }
+        break;
+    case Physics2DJointType::Wheel:
+        b2WheelJoint_EnableMotor(jointId, enable);
+        if (enable) {
+            b2WheelJoint_SetMotorSpeed(jointId, motorSpeed);
+            b2WheelJoint_SetMaxMotorTorque(jointId, force);
+        }
+        break;
+    case Physics2DJointType::Weld:
+        return false;
+    }
+    wakeJointBodies(jointId);
+    return true;
+}
+
+bool Physics2DWorld::setJointLimits(const PersistentId joint, const bool enable,
+                                    const float minLimit, const float maxLimit) {
+    if (!initialized() || !std::isfinite(minLimit) || !std::isfinite(maxLimit)) {
+        return false;
+    }
+    const auto found = impl_->joints.find(joint);
+    if (found == impl_->joints.end() || B2_IS_NULL(found->second.joint)) {
+        return false;
+    }
+    const b2JointId jointId = found->second.joint;
+    wakeJointBodies(jointId);
+    const float lower = std::min(minLimit, maxLimit);
+    const float upper = std::max(minLimit, maxLimit);
+    switch (found->second.type) {
+    case Physics2DJointType::Distance:
+        b2DistanceJoint_EnableLimit(jointId, enable);
+        b2DistanceJoint_SetLengthRange(jointId, std::max(lower, 0.0F),
+                                       std::max(upper, 0.0F));
+        break;
+    case Physics2DJointType::Revolute:
+        b2RevoluteJoint_EnableLimit(jointId, enable);
+        b2RevoluteJoint_SetLimits(jointId, lower, upper);
+        break;
+    case Physics2DJointType::Prismatic:
+        b2PrismaticJoint_EnableLimit(jointId, enable);
+        b2PrismaticJoint_SetLimits(jointId, lower, upper);
+        break;
+    case Physics2DJointType::Wheel:
+        b2WheelJoint_EnableLimit(jointId, enable);
+        b2WheelJoint_SetLimits(jointId, lower, upper);
+        break;
+    case Physics2DJointType::Weld:
+        return false;
+    }
+    wakeJointBodies(jointId);
     return true;
 }
 
@@ -1998,6 +2438,89 @@ std::vector<Physics2DJointDebug> Physics2DWorld::joints() const {
     std::sort(result.begin(), result.end(),
               [](const Physics2DJointDebug& left, const Physics2DJointDebug& right) {
                   return left.joint.value < right.joint.value;
+              });
+    return result;
+}
+
+std::vector<Physics2DShapeDebug> Physics2DWorld::debugShapes() const {
+    std::vector<Physics2DShapeDebug> result;
+    if (!initialized()) {
+        return result;
+    }
+    for (const auto& [id, record] : impl_->bodies) {
+        if (!B2_IS_NON_NULL(record.body)) {
+            continue;
+        }
+        const int capacity = b2Body_GetShapeCount(record.body);
+        if (capacity <= 0) {
+            continue;
+        }
+        std::vector<b2ShapeId> shapes(static_cast<std::size_t>(capacity));
+        const int count = b2Body_GetShapes(record.body, shapes.data(), capacity);
+        const b2Transform transform = b2Body_GetTransform(record.body);
+        for (int index = 0; index < count; ++index) {
+            const b2ShapeId shape = shapes[static_cast<std::size_t>(index)];
+            if (B2_IS_NULL(shape)) {
+                continue;
+            }
+            Physics2DShapeDebug debug;
+            debug.owner = id;
+            debug.sensor = b2Shape_IsSensor(shape);
+            switch (b2Shape_GetType(shape)) {
+            case b2_circleShape: {
+                const b2Circle circle = b2Shape_GetCircle(shape);
+                debug.kind = Physics2DShapeKind::Circle;
+                debug.center = fromBox2D(transformPoint(transform, circle.center));
+                debug.radius = circle.radius;
+                break;
+            }
+            case b2_capsuleShape: {
+                const b2Capsule capsule = b2Shape_GetCapsule(shape);
+                debug.kind = Physics2DShapeKind::Capsule;
+                debug.point1 = fromBox2D(transformPoint(transform, capsule.center1));
+                debug.point2 = fromBox2D(transformPoint(transform, capsule.center2));
+                debug.center = {(debug.point1.x + debug.point2.x) * 0.5F,
+                                (debug.point1.y + debug.point2.y) * 0.5F};
+                debug.radius = capsule.radius;
+                break;
+            }
+            case b2_segmentShape: {
+                const b2Segment segment = b2Shape_GetSegment(shape);
+                debug.kind = Physics2DShapeKind::Segment;
+                debug.point1 = fromBox2D(transformPoint(transform, segment.point1));
+                debug.point2 = fromBox2D(transformPoint(transform, segment.point2));
+                debug.center = {(debug.point1.x + debug.point2.x) * 0.5F,
+                                (debug.point1.y + debug.point2.y) * 0.5F};
+                break;
+            }
+            case b2_polygonShape: {
+                const b2Polygon polygon = b2Shape_GetPolygon(shape);
+                if (polygon.count < 3) {
+                    continue;
+                }
+                debug.kind = Physics2DShapeKind::Polygon;
+                debug.points.reserve(static_cast<std::size_t>(polygon.count));
+                for (int vertex = 0; vertex < polygon.count; ++vertex) {
+                    debug.points.push_back(
+                        fromBox2D(transformPoint(transform, polygon.vertices[vertex])));
+                }
+                debug.center = fromBox2D(transformPoint(transform, polygon.centroid));
+                debug.radius = polygon.radius;
+                break;
+            }
+            default:
+                continue;
+            }
+            result.push_back(std::move(debug));
+        }
+    }
+    std::sort(result.begin(), result.end(),
+              [](const Physics2DShapeDebug& left, const Physics2DShapeDebug& right) {
+                  if (left.owner.value != right.owner.value) {
+                      return left.owner.value < right.owner.value;
+                  }
+                  return static_cast<std::uint8_t>(left.kind) <
+                         static_cast<std::uint8_t>(right.kind);
               });
     return result;
 }

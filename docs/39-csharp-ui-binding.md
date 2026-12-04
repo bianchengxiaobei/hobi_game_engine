@@ -2,7 +2,7 @@
 
 ## 0. 状态与范围
 
-- 状态：规划稿，依赖 `docs/36` 的 P0/G1–G9、`docs/08` 的 RmlUi 运行时。
+- 状态：进行中（UI-001 完成），依赖 `docs/36` 的 P0/G1–G9、`docs/08` 的 RmlUi 运行时。
 - 目标：让 C# 脚本能加载/查找 RML 文档、读写元素、接收点击和值变更、绑定数据，
   继续以 RML 作为 UI 作者层，不引入第二套游戏 UI 框架。
 - 非目标：C# 声明式游戏 UI、运行时生成任意 RML 结构、CSS 编辑器、复杂动画/过渡 API。
@@ -12,13 +12,16 @@
 `UiService` 已经具备较完整的能力（`include/hbn/ui/ui_service.hpp`）：
 
 - `loadDocument`/`loadDocumentFromMemory`/`unloadDocument`/`setVisible`/`reloadDocuments`；
-- `onClick`/`onClickDelegated`；
+- `onClick`/`onClickDelegated`/`onValueChanged`；
 - `text`/`setText`、`value`/`setValue`、`setStyle`；
 - `bindData`/`setData`/`data`（当前字符串值）；
 - `attachInput`/`pollInput`/`dispatchInputFrame`/`captures*`/`pointerOverUi`；
 - `setLocalizedText`/`applyLocalization`/`reloadDocuments`。
 
-C# 侧只有：
+UiService 已补充 `onValueChanged`/`elementExists`/`documentCount`/`documentAt`/
+`findDocument`/`documentExists`/`documentVisible`/`setOnLocaleChanged`（UI-001/UI-003）；
+HostApiV1 已追加 UI 文档级回调并升到 ABI v16（UI-002，`sizeof(HostApiV1)=976`）。
+C# `UiDocument`/`Ui` 已提供文档句柄、读写 API 和点击/委托/值变更事件（UI-003/UI-004/UI-005）；managed 订阅表在实例销毁时自动退订。
 
 ```csharp
 public static class Ui
@@ -34,7 +37,7 @@ public static class Ui
 
 - 没有文档句柄；多文档/多图层无法区分；
 - 没有点击、值变更事件；
-- 没有元素存在性、读取文本、读取/写入表单值、设置样式；
+- 没有元素存在性、读取文本、读取/写入表单值、设置样式（native 侧已具备）；
 - 没有数据绑定；
 - 没有 UI 捕获状态；
 - 现有 `setUiSetTextCallback`/`setUiSetVisibleCallback` 在 game/editor/session 未接线。
@@ -158,6 +161,11 @@ using UiSubscribeFn = int (*)(std::uint32_t document, const std::uint8_t* elemen
     int elementIdLength, int kind, int subscriptionId);
 using UiUnsubscribeFn = int (*)(std::uint32_t document, int subscriptionId);
 using UiCaptureStateFn = int (*)(int query, int* value);
+using UiDocumentValidFn = int (*)(std::uint32_t document);
+using UiDocumentVisibleFn = int (*)(std::uint32_t document, int* visible);
+using UiDocumentSetTextFn = int (*)(std::uint32_t document, const std::uint8_t* id,
+    int idLength, const std::uint8_t* text, int textLength);
+using UiDocumentSetVisibleFn = int (*)(std::uint32_t document, int visible);
 ```
 
 - `kind`：0=click，1=delegated click，2=value changed。
@@ -220,17 +228,26 @@ UI 单测使用 `UiService::loadDocumentFromMemory` + `dispatchInput`/直接调�
 
 ## 6. 任务清单
 
-- [ ] UI-001 扩展 `UiService`：`onValueChanged`、`elementExists`、文档列表、
-  `setOnLocaleChanged`。
-- [ ] UI-002 host 回调类型 + ABI 追加；旧 `UiSetText/SetVisible` 映射默认文档。
-- [ ] UI-003 managed `UiDocument`/`Ui` API + 订阅表 + 自动退订。
-- [ ] UI-004 native → managed 事件队列与 `RebindAll`。
-- [ ] UI-005 点击/委托点击/值变更三类事件。
-- [ ] UI-006 数据绑定（字符串）与文档加载顺序约束。
-- [ ] UI-007 表单值/样式/元素存在性。
-- [ ] UI-008 game/session/editor PIE 接线（BASE-002 扩展）。
-- [ ] UI-009 单测 + 集成 + 无 UI 服务降级。
-- [ ] UI-010 更新 `docs/08`、`docs/09`、`docs/21`、`docs/22`。
+- [x] UI-001 扩展 `UiService`：`onValueChanged`、`elementExists`、`documentCount`/
+  `documentAt`、`setOnLocaleChanged`；新增 `hbn.ui.*` 覆盖文档枚举、元素存在性与
+  表单 change 回调（36 断言）。
+- [x] UI-002 host 回调类型 + ABI 追加；旧 `UiSetText/SetVisible` 映射默认文档。
+  `HostApiV1` 当时为 v16/976 字节，尾部新增 load/find/count/at、元素存在性、文本/值/样式、
+  数据绑定、订阅、捕获，以及文档有效性/可见性/文本/可见性写入回调；当前共享树为 v19/1048
+  （含资产变体回调），managed 镜像同步。
+- [x] UI-003 managed `UiDocument`/`Ui` 文档 API：load/fromMemory/find/count/at/unload、
+  IsValid/IsVisible、元素存在性、文本/值/样式、BindData/SetData/GetData、捕获状态；
+  native 文档回调经 `ScriptUiDocumentCallbacks` 接到 `UiService`。
+- [x] UI-004 native → managed 事件队列：`ScriptService::update` 前派发；managed 订阅表、
+  `Ui.RebindAll` 与实例销毁自动退订已接。
+- [x] UI-005 点击/委托点击/值变更：`UiDocument.OnClick/OnClickDelegated/OnValueChanged`；
+  session 事件用例 47 断言通过（含 reload 后 `RebindAll`）。
+- [x] UI-006 字符串数据绑定与加载顺序约束：`BindData` 必须在文档加载前声明；
+  文档已加载后新增变量返回 false，已有变量仍可用 `SetData` 更新。
+- [x] UI-007 表单值/样式/元素存在性；`UiDocument.GetValue/SetValue/SetStyle/Exists` 已测。
+- [x] UI-008 game/session/editor PIE 接线（BASE-002 扩展）；legacy 技术演示路径无 UI 服务时按 false 降级。
+- [x] UI-009 单测 + 集成 + 无 UI 服务降级：UI 服务事件、session 文档/事件、无 UI fallback 均有用例。
+- [x] UI-010 更新 `docs/08`、`docs/09`、`docs/21`、`docs/22`。
 
 ## 7. 验收标准
 

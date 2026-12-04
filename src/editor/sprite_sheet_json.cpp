@@ -579,6 +579,31 @@ bool readPoints(const JsonValue* value, std::vector<Vec2>& points, std::string_v
     return true;
 }
 
+bool readPointArrays(const JsonValue* value, std::vector<std::vector<Vec2>>& shapes,
+                     std::string_view context, std::string* error) {
+    if (value == nullptr) {
+        shapes.clear();
+        return true;
+    }
+    if (value->type != JsonValue::Type::Array) {
+        return fail(error, std::string(context) + " must be an array of point arrays");
+    }
+    if (value->array.size() > 64U) {
+        return fail(error, std::string(context) + " has too many shapes");
+    }
+    shapes.clear();
+    shapes.reserve(value->array.size());
+    for (std::size_t index = 0; index < value->array.size(); ++index) {
+        std::vector<Vec2> points;
+        if (!readPoints(&value->array[index], points,
+                        std::string(context) + "[" + std::to_string(index) + "]", error)) {
+            return false;
+        }
+        shapes.push_back(std::move(points));
+    }
+    return true;
+}
+
 bool readSecondaryTextures(const JsonValue* value, std::vector<SpriteSecondaryTexture>& textures,
                            std::string* error) {
     textures.clear();
@@ -836,9 +861,9 @@ bool parseDocument(std::string_view json, SpriteSheetDocument& document, std::st
     const JsonValue* versionValue = root.find("version");
     if (versionValue != nullptr) {
         if (versionValue->type != JsonValue::Type::Number || !std::isfinite(versionValue->number) ||
-            versionValue->number < 1.0 || versionValue->number > 7.0 ||
+            versionValue->number < 1.0 || versionValue->number > 8.0 ||
             std::floor(versionValue->number) != versionValue->number) {
-            return fail(error, "spritesheet version must be between 1 and 7");
+            return fail(error, "spritesheet version must be between 1 and 8");
         }
     }
     const JsonValue* texture = root.find("texture");
@@ -920,9 +945,14 @@ bool parseDocument(std::string_view json, SpriteSheetDocument& document, std::st
         if (!readPoints(value.find("outline"), entry.outline, context + ".outline", error) ||
             !readPoints(value.find("physicsShape"), entry.physicsShape, context + ".physicsShape",
                         error) ||
+            !readPointArrays(value.find("physicsShapes"), entry.physicsShapes,
+                             context + ".physicsShapes", error) ||
             !readBones(value.find("bones"), entry.bones, context + ".bones", error) ||
             !readSkin(value.find("skin"), entry.bones, entry.skin, context + ".skin", error)) {
             return false;
+        }
+        if (!entry.physicsShapes.empty()) {
+            entry.physicsShape = entry.physicsShapes.front();
         }
         parsed.sprites.push_back(std::move(entry));
     }
@@ -1036,7 +1066,17 @@ bool saveSpriteSheetJson(const SpriteSheetDocument& document, std::string& out, 
                 result += ", \"outline\": ";
                 appendPoints(result, entry.outline);
             }
-            if (!entry.physicsShape.empty()) {
+            if (!entry.physicsShapes.empty()) {
+                result += ", \"physicsShapes\": [";
+                for (std::size_t shapeIndex = 0; shapeIndex < entry.physicsShapes.size();
+                     ++shapeIndex) {
+                    if (shapeIndex != 0U) {
+                        result += ", ";
+                    }
+                    appendPoints(result, entry.physicsShapes[shapeIndex]);
+                }
+                result.push_back(']');
+            } else if (!entry.physicsShape.empty()) {
                 result += ", \"physicsShape\": ";
                 appendPoints(result, entry.physicsShape);
             }

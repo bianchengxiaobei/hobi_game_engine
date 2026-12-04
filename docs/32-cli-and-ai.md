@@ -1,4 +1,4 @@
-﻿# 32 CLI 化与 AI 开发接入（hobi_cli + hbn_session）
+# 32 CLI 化与 AI 开发接入（hobi_cli + hbn_session）
 
 > 状态：实施中，P0/P1 完成，SESSION-001/002/003/004/005/006 + CLI-008/009/010 已完成（2026-12-03）；P2 继续资产与打包
 > 决策：D046
@@ -47,6 +47,7 @@
 | 固定步长 FrameLoop | `include/hbn/app/frame_loop.hpp` |
 | 截图 | `RenderDevice::requestScreenshot` |
 | 游戏运行时基础 | `game/main.cpp`（物理、脚本、音频、VFX、资产） |
+| 本地化 | `hbn_l10n`、`src/asset/language_pack.cpp`、`src/app/localization_runtime.cpp`、`tools/lang_pack` |
 | 打包 | `tools/packager` |
 | 完整 Parcel import/pack 库 | `parcel::import`、`parcel::pack` |
 
@@ -56,8 +57,7 @@
    - `game/asset_scene.cpp:258` 的 `initializeScene` 只把场景相机/VFX 实例化到独立 VFX World，主 World 没有场景实体。
    - `hbn_new_game` 的物理/脚本/音频系统跑在主 World，但该 World 没有加载场景。
    - 因此打包后的游戏不能真正播放场景。
-2. **打包产物不记录启动场景**
-   - `tools/packager/main.cpp` 生成的 `package.json`/`run.bat` 没有 scene 字段。
+2. ~~**打包产物不记录启动场景**~~（PKG-001 已实现 `--scene`/`--report-json`）
 3. **编辑器 PIE 只覆盖部分系统**
    - `src/editor/editor_pie.cpp` 只负责复制 World；物理/脚本系统在 `editor/main.cpp`，没有 audio/timeline/UI。
 4. **场景设置会丢失**
@@ -124,7 +124,8 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 
 - 未指定 `--project` 时，从当前目录向上查找 `hobi.project.json`。
 - 工具链从 `hobi_cli.exe` 同目录的 `hobi_toolchain.json` 读取；可 `--toolchain` 覆盖。
-- `tools/hobi.ps1` 包装器自动定位 build 目录里的最新 `hobi_cli.exe`，并透传参数与退出码。
+- `tools/hobi.ps1` 包装器校验 `HOBI_CLI`；未设置时按已知 lane 路径选择最新
+  `hobi_cli.exe`，并透传参数与退出码。
 - stdout 只输出数据/JSON；stderr 输出日志和诊断。
 - `--json` 输出机器可读结果；默认文本模式只用于人。
 - `--dry-run` 不落盘；`--audit-log=path` 写 JSONL 审计记录。
@@ -161,10 +162,10 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 | 命令 | 主要参数 | 写盘 | 说明 |
 |---|---|---|---|
 | `schema` | `--json` | 否 | 返回所有命令、参数、类型、是否写盘 |
-| `project new` | `--name --dir --template` | 是 | 创建项目骨架、项目文件、初始场景 |
+| `project new` | `--name --dir --template game|minimal` | 是 | 创建项目骨架、项目文件、初始场景；`game` 含示例脚本，`minimal` 不含 |
 | `project info` | `--json` | 否 | 返回项目路径、场景、资产根、脚本、工具链 |
 | `project validate` | `--json` | 否 | 校验路径、场景、资产清单、脚本工程 |
-| `project doctor` | `--json` | 否 | 检查 dotnet/nethost/packager/renderer/Parcel importer/shader 工具 |
+| `project doctor` | `--json` | 否 | 检查 dotnet/nethost/packager/renderer/Parcel importer/shader/FBX 工具 |
 | `scene new` | `--path --template` | 是 | 创建默认 Scene/Player 场景 |
 | `scene info` | `--json` | 否 | 实体数、组件数、设置引用、文件路径 |
 | `scene describe` | `--depth --filter --components=none|types|full --max-entities` | 否 | 层级树 + 组件摘要 |
@@ -199,18 +200,25 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 | `asset info` | `--address/--guid` | 否 | 类型、路径、依赖、bundle |
 | `asset deps` | `--address` | 否 | 递归依赖 |
 | `asset verify` | `--root` | 否 | `VerifyPackOutput` |
-| `run` | `--scene --assets-root --frames --dt --headless/--window --width --height --screenshot --report-json --json` | 否 | 运行完整场景；写截图/报告（默认 `build/hobi_cli/run.json`） |
-| `package build` | `--output --force` | 是 | 脚本构建 + 资产 + Parcel pack + packager |
-| `package run` | `--dir --frames --screenshot` | 否 | 运行打包产物并校验 |
-| `package verify` | `--dir` | 否 | 启动、场景、截图、退出码 |
-| `release` | `--version --config --output --zip` | 是 | 完整发布流水线 |
+| `input` | `actions/bindings/validate/bake/overrides/rebind/reset/doctor/schema` | 部分 | 见 `docs/42` §8；actions/bindings/validate/bake/overrides/rebind/reset/doctor 已接 |
+| `run` | `--scene --assets-root --frames --dt --headless/--window --width --height --screenshot --report-json --input-asset --input-overrides --input-plan --input-report --input-trace --strict-plan --json` | 否 | 运行完整场景；写截图/报告（默认 `build/hobi_cli/run.json`），input plan 另写 `input-report.json`，`--input-trace` 逐帧 JSONL |
+| `package build` | `--output --game --packager --config --pack-config --script-class --run --languages --languages-json --base-l10n --default-locale --language --language-settings --languages-root --force` | 是 | 脚本构建 + asset sync + packager + 静态校验；`--run` 可选冒烟 |
+| `package run` | `--dir --frames --screenshot --report-json --input-plan --input-report --input-trace --strict-plan --headless/--window --no-audio --language --language-settings --languages-root --default-locale` | 否 | 运行 run.bat，校验退出码/截图/input-report/trace/run.json，并转发输入与语言参数 |
+| `package verify` | `--dir` | 否 | 校验 package.json/assets/scene/scripts/input/world/localization |
+| `release` | `--version --config --output --zip --frames --screenshot --headless/--window --languages --languages-json --base-l10n --default-locale --language --language-settings --languages-root --remote-manifest --base-url` | 是 | 完整发布流水线，支持语言包与基础 `l10n.json` |
 | `editor` | `--project` | 否 | 启动 `hobi_editor` |
 
 完整参数以 `hobi_cli schema --json` 为准；本表只固定命令名和语义。
 
 输入组命令（`input actions/bindings/validate/bake/overrides/rebind/reset/doctor`）与
-`run --input-asset/--input-plan/--input-report` 的契约见
-`docs/42-input-system-v2.md` §8；实现后同步本表与 `schema --json`。
+`run --input-asset/--input-plan/--input-report/--input-trace` 的契约见
+`docs/42-input-system-v2.md` §8；schema 已同步本表。
+
+实现状态（2026-12-04）：actions/bindings/validate/bake/overrides/rebind/reset/doctor 已实现；
+`run` 已接入 input asset/overrides、JSONL plan、input-report、`--input-trace` 与 strict-plan；
+`package run --input-plan` 透传 plan/report/trace 给包内 `hobi_new_game`。测试见
+`tests/integration/cli_input_smoke.cmake`、`cli_input_replay.cmake`、`cli_package.cmake` 与
+`hbn.cli.input.commands`。
 
 ### 4.4 JSONL batch
 
@@ -255,6 +263,9 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 - 运行日志默认写 `build/hobi_cli/<command>-<timestamp>.log`；`run` 额外写项目内
   `build/hobi_cli/run.json`（`--report-json` 可覆盖）。
 - 不记录资产二进制内容；只记录路径/地址/GUID。
+- 实现：命令开始前打开/校验 `--audit-log`（父目录不存在时创建），命令结束后追加一行
+  JSONL；写入失败返回环境错误，不静默丢失审计。记录包含 argv、结构化参数、结果 envelope、
+  耗时、cwd 和 UTC 时间。
 
 实现状态（2026-12-02）：CLI-005 已完成。`tools/hobi_cli` 提供 `main.cpp`、共享参数/JSON/退出码层和
 `commands_*.cpp`，支持 `schema`、`project new/info/validate/doctor`、`scene new/info/describe/validate/save`、
@@ -262,7 +273,8 @@ hobi_cli <group> <command> [args] [--json] [--project path] [--dry-run]
 `error.code/message`；退出码按参数、目标、校验、运行时、环境缺失分类。写命令成功后原子保存场景；
 `--dry-run` 不落盘。`batch` 默认事务式不保存，支持 `--continue-on-error`/`--save-on-error`。
 `project new` 已由 CLI-009 生成游戏模板：项目文件、pack 配置、AGENTS/.gitignore、示例 C# 脚本工程、
-程序化 cube/material 资产包和带 Camera/Light/Cube/Player 的场景。CMake target、
+模板 glTF 源资产、`asset import` 生成的 cooked/meta/import.db 与 `asset pack` 资产包，以及带
+Camera/Light/Cube/Player 的场景。CMake target、
 `hobi_toolchain.json` 生成与 `tools/hobi.ps1` 已在 CLI-006 完成。契约 smoke
 `tests/integration/cli_smoke.cmake` 已接入 `ctest`（`hbn.cli.smoke`）；`-Mode cli` 已在 CLI-007 完成。
 实现状态（2026-12-03）：CLI-008/009 已完成 `script build`、`run` 与游戏模板。`run` 支持 fixed-step、
@@ -354,15 +366,17 @@ headless/window、`--screenshot`、`--report-json`，默认在项目内写 `buil
 ```
 
 - 项目清单可覆盖 `engine.toolchain`。
-- `hobi_cli doctor` 在缺失时给出明确诊断。
+- `hobi_cli project doctor` 在缺失时给出明确诊断，并输出 `tools` 诊断数组。
 
 实现状态（2026-12-02）：CLI-006 已完成。`hobi_cli` 的 POST_BUILD 在可执行文件同目录生成
 `hobi_toolchain.json`，写入 schema/engineVersion/buildDir/game/packager/editor/scripting/renderer；
-`tools/hobi.ps1` 优先使用 `HOBI_CLI`，否则从 `build/**/hobi_cli.exe` 选择最新构建并透传参数/退出码。
+`tools/hobi.ps1` 优先使用并校验 `HOBI_CLI`，否则从 `build/<lane>/tools/hobi_cli/*` 与
+`build/agents/<agent>/<lane>/tools/hobi_cli/*` 选择最新构建并透传参数/退出码。
 配置目录（Debug/Release）各自生成对应工具链。`-Mode cli` 与当前 CLI 测试矩阵已在 CLI-007 完成。
 
 实现状态（2026-12-02）：CLI-002 已完成。`ProjectConfig` 读取/校验 `hobi.project.json`（schema、必填字段、相对路径、run/parcel 默认值），提供 `resolve()` 与 `doctor()`；`ToolchainConfig` 读取 `hobi_toolchain.json`，并支持从可执行文件同目录发现。JSON 复用 Parcel `parcel_assets`，以 PRIVATE 方式接入 `hbn_editor`；无 Parcel 时返回明确错误。toolchain 的 CMake 生成见 CLI-006。单测见
-`tests/unit/editor/test_editor_project.cpp`。
+`tests/unit/editor/test_editor_project.cpp`。CLI-013 进一步校验 `renderer` 仅允许
+`ecs`/`hdrp`/`stub`，并要求 `scripting.bootstrap` 与 `scripting.runtimeConfig` 同时配置。
 
 实现状态（2026-12-03）：AIP-020 已完成。`ProjectAssetsConfig` 增加
 `importRules`/`variants`/`variantGroups`，加载、保存、相对路径校验与 doctor
@@ -379,6 +393,12 @@ my-game/
   pack.json               # Parcel pack 配置
   scenes/
     main.hbnscene
+  localization/
+    catalog.json
+    zh-Hans.json
+    en.json
+    resources.json
+    Assets/
   plans/
     main.jsonl
   scripts/
@@ -394,16 +414,21 @@ my-game/
 
 ### 5.4 `project new`
 
-创建：
+`--template game|minimal` 选择模板；模板目录递归复制，新增文件不需要再改 CLI 文件列表。
 
 - `hobi.project.json`、`pack.json`、`AGENTS.md`、`.gitignore`。
-- `Assets/` 源资产目录；CLI-009 先用程序化 cook 的 cube mesh + lit material 写入 `cooked/`
-  和 `build/windows/<name>/<version>/` 资产包，场景引用生成的 GUID。
-- `plans/main.jsonl`：示例 batch 计划，创建一个 `BatchMarker` 实体。`plans/` 目录是后续 AI 批量编辑的入口。
-- `scripts/Game.Scripts.csproj` + `SpinScript.cs`；脚本构建通过 `-p:HobiScriptingPath=<bootstrap>`
-  引用引擎托管程序集，不写机器绝对路径。
-- `scenes/main.hbnscene`：Camera、Directional Light、Cube（MeshRenderer + Script）、Player（Script）。
-- P2 切换为完整 `asset import` + `asset pack`，失败时保留项目并给出修复命令。
+- `game`：`Assets/Models/template_cube.gltf`、示例 `plans/main.jsonl`、
+  `recipes/*.jsonl`、`scripts/Game.Scripts.csproj` + `SpinScript.cs`；
+  场景为 Camera、Directional Light、Cube（MeshRenderer + Script）、Player（Script）。
+- `minimal`：相同的项目/输入/资产骨架与 `plans/`、`recipes/`，不带示例 C# 工程；
+  场景不挂 `Script`，用于纯场景/批量编辑项目。
+- `project new` 优先通过 `hbn_asset_import::runImport` 导入模板源资产并 `runPack`；
+  没有 asset import 或 `minimal` 时回退程序化 cube 资产，场景引用同一套 GUID。
+- 脚本构建通过 `-p:HobiScriptingPath=<bootstrap>` 引用引擎托管程序集，不写机器绝对路径。
+- `asset import` 或 `asset pack` 失败时保留已创建目录并返回具体修复错误，不生成半成品场景。
+
+`recipes/` 是 AI batch 起点：`spawn-entity.jsonl`、`scripted-cube.jsonl`、`scale-entities.jsonl`；
+复制到 `plans/` 后先 `batch --dry-run`，确认 `scene describe` 再应用。
 
 ## 6. 场景命令层
 
@@ -488,12 +513,13 @@ Script、AudioSource、AnimationPlayer、VfxEmitter 均支持 get/set/add/remove
 32 位 hex GUID，输入接受 hex 或地址字符串；地址解析需要 `CommandContext::assets`。首批字段
 没有实体引用字段；后续带实体引用的组件沿用 `PersistentId` 数字字符串规则。
 
-### 6.3 首批组件 codec
+### 6.3 组件 codec
 
 | 组件 | 字段（lowerCamelCase，`schema` 为准） |
 |---|---|
 | Name/Layer/Disabled | `name`、`layer`、`disabled` |
 | LocalTransform | `position`、`rotation`、`scale` |
+| PrefabSource | `guid`、`sourceId`、`root` |
 | Camera | `projection`、`yfovDegrees`、`aspect`、`nearClip`、`farClip`、`xmag`、`ymag`、`clearColor`、`cullingMask`、`priority` |
 | Light | `type`、`color`、`intensity`、`range`、`innerConeDegrees`、`outerConeDegrees`、`castShadows`、`lightLayerMask` |
 | MeshRenderer | `mesh`、`materials[]`、`submeshMaterials[]`、`castShadows`、`receiveShadows`、`sortingLayer`、`sortingOrder`、`lightLayerMask` |
@@ -502,15 +528,31 @@ Script、AudioSource、AnimationPlayer、VfxEmitter 均支持 get/set/add/remove
 | Collider | `shape`、`size`、`center`、`trigger`、`friction`、`restitution`、`layer`、`mask` |
 | CharacterController | `radius`、`height`、`mass`、`maxStrength`、`maxSlopeAngle`、`mask`、`useGravity` |
 | Script | `className`、`enabled`、`properties[]` |
-| AudioSource | `clip`、`bus`、`volume`、`pitch`、`loop`、`playOnAwake`、`spatial`、`minDistance`、`maxDistance` |
-| AnimationPlayer | `clips[]`、`clipIndex`、`speed`、`time`、`playing`、`loop`、`applyRootMotion` |
-| VfxEmitter | `assetPath`、`emissionRate`、`lifetime`、`startSpeed`、`size`、`color`、`playing` |
+| AudioSource | `clip`、`bus`、`priority`、`volume`、`pitch`、`loop`、`playOnAwake`、`spatial`、`minDistance`、`maxDistance`、`rolloff`、`occlusionEnabled`、`occlusionGain`、`occlusionLowPassGain`、`occlusionLowPassGainHighFrequency` |
+| AudioListener | `enabled` |
+| AudioReverbZone | `halfExtents`、`preset`、`priority`、`transitionSeconds`、`enabled` |
+| AnimationPlayer | `clips[]`、`layers[]`、`clipIndex`、`speed`、`time`、`fadeDuration`、`fadeMode`、`sequenceMode`、`playing`、`loop`、`applyRootMotion` |
+| AnimationBlendTree | `enabled`、`mode`、`parameterX`、`parameterY`、`synchronizePhase`、`samples[]` |
+| AnimationLOD | `enabled`、`fullRateDistance`、`halfRateDistance`、`lowRateDistance`、`cullDistance`、`maxUpdateStride` |
+| AnimationRig | `bones[]` |
+| AnimationFootIK | `enabled`、`left`、`right`、`useGroundQuery`、`groundLayerMask`、`maxStepHeight`、`footOffset`、`hipOffset`、`weight` |
+| AnimationHandIK | `enabled`、`left`、`right`、`weight` |
+| AnimationLookAtIK | `enabled`、`target`、`bodyWeight`、`headWeight`、`eyesWeight`、`clampWeight`、`maxYawDegrees`、`maxPitchDegrees` |
+| MorphWeights | `weights[]`、`targetNames[]` |
+| VfxEmitter | `name`、`assetPath`、`emissionRate`、`lifetime`、`startSpeed`、`gravity`、`size`、`duration`、`looping`、`maxParticles`、`seed`、`color`、`softParticles`、`softDistance`、`unlit`、`playing`、`playOnAwake`、`playRate`、`gpuUseEffectDesc`、`sortingLayer`、`sortingOrder`、`rendererPriority` |
+| NavAgent | `agentType`、`radius`、`height`、`speed`、`acceleration`、`angularSpeed`、`stoppingDistance`、`areaMask`、`avoidance`、`enabled`、`destination`、`destinationSet` |
+| NavMeshVolume | `center`、`extents`、`agentType`、`area`、`includeLayers`、`excludeLayers`、`source`、`enabled` |
+| BehaviorTreeAgent | `asset`、`tickInterval`、`enabled`、`blackboard[]` |
+| TimelinePlayerConfig | `asset`、`loop`、`speed`、`bindings[]`、`startTime` |
+| VideoPlayer | `asset`、`assetPath`、`playOnAwake`、`paused`、`loop`、`muted`、`muteEmbeddedAudio`、`volume`、`playbackSpeed`、`renderMode`、`aspectMode`、`surfaceSize`、`doubleSided`、`receiveScenePostProcess`、`subtitlePath`、`subtitlesEnabled`、`sortingLayer`、`sortingOrder`、`rendererPriority` |
 
 - 资产字段接受地址字符串或 32 位 hex GUID；通过 `AssetService::find` 解析，输出 hex GUID。
-- Script `properties[]` 元素为 `{name,type,value}`；`type` 支持 bool/int/float/string/vec2/vec3/vec4/guid。
-- 首批字段没有实体引用字段；后续带实体引用的组件接受 `PersistentId` 数字字符串。
-- 未实现 codec 的组件：`component.add/remove` 可用，`component.get/set` 返回 `unsupported_component`。
-- P2/P4 按 Inspector 的 `Editor*Settings` 结构补齐其余组件。
+- 实体引用字段（`PrefabSource.sourceId`、`TimelinePlayerConfig.bindings[]`、IK `target.entity`）接受 `PersistentId` 数字或十进制字符串。
+- Script `properties[]`、`AnimationPlayer.layers[]`、`AnimationBlendTree.samples[]`、`BehaviorTreeAgent.blackboard[]` 和 IK target 使用对象数组；`schema` 是权威字段列表。
+- 仍未实现的低频组件：`component.add/remove` 可用，`component.get/set` 返回 `unsupported_component`。
+- CLI-014 已补齐 Prefab/音频/动画/VFX/Nav/AI/Timeline codec；后续按 Inspector 的 `Editor*Settings` 继续补残余组件。
+
+实现状态（2026-12-04）：CLI-014 已完成。扩展 codec 覆盖 PrefabSource、AudioListener/AudioReverbZone、AudioSource/AnimationPlayer 完整字段、AnimationBlendTree/AnimationLOD/AnimationRig/AnimationFootIK/AnimationHandIK/AnimationLookAtIK/MorphWeights、VfxEmitter、NavAgent/NavMeshVolume/BehaviorTreeAgent、TimelinePlayerConfig 与 VideoPlayer。`component.schema` 与实现同步；单测覆盖 round-trip、实体/资产引用、枚举与范围错误。
 
 ### 6.4 事务与 Undo
 
@@ -722,6 +764,21 @@ scene/light/camera/VFX 渲染路径；可选服务不可用时只关闭对应 fe
   `HobiScriptingPath` MSBuild 属性传给模板工程；模板不包含机器绝对路径。
 - `--script-class` 保留给 game 的兼容路径；CLI `run` 默认不建额外实体。
 
+### 7.6.1 C# 输入、场景与时间运行时
+
+- `hobi_cli run` 与 `hobi_new_game --scene` 的 `RuntimeSession` 通过
+  `ScriptRuntimeBindings::applyInputAndScene` 安装 `inputQuery`/`sceneRequest`/`sceneStatus`；
+  编辑器 PIE 共用同一适配，缺失服务时脚本收到安全默认值。
+- C# `Input` 支持动作 Pressed/Held/Released/值/轴、鼠标/键盘/手柄原始查询和 UI 捕获/
+  焦点查询；无对应后端时返回 `0`/`false`，不依赖窗口。UI 捕获状态可由脚本读取。
+- C# `Scene.Load/Reload/Unload` 返回请求是否接受；session 在脚本帧后执行替换/卸载。
+  `Scene.CurrentPath/IsLoaded/IsLoading/LastError` 读取实际状态；加载失败保留旧场景，
+  失败原因进入 `RuntimeStats.lastError`/`run.json` 的 `errors`。
+- C# `Time.TimeScale`/`Paused` 影响 `DeltaTime`，`UnscaledDeltaTime`/`Elapsed`/`Frame`
+  不受影响；`TimeScale` 限制在 `[0, 100]`。
+- 定向测试：runtime bindings 50 断言、script scene request 26、session 场景请求 11、
+  编辑器 PIE 场景 16；不跑全量 smoke。
+
 ### 7.7 可选模块
 
 - `hbn_session` 依赖的模块全部存在；可选模块按 target + 选项启用，编译宏：
@@ -784,6 +841,12 @@ scene/light/camera/VFX 渲染路径；可选服务不可用时只关闭对应 fe
 - 支持 importer：texture、shader、text/json、rawfile、IES、spritesheet、FBX（assimp）、glTF/GLB。
 - `import.db` 增量；删除 DB 可重建；meta 是权威。
 
+实现状态（2026-12-03）：`hbn_asset_import::runImport` 已映射上述 `ImportOptions`，CLI 提供
+`asset import`；`--source-file` 支持重复传参，显式源导入会在 Hobi 层合并旧 `import.db` 记录，
+避免覆盖其他 source 的增量状态。`--dry-run` 不写 meta/output/DB；失败 source 计入
+`failed` 并返回退出码 4。`asset sync`/`asset pack`/`asset verify` 已由 ASSET-002 补齐，
+见 8.2 的实现状态。
+
 ### 8.2 `asset pack`
 
 进程内链接 `parcel::pack`：
@@ -793,6 +856,13 @@ scene/light/camera/VFX 渲染路径；可选服务不可用时只关闭对应 fe
 - `PackConfig` 支持 collectors、address rule、pack rule、filter、archive、share bundle。
 - 输出 `PackReport` JSON：资产数、bundle 数、总字节、类型分布、未使用/重复/警告/错误。
 - `asset verify` 调 `VerifyPackOutput`。
+
+实现状态（2026-12-03）：`hbn_asset_import::runPack` 加载 `pack.json`/项目配置并支持
+`cooked/output/package/version/target/compression/block-size/jobs/clean/verify-output`
+覆盖；`runVerify` 校验 manifest/bundle/catalog/hash；`runSync` 按 import -> pack ->
+verify 执行，导入或打包失败时停止后续阶段。`hobi_cli asset pack/verify/sync` 输出
+结构化 JSON；打包/校验失败返回退出码 4，缺失参数返回 2。`asset sync` 使用项目的
+`assets.source/cooked/database/packConfig`，并把导入输出作为 pack 的 cooked root。
 
 ### 8.3 项目布局与 `pack.json`
 
@@ -824,7 +894,7 @@ scene/light/camera/VFX 渲染路径；可选服务不可用时只关闭对应 fe
 
 ### 8.4 可选工具
 
-- FBX 需要 assimp；`hobi_cli doctor` 报告 `fbx` 可用性。
+- FBX 需要 assimp；`hobi_cli project doctor` 的 `tools` 报告 `fbx` 可用性。
 - Shader build 需要 Python/shaderc/bgfx 源码；缺失时：
   - 若只导入预构建 shader manifest，仍可成功；
   - 需要构建时给出具体缺失项，不静默跳过。
@@ -845,29 +915,48 @@ scene/light/camera/VFX 渲染路径；可选服务不可用时只关闭对应 fe
 - 新增 `--scene=<path>`：复制启动场景到 `<output>/scenes/<filename>`。
 - `package.json` 增加 `"scene": "scenes/main.hbnscene"`。
 - `run.bat` 增加 `"--scene=%~dp0scenes\main.hbnscene"`。
-- 新增 `--report-json=<path>`：写复制文件、脚本、场景、退出码的结构化报告。
+- 新增 `--report-json=<path>`：写入 `schema/package/version/output/game/scene/input/world/`
+  `scripts/files/exitCode/error`；成功和失败都会写，失败时 `exitCode=1` 且保留错误信息，
+  `files` 为包内相对路径列表。报告文件可位于包输出目录内。
 - 保留现有 `--world` 路径；scene 与 world 二选一或同时存在时由运行参数决定。
+- 已实现语言包输入：`--languages=<dir>` 校验/复制语言包，
+  `--languages-json=<file>` 读取输入元数据，`--base-l10n=<file>` 校验/复制
+  基础翻译表，`--default-locale`、`--remote-manifest`、`--base-url` 写
+  `package.json` 的 `locale` 字段；最终根 `languages.json` 按复制结果重建。
+- `release.ps1` 已支持 `-BaseL10n`、`-LanguagesDir`/`-LanguagesManifest` 打包
+  预构建语言包，或 `-LocalizationDir` 读取 `catalog.json` 后逐语言调用
+  `hbn_lang_pack`，并默认复制 `<localization>/<default>.json`。
 
 ### 9.2 `package build`
 
 步骤：
 
-1. `script build --config Release`。
-2. `asset sync`（增量）。
-3. Parcel `RunPack`。
-4. `hbn_packager --game --assets --output --package --package-version --script-* --scene`。
-5. 可选 `package run --frames=3 --screenshot` 冒烟。
-6. 返回 package 目录、manifest hash、文件列表。
+1. `project.scripts.project` 存在时 `script build --config Release`；否则跳过。
+2. `asset sync`（增量 import + Parcel pack + verify）。
+3. 项目配置 `input.asset`/`input.cooked` 时先执行 `input bake --verify`（保留已有 cooked 的 id），再调用 `hbn_packager --game --assets --output --package --package-version --script-* --scene --input-asset`。
+4. 静态校验 package.json/assets/scene/scripts/input 资产结构；可选 `--run` 冒烟。
+5. 返回 package 目录、manifest hash、文件列表、各阶段报告。
+
+默认输出为 `project.package.output`（默认 `build/package`）；`--game`/`--packager`
+可覆盖 toolchain。脚本、输入、语言包和 world 参数会按项目根解析后传给 packager。
 
 ### 9.3 `package run/verify`
 
-- `package run` 调 `<output>/run.bat` 或 runtime exe，追加 `--frames`/`--screenshot`/`--report-json`。
+- `package run` 校验包后调 `<output>/run.bat`，追加 `--headless`/`--window`、
+  `--no-audio`、`--frames`、`--screenshot`、`--report-json`；运行报告默认写到
+  `<output>/run.json`。
 - 校验：
   - 进程退出码 0；
-  - 场景加载成功；
-  - 截图文件存在且非空；
-  - `run.json` 的 scripts/physics/render 统计符合预期（可选）。
-- `package verify` 额外校验 `package.json`、assets manifest、脚本路径、scene 路径。
+  - 指定截图存在且非空；
+  - `run.json` 存在且为 JSON；有 `errors` 数组时必须为空。
+- `package verify` 只做静态校验：`package.json`、assets manifest、runtime、scene、
+  input/world、脚本文件路径与本地化元数据；不启动进程。`locale.default` 必须与
+  `languages.json` 默认一致，`l10n.json` 必须是非空 key 到字符串的映射，语言包目录
+  必须包含 `locale.json`、`l10n.json` 与 `assets/manifest.bytes`；存在 `files.json`
+  时逐项校验 path/size/SHA-256。
+- 包内 input 资产会加载并执行 `validate()`，`package.verify` 结果报告
+  `inputValid/inputActions/inputBindings`、
+  `defaultLocale/languagePacks/languageFiles/localizationValid`。
 
 ### 9.4 `release`
 
@@ -882,20 +971,60 @@ scene/light/camera/VFX 渲染路径；可选服务不可用时只关闭对应 fe
 7. `--zip` 时打 zip。
 8. 失败时保留中间产物并返回明确阶段。
 
+- `--output` 默认 `build/release/<package>-<version>`；包输出到 `<output>/package`，
+  `release.json`、`run.json`、`screenshot.png` 和
+  `<package>-<version>-win64.zip` 位于 `<output>` 根。
+- 本地化参数（`--languages`/`--languages-json`/`--base-l10n`/
+  `--default-locale`/`--language`/`--language-settings`/`--languages-root`）
+  会透传给 packager 与包内运行；发布前由 `package verify` 校验包根 `l10n.json`、
+  `languages.json` 和语言包完整性。
+- `release.json` 记录 engine/project/package 版本、configuration、项目与 scene 路径、
+  stages、`packageRun`、`localization`（默认语言/语言包/文件数）、逐文件
+  `bytes/sha256`、manifest hash、截图 hash、zip hash、可选 git commit；失败时也写
+  该文件并带 `stage`/`errors`。
+- zip 只包含 `<output>/package` 内的运行时文件，不包含 `release.json`。
+- `--frames` 默认 60；`--screenshot`/`--window`/`--headless`/`--no-audio` 覆盖运行参数。
+
+### 9.5 本地化打包
+
+- `hbn_lang_pack` 从 `localization/catalog.json`、语言表和 `resources.json` 生成
+  `languages/<tag>/`，保持基础包 address/GUID，并写 `files.json` 与根
+  `languages.json`。
+- `hbn_packager` 接收 `--languages`/`--languages-json`/`--base-l10n`/
+  `--default-locale`/`--remote-manifest`/`--base-url`，校验并复制语言包与基础
+  `l10n.json`；`package.json` 写 `locale.default`/`available`/`remoteManifest`。
+- `release.ps1` 已覆盖预构建语言包、显式 `-BaseL10n` 和从 `-LocalizationDir`
+  自动构建两条路径。
+- CLI-011 起 `hobi_cli package build` 透传 `--languages`/`--languages-json`/
+  `--base-l10n`/`--default-locale`/`--remote-manifest`/`--base-url`；路径按项目根解析。
+- packager 生成的 `run.bat` 传入 `--default-locale`、`--languages-root` 与
+  `--language-settings`，使打包运行时使用包内默认语言并持久化切换。
+- `package run` 与 `package build --run` 透传 `--language`、`--default-locale`、
+  `--language-settings`、`--languages-root`；路径按项目根解析。
+
 ## 10. 编辑器接入
 
 ### 10.1 `--project`
 
-- `hobi_editor --project <dir|hobi.project.json>`。
-- 设置 `options.assetsRoot`、`options.package`、`options.sceneFile`、脚本项目/输出、packager/game 路径。
-- 标题栏显示项目名/场景；日志显示项目清单错误。
+- `hobi_editor --project <dir|hobi.project.json>`；目录形式自动追加
+  `hobi.project.json`，同时支持 `--project=<dir|file>`。
+- 设置 `assetsRoot`、`sourceRoot`、`sceneFile`、package/version/output、脚本项目/输出/
+  runtime config/bootstrap/assembly、packager/game 路径；命令行显式参数优先。
+- 先读项目 `engine.toolchain`，否则读取编辑器同目录或项目根目录的
+  `hobi_toolchain.json`；编辑器构建会生成同目录 toolchain 文件。
+- 标题栏显示 `hobi_new editor - <project> - <scene>`；成功/失败日志分别显示
+  `editor project loaded`/`editor project failed`，场景加载成功显示
+  `editor scene loaded`。
+- `tests/integration/editor_project.cmake`（`hbn.editor.project`）使用 fixture 项目验证
+  目录形式 `--project`、项目 scene 加载与无项目错误。
 
 ### 10.2 Console 命令
 
-- Console tab 增加命令输入、历史、`Run`、`Dry run`。
+- Console tab 已实现命令输入、历史、`Run`、`Dry run`。
 - v1 支持 entity/component 命令；scene 级命令通过编辑器现有按钮，后续加回调。
-- 执行结果写 Console；写命令前后拍快照进 Undo。
-- `Run batch` 可粘贴 JSONL，逐条执行并显示失败行。
+- 执行结果写 Console；写命令前后拍快照进 `EditorCommandStack`，单条与 batch 写命令均可 Undo。
+- `Run batch` 粘贴 JSONL（`{"cmd":"entity.create","args":{...}}`），逐条执行并显示失败行；
+  支持 `Continue on error`；`Dry run batch` 跳过写命令、只执行只读命令。
 
 ### 10.3 并发约定
 
@@ -943,7 +1072,7 @@ project info -> scene describe -> 写 C#/plan.jsonl -> batch --dry-run
 | CLI-001 | `SceneDocument` 加载/保存/新建/校验，保留 settings | `include/hbn/editor/editor_scene_document.hpp`、`src/editor/editor_scene_document.cpp` | 保存/重开一致；settings 不丢；单测 |
 | CLI-002 | `ProjectConfig` + `hobi.project.json` + toolchain 读取 | `include/hbn/editor/editor_project.hpp`、`src/editor/editor_project.cpp` | 路径解析、缺字段错误、doctor |
 | CLI-003 | `EditorCommandService` 核心 + schema | `include/hbn/editor/editor_command_service.hpp`、`src/editor/editor_command_service.cpp` | entity/component 命令；未知命令/字段报错 |
-| CLI-004 | 首批 12 类组件 codec | 同上 | get/set/add/remove 单测；asset/entity 引用 |
+| CLI-004 | 首批组件 codec | 同上 | get/set/add/remove 单测；asset/entity 引用 |
 | CLI-005 | `hobi_cli` 骨架、参数、输出、退出码 | `tools/hobi_cli/main.cpp`、`commands_*.cpp` | `schema`、`project`、`scene`、`entity`、`component`、`batch` |
 | CLI-006 | CMake target、toolchain 生成、`tools/hobi.ps1` | `tools/hobi_cli/CMakeLists.txt`、根 `CMakeLists.txt` | `hobi_cli.exe` 可运行；toolchain 正确 |
 | CLI-007 | 单测/集成测试 + `-Mode cli` | `tests/unit/editor/test_editor_command_service.cpp`、`tests/integration/cli_smoke.cmake`、`tools/run-tests.ps1` | 测试通过；文档骨架 |
@@ -990,31 +1119,45 @@ hobi_cli run --project demo --scene scenes/main.hbnscene --frames=120 `
 | SESSION-005 | `hobi_new_game --scene-runtime` 走 RuntimeSession；`--report-json`；场景脚本 | 包内/源码场景可运行 |
 | SESSION-006 | 编辑器 PIE 迁移到 RuntimeSystems；PIE 10 次无泄漏 | `hbn.editor.editor pie can start and stop ten times` 通过 |
 | P2C | `hobi_new_game --scene` 默认走 RuntimeSession；显式高级参数保留 legacy 技术演示 | 默认/别名源码与包内场景、窗口截图通过 |
-| ASSET-001 | `asset import` 完整 ImportOptions + 全部 importer | 各格式导入测试；增量/force/dry-run |
-| ASSET-002 | `asset pack/sync/verify` + PackReport | collector/compression/verify 测试 |
-| ASSET-003 | 模板改用真实 `Assets/` 源资产 | `project new` 走 import+pack |
-| PKG-001 | `hbn_packager --scene --report-json`；package.json/run.bat | 包内 scene 字段正确 |
-| CLI-011 | `package build/run/verify` | 打包产物可玩；截图通过 |
+| ASSET-001 | `asset import` 完整 ImportOptions + 全部 importer（完成） | 各格式导入测试；增量/force/dry-run |
+| ASSET-002 | `asset pack/sync/verify` + PackReport（完成） | collector/compression/verify 测试 |
+| ASSET-003 | 模板改用真实 `Assets/` 源资产（完成） | `project new` 走 import+pack |
+| PKG-001 | `hbn_packager --scene --report-json`；package.json/run.bat（完成） | 包内 scene 字段正确 |
+| CLI-011 | `package build/run/verify`（完成） | 打包产物可玩；截图通过 |
 
 ### 12.4 P3：发布与编辑器接入（Week 5）
 
 | ID | 交付 | 验收 |
 |---|---|---|
-| CLI-012 | `release` 全流程 + `release.json` + zip | 一条命令出发布目录 |
-| EDITOR-001 | `hobi_editor --project` | 打开项目资源/场景/脚本 |
-| EDITOR-002 | Console 命令输入 + Undo + batch 粘贴 | 人可重放 AI 命令 |
-| CLI-013 | `doctor`、audit log、toolchain 硬化、`tools/hobi.ps1` | 缺失工具诊断清晰 |
-| DOC-001 | 更新 `docs/01/02/03/10/13/16/17/19/22` 与 `AGENTS.md` | 文档与实现一致 |
+| CLI-012 | `release` 全流程 + `release.json` + zip（完成） | 一条命令出发布目录 |
+| EDITOR-001 | `hobi_editor --project`（完成） | 打开项目资源/场景/脚本 |
+| EDITOR-002 | Console 命令输入 + Undo + batch 粘贴（完成） | 人可重放 AI 命令 |
+| CLI-013 | `doctor`、audit log、toolchain 硬化、`tools/hobi.ps1`（完成） | 缺失工具诊断清晰 |
+| DOC-001 | 更新 `docs/01/02/03/10/13/16/17/19/22` 与 `AGENTS.md`（完成） | 文档与实现一致 |
 
 ### 12.5 P4：硬化（Week 6）
 
 | ID | 交付 | 验收 |
 |---|---|---|
-| CLI-014 | 组件 codec 补齐（Prefab/音频/动画/VFX/Nav/AI/Timeline） | schema 与实现一致 |
-| CLI-015 | 输入注入/回放（可选） | 固定输入测试可复现 |
-| CLI-016 | 性能/规模：1000 实体 batch、1000 脚本、帧预算 | 达预算 |
-| CLI-017 | AI 模板/recipes/示例工程 | 新项目按文档可跑 |
-| CLI-018 | CI/每日任务加入 `-Mode cli` | 稳定通过 |
+| CLI-014 | 组件 codec 补齐（Prefab/音频/动画/VFX/Nav/AI/Timeline）（完成） | schema 与实现一致 |
+| CLI-015 | 输入注入/回放：`run --input-trace`、`package run` 透传、固定输入回归（完成） | 固定输入测试可复现 |
+| CLI-016 | 性能/规模：1000 实体/脚本命令、帧预算沿用脚本基准（完成） | `hbn.cli.scale` 达预算 |
+| CLI-017 | AI 模板/recipes/示例工程：`--template game|minimal` + recipes（完成） | 新项目按文档可跑 |
+| CLI-018 | CI/每日任务加入 `-Mode cli`（完成） | 每日窗口任务稳定通过 |
+
+P4 实现证据（2026-12-04）：
+
+- CLI-015：`hobi_cli run --input-trace <jsonl>` 按帧写动作快照，默认上限 10000 行；
+  `package run --input-plan` 把 plan/report/trace 透传给包内 `hobi_new_game`；
+  `hbn.cli.input.replay` 在输入后端可用时连跑两次并比较 report/trace。
+- CLI-016：`hbn.cli.scale` 通过 `EditorCommandService` 创建 1000 个带 `Script` 的实体，
+  校验数量且命令耗时不超过 2s；脚本运行时 1000 实例帧预算沿用 `docs/09` 的
+  `hbn.script.*` 基准（< 1.5ms）。
+- CLI-017：`project new --template game|minimal`；模板目录递归复制，`game` 带示例脚本，
+  `minimal` 不带脚本但保留 plans/recipes；`plans/` 生成入口和 `recipes/*.jsonl` 可直接
+  作为 AI batch 起点。
+- CLI-018：CI 增加每日 `schedule`，Windows 全量构建后执行
+  `tools/run-tests.ps1 -Mode cli -BuildDir build/ci -Config RelWithDebInfo -SkipBuild`。
 
 ### 12.6 依赖关系
 
@@ -1046,28 +1189,28 @@ P2/P3 -> CLI-014/015/016/017/018
   - [x] CLI-008 run / script build / run.json
   - [x] CLI-009 模板项目 / 示例
   - [x] CLI-010 集成测试 / 文档
-- [ ] P2 完整运行时 + Parcel（Week 3-4）
+- [x] P2 完整运行时 + Parcel（Week 3-4）
   - [x] SESSION-004 audio/timeline/UI/nav/AI/streaming
   - [x] SESSION-005 hobi_new_game 迁移
   - [x] SESSION-006 editor PIE 迁移
   - [x] P2c game 默认入口切 session
-  - [ ] ASSET-001 asset import
-  - [ ] ASSET-002 asset pack/sync/verify
-  - [ ] ASSET-003 模板真实资产
-  - [ ] PKG-001 packager scene/report
-  - [ ] CLI-011 package build/run/verify
-- [ ] P3 发布与编辑器（Week 5）
-  - [ ] CLI-012 release
-  - [ ] EDITOR-001 --project
-  - [ ] EDITOR-002 Console
-  - [ ] CLI-013 doctor / audit / wrapper
-  - [ ] DOC-001 文档同步
-- [ ] P4 硬化（Week 6）
-  - [ ] CLI-014 组件 codec 补齐
-  - [ ] CLI-015 输入注入（可选）
-  - [ ] CLI-016 性能/规模
-  - [ ] CLI-017 AI 模板/recipes
-  - [ ] CLI-018 CI/每日
+  - [x] ASSET-001 asset import
+  - [x] ASSET-002 asset pack/sync/verify
+  - [x] ASSET-003 模板真实资产
+  - [x] PKG-001 packager scene/report
+  - [x] CLI-011 package build/run/verify
+- [x] P3 发布与编辑器（Week 5）
+  - [x] CLI-012 release
+  - [x] EDITOR-001 --project
+  - [x] EDITOR-002 Console
+  - [x] CLI-013 doctor / audit / wrapper
+  - [x] DOC-001 文档同步
+- [x] P4 硬化（Week 6）
+  - [x] CLI-014 组件 codec 补齐
+  - [x] CLI-015 输入注入/回放
+  - [x] CLI-016 性能/规模
+  - [x] CLI-017 AI 模板/recipes
+  - [x] CLI-018 CI/每日
 
 ## 13. 测试与验收
 
@@ -1076,12 +1219,18 @@ P2/P3 -> CLI-014/015/016/017/018
 - `hbn.editor.*command service/stack`（doctest 名形如 `editor command service ...`）
   - entity CRUD / reparent / duplicate / 环检测
   - component get/set/add/remove
-  - 未知命令/字段/类型错误
+  - 首批与 CLI-014 codec round-trip：PrefabSource、AudioListener/AudioReverbZone、AnimationBlendTree/LOD/Rig/FootIK/HandIK/LookAtIK/MorphWeights、NavAgent/NavMeshVolume/BehaviorTreeAgent、TimelinePlayerConfig、VideoPlayer、VfxEmitter
+  - 未知命令/字段/类型错误；LOD/Timeline 非法范围拒绝
   - settings 保存/加载
   - batch 回滚
+- `hbn.editor.console_batch.*`
+  - JSONL 逐条执行与失败行号
+  - `dry-run` 跳过写命令、`continue-on-error` 继续执行
+  - 非 object `args` 拒绝
 - `hbn.cli.*`
   - schema、项目创建、工具链发现、describe/save
   - batch dry-run/失败不保存、错误退出码
+  - toolchain renderer/scripting 组合校验
 - `hbn.session.*`
   - runtime config 默认值与 headless/fixed-step 生命周期
   - `RuntimeSystems` attach/detach 不拥有 World；可复用外部 `ScriptService`
@@ -1091,16 +1240,18 @@ P2/P3 -> CLI-014/015/016/017/018
   - 场景文件内 `hbn::Script` 自动实例化，不创建额外脚本实体（dotnet 可用时）
   - 关闭全部可选系统后 session 初始化成功且 `features` 全 false；`hbn.editor.editor pie can start and stop ten times` 覆盖 PIE 10 次启停
 - `templates/game/*`
-  - `project new` 生成 C# 工程、示例脚本、`plans/main.jsonl`、程序化 cube/material 包和
-    Camera/Light/Cube/Player 场景；
+  - `project new` 生成 C# 工程、示例脚本、`plans/main.jsonl`、`Assets/Models/template_cube.gltf`、
+    由 import+pack 产生的 cooked/meta/import.db 资产包，以及 Camera/Light/Cube/Player 场景；
   - `batch plans/main.jsonl` 创建 `BatchMarker` 并保存；
   - `script build` + headless `run` 后 `run.json` 的 `scripts.active == 2`、`render.objects == 1`，
     `errors` 为空。
 - `hbn.contract.session_matrix`
   - `HBN_ENABLE_SESSION` 与 target 一致
   - `hbn_session` 链入 `hbn_full`，不进入 `hbn_min`
-- `hbn.asset.import.*` / `hbn.asset.pack.*`
-  - 各 importer；增量；force；dry-run；verify
+- `hbn.asset_import.*` / `hbn.asset.pack.*`
+  - `asset import` 标准 importer；增量/显式源合并不丢记录；force；dry-run；路径校验
+  - `asset pack` 写入 manifest/bundle/catalog；`--verify-output` 校验哈希；`asset verify` 校验包输出
+  - `asset sync` 按 import -> pack -> verify 执行，导入/打包失败时停止后续阶段
 
 ### 13.2 集成测试
 
@@ -1111,7 +1262,26 @@ P2/P3 -> CLI-014/015/016/017/018
   - `batch` dry-run、成功保存、失败回滚/退出码；
   - `run --dry-run` 与 headless `run --frames=2`，并检查 `build/hobi_cli/run.json` 与
     `features` 字段；
-  - `script build --dry-run` 的工程/输出/assembly 解析。
+  - `script build --dry-run` 的工程/输出/assembly 解析；
+  - `project new` 复制 `Assets/Models/template_cube.gltf`、`recipes/` 并生成
+    `.parcelmeta`/`import.db`/cooked mesh；`pack.json` 含 collectors；
+  - `project new --template minimal` 不带示例脚本、保留 recipes；
+  - `asset import` 导入源文件、写 `.parcelmeta`/`import_report.json`，再次执行走增量 skip。
+- `tests/integration/cli_input_replay.cmake`（`hbn.cli.input.replay`，输入后端可用时）：
+  `minimal` 项目连跑两次 `run --input-plan`，比较 `input-report` 与逐帧 trace 完全一致；
+  校验 20 帧 trace 和 Jump pressed 计数。
+- `tests/integration/cli_scale.cpp`（`hbn.cli.scale`）：1000 个带 `Script` 实体经
+  `EditorCommandService` 创建，校验实体/脚本数量与命令耗时上限。
+- `tests/integration/cli_audit_doctor.cmake`（`hbn.cli.audit_doctor`）：fixture 项目执行
+  `project doctor --audit-log`，校验 `tools`（dotnet/nethost/packager/renderer/Parcel
+  importer/shader）诊断、JSONL 的 command/durationMs/cwd，以及非法 renderer 返回 7、
+  缺失 packager 返回 4。
+- `tests/integration/asset_import.cmake`（`hbn.cli.asset_import`）：独立临时项目执行
+  `asset import` 两源导入、显式 `--source-file` 增量合并、全量 skip、`--dry-run` 不写
+  meta 与缺失源退出码 4；不需要场景/渲染。
+- `tests/integration/asset_pack.cmake`（`hbn.cli.asset_pack`）：独立临时项目执行
+  `asset pack --verify-output`、`asset verify --root`、`asset sync`，校验 manifest/
+  bundle/catalog、损坏 bundle 的 verify 退出码 4 与缺失 pack 配置的 pack 退出码 4。
 - `tests/integration/cli_demo_setup.cmake`（`hbn.cli.demo.setup`）：
   - `project new` → 模板 `plans/main.jsonl` → `batch` → `script build` → headless `run`；
   - 校验 `BatchMarker` 已保存、`Game.Scripts.dll` 存在、`run.json` 的
@@ -1126,15 +1296,33 @@ P2/P3 -> CLI-014/015/016/017/018
   scene/runtime/ok/errors，并覆盖 package root 下的 `.hbnscene`；仅在 `TARGET hbn_session`
   存在时注册。
 - `tests/integration/cli_package.cmake`：
-  - `package build`；
-  - `package run --frames=3 --screenshot`；
-  - 校验包内 scene/资产/脚本。
+  - `package build`（fixture 项目 + 真实 Parcel sync/pack），带
+    `--base-l10n`/`--languages`/`--default-locale` 并校验包根
+    `l10n.json`/`languages.json`、staged `en` 语言包与本地化元数据；
+  - `package verify` 与缺 scene 的失败路径；
+  - `package run --frames=3 --screenshot`（fake game 校验 run.bat 参数/截图/报告）；
+  - `package run --input-plan/--input-report/--input-trace` 校验 fake game 收到透传参数并写出报告与 trace。
+- `tests/integration/cli_package_locale.cmake`（`hbn.cli.package_locale`）：
+  校验基础 `l10n.json`/`locale.default`、非法翻译表拒绝，以及 `package run` 的
+  `--language`/`--default-locale` 透传。
+- `tests/integration/cli_release.cmake`（`hbn.cli.release`）：临时项目执行完整
+  `release --version=9.9.9 --zip`，带 `--base-l10n`/`--languages`/
+  `--default-locale`/`--language` 并校验 `release.json` 的 stages/逐文件 SHA-256/
+  packageRun/zip、截图、包内版本、包根 `l10n.json`、staged 语言包与 locale 元数据，
+  以及失败时保留 `release.json` 并返回 `project_validate` 阶段。
+- `hbn.packager.scene_report`：校验场景复制、`package.json` scene、`run.bat`
+  `--scene` 参数、成功/失败报告与退出码。
+- `hbn.packager.language_packs`：校验有效语言包复制、`languages.json` 重建、
+  `package.json` locale 元数据，以及非法语言包 tag 拒绝。
 
 ### 13.3 命令
 
 ```powershell
 .\tools\run-tests.ps1 -Mode cli
+.\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.asset"
 .\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.demo"
+.\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.release"
+.\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.audit_doctor"
 .\tools\run-tests.ps1 -Mode editor
 .\tools\run-tests.ps1 -Mode data
 .\tools\run-tests.ps1 -Mode full
@@ -1148,14 +1336,18 @@ P2/P3 -> CLI-014/015/016/017/018
   `cli_demo_setup.cmake`、`cli_screenshot_check.cpp`、`hbn_session` / `hbn/session` /
   `unit/session` 识别为 `cli`。
 - 截图测试加 `RESOURCE_LOCK hbn_gpu`。
+- `-Mode editor` 的 `hbn.editor.project` 用 fixture 项目验证编辑器目录形式
+  `--project`、项目/场景加载日志和 scene snapshot 打开；`hbn.editor.shell_smoke`
+  继续覆盖基础编辑器启动。
 - 运行时/渲染接线改动按 `-Mode render` 或 full 验证；不改渲染器本身时不跑全量 render_smoke。
 
 实现状态（2026-12-03）：CLI-007/008/009/010、SESSION-001/002/003/004 已完成。`-Mode cli` 使用
 `build/win-release` 或 agent base lane，构建 CLI/编辑命令/session/screenshot-checker 并跑
 CLI smoke、demo/screenshot checker、command service/stack 与 `hbn.session.*`；auto 模式可识别
 纯 CLI/session 改动。`hbn.cli.smoke` 覆盖工具链生成/发现、项目/场景命令、实体/组件、batch
-回滚和退出码，生成模板后执行模板 batch plan、`script build`、`run --dry-run` 与 headless
-`run --frames=2`，检查 `run.json`、`scripts.active == 2` 与 `render.objects == 1`；
+回滚和退出码，生成模板后执行 `asset import`、模板 batch plan、`script build`、
+`run --dry-run` 与 headless `run --frames=2`，检查 `run.json`、`scripts.active == 2` 与
+`render.objects == 1`；
 `hbn.cli.demo.setup` 执行项目→batch→build→headless run，`hbn.cli.demo` 执行窗口截图，
 `hbn.cli.demo.check` 解码 PNG 并校验报告；`hbn.session.*` 覆盖生命周期、场景加载、物理 step、
 场景内脚本首帧实例化、可选系统关闭与 headless 错误；`run.json` 输出 features 与各服务计数。

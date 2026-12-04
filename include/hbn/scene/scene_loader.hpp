@@ -11,6 +11,7 @@
 #include <hbn/core/ids.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/scene_settings.hpp>
+#include <hbn/scene/timeline_config.hpp>
 #include <hbn/scene/vfx_components.hpp>
 #include <hbn/scene/video_components.hpp>
 
@@ -55,9 +56,24 @@ struct SceneVfxEmitterRecord {
     vfx::VfxEmitter emitter{};
 };
 
+struct SceneMaterialPropertyBlockRecord {
+    PersistentId entity{};
+    MaterialPropertyBlock block{};
+};
+
 struct SceneAnimationBlendTreeRecord {
     PersistentId entity{};
     AnimationBlendTree blendTree{};
+};
+
+struct SceneAnimationGraphRecord {
+    PersistentId entity{};
+    AnimationGraph graph{};
+};
+
+struct SceneAnimatorControllerRecord {
+    PersistentId entity{};
+    AnimatorController controller{};
 };
 
 struct SceneAnimationIKRecord {
@@ -82,9 +98,24 @@ struct SceneSpringBoneRecord {
     SpringBone springBone{};
 };
 
+struct SceneSoftBodyRecord {
+    PersistentId entity{};
+    SoftBody softBody{};
+};
+
+struct SceneDestructibleRecord {
+    PersistentId entity{};
+    Destructible destructible{};
+};
+
 struct SceneVideoPlayerRecord {
     PersistentId entity{};
     VideoPlayer player{};
+};
+
+struct SceneTimelinePlayerConfigRecord {
+    PersistentId entity{};
+    TimelinePlayerConfig config{};
 };
 
 class SceneData {
@@ -102,11 +133,17 @@ class SceneData {
     PersistentId rootEntity() const noexcept;
     std::span<const ScenePrefabSourceRecord> prefabSources() const noexcept;
     std::span<const SceneVfxEmitterRecord> vfxEmitters() const noexcept;
+    std::span<const SceneMaterialPropertyBlockRecord> materialPropertyBlocks() const noexcept;
     std::span<const SceneAnimationBlendTreeRecord> animationBlendTrees() const noexcept;
+    std::span<const SceneAnimationGraphRecord> animationGraphs() const noexcept;
+    std::span<const SceneAnimatorControllerRecord> animatorControllers() const noexcept;
     std::span<const SceneAnimationIKRecord> animationIKs() const noexcept;
     std::span<const SceneAnimationLODRecord> animationLODs() const noexcept;
     std::span<const SceneSpringBoneRecord> springBones() const noexcept;
+    std::span<const SceneSoftBodyRecord> softBodies() const noexcept;
+    std::span<const SceneDestructibleRecord> destructibles() const noexcept;
     std::span<const SceneVideoPlayerRecord> videoPlayers() const noexcept;
+    std::span<const SceneTimelinePlayerConfigRecord> timelinePlayerConfigs() const noexcept;
 
   private:
     struct Impl;
@@ -120,11 +157,17 @@ class SceneData {
     const void* nativeScene() const noexcept;
     void setPrefabSources(std::vector<ScenePrefabSourceRecord> sources);
     void setVfxEmitters(std::vector<SceneVfxEmitterRecord> emitters);
+    void setMaterialPropertyBlocks(std::vector<SceneMaterialPropertyBlockRecord> blocks);
     void setAnimationBlendTrees(std::vector<SceneAnimationBlendTreeRecord> blendTrees);
+    void setAnimationGraphs(std::vector<SceneAnimationGraphRecord> graphs);
+    void setAnimatorControllers(std::vector<SceneAnimatorControllerRecord> controllers);
     void setAnimationIKs(std::vector<SceneAnimationIKRecord> iks);
     void setAnimationLODs(std::vector<SceneAnimationLODRecord> lods);
     void setSpringBones(std::vector<SceneSpringBoneRecord> springBones);
+    void setSoftBodies(std::vector<SceneSoftBodyRecord> softBodies);
+    void setDestructibles(std::vector<SceneDestructibleRecord> destructibles);
     void setVideoPlayers(std::vector<SceneVideoPlayerRecord> players);
+    void setTimelinePlayerConfigs(std::vector<SceneTimelinePlayerConfigRecord> configs);
 };
 
 class SceneDeferredCommit {
@@ -163,9 +206,10 @@ class SceneLoader {
                        std::string* error = nullptr);
     static bool load(const asset::AssetService& assets, asset::AssetHandle handle, SceneData& out,
                      std::string* error = nullptr);
-    // Applies engine-only metadata (prefab sources, VFX emitters, animation
-    // blend trees/IK/LOD, spring bones, and video players) encoded by
-    // SceneWriter::encodeMetadata to an already decoded scene.
+    // Applies engine-only metadata (prefab sources, VFX emitters, material
+    // property blocks, animation blend trees/graphs/controllers/IK/LOD, spring bones,
+    // video players, and timeline configs) encoded by SceneWriter::encodeMetadata to a
+    // decoded scene.
     static bool applyMetadata(std::span<const std::byte> metadata, SceneData& out,
                               std::string* error = nullptr);
 

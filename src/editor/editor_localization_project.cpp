@@ -14,6 +14,10 @@
 #include <unordered_set>
 #include <utility>
 
+#if defined(HBN_EDITOR_HAS_PARCEL_JSON)
+#include <parcel/assets/json.hpp>
+#endif
+
 #if defined(HBN_EDITOR_HAS_L10N)
 
 namespace hbn::editor {
@@ -48,6 +52,204 @@ bool readTextFile(const std::filesystem::path& path, std::string& out, std::stri
     out.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     return true;
 }
+
+bool fileExists(const std::filesystem::path& root, std::string_view relative) {
+    if (relative.empty()) {
+        return false;
+    }
+    const std::filesystem::path path(relative);
+    const std::filesystem::path resolved = path.is_absolute() ? path : root / path;
+    std::error_code error;
+    return std::filesystem::is_regular_file(resolved, error) && !error;
+}
+
+std::string quoteCommandArgument(std::string_view value) {
+    std::string quoted = "\"";
+    for (const char character : value) {
+        if (character == '"') {
+            quoted += "\\\"";
+        } else {
+            quoted.push_back(character);
+        }
+    }
+    quoted.push_back('"');
+    return quoted;
+}
+
+bool resourceTypeFromName(std::string_view name, LocalizationResourceType& type) {
+    if (name == "image" || name == "texture") {
+        type = LocalizationResourceType::Image;
+        return true;
+    }
+    if (name == "font") {
+        type = LocalizationResourceType::Font;
+        return true;
+    }
+    if (name == "audio") {
+        type = LocalizationResourceType::Audio;
+        return true;
+    }
+    if (name == "timeline") {
+        type = LocalizationResourceType::Timeline;
+        return true;
+    }
+    return false;
+}
+
+std::string_view resourceTypeName(LocalizationResourceType type) {
+    switch (type) {
+    case LocalizationResourceType::Image:
+        return "image";
+    case LocalizationResourceType::Font:
+        return "font";
+    case LocalizationResourceType::Audio:
+        return "audio";
+    case LocalizationResourceType::Timeline:
+        return "timeline";
+    }
+    return "image";
+}
+
+std::string escapeJson(std::string_view value) {
+    std::string result;
+    result.reserve(value.size());
+    for (const char character : value) {
+        switch (character) {
+        case '\\':
+            result += "\\\\";
+            break;
+        case '"':
+            result += "\\\"";
+            break;
+        case '\n':
+            result += "\\n";
+            break;
+        case '\r':
+            result += "\\r";
+            break;
+        case '\t':
+            result += "\\t";
+            break;
+        default:
+            result.push_back(character);
+            break;
+        }
+    }
+    return result;
+}
+
+#if defined(HBN_EDITOR_HAS_PARCEL_JSON)
+bool parseResources(std::string_view text, const std::vector<LocalizationLocale>& locales,
+                    std::string_view defaultLocale, const std::filesystem::path& sourceRoot,
+                    std::vector<LocalizationResourceRow>& resources, std::string* error) {
+    const auto parsed = parcel::assets::ParseJson(text);
+    if (!parsed) {
+        setError(error, "invalid resources.json: " + parsed.GetError().ToString());
+        return false;
+    }
+    const parcel::assets::JsonValue& root = parsed.Value();
+    const parcel::assets::JsonValue* list = root.IsObject() ? root.Find("resources") : nullptr;
+    if (list == nullptr || !list->IsArray()) {
+        setError(error, "resources.json field 'resources' must be an array");
+        return false;
+    }
+
+    std::unordered_set<std::string> addresses;
+    resources.clear();
+    for (const parcel::assets::JsonValue& item : list->array_value) {
+        if (!item.IsObject()) {
+            setError(error, "resources.json entries must be objects");
+            return false;
+        }
+        const parcel::assets::JsonValue* address = item.Find("address");
+        const parcel::assets::JsonValue* type = item.Find("type");
+        if (address == nullptr || !address->IsString() || address->string_value.empty()) {
+            setError(error, "resources.json entry address is invalid");
+            return false;
+        }
+        if (!addresses.insert(address->string_value).second) {
+            setError(error, "duplicate resource address: " + address->string_value);
+            return false;
+        }
+        if (type == nullptr || !type->IsString() || type->string_value.empty()) {
+            setError(error, "resources.json entry type is invalid: " + address->string_value);
+            return false;
+        }
+
+        LocalizationResourceRow row;
+        row.address = address->string_value;
+        row.typeName = type->string_value;
+        if (!resourceTypeFromName(row.typeName, row.type)) {
+            row.type = LocalizationResourceType::Image;
+        }
+        row.sources.resize(locales.size());
+        row.statuses.resize(locales.size(), LocalizationResourceStatus::Fallback);
+        if (const parcel::assets::JsonValue* sources = item.Find("sources"); sources != nullptr) {
+            if (!sources->IsObject()) {
+                setError(error, "resources.json sources must be an object: " + row.address);
+                return false;
+            }
+            for (const auto& [tag, value] : sources->object_value) {
+                if (!value.IsString()) {
+                    setError(error, "resources.json source must be a string: " + row.address);
+                    return false;
+                }
+                for (std::size_t index = 0; index < locales.size(); ++index) {
+                    if (locales[index].tag == tag) {
+                        row.sources[index] = value.string_value;
+                        break;
+                    }
+                }
+            }
+        }
+        if (const parcel::assets::JsonValue* defaultSource = item.Find("default");
+            defaultSource != nullptr) {
+            if (!defaultSource->IsString()) {
+                setError(error, "resources.json default must be a string: " + row.address);
+                return false;
+            }
+            row.defaultSource = defaultSource->string_value;
+        } else {
+            for (std::size_t index = 0; index < locales.size(); ++index) {
+                if (locales[index].tag == defaultLocale) {
+                    row.defaultSource = row.sources[index];
+                    break;
+                }
+            }
+        }
+
+        const bool knownType = resourceTypeFromName(row.typeName, row.type);
+        for (std::size_t index = 0; index < locales.size(); ++index) {
+            if (!knownType) {
+                row.statuses[index] = LocalizationResourceStatus::UnknownType;
+                continue;
+            }
+            if (!row.sources[index].empty()) {
+                row.statuses[index] = fileExists(sourceRoot, row.sources[index])
+                                          ? LocalizationResourceStatus::Ok
+                                          : LocalizationResourceStatus::Missing;
+                continue;
+            }
+            if (locales[index].tag == defaultLocale) {
+                row.statuses[index] = LocalizationResourceStatus::MissingDefault;
+            } else {
+                row.statuses[index] = LocalizationResourceStatus::Fallback;
+            }
+        }
+        if (!row.defaultSource.empty() && !fileExists(sourceRoot, row.defaultSource)) {
+            if (const auto found = std::find_if(
+                    locales.begin(), locales.end(),
+                    [&](const LocalizationLocale& locale) { return locale.tag == defaultLocale; });
+                found != locales.end()) {
+                row.statuses[static_cast<std::size_t>(found - locales.begin())] =
+                    LocalizationResourceStatus::MissingDefault;
+            }
+        }
+        resources.push_back(std::move(row));
+    }
+    return true;
+}
+#endif
 
 bool writeTextAtomically(const std::filesystem::path& target, std::string_view text,
                          std::string* error) {
@@ -147,6 +349,8 @@ struct LocalizationProject::Impl {
     std::vector<LocalizationRow> rows;
     std::unordered_map<std::string, std::size_t> rowIndex;
     std::unordered_set<std::string> usedKeys;
+    std::vector<LocalizationResourceRow> resources;
+    bool resourcesLoaded = false;
     bool usageScanned = false;
     bool dirty = false;
     EditorCommandStack history{128};
@@ -623,6 +827,205 @@ bool LocalizationProject::validate(LocalizationValidation& validation) const {
     return true;
 }
 
+bool LocalizationProject::loadResources(std::string_view sourceRoot, std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (impl_ == nullptr || impl_->directory.empty()) {
+        setError(error, "localization project is not loaded");
+        return false;
+    }
+#if !defined(HBN_EDITOR_HAS_PARCEL_JSON)
+    (void)sourceRoot;
+    setError(error, "resource manifest support requires Parcel JSON");
+    return false;
+#else
+    std::vector<LocalizationResourceRow> loaded;
+    std::string parsedError;
+    const std::filesystem::path root(impl_->directory);
+    std::error_code existsError;
+    const std::filesystem::path manifest = root / "resources.json";
+    if (std::filesystem::exists(manifest, existsError) && !existsError) {
+        std::string text;
+        if (!readTextFile(manifest, text, &parsedError) ||
+            !parseResources(text, impl_->locales, impl_->defaultLocale,
+                            std::filesystem::path(sourceRoot), loaded, &parsedError)) {
+            setError(error, std::move(parsedError));
+            return false;
+        }
+    }
+    impl_->resources = std::move(loaded);
+    impl_->resourcesLoaded = true;
+    return true;
+#endif
+}
+
+bool LocalizationProject::saveResources(std::string* error) {
+    if (impl_ == nullptr || impl_->directory.empty()) {
+        setError(error, "localization project is not loaded");
+        return false;
+    }
+    std::string json = "{\n  \"schema\": 1,\n  \"resources\": [";
+    if (!impl_->resources.empty()) {
+        json.push_back('\n');
+    }
+    for (std::size_t index = 0; index < impl_->resources.size(); ++index) {
+        const LocalizationResourceRow& row = impl_->resources[index];
+        json += "    {\"address\": \"" + escapeJson(row.address) + "\", \"type\": \"" +
+                escapeJson(row.typeName.empty() ? std::string(resourceTypeName(row.type))
+                                                : row.typeName) +
+                "\"";
+        if (!row.defaultSource.empty()) {
+            json += ", \"default\": \"" + escapeJson(row.defaultSource) + "\"";
+        }
+        json += ", \"sources\": {";
+        bool first = true;
+        for (std::size_t localeIndex = 0; localeIndex < impl_->locales.size(); ++localeIndex) {
+            if (row.sources[localeIndex].empty()) {
+                continue;
+            }
+            if (!first) {
+                json += ", ";
+            }
+            first = false;
+            json += "\"" + escapeJson(impl_->locales[localeIndex].tag) + "\": \"" +
+                    escapeJson(row.sources[localeIndex]) + "\"";
+        }
+        json += "}}";
+        if (index + 1U != impl_->resources.size()) {
+            json.push_back(',');
+        }
+        json.push_back('\n');
+    }
+    json += "  ]\n}\n";
+    if (!writeTextAtomically(std::filesystem::path(impl_->directory) / "resources.json", json,
+                             error)) {
+        return false;
+    }
+    impl_->resourcesLoaded = true;
+    return true;
+}
+
+std::span<const LocalizationResourceRow> LocalizationProject::resources() const noexcept {
+    return impl_ == nullptr ? std::span<const LocalizationResourceRow>{}
+                            : std::span<const LocalizationResourceRow>(impl_->resources);
+}
+
+bool LocalizationProject::resourcesLoaded() const noexcept {
+    return impl_ != nullptr && impl_->resourcesLoaded;
+}
+
+bool LocalizationProject::validateResources(LocalizationResourceValidation& validation,
+                                            const LocalizationAddressLookup& addressExists) const {
+    validation = {};
+    if (impl_ == nullptr) {
+        return false;
+    }
+    for (const LocalizationResourceRow& row : impl_->resources) {
+        if (addressExists && !addressExists(row.address)) {
+            ++validation.missingAddresses;
+        }
+        LocalizationResourceType ignoredType = LocalizationResourceType::Image;
+        if (!resourceTypeFromName(row.typeName, ignoredType)) {
+            ++validation.unknownTypes;
+        }
+        for (const LocalizationResourceStatus status : row.statuses) {
+            switch (status) {
+            case LocalizationResourceStatus::Ok:
+                break;
+            case LocalizationResourceStatus::Missing:
+                ++validation.missingSources;
+                break;
+            case LocalizationResourceStatus::Fallback:
+                ++validation.fallbackSources;
+                break;
+            case LocalizationResourceStatus::UnknownType:
+                break;
+            case LocalizationResourceStatus::MissingDefault:
+                ++validation.missingDefaults;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+std::string LocalizationProject::buildCommand(std::string_view locale,
+                                              const LocalizationBuildOptions& options,
+                                              std::string* error) const {
+    if (impl_ == nullptr || impl_->directory.empty()) {
+        setError(error, "localization project is not loaded");
+        return {};
+    }
+    if (locale.empty()) {
+        setError(error, "language pack locale is empty");
+        return {};
+    }
+    if (options.basePackage.empty() || options.outputRoot.empty()) {
+        setError(error, "language pack base package and output root are required");
+        return {};
+    }
+    if (options.toolPath.empty()) {
+        setError(error, "language pack tool path is empty");
+        return {};
+    }
+
+    const std::filesystem::path directory(impl_->directory);
+    std::vector<std::string> arguments;
+    arguments.push_back(quoteCommandArgument(options.toolPath));
+    arguments.push_back(quoteCommandArgument("--base-package=" + options.basePackage));
+    arguments.push_back(
+        quoteCommandArgument("--resources=" + (directory / "resources.json").string()));
+    if (!options.sourceRoot.empty()) {
+        arguments.push_back(quoteCommandArgument("--source-root=" + options.sourceRoot));
+    }
+    arguments.push_back(quoteCommandArgument(
+        "--catalog=" + (options.catalogFile.empty() ? (directory / "catalog.json").string()
+                                                    : options.catalogFile)));
+    arguments.push_back(
+        quoteCommandArgument("--l10n=" + (directory / (std::string(locale) + ".json")).string()));
+    arguments.push_back(quoteCommandArgument("--locale=" + std::string(locale)));
+    arguments.push_back(quoteCommandArgument("--output=" + options.outputRoot));
+    if (!options.target.empty()) {
+        arguments.push_back(quoteCommandArgument("--target=" + options.target));
+    }
+    if (options.jobs > 0) {
+        arguments.push_back(quoteCommandArgument("--jobs=" + std::to_string(options.jobs)));
+    }
+    if (!options.package.empty()) {
+        arguments.push_back(quoteCommandArgument("--package=" + options.package));
+    }
+    if (!options.name.empty()) {
+        arguments.push_back(quoteCommandArgument("--name=" + options.name));
+    }
+    if (!options.version.empty()) {
+        arguments.push_back(quoteCommandArgument("--version=" + options.version));
+    }
+    if (!options.engine.empty()) {
+        arguments.push_back(quoteCommandArgument("--engine=" + options.engine));
+    }
+    if (!options.fallback.empty()) {
+        arguments.push_back(quoteCommandArgument("--fallback=" + options.fallback));
+    }
+    if (!options.baseUrl.empty()) {
+        arguments.push_back(quoteCommandArgument("--base-url=" + options.baseUrl));
+    }
+    if (options.force) {
+        arguments.emplace_back("--force");
+    }
+    std::string command;
+    for (const std::string& argument : arguments) {
+        if (!command.empty()) {
+            command.push_back(' ');
+        }
+        command += argument;
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return command;
+}
+
 bool LocalizationProject::dirty() const noexcept { return impl_ != nullptr && impl_->dirty; }
 
 bool LocalizationProject::usageScanned() const noexcept {
@@ -723,6 +1126,34 @@ bool LocalizationProject::scanRmlUsage(std::string_view, std::string* error) {
 bool LocalizationProject::validate(LocalizationValidation& validation) const {
     validation = {};
     return false;
+}
+bool LocalizationProject::loadResources(std::string_view, std::string* error) {
+    if (error != nullptr) {
+        *error = "localization support is disabled";
+    }
+    return false;
+}
+bool LocalizationProject::saveResources(std::string* error) {
+    if (error != nullptr) {
+        *error = "localization support is disabled";
+    }
+    return false;
+}
+std::span<const LocalizationResourceRow> LocalizationProject::resources() const noexcept {
+    return {};
+}
+bool LocalizationProject::resourcesLoaded() const noexcept { return false; }
+bool LocalizationProject::validateResources(LocalizationResourceValidation& validation,
+                                            const LocalizationAddressLookup&) const {
+    validation = {};
+    return false;
+}
+std::string LocalizationProject::buildCommand(std::string_view, const LocalizationBuildOptions&,
+                                              std::string* error) const {
+    if (error != nullptr) {
+        *error = "localization support is disabled";
+    }
+    return {};
 }
 bool LocalizationProject::dirty() const noexcept { return false; }
 bool LocalizationProject::usageScanned() const noexcept { return false; }

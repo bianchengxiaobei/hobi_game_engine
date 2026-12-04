@@ -994,6 +994,27 @@ class UiClickDelegatedListener final : public Rml::EventListener {
     std::function<void(std::string)> callback_;
 };
 
+class UiValueChangedListener final : public Rml::EventListener {
+  public:
+    explicit UiValueChangedListener(std::function<void(std::string)> callback)
+        : callback_(std::move(callback)) {}
+
+    void ProcessEvent(Rml::Event& event) override {
+        if (event.GetType() != "change" || !callback_) {
+            return;
+        }
+        auto* control = dynamic_cast<Rml::ElementFormControl*>(event.GetTargetElement());
+        if (control == nullptr) {
+            return;
+        }
+        const Rml::String& value = control->GetValue();
+        callback_(std::string(value.c_str(), value.size()));
+    }
+
+  private:
+    std::function<void(std::string)> callback_;
+};
+
 #endif
 
 } // namespace
@@ -1041,7 +1062,15 @@ struct UiService::Impl {
     Rml::DataModelConstructor dataModel;
     Rml::DataModelHandle dataModelHandle;
     std::unordered_map<std::string, std::string> dataValues;
-    std::vector<std::unique_ptr<Rml::EventListener>> clickListeners;
+    std::vector<std::unique_ptr<Rml::EventListener>> eventListeners;
+    struct EventSubscription {
+        int id = 0;
+        UiDocumentHandle document = 0;
+        Rml::Element* element = nullptr;
+        std::string event;
+        std::unique_ptr<Rml::EventListener> listener;
+    };
+    std::vector<EventSubscription> eventSubscriptions;
     hbn::render::RenderDevice* renderDevice = nullptr;
     hbn::render::UiRenderer* uiRenderer = nullptr;
 
@@ -1465,7 +1494,8 @@ struct UiService::Impl {
             Rml::SetSystemInterface(nullptr);
             Rml::SetRenderInterface(nullptr);
         }
-        clickListeners.clear();
+        eventListeners.clear();
+        eventSubscriptions.clear();
         detachRenderDevice();
         files.reset();
         system.reset();
@@ -1528,6 +1558,41 @@ void UiService::detachRenderDevice() { impl_->detachRenderDevice(); }
 
 UiDocumentHandle UiService::latestDocument() const noexcept {
     return impl_->documents.empty() ? 0 : impl_->documents.back().handle;
+}
+
+UiDocumentHandle UiService::findDocument(std::string_view path) const noexcept {
+    if (path.empty()) {
+        return 0;
+    }
+    for (const UiLoadedDocument& entry : impl_->documents) {
+        if (entry.fromMemory ? entry.source == path : entry.path == path) {
+            return entry.handle;
+        }
+    }
+    return 0;
+}
+
+bool UiService::documentExists(UiDocumentHandle document) const noexcept {
+    return impl_->findRecord(document) != nullptr;
+}
+
+bool UiService::documentVisible(UiDocumentHandle document, bool& visible) const noexcept {
+    const UiLoadedDocument* record = impl_->findRecord(document);
+    if (record == nullptr) {
+        return false;
+    }
+    visible = record->show;
+    return true;
+}
+
+std::size_t UiService::documentCount() const noexcept { return impl_->documents.size(); }
+
+UiDocumentHandle UiService::documentAt(std::size_t index) const noexcept {
+    return index < impl_->documents.size() ? impl_->documents[index].handle : 0;
+}
+
+void UiService::setOnLocaleChanged(std::function<void()> callback) {
+    impl_->config.onLocaleChanged = std::move(callback);
 }
 
 UiDocumentHandle UiService::loadDocument(std::string_view path, bool show, std::string* error) {
@@ -1621,6 +1686,9 @@ void UiService::unloadDocument(UiDocumentHandle document) {
     if (value != nullptr) {
         impl_->context->UnloadDocument(value);
     }
+    std::erase_if(impl_->eventSubscriptions, [document](const Impl::EventSubscription& entry) {
+        return entry.document == document;
+    });
 #endif
     impl_->documents.erase(std::remove_if(impl_->documents.begin(), impl_->documents.end(),
                                           [document](const UiLoadedDocument& entry) {
@@ -1671,7 +1739,8 @@ bool UiService::reloadDocuments(std::string* error) {
     }
     impl_->documents.clear();
     impl_->context->Update();
-    impl_->clickListeners.clear();
+    impl_->eventListeners.clear();
+    impl_->eventSubscriptions.clear();
     if (impl_->renderer != nullptr) {
         Rml::ReleaseTextures(impl_->renderer.get());
         Rml::ReleaseCompiledGeometry(impl_->renderer.get());
@@ -1786,7 +1855,7 @@ bool UiService::onClick(UiDocumentHandle document, std::string_view elementId,
     }
     auto listener = std::make_unique<UiClickListener>(std::move(callback));
     element->AddEventListener("click", listener.get(), false);
-    impl_->clickListeners.push_back(std::move(listener));
+    impl_->eventListeners.push_back(std::move(listener));
     return true;
 #else
     (void)document;
@@ -1810,12 +1879,125 @@ bool UiService::onClickDelegated(UiDocumentHandle document, std::string_view con
     }
     auto listener = std::make_unique<UiClickDelegatedListener>(container, std::move(callback));
     container->AddEventListener("click", listener.get(), false);
-    impl_->clickListeners.push_back(std::move(listener));
+    impl_->eventListeners.push_back(std::move(listener));
     return true;
 #else
     (void)document;
     (void)containerId;
     (void)callback;
+    return false;
+#endif
+}
+
+bool UiService::onValueChanged(UiDocumentHandle document, std::string_view elementId,
+                               std::function<void(std::string)> callback) {
+#if defined(HBN_HAS_RMLUI)
+    Rml::ElementDocument* value = impl_->findDocument(document);
+    if (value == nullptr || elementId.empty() || !callback) {
+        return false;
+    }
+    Rml::Element* element = value->GetElementById(Rml::String(elementId.data(), elementId.size()));
+    if (dynamic_cast<Rml::ElementFormControl*>(element) == nullptr) {
+        return false;
+    }
+    auto listener = std::make_unique<UiValueChangedListener>(std::move(callback));
+    element->AddEventListener("change", listener.get(), false);
+    impl_->eventListeners.push_back(std::move(listener));
+    return true;
+#else
+    (void)document;
+    (void)elementId;
+    (void)callback;
+    return false;
+#endif
+}
+
+bool UiService::subscribeEvent(UiDocumentHandle document, std::string_view elementId, int kind,
+                               const int subscriptionId,
+                               std::function<void(std::string, std::string)> callback) {
+#if defined(HBN_HAS_RMLUI)
+    Rml::ElementDocument* value = impl_->findDocument(document);
+    if (value == nullptr || elementId.empty() || !callback || kind < 0 || kind > 2) {
+        return false;
+    }
+    Rml::Element* element = value->GetElementById(Rml::String(elementId.data(), elementId.size()));
+    if (element == nullptr) {
+        return false;
+    }
+    const std::string id(elementId);
+    std::string eventName = "click";
+    std::unique_ptr<Rml::EventListener> listener;
+    switch (kind) {
+    case 0:
+        listener = std::make_unique<UiClickListener>(
+            [callback = std::move(callback), id] { callback(id, std::string{}); });
+        break;
+    case 1:
+        listener = std::make_unique<UiClickDelegatedListener>(
+            element, [callback = std::move(callback)](std::string clicked) {
+                callback(std::move(clicked), std::string{});
+            });
+        break;
+    case 2:
+        if (dynamic_cast<Rml::ElementFormControl*>(element) == nullptr) {
+            return false;
+        }
+        eventName = "change";
+        listener = std::make_unique<UiValueChangedListener>(
+            [callback = std::move(callback), id](std::string changed) {
+                callback(id, std::move(changed));
+            });
+        break;
+    default:
+        return false;
+    }
+    element->AddEventListener(eventName, listener.get(), false);
+    impl_->eventSubscriptions.push_back(
+        {subscriptionId, document, element, std::move(eventName), std::move(listener)});
+    return true;
+#else
+    (void)document;
+    (void)elementId;
+    (void)kind;
+    (void)subscriptionId;
+    (void)callback;
+    return false;
+#endif
+}
+
+bool UiService::unsubscribeEvent(UiDocumentHandle document, const int subscriptionId) {
+#if defined(HBN_HAS_RMLUI)
+    const auto entry =
+        std::find_if(impl_->eventSubscriptions.begin(), impl_->eventSubscriptions.end(),
+                     [document, subscriptionId](const Impl::EventSubscription& value) {
+                         return value.document == document && value.id == subscriptionId;
+                     });
+    if (entry == impl_->eventSubscriptions.end()) {
+        return false;
+    }
+    if (entry->element != nullptr && entry->listener != nullptr) {
+        entry->element->RemoveEventListener(entry->event, entry->listener.get());
+    }
+    impl_->eventSubscriptions.erase(entry);
+    return true;
+#else
+    (void)document;
+    (void)subscriptionId;
+    return false;
+#endif
+}
+
+bool UiService::elementExists(UiDocumentHandle document, std::string_view elementId) const {
+#if defined(HBN_HAS_RMLUI)
+    if (elementId.empty()) {
+        return false;
+    }
+    Rml::ElementDocument* value = impl_->findDocument(document);
+    return value != nullptr &&
+           value->GetElementById(Rml::String(elementId.data(), elementId.size())) != nullptr;
+#else
+    (void)document;
+    (void)elementId;
     return false;
 #endif
 }
@@ -2032,6 +2214,10 @@ bool UiService::bindData(std::string_view name, std::string value, std::string* 
         return true;
     }
 
+    if (!impl_->documents.empty()) {
+        impl_->fail(error, "data variables must be bound before loading documents");
+        return false;
+    }
     impl_->dataValues.emplace(key, std::move(value));
     const bool bound = impl_->dataModel.BindFunc(
         Rml::String(key),

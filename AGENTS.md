@@ -66,30 +66,35 @@ ctest --preset win-debug
 `.github/workflows/ci.yml`。
 
 **多 AI 并行时不要直接用下面的共享目录命令**；用 `-Agent <name> -Ninja`，见文末
-「多 AI 并行开发（同一工作区）」。`anim/camera/timeline/audio/ai` 走 CPU lane，
+「多 AI 并行开发（同一工作区）」。`anim/camera/timeline/audio/ai/world` 走 CPU lane，
 不配置/构建 renderer，适合在 `E:/Learn/ecs-graphics` 被其他 agent 改动时使用。
 
 日常开发只跑当前改动相关组，不要每个功能都跑 `full`，也不要每次都同时跑
 Debug/Release 两套矩阵：
 
 ```powershell
-.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/camera/timeline/vfx/audio/data/render/ui/editor/cli/video/sandbox/ai
+.\tools\run-tests.ps1 -Mode auto       # 按 git 改动选 quick/anim/camera/timeline/vfx/audio/data/render/ui/editor/cli/video/sandbox/world/ai/input
 .\tools\run-tests.ps1 -Mode quick      # 标准链 170 个；与动画/相机/Timeline/渲染无关的改动
 .\tools\run-tests.ps1 -Mode anim       # 只构建并跑 animation/animator/anim_retarget/anim_compress 64 个
 .\tools\run-tests.ps1 -Mode camera     # 只构建并跑 camera 8 个（full/CineRig）
 .\tools\run-tests.ps1 -Mode timeline   # 只构建并跑 timeline 15 个（full/TimelineCpp）
 .\tools\run-tests.ps1 -Mode vfx        # 只构建并跑 hbn.vfx.*（hbn_vfx_tests）
 .\tools\run-tests.ps1 -Mode audio      # 只构建并跑 audio 16 个（full/OpenAL）
-.\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 59 个（含语言包挂载/扫描）
+.\tools\run-tests.ps1 -Mode data       # 只构建并跑 asset/scene 62 个（含语言包挂载/扫描/安装）
+.\tools\run-tests.ps1 -Mode asset      # data 的资产别名（AIP-130）
 .\tools\run-tests.ps1 -Mode render     # render/scene/asset/UI + video surface smoke（含 GPU smoke）
+.\tools\run-tests.ps1 -Mode veg        # 只构建 hbn_vegetation_tests/hbn_vegetation_render_smoke，跑 hbn.vegetation.* 与 hbn.render.vegetation.*
 .\tools\run-tests.ps1 -Mode ui         # 只构建 hbn_ui_tests/hbn_ui_smoke，跑 hbn.ui.* 16 个
-.\tools\run-tests.ps1 -Mode editor     # 只构建 hbn_editor_tests/hbn_editor_project_tests/hbn_editor_l10n_tests/hobi_editor，跑 hbn.editor.*
-.\tools\run-tests.ps1 -Mode l10n       # CPU lane；构建 hbn_l10n_tests/hbn_editor_l10n_tests/hbn_asset_language_pack_tests/hbn_lang_pack_tests/hbn_app_tests，跑文本/序列化/设置/本地化项目/语言包构建与 metadata/文案覆盖/切换编排测试
-.\tools\run-tests.ps1 -Mode cli        # 构建 hobi_cli/hobi_new_game/hbn_editor_tests/hbn_editor_project_tests/hbn_session_tests/screenshot checker，跑 CLI demo、game scene-runtime、command service、project config 与 session
+.\tools\run-tests.ps1 -Mode input      # CPU lane；构建 input 单测/集成和 CLI input 独立测试
+.\tools\run-tests.ps1 -Mode debugtools -Agent <name> -Ninja  # CPU lane；capture/marker/CVar/Console/Profiler/min 19 个
+.\tools\run-tests.ps1 -Mode editor     # 构建 editor 测试组与 hobi_editor，跑 hbn.editor.*
+.\tools\run-tests.ps1 -Mode l10n       # CPU lane；构建 hbn_l10n_tests/hbn_editor_l10n_tests/hbn_asset_language_pack_tests/hbn_lang_pack_tests/hbn_app_tests，跑文本/序列化/设置/本地化项目/语言包安装/构建与 metadata/文案覆盖/切换编排测试
+.\tools\run-tests.ps1 -Mode cli        # 构建 hobi_cli/hobi_new_game/编辑器测试/CLI checker（session 存在时含 session），跑 CLI demo、audit/doctor、game scene-runtime、command service、project config 与 session
 .\tools\run-tests.ps1 -Mode video      # 只构建 hbn_video_tests；需 HBN_ENABLE_VIDEO=ON 的 build 目录
-.\tools\run-tests.ps1 -Mode sandbox    # CPU lane；构建 hbn_platform_tests/hbn_plugin_tests/hbn_plugin_host，跑平台/插件 88 个
+.\tools\run-tests.ps1 -Mode sandbox    # CPU lane；构建 hbn_platform_tests/hbn_plugin_tests/hbn_plugin_host，跑平台/插件 95 个
+.\tools\run-tests.ps1 -Mode world      # CPU lane；构建 terrain/vegetation/water/streaming 单测，不构建 renderer
 .\tools\run-tests.ps1 -Mode ai         # 构建 nav/ai 单测、nav_bake、ai_nav_bench；需 NAV/AI=ON
-.\tools\run-tests.ps1 -Mode full       # full 270 个；跨模块/CMake/每日/CI
+.\tools\run-tests.ps1 -Mode full       # full 277 个；跨模块/CMake/每日/CI
 .\tools\run-tests.ps1 -Mode anim -Filter "animator loops a clip sequence"
 .\tools\run-tests.ps1 -Mode auto -DryRun
 py -3 tools\gen_csharp.py --check  # 验证 C# 组件生成物未过期
@@ -102,11 +107,12 @@ py -3 tools\check_l10n_coverage.py  # 验证编辑器 tr()/trId() 静态文案�
 
 编辑器改动（`editor/`、`src/editor`、`include/hbn/editor`、`tests/unit/editor`）只跑
 `-Mode editor`，不跑 render_smoke 或全量渲染测试。CLI/session 改动（`tools/hobi_cli`、`tools/hobi.ps1`、
-`tests/integration/cli_smoke.cmake`、`tests/integration/cli_demo_setup.cmake`、
-`tests/integration/cli_screenshot_check.cpp`、`tests/integration/game_scene_runtime.cmake`、
+`tests/integration/cli_smoke.cmake`、`tests/integration/cli_audit_doctor.cmake`、
+`tests/integration/cli_demo_setup.cmake`、`tests/integration/cli_screenshot_check.cpp`、
+`tests/integration/game_scene_runtime.cmake`、
 `src/session`、`include/hbn/session`、`tests/unit/session`、`game/`）跑
 `-Mode cli`，不跑 render_smoke。
-`anim`/`camera`/`timeline`/`data`/`render`/`ui`/`editor`/`l10n`/`cli`/`video`/`sandbox`/`ai` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
+`anim`/`camera`/`timeline`/`data`/`render`/`ui`/`editor`/`l10n`/`cli`/`video`/`sandbox`/`world`/`ai`/`input` 只构建各自 target，不再先跑一遍标准链再跑 full；`full`
 直接跑 full 目录，避免重复。`-Filter` 覆盖 `-R`，用于只跑单个测试。`-Config`
 默认 Release，开发迭代选一套配置即可；Debug/Release 矩阵由 CI/每日任务覆盖。
 `full` 只在跨模块改动、CMake/依赖变更、每日任务或发布前使用；提交前一般跑
@@ -147,6 +153,7 @@ shell 里设置 `$env:HBN_AGENT=<name>` 后省略 `-Agent`。`run-tests.ps1` 会
 $env:HBN_AGENT = "alice"
 .\tools\run-tests.ps1 -Mode camera -Ninja                   # CPU lane，不构建 renderer
 .\tools\run-tests.ps1 -Mode vfx -Ninja                      # renderer lane
+.\tools\run-tests.ps1 -Mode world -Ninja                    # CPU lane，streaming ON，不构建 renderer
 .\tools\run-tests.ps1 -Mode ai -Ninja                       # CPU lane
 .\tools\run-tests.ps1 -Mode auto -Scope src/camera,include/hbn/camera
 ```
@@ -156,12 +163,13 @@ $env:HBN_AGENT = "alice"
 会话里，未指定 `-Agent` 且未设置 `HBN_AGENT` 时会自动使用 `opencode-<OPENCODE_PID>`，
 所以 agent 直接调用现有命令也会落进自己的 build 目录。
 
-- lane 分组：`anim/camera/timeline/audio/l10n/sandbox` -> `cpu`（不配置/构建 renderer）；
-  `ai` -> `ai`（不配置/构建 renderer）；`quick/data/render/ui/editor/vfx` -> `base`；
-  `video` -> `video`；`full` -> `full`。`quick` 仍构建标准链全部 target（目录已隔离），
-  `full` 构建 `all`；其余 lane 只构建各自 target 列表。
-- CPU lane 不依赖 `ecs-graphics`/`hdrp-bgfx`，在外部渲染器仓库被其他 agent 改动时
-  仍可构建；改渲染/VFX/UI/editor/data/quick 时才需要 `base`/`video`/`full` lane。
+- lane 分组：`anim/camera/timeline/audio/l10n/sandbox/input/debugtools` -> `cpu`（不配置/构建 renderer）；
+  `world` -> `world`（CPU，streaming ON，不构建 renderer）；`ai` -> `ai`（不配置/构建
+  renderer）；`quick/data/render/veg/ui/editor/vfx` -> `base`；`video` -> `video`；
+  `full` -> `full`。`quick` 仍构建标准链全部 target（目录已隔离），`full` 构建 `all`；
+  其余 lane 只构建各自 target 列表。
+- CPU lane（含 `world`）不依赖 `ecs-graphics`/`hdrp-bgfx`，在外部渲染器仓库被其他 agent
+  改动时仍可构建；改渲染/VFX/UI/editor/data/quick 时才需要 `base`/`video`/`full` lane。
   渲染器 lane 使用共享的 `E:/Learn/ecs-graphics`；如果另一个 agent 正在改该仓库，
   先等它可编译或改用 CPU lane，不要在 agent 目录里改外部渲染器。
 - `agent-*` preset 使用共享 `build/vcpkg_installed`（`VCPKG_MANIFEST_INSTALL=OFF`），
@@ -171,6 +179,9 @@ $env:HBN_AGENT = "alice"
 - `-Ninja` 会初始化 VS 环境并启用 sccache（`build/_sccache`）。VS generator 不支持
   compiler launcher，所以默认 VS lane 不使用 sccache；需要缓存时加 `-Ninja`。
   Ninja lane 切换 `-Config` 需要加 `-Reconfigure`（同一目录按 build type 复用）。
+- `-Ninja` + sccache 的 MSVC depfile 可能为空；`E:/Learn/ecs-graphics` 头文件更新后，
+  base lane 必须强制重编 `src/render`（touch 或 clean），否则旧 vtable/ABI 会在
+  render teardown 中崩溃。不要只重链接 smoke target。
 - 不要用 `-Agent` 或 `-BuildDir` 指向 `build/win-*`/`render-smoke`/`full-debug`；
   `Assert-LaneCache` 会在 lane 标志不符时直接报错并提示换目录。旧 agent 目录
   （例如 CPU split 前的 `ai`/`base`）标志不匹配时，用 `-Reset` 重建当前 lane，或换名。

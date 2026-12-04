@@ -10,11 +10,16 @@
   `SetTransform`，`Debug.Log` 走 host log callback。热重载按 `PersistentId + 类型名`
   保留基础 State，1000 实例 OnUpdate 基准本机中位约 0.05ms（预算 1.5ms）；
   托管 `Time` 已提供 DeltaTime/UnscaledDeltaTime/Elapsed/Frame，按帧去重推进；
-  `Input` 已提供 Available/Move/Jump*/Fire*/Frame 的 native snapshot 读取；
-  Input 2.0（动作资产、手柄/原始输入、重绑定、CLI 输入计划）按
-  `docs/42-input-system-v2.md` 规划，落地前当前仍只有三个固定动作；
-  `Scene.Load(path)` 通过 `ScriptService::setSceneLoadCallback` 委托宿主场景服务；
-  `Assets.Exists(address)`、`Audio.Play(clip, loop)`、`Ui.SetText/SetVisible`（session）、
+  `TimeScale` 只缩放 DeltaTime，`Paused` 时 DeltaTime 为 0（脚本可见；引擎全局暂停后置）；
+  C# `Input` 提供 Available/Move/Jump*/Fire*/Frame 的 native snapshot，
+  以及 `TryGetAction`/`GetAxis*`/`GetButton*`、鼠标/键盘/手柄原始查询与 UI 捕获/焦点；
+  Input 2.0 原生动作资产、手柄/原始输入、重绑定、持久化、CLI/会话接线已落地
+  （见 `docs/42`），C# 查询经 host ABI v12 的 `inputQuery` 转发；
+  `Scene.Load/Reload/Unload` 通过 `ScriptService::setSceneRequestCallback` 和
+  `setSceneStatusCallback` 委托宿主场景服务；旧 `setSceneLoadCallback` 保留兼容；
+  `Assets.Exists(address)`、`Assets.SetVariant/SetGroupVariant/ActiveVariant/TryGetVariantStatus`
+  （逻辑 GUID 十六进制；变体回调未注入时返回 false/空状态）、`Audio.Play(clip, loop)`、
+  `Ui.SetText/SetVisible`（session）、
   `Physics.Raycast`/force/impulse/velocity、`Physics.CreateJoint/DestroyJoint/HasJoint`、
   `Physics.CreateRagdoll/DestroyRagdoll`、`Physics.CreateVehicle/DestroyVehicle/HasVehicle/SetVehicleInput`、
   `Physics2D.Raycast`/force/impulse/linear velocity/runtime joint/contact/
@@ -31,11 +36,11 @@
   `TryGetStatus`/`Time`/`Duration` 经 `ScriptVideoStatusCallback` 读取；
   game runtime 与 editor PIE 已接到各自的 `VideoSystem`。
 `Nav` helper 通过 `NavAgent` 的 runtime
-  `Destination/DestinationSet` 驱动导航，并提供 ABI v7 引入、v8 保留的
+  `Destination/DestinationSet` 驱动导航，并提供 ABI v7 引入、v9 保留的
   `SamplePosition`/`IsPathPending`/`Warp`；`BehaviorTree` helper 通过
   `behaviorTreeSet/Get/Control/Enabled/Status` 读写黑板、重启/停止/启停树，
   无服务回调时回退到 `BehaviorTreeAgent` 组件黑板。Host callback 表已升级到
-  ABI v8；native 与 `Hobi.Scripting` 必须一起重建，旧托管 DLL 会被拒绝。
+  ABI v19；native 与 `Hobi.Scripting` 必须一起重建，旧托管 DLL 会被拒绝。
 - C# 自定义行为树节点：XML `<ScriptAction script="NodeName"/>` 调用实体脚本的
   `OnBehaviorTreeNode`，返回 `BehaviorTreeStatus`；无脚本实例时节点失败。
 - AI 脚本快速开始/示例：`docs/35-ai-scripting.md`、`examples/ai-scripts/`。
@@ -113,35 +118,55 @@ public readonly struct Entity {
 - 组件访问由 `tools/gen_csharp.py` 从 `tools/scripting_components.json` 生成原生
   `ComponentType` 桥和 C# `[StructLayout]` 结构；当前覆盖 `LocalTransform`、`Layer`、
   `Camera`、`SpriteRenderer`、`NavAgent`、`NavMeshVolume`、`SpriteMask`、
-  `RigidBody2D`、`Collider2D`、`Joint2D`。`Entity.Get<T>/TryGet<T>/Set<T>/Has<T>`
+  `RigidBody2D`、`Collider2D`、`Joint2D`、`WheeledVehicle2D`、`PlanarLight`、
+  `PlanarShadowCaster`、`PlanarLightSettings`。`Entity.Get<T>/TryGet<T>/Set<T>/Has<T>`
   只访问已存在的组件，不通过脚本做结构性增删；未注册类型抛
   `NotSupportedException`。
 - 生成命令：`py -3 tools/gen_csharp.py`；提交前用
   `py -3 tools/gen_csharp.py --check` 验证生成物未过期。普通组件要求
   trivially copyable/standard-layout；`Collider2D.points` 由固定 256 点 bridge
   转换，C# `Collider2D` 使用 `PointCount` + `GetPoint/SetPoint`，不直接暴露原生
-  `std::vector`。`Joint2D` 因原生 `PersistentId` 对齐要求使用 `Pack = 8`，其余
+  `std::vector`。`PlanarLight`/`PlanarShadowCaster` 的 shapePath 和 target sorting
+  layers 使用固定数组 bridge，C# 通过 `ShapePointCount`/`GetShapePathPoint` 与
+  `TargetSortingLayerCount`/`GetTargetSortingLayer` 访问；`PlanarLightSettings` 将
+  4 个 style 展平为 `Style0…Style3` 字段。`Joint2D` 因原生 `PersistentId` 对齐要求使用 `Pack = 8`，其余
   组件使用 `Pack = 4`，字段布局必须与 C++ 一致。示例：
   `using Hobi.Scripting.Components; var transform = Entity.Get<LocalTransform>();`
   `transform.Position.X += 1; Entity.Set(transform);`
 - 当前已接线 `Entities.Create/Destroy`、`Entity.Add/Remove`（仅 POD）、
   `Entities.Count/FindAll/TryFindByName`、`Entity.Name`、`Entity.Parent`、
-  `Entity.SetParent`、`Entity.GetChildren`、`Entity.Exists`、`Entity.Destroy`、
+  `Entity.SetParent`、`Entity.GetChildren`、`Scripts.Attach/Detach/Has`、
+  `Prefab.Exists/Instantiate`、`Entity.Exists`、`Entity.Destroy`、
   `TryGetTransform`/`SetTransform` 与
   `Position`/`Rotation`/`Scale`（`LocalTransform`）；`Debug.Log` 走 host log callback。
+  实体的创建/销毁、POD 组件、查询、父子、脚本 attach 与 Prefab 实例化均经
+  `CommandBuffer`，`EndFrame` 后可见；完整签名和缺失服务降级见 `docs/37`/`docs/21`。
   非 POD 组件使用专用 API：`Vfx.Add(entity)` 后下一帧 `Vfx.Set(entity, settings)`，
   `Vfx.TryGet` 读取，`Vfx.Play/Pause/Restart/Step/SetPlayRate` 控制播放。
 - `Entity` 内部是 `PersistentId`（u64），每次访问经宿主 API 解析，天然兼容热重载。
-- `Time`、`Input`、`Scene.Load`、`Assets.Exists`、`Audio.Play`、`Physics.Raycast`/force/impulse/velocity、`Physics2D.Raycast`/force/impulse/linear velocity/runtime joint/contact、`Character` 已接；`Ui.SetText/SetVisible` 在 `hbn_session`/普通 `hobi_new_game --scene`/CLI 接真实 `UiService`，legacy 技术演示路径与编辑器 PIE 未接；`Debug.Log` 已接。
+- `Time`、`Input`、`Scene.Load/Reload/Unload`、`Assets.Exists`、`Audio.Play`、`Physics.Raycast`/force/impulse/velocity、`Physics2D.Raycast`/force/impulse（含位置版本）/torque/linear+angular velocity/runtime joint/contact、`Character` 已接；`Ui.SetText/SetVisible` 在 `hbn_session`/普通 `hobi_new_game --scene`/CLI 接真实 `UiService`，legacy 技术演示路径与编辑器 PIE 未接；`Debug.Log` 已接。
+- `Input` 通用动作/原始设备查询经单一 `inputQuery` ABI：动作名来自当前 Input 资产，
+  未知动作返回 `false`/`0`；无鼠标/键盘/手柄时返回 `0`/`false`；`UiCaptures*`/
+  `PointerOverUi`/`Focused` 读当前 `InputService`/`UiService` 状态。
+- `Scene.Load/Reload/Unload` 经 `sceneRequest` 请求模型，`Scene.CurrentPath/IsLoaded/
+  IsLoading/LastError` 经 `sceneStatus` 读取；`hbn_session` 与编辑器 PIE 均在脚本帧后
+  执行替换/卸载，失败保留旧场景并记录错误。
 - 运行时组合层通过 `hbn::session::ScriptRuntimeBindings` 统一下发回调；`hbn_session`
-  已接入 asset/audio、UI 文档映射（session）、Scene.Load、Nav 与 BehaviorTree。
+  已接入 asset/audio、UI 文档映射（session）、Input query、Scene request/status、Nav 与
+  BehaviorTree。编辑器 PIE 使用 `applyInputAndScene` 共享输入/场景回调，并通过
+  `ScriptRuntimeBindings::apply` 安装 debug/video/physics 等宿主回调，并通过
+  `applyServices` 安装 audio/animator/UI；nav 仍由编辑器独立系统管理。
 - 禁止：原生指针、线程、文件系统直接访问（只能走 Assets/Platform 服务）。
 
-### 3.1 Host ABI v8 回调表与版本策略
+### 3.1 Host ABI v19 回调表与版本策略
 
-`HostApiV1` 是 native → managed 的 C 函数表；当前 `kScriptHostAbiVersion = 8`。
-Windows x64 下 `sizeof(HostApiV1) = 720`，`abiVersion` 偏移 432；`abiVersion` 之后
-的 2D/车辆回调属于 v7 布局，v8 实体/Prefab 回调追加在结构尾部。
+`HostApiV1` 是 native → managed 的 C 函数表；当前 `kScriptHostAbiVersion = 19`。
+Windows x64 下 `sizeof(HostApiV1) = 1048`，`abiVersion` 偏移 432；`abiVersion` 之后
+的 2D/车辆回调属于 v7 布局，v8 实体/Prefab 回调追加在 `abiVersion` 之后，v9 追加
+`hasScript`、2D 角速度读取回调 `physics2DAngularVelocity` 和带位置的 2D apply 回调
+`physics2DApplyV2`，v10 追加调试线/球回调，v11 追加 `physics2DOverlap`，v12 追加
+`inputQuery`（动作/指针/键盘/手柄/UI 捕获统一查询），v13 追加 `sceneRequest`/
+`sceneStatus`；v14/v15 追加 Animator 参数与层状态回调；v16 追加 UI 文档/元素/数据绑定/订阅/捕获回调，v17 追加资产变体回调并接入 UI 事件派发，v18 追加 Animator 状态/操作/Clip 列表回调，v19 接入动画事件派发（当前 ABI v19）。
 
 | 组 | 字段 |
 |---|---|
@@ -155,11 +180,26 @@ Windows x64 下 `sizeof(HostApiV1) = 720`，`abiVersion` 偏移 432；`abiVersio
 | 版本 | `abiVersion`（偏移 432） |
 | Physics2D/车辆（`abiVersion` 之后） | `physics2DRaycast`、`physics2DApply`、`physics2DVelocity`、`physics2DJoint`、`physics2DContactCount`、`physics2DContact`、`physics2DContactEventCount`、`physics2DContactEvent`、`physics2DCharacter`、`physics2DContactV2`、`physics2DContactEventV2`、`physics2DLayerCollision`、`physics2DLayerCollisionQuery`、`physics2DVehicle` |
 | 实体/组件/Prefab（v8 新增） | `createEntity`、`addComponent`、`removeComponent`、`getEntityName`、`setEntityName`、`findEntityByName`、`componentCount`、`queryComponent`、`getParent`、`setParent`、`getChildren`、`attachScript`、`detachScript`、`prefabExists`、`prefabInstantiate` |
+| 脚本存在性（v9 新增） | `hasScript` |
+| 2D 角速度（v9 追加） | `physics2DAngularVelocity` |
+| 2D 带位置 apply（v9 追加） | `physics2DApplyV2` |
+| 调试线/球（v10 追加） | `debugLine`、`debugSphere` |
+| 2D overlap（v11 追加） | `physics2DOverlap` |
+| 输入查询（v12 追加） | `inputQuery`（动作状态、鼠标/键盘/手柄、UI 捕获/焦点） |
+| 场景请求/状态（v13 追加） | `sceneRequest`（Load/Reload/Unload）、`sceneStatus`（path/loaded/loading/error） |
+| Animator（v14/v15 追加） | `animatorParameter`（float/bool/trigger/get）、`animatorLayerState` |
+| UI 文档（v16 追加） | `uiLoadDocument`、`uiLoadDocumentFromMemory`、`uiUnloadDocument`、`uiFindDocument`、`uiDocumentCount`、`uiDocumentAt`、`uiElementExists`、`uiGetText`、`uiSetValue`、`uiGetValue`、`uiSetStyle` |
+| UI 数据/订阅/捕获（v16 追加） | `uiBindData`、`uiSetData`、`uiGetData`、`uiSubscribe`、`uiUnsubscribe`、`uiCaptureState` |
+| UI 文档级操作（v16 追加） | `uiDocumentValid`、`uiDocumentVisible`、`uiDocumentSetText`、`uiDocumentSetVisible` |
+| 资产变体（v17 追加） | `assetVariantSet`、`assetVariantSetGroup`、`assetVariantActive`、`assetVariantStatus` |
+| UI 事件（v17 接入） | managed `DispatchUiEvent` 在 `ScriptService::update` 前派发；不新增 HostApiV1 字段 |
+| Animator P4（v18 追加） | `animatorGetState`、`animatorOp`、`animatorClipCount`、`animatorGetClip`、`animatorClipDuration` |
+| 动画事件（v19 接入） | managed `DispatchAnimationEvent` 在 `ScriptService::update` 前派发；事件来自 `AnimatorSystem::drainEvents` |
 
 版本策略：
 
 - native 与 `Hobi.Scripting` 必须使用同一 ABI 版本；native 只接受
-  `GetAbiVersion() == kScriptHostAbiVersion`，旧托管 DLL（v7 及以下）直接拒绝初始化。
+  `GetAbiVersion() == kScriptHostAbiVersion`，旧托管 DLL（v18 及以下）直接拒绝初始化。
 - managed 只接受 `api->Size == sizeof(HostApiV1)`；结构大小不匹配同样拒绝，避免
   同一版本内的布局漂移。错误信息为
   `managed script ABI version does not match native host` 或
@@ -192,15 +232,33 @@ Windows x64 下 `sizeof(HostApiV1) = 720`，`abiVersion` 偏移 432；`abiVersio
 - `Entities.Create()` 当前支持 Name（可选）与 `LocalTransform` 初始化，返回的
   `PersistentId` 在 `EndFrame` flush 前 `Exists()` 为 false；创建/销毁都走
   `CommandBuffer`。`Entity.Add/Remove<T>` 支持生成清单中的 POD 组件（经
-  `CommandBuffer` 排队），`Collider2D`/`WheeledVehicle2D` 等 bridge 组件返回 false；
-  实例化 Prefab 仍未开放。
+  `CommandBuffer` 排队），`Collider2D`/`WheeledVehicle2D`/`PlanarLight`/
+  `PlanarShadowCaster`/`PlanarLightSettings` 等 bridge 组件返回 false。
+  `Prefab.Exists` 只查资产，`Prefab.Instantiate` 经回调解码 Prefab 并
+  `instantiateDeferred` 入队。
 - `Entities.Count<T>()` 返回拥有组件 T 且带 `PersistentId` 的实体数；
   `FindAll<T>(Entity[])` 只填充调用方缓冲区并返回总数（可大于数组长度）；
   `TryFindByName(name)` 精确匹配 `Name`，重复名字返回遍历到的第一个实体。
   `Count/FindAll` 支持 POD 与 bridge 组件；名字查找要求实体已有 `Name`。
+- `Entities.Find(id)` 只返回已 flush 且存活的实体；无效/未知 id 返回 `Entity(0)`。
+  `Entity` 的 `Id == 0` 默认句柄在读取、写入、Destroy、Transform、父子、组件和脚本
+  操作上提前返回默认值/`false`，不进入原生 registry。
+- `ComponentRegistry` 对未注册类型抛 `NotSupportedException`；`Collider2D`/
+  `WheeledVehicle2D`/Planar bridge 的 `Add/Remove` 返回 `false`，每个类型记录一次
+  `script` warning。
+  查询与 `Get/Set/Has` 仍支持 bridge 组件。
+- 无 World 或无 Prefab/Asset callback 时，实体创建、组件操作与 Prefab 实例化返回
+  `0`/`false`，不崩溃；SceneLoader + ScriptUpdateSystem 连续帧集成测试覆盖实体
+  创建/删除与缺失 Prefab 资产。
 - `Entity.Name` 走专用字符串回调，空字符串会移除 `Name`；`Parent`/`GetChildren`
   读取已 flush 的层级。`SetParent` 经 `CommandBuffer` 维护 `Parent` 与 `Children`
   两侧，拒绝自引用/环；`keepWorld` 保持世界位置/旋转（非均匀缩放近似）。
+- `Scripts.Attach(entity, className)`/`Detach(entity)` 经 `CommandBuffer` 增删
+  `hbn::Script`；`Has` 读取已 flush 状态。Attach 后由 `ScriptUpdateSystem` 在下一帧
+  创建托管实例，Detach 后下一次更新销毁实例。
+- `Prefab.Exists(address)` 只做资产地址查找；`Prefab.Instantiate` 经运行时注入的
+  `AssetService` 读取 raw 字节，`Prefab::decode` 后 `instantiateDeferred` 入队，
+  返回根句柄，失败返回 `Entity(0)`。`PrefabSource` 与子层级由 Prefab 实例化生成。
 
 ## 5. PropertyBag 与热重载
 
@@ -282,5 +340,5 @@ public:
 2. 热重载后字段值、实体引用、资产引用保持。
 3. 新程序集语法错误/类型缺失时回滚成功。
 4. 托管异常不导致进程崩溃，连续异常触发禁用。
-5. 脚本创建/销毁实体、增删 POD 组件、SetParent 均经 CommandBuffer 生效，遍历安全；bridge 组件不走通用添加/删除；查询/父子读取只反映已 flush 状态。
+5. 脚本创建/销毁实体、增删 POD 组件、SetParent、Scripts.Attach/Detach、Prefab.Instantiate 均经 CommandBuffer 生效，遍历安全；bridge 组件不走通用添加/删除；查询/父子/脚本存在性读取只反映已 flush 状态。
 6. API 面（组件 get/set、输入、时间、音频播放、物理查询/施力）各有冒烟测试。

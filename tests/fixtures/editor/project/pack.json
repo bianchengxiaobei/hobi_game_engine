@@ -1,0 +1,17 @@
+{
+  "package": "EditorProject",
+  "version": "0.2.0",
+  "target": "windows",
+  "source": "Assets",
+  "cooked": "cooked",
+  "output": "build",
+  "collectors": [
+    {
+      "name": "main",
+      "type": "main",
+      "path": "",
+      "recursive": true,
+      "addressRule": "assetPath"
+    }
+  ]
+}

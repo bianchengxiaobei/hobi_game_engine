@@ -195,7 +195,8 @@ bool readSettings(const Json& object, WorldSettingsRefs& out, std::string_view p
             !readOptionalString(*settings, "frame", out.frame, "settings", error) ||
             !readOptionalString(*settings, "postProcess", out.postProcess, "settings", error) ||
             !readOptionalString(*settings, "shadow", out.shadow, "settings", error) ||
-            !readOptionalString(*settings, "volumetricFog", out.volumetricFog, "settings", error)) {
+            !readOptionalString(*settings, "volumetricFog", out.volumetricFog, "settings", error) ||
+            !readOptionalString(*settings, "water", out.water, "settings", error)) {
             return false;
         }
     }
@@ -642,7 +643,7 @@ std::string serializeWorldManifest(const WorldManifest& manifest) {
 
     const WorldSettingsRefs& settings = manifest.settings;
     if (!settings.pipeline.empty() || !settings.frame.empty() || !settings.postProcess.empty() ||
-        !settings.shadow.empty() || !settings.volumetricFog.empty()) {
+        !settings.shadow.empty() || !settings.volumetricFog.empty() || !settings.water.empty()) {
         out << "  \"settings\": {\n";
         bool first = true;
         const auto setting = [&](std::string_view key, const std::string& value) {
@@ -660,6 +661,7 @@ std::string serializeWorldManifest(const WorldManifest& manifest) {
         setting("postProcess", settings.postProcess);
         setting("shadow", settings.shadow);
         setting("volumetricFog", settings.volumetricFog);
+        setting("water", settings.water);
         out << "\n  },\n";
     } else {
         out << "  \"settings\": {},\n";
@@ -736,7 +738,8 @@ std::vector<std::byte> serializeWorldManifestBinary(const WorldManifest& manifes
         !appendBinaryString(out, manifest.settings.frame) ||
         !appendBinaryString(out, manifest.settings.postProcess) ||
         !appendBinaryString(out, manifest.settings.shadow) ||
-        !appendBinaryString(out, manifest.settings.volumetricFog)) {
+        !appendBinaryString(out, manifest.settings.volumetricFog) ||
+        !appendBinaryString(out, manifest.settings.water)) {
         return {};
     }
     appendBinary(out, static_cast<std::int32_t>(manifest.streaming.loadRadius));
@@ -792,7 +795,7 @@ bool parseWorldManifestBinary(std::span<const std::byte> bytes, WorldManifest& o
     if (!reader.read(version) || !reader.read(reserved)) {
         return fail(error, "binary world manifest header is truncated");
     }
-    if (version != kWorldManifestBinaryVersion || reserved != 0) {
+    if ((version < 2 || version > kWorldManifestBinaryVersion) || reserved != 0) {
         return fail(error, "unsupported binary world manifest version");
     }
 
@@ -806,6 +809,9 @@ bool parseWorldManifestBinary(std::span<const std::byte> bytes, WorldManifest& o
         !reader.readString(result.settings.postProcess) ||
         !reader.readString(result.settings.shadow) ||
         !reader.readString(result.settings.volumetricFog)) {
+        return fail(error, "binary world manifest settings are truncated");
+    }
+    if (version >= 3 && !reader.readString(result.settings.water)) {
         return fail(error, "binary world manifest settings are truncated");
     }
 

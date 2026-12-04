@@ -17,7 +17,7 @@ namespace hbn::script::detail {
 
 using LogCallback = void (*)(int level, const char* message, void* user);
 
-inline constexpr std::uint32_t kScriptHostAbiVersion = 8;
+inline constexpr std::uint32_t kScriptHostAbiVersion = 20;
 
 struct HbnBlackboardValueV1 {
     std::uint32_t type = 0;
@@ -27,6 +27,52 @@ struct HbnBlackboardValueV1 {
     float vec3Value[3] = {0.0F, 0.0F, 0.0F};
     const std::uint8_t* string = nullptr;
     std::int32_t stringLength = 0;
+};
+
+struct HbnAnimatorLayerStateV1 {
+    std::int32_t clipIndex = -1;
+    float time = 0.0F;
+    float speed = 1.0F;
+    float weight = 1.0F;
+    float targetWeight = 1.0F;
+    std::uint8_t additive = 0;
+    std::uint8_t valid = 0;
+    std::uint8_t reserved[2] = {0, 0};
+};
+
+struct HbnAnimatorStateV1 {
+    std::int32_t clipIndex = -1;
+    float time = 0.0F;
+    float normalizedTime = 0.0F;
+    float speed = 1.0F;
+    std::uint8_t playing = 0;
+    std::uint8_t applyRootMotion = 0;
+    std::int32_t layerCount = 0;
+    std::int32_t stateMachineState = 0;
+    std::uint8_t stateMachineEnabled = 0;
+    std::uint8_t blendTreeEnabled = 0;
+    std::uint8_t reserved[2] = {0, 0};
+    float blendTreeX = 0.0F;
+    float blendTreeY = 0.0F;
+    float rootMotionTranslation[3] = {0.0F, 0.0F, 0.0F};
+    float rootMotionRotation[4] = {0.0F, 0.0F, 0.0F, 1.0F};
+    std::uint8_t rootMotionValid = 0;
+    std::uint8_t lastIKIssue = 0;
+    std::uint8_t reserved2[2] = {0, 0};
+};
+
+struct HbnAnimatorIKV1 {
+    std::uint32_t kind = 0;
+    std::uint32_t side = 0;
+    std::uint32_t space = 0;
+    std::uint64_t target = 0;
+    float position[3] = {0.0F, 0.0F, 0.0F};
+    float rotation[4] = {0.0F, 0.0F, 0.0F, 1.0F};
+    float positionWeight = 1.0F;
+    float rotationWeight = 0.0F;
+    float weight = 1.0F;
+    std::uint8_t enabled = 1;
+    std::uint8_t reserved[3] = {0, 0, 0};
 };
 
 struct HostApiV1 {
@@ -72,12 +118,87 @@ struct HostApiV1 {
     using GetInputFn = void (*)(int* available, float* moveX, float* moveY, int* jumpPressed,
                                 int* jumpHeld, int* jumpReleased, int* firePressed, int* fireHeld,
                                 int* fireReleased, std::uint64_t* frame);
+    using InputQueryFn = int (*)(std::uint32_t operation, const std::uint8_t* name, int nameLength,
+                                 std::uint32_t index, int* flags, float* values);
+    using SceneRequestFn = int (*)(std::uint32_t operation, const std::uint8_t* path, int length);
+    using SceneStatusFn = int (*)(int* loaded, int* loading, std::uint8_t* path, int pathCapacity,
+                                  std::uint8_t* error, int errorCapacity);
+    using AnimatorParameterFn = int (*)(std::uint64_t entity, std::uint32_t operation,
+                                        const std::uint8_t* name, int nameLength, float value,
+                                        float* result);
+    using AnimatorLayerStateFn = int (*)(std::uint64_t entity, int layer,
+                                         HbnAnimatorLayerStateV1* state);
     using LoadSceneFn = int (*)(const std::uint8_t* path, int length);
     using AssetExistsFn = int (*)(const std::uint8_t* address, int length);
+    using AssetVariantSetFn = int (*)(const std::uint8_t* logicalGuid, int guidLength,
+                                      const std::uint8_t* variant, int variantLength);
+    using AssetVariantSetGroupFn = int (*)(const std::uint8_t* group, int groupLength,
+                                           const std::uint8_t* variant, int variantLength);
+    using AssetVariantActiveFn = int (*)(const std::uint8_t* logicalGuid, int guidLength,
+                                         std::uint8_t* buffer, int capacity);
+    using AssetVariantStatusFn = int (*)(const std::uint8_t* logicalGuid, int guidLength,
+                                         std::uint8_t* variant, int variantCapacity, int* state,
+                                         std::uint8_t* error, int errorCapacity);
     using AudioPlayFn = int (*)(const std::uint8_t* clip, int length, int loop);
     using UiSetTextFn = int (*)(const std::uint8_t* id, int idLength, const std::uint8_t* text,
                                 int textLength);
     using UiSetVisibleFn = int (*)(const std::uint8_t* id, int idLength, int visible);
+    using UiLoadDocumentFn = int (*)(const std::uint8_t* path, int length, int show,
+                                     std::uint32_t* outDocument);
+    using UiLoadDocumentFromMemoryFn = int (*)(const std::uint8_t* rml, int rmlLength,
+                                               const std::uint8_t* source, int sourceLength,
+                                               int show, std::uint32_t* outDocument);
+    using UiUnloadDocumentFn = void (*)(std::uint32_t document);
+    using UiFindDocumentFn = int (*)(const std::uint8_t* path, int length,
+                                     std::uint32_t* outDocument);
+    using UiDocumentCountFn = int (*)();
+    using UiDocumentAtFn = int (*)(int index, std::uint32_t* outDocument);
+    using UiElementExistsFn = int (*)(std::uint32_t document, const std::uint8_t* id, int length);
+    using UiGetTextFn = int (*)(std::uint32_t document, const std::uint8_t* id, int idLength,
+                                std::uint8_t* buffer, int capacity);
+    using UiSetValueFn = int (*)(std::uint32_t document, const std::uint8_t* id, int idLength,
+                                 const std::uint8_t* value, int valueLength);
+    using UiGetValueFn = int (*)(std::uint32_t document, const std::uint8_t* id, int idLength,
+                                 std::uint8_t* buffer, int capacity);
+    using UiSetStyleFn = int (*)(std::uint32_t document, const std::uint8_t* id, int idLength,
+                                 const std::uint8_t* property, int propertyLength,
+                                 const std::uint8_t* value, int valueLength);
+    using UiBindDataFn = int (*)(const std::uint8_t* name, int nameLength,
+                                 const std::uint8_t* value, int valueLength);
+    using UiSetDataFn = int (*)(const std::uint8_t* name, int nameLength, const std::uint8_t* value,
+                                int valueLength);
+    using UiGetDataFn = int (*)(const std::uint8_t* name, int nameLength, std::uint8_t* buffer,
+                                int capacity);
+    using UiSubscribeFn = int (*)(std::uint32_t document, const std::uint8_t* elementId,
+                                  int elementIdLength, int kind, int subscriptionId);
+    using UiUnsubscribeFn = int (*)(std::uint32_t document, int subscriptionId);
+    using UiCaptureStateFn = int (*)(int query, int* value);
+    using UiDocumentValidFn = int (*)(std::uint32_t document);
+    using UiDocumentVisibleFn = int (*)(std::uint32_t document, int* visible);
+    using UiDocumentSetTextFn = int (*)(std::uint32_t document, const std::uint8_t* id,
+                                        int idLength, const std::uint8_t* text, int textLength);
+    using UiDocumentSetVisibleFn = int (*)(std::uint32_t document, int visible);
+    using AnimatorGetStateFn = int (*)(std::uint64_t entity, HbnAnimatorStateV1* state);
+    using AnimatorOpFn = int (*)(std::uint64_t entity, std::uint32_t operation, float a, float b,
+                                 std::uint64_t c, const std::uint8_t* text, int textLength);
+    using AnimatorClipCountFn = int (*)(std::uint64_t entity);
+    using AnimatorGetClipFn = int (*)(std::uint64_t entity, int index, std::uint8_t* outGuid);
+    using AnimatorClipDurationFn = int (*)(std::uint64_t entity, int index, float* outSeconds);
+    using AnimatorMorphFn = int (*)(std::uint64_t entity, std::uint32_t operation, int index,
+                                    float value, float* result);
+    using AnimatorIKFn = int (*)(std::uint64_t entity, const HbnAnimatorIKV1* target);
+    using AudioPlayExFn = std::uint32_t (*)(const std::uint8_t* clip, int length, int loop,
+                                            int spatial, float volume, float x, float y, float z);
+    using AudioVoiceOpFn = int (*)(std::uint32_t voice, std::uint32_t operation, float a, float b,
+                                   float c);
+    using AudioBusGainFn = int (*)(std::uint32_t bus, float gain);
+    using AudioListenerFn = int (*)(float px, float py, float pz, float qx, float qy, float qz,
+                                    float qw);
+    using AssetOpFn = int (*)(std::uint32_t operation, const std::uint8_t* address, int length,
+                              std::uint8_t* outGuid, int* outState);
+    using L10nOpFn = int (*)(std::uint32_t operation, const std::uint8_t* text, int length,
+                             std::uint8_t* out, int capacity);
+    using SceneSaveFn = int (*)(const std::uint8_t* path, int length);
     using PhysicsRaycastFn = int (*)(float originX, float originY, float originZ, float directionX,
                                      float directionY, float directionZ, float maxDistance,
                                      std::uint32_t layerMask, std::uint64_t ignore, float* point,
@@ -91,7 +212,13 @@ struct HostApiV1 {
                                        float* distance, std::uint64_t* target);
     using Physics2DApplyFn = int (*)(std::uint64_t entity, std::uint32_t operation, float x,
                                      float y);
+    using Physics2DApplyV2Fn = int (*)(std::uint64_t entity, std::uint32_t operation, float x,
+                                       float y, int hasPoint, float pointX, float pointY);
+    using Physics2DOverlapFn = int (*)(float centerX, float centerY, float radius,
+                                       std::uint32_t layerMask, std::uint64_t ignore,
+                                       std::uint64_t* results, int capacity);
     using Physics2DVelocityFn = int (*)(std::uint64_t entity, float* values);
+    using Physics2DAngularVelocityFn = int (*)(std::uint64_t entity, float* value);
     using Physics2DLayerCollisionFn = int (*)(std::uint32_t layerA, std::uint32_t layerB,
                                               int enabled);
     using Physics2DLayerCollisionQueryFn = int (*)(std::uint32_t layerA, std::uint32_t layerB);
@@ -204,11 +331,16 @@ struct HostApiV1 {
     using GetChildrenFn = int (*)(std::uint64_t entity, std::uint64_t* outChildren, int capacity);
     using AttachScriptFn = int (*)(std::uint64_t entity, const std::uint8_t* className, int length);
     using DetachScriptFn = int (*)(std::uint64_t entity);
+    using HasScriptFn = int (*)(std::uint64_t entity);
     using PrefabExistsFn = int (*)(const std::uint8_t* address, int length);
     using PrefabInstantiateFn = int (*)(const std::uint8_t* address, int length,
                                         std::uint64_t parent, const float* position,
                                         const float* rotation, const float* scale,
                                         std::uint64_t* outRoot);
+    using DebugLineFn = int (*)(float ax, float ay, float az, float bx, float by, float bz, float r,
+                                float g, float b, float a, int depthTest, float duration);
+    using DebugSphereFn = int (*)(float cx, float cy, float cz, float radius, float r, float g,
+                                  float b, float a, int depthTest, int segments, float duration);
 
     std::uint32_t size = sizeof(HostApiV1);
     LogCallback log = nullptr;
@@ -300,6 +432,56 @@ struct HostApiV1 {
     DetachScriptFn detachScript = nullptr;
     PrefabExistsFn prefabExists = nullptr;
     PrefabInstantiateFn prefabInstantiate = nullptr;
+    HasScriptFn hasScript = nullptr;
+    Physics2DAngularVelocityFn physics2DAngularVelocity = nullptr;
+    Physics2DApplyV2Fn physics2DApplyV2 = nullptr;
+    DebugLineFn debugLine = nullptr;
+    DebugSphereFn debugSphere = nullptr;
+    Physics2DOverlapFn physics2DOverlap = nullptr;
+    InputQueryFn inputQuery = nullptr;
+    SceneRequestFn sceneRequest = nullptr;
+    SceneStatusFn sceneStatus = nullptr;
+    AnimatorParameterFn animatorParameter = nullptr;
+    AnimatorLayerStateFn animatorLayerState = nullptr;
+    UiLoadDocumentFn uiLoadDocument = nullptr;
+    UiLoadDocumentFromMemoryFn uiLoadDocumentFromMemory = nullptr;
+    UiUnloadDocumentFn uiUnloadDocument = nullptr;
+    UiFindDocumentFn uiFindDocument = nullptr;
+    UiDocumentCountFn uiDocumentCount = nullptr;
+    UiDocumentAtFn uiDocumentAt = nullptr;
+    UiElementExistsFn uiElementExists = nullptr;
+    UiGetTextFn uiGetText = nullptr;
+    UiSetValueFn uiSetValue = nullptr;
+    UiGetValueFn uiGetValue = nullptr;
+    UiSetStyleFn uiSetStyle = nullptr;
+    UiBindDataFn uiBindData = nullptr;
+    UiSetDataFn uiSetData = nullptr;
+    UiGetDataFn uiGetData = nullptr;
+    UiSubscribeFn uiSubscribe = nullptr;
+    UiUnsubscribeFn uiUnsubscribe = nullptr;
+    UiCaptureStateFn uiCaptureState = nullptr;
+    UiDocumentValidFn uiDocumentValid = nullptr;
+    UiDocumentVisibleFn uiDocumentVisible = nullptr;
+    UiDocumentSetTextFn uiDocumentSetText = nullptr;
+    UiDocumentSetVisibleFn uiDocumentSetVisible = nullptr;
+    AssetVariantSetFn assetVariantSet = nullptr;
+    AssetVariantSetGroupFn assetVariantSetGroup = nullptr;
+    AssetVariantActiveFn assetVariantActive = nullptr;
+    AssetVariantStatusFn assetVariantStatus = nullptr;
+    AnimatorGetStateFn animatorGetState = nullptr;
+    AnimatorOpFn animatorOp = nullptr;
+    AnimatorClipCountFn animatorClipCount = nullptr;
+    AnimatorGetClipFn animatorGetClip = nullptr;
+    AnimatorClipDurationFn animatorClipDuration = nullptr;
+    AnimatorMorphFn animatorMorph = nullptr;
+    AnimatorIKFn animatorIK = nullptr;
+    AudioPlayExFn audioPlayEx = nullptr;
+    AudioVoiceOpFn audioVoiceOp = nullptr;
+    AudioBusGainFn audioBusGain = nullptr;
+    AudioListenerFn audioListener = nullptr;
+    AssetOpFn assetOp = nullptr;
+    L10nOpFn l10nOp = nullptr;
+    SceneSaveFn sceneSave = nullptr;
 };
 
 struct ManagedFunctions {
@@ -328,6 +510,9 @@ struct ManagedFunctions {
     using ErrorFn = int (*)(std::uint8_t*, int);
     using ShutdownFn = int (*)();
     using RunBehaviorTreeNodeFn = int (*)(std::uint64_t, const std::uint8_t*, int);
+    using DispatchUiEventFn = void (*)(int, const std::uint8_t*, int, const std::uint8_t*, int);
+    using DispatchAnimationEventFn = void (*)(std::uint64_t, const std::uint8_t*, std::uint64_t,
+                                              float, float, std::uint8_t);
 
     InitializeFn initialize = nullptr;
     LoadProjectFn loadProject = nullptr;
@@ -358,6 +543,8 @@ struct ManagedFunctions {
     ErrorFn getLastError = nullptr;
     ShutdownFn shutdownHost = nullptr;
     RunBehaviorTreeNodeFn runBehaviorTreeNode = nullptr;
+    DispatchUiEventFn dispatchUiEvent = nullptr;
+    DispatchAnimationEventFn dispatchAnimationEvent = nullptr;
 };
 
 inline bool isManagedScriptHostAbiCompatible(const ManagedFunctions& functions) noexcept {
@@ -369,9 +556,30 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
                            std::string* error);
 void shutdownManagedHost();
 void setManagedWorld(hbn::World* world);
+void setManagedDebugDraw(ScriptDebugDrawCallback handler);
 void setManagedInput(const ScriptInputState& input);
+void setManagedInputQuery(ScriptInputQueryCallback callback);
+void setManagedSceneRequest(ScriptSceneRequestCallback callback);
+void setManagedSceneStatus(ScriptSceneStatusCallback callback);
+void setManagedAnimatorParameter(ScriptAnimatorParameterCallback callback);
+void setManagedAnimatorLayerState(ScriptAnimatorLayerStateCallback callback);
+void setManagedAnimatorGetState(ScriptAnimatorGetStateCallback callback);
+void setManagedAnimatorOp(ScriptAnimatorOpCallback callback);
+void setManagedAnimatorClipCount(ScriptAnimatorClipCountCallback callback);
+void setManagedAnimatorGetClip(ScriptAnimatorGetClipCallback callback);
+void setManagedAnimatorClipDuration(ScriptAnimatorClipDurationCallback callback);
+void setManagedAnimatorMorph(ScriptAnimatorMorphCallback callback);
+void setManagedAnimatorIK(ScriptAnimatorIKCallback callback);
+void setManagedAudioPlayEx(ScriptAudioPlayExCallback callback);
+void setManagedAudioVoiceOp(ScriptAudioVoiceOpCallback callback);
+void setManagedAudioBusGain(ScriptAudioBusGainCallback callback);
+void setManagedAudioListener(ScriptAudioListenerCallback callback);
+void setManagedAssetOp(ScriptAssetOpCallback callback);
+void setManagedL10n(ScriptL10nCallback callback);
+void setManagedSceneSave(std::function<bool(std::string_view)> handler);
 void setManagedSceneLoader(std::function<bool(std::string_view, std::string*)> handler);
 void setManagedAssetExists(std::function<bool(std::string_view)> handler);
+void setManagedAssetVariantCallbacks(ScriptAssetVariantCallbacks callbacks);
 void setManagedAudioPlay(std::function<bool(std::string_view, bool)> handler);
 void setManagedEntityCreate(ScriptEntityCreateCallback handler);
 void setManagedComponentAdd(ScriptComponentAddCallback handler);
@@ -391,12 +599,16 @@ void setManagedPrefabInstantiate(ScriptPrefabInstantiateCallback handler);
 void setManagedVideoStatus(ScriptVideoStatusCallback handler);
 void setManagedUiSetText(std::function<bool(std::string_view, std::string_view)> handler);
 void setManagedUiSetVisible(std::function<bool(std::string_view, bool)> handler);
+void setManagedUiDocumentCallbacks(ScriptUiDocumentCallbacks callbacks);
 void setManagedPhysicsRaycast(ScriptPhysicsRaycastCallback handler);
 void setManagedPhysicsApply(ScriptPhysicsApplyCallback handler);
 void setManagedPhysicsVelocity(ScriptPhysicsVelocityCallback handler);
 void setManagedPhysics2DRaycast(ScriptPhysics2DRaycastCallback handler);
 void setManagedPhysics2DApply(ScriptPhysics2DApplyCallback handler);
+void setManagedPhysics2DApplyV2(ScriptPhysics2DApplyV2Callback handler);
+void setManagedPhysics2DOverlap(ScriptPhysics2DOverlapCallback handler);
 void setManagedPhysics2DVelocity(ScriptPhysics2DVelocityCallback handler);
+void setManagedPhysics2DAngularVelocity(ScriptPhysics2DAngularVelocityCallback handler);
 void setManagedPhysics2DLayerCollision(ScriptPhysics2DLayerCollisionCallback handler);
 void setManagedPhysics2DLayerCollisionQuery(ScriptPhysics2DLayerCollisionQueryCallback handler);
 void setManagedPhysics2DVehicle(ScriptPhysics2DVehicleCallback handler);

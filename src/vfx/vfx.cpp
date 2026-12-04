@@ -1370,6 +1370,7 @@ bool VfxSystem::update(World& world, asset::RenderAssetRegistry& assets, const f
 
 bool VfxSystem::update(World& world, asset::RenderAssetRegistry& assets,
                        render::RenderDevice* device, const float deltaSeconds, std::string* error) {
+    (void)assets;
     if (error != nullptr) {
         error->clear();
     }

@@ -15,6 +15,7 @@
 namespace hbn {
 
 class World;
+class AnimatablePropertyRegistry;
 
 namespace timeline {
 
@@ -207,6 +208,19 @@ class TimelineService {
                    std::string* error = nullptr);
     void unloadAsset(asset::AssetGuid guid);
 
+    // Enables automatic Timeline asset loading for TimelinePlayerConfig
+    // components. The service does not own the AssetService.
+    void setAssetService(asset::AssetService* assets) noexcept;
+    // Source-preview root used before falling back to AssetService lookups.
+    void setSourceRoot(std::string root);
+    // Enables Host::propertyTarget for track/clip property curves. The registry
+    // must outlive the service.
+    void setPropertyRegistry(AnimatablePropertyRegistry* registry) noexcept;
+    // When false, seeking reschedules audio clips at the new playhead instead of
+    // muting them. Needed by editor preview when playback starts inside a clip.
+    void setMuteAudioScrubbing(bool mute) noexcept;
+    bool muteAudioScrubbing() const noexcept;
+
     // Reloads every loaded Timeline asset through the active language pack and
     // restores each TimelinePlayer's time/state. Candidate assets are validated
     // before replacing the current set; strict mode rejects structural changes.
@@ -220,6 +234,24 @@ class TimelineService {
 
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error = nullptr);
+    // Loads a Track Curves sidecar (`*.curves.json`) into an `anim::Clip`
+    // properties cache. The cache is keyed by the same path hash used by
+    // `track.curves`.
+    bool loadTrackCurves(std::string_view path, std::span<const std::byte> json,
+                         std::string* error = nullptr);
+    // Loads an .hbnmask document. The mask is cached by the asset path hash and
+    // consumed by Host::avatarMask.
+    bool loadAvatarMask(std::string_view path, std::span<const std::byte> json,
+                        std::string* error = nullptr);
+    // Caches a nested Timeline asset under `path`; Host::nestedTimeline resolves
+    // it by the same path hash.
+    bool loadNestedTimeline(std::string_view path, std::span<const std::byte> json,
+                            std::string* error = nullptr);
+    // Registers the duration of an audio clip referenced by Timeline tracks.
+    void registerAudioClip(std::string_view path, double duration);
+    bool hasAnimationClip(std::string_view path) const noexcept;
+    bool hasAvatarMask(std::string_view path) const noexcept;
+    bool hasNestedTimeline(std::string_view path) const noexcept;
 
     // Control 轨的 prefab 优先使用预实例化对象池：调用方注册 root，Timeline 负责
     // 激活/停用并在图销毁时归还；池为空时回退到 registerPrefabSource。

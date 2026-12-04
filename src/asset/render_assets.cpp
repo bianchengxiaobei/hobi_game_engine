@@ -372,6 +372,15 @@ SpriteView makeSpriteView(const SpriteAsset& source, const AssetGuid sprite,
     for (const parcel::Vec2& point : source.physics_shape) {
         view.physicsShape.push_back(Vec2{point.x, point.y});
     }
+    view.physicsShapes.reserve(source.physics_shapes.size());
+    for (const std::vector<parcel::Vec2>& sourceShape : source.physics_shapes) {
+        std::vector<Vec2> shape;
+        shape.reserve(sourceShape.size());
+        for (const parcel::Vec2& point : sourceShape) {
+            shape.push_back(Vec2{point.x, point.y});
+        }
+        view.physicsShapes.push_back(std::move(shape));
+    }
     view.secondaryTextures.reserve(source.secondary_textures.size());
     for (const SpriteSecondaryTexture& secondarySource : source.secondary_textures) {
         SpriteSecondaryTextureView secondary;
@@ -715,6 +724,8 @@ void releaseHandles(AssetService& service, const std::vector<AssetHandle>& handl
 
 struct RenderAssetRegistry::Impl {
     TextureResidencyService residency;
+    std::function<AssetGuid(AssetGuid)> variantResolver;
+    std::uint64_t revision = 1;
 
 #if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
 #if defined(HBN_HAS_PARCEL)
@@ -755,7 +766,6 @@ struct RenderAssetRegistry::Impl {
     std::uint64_t nextMeshId = 1;
     std::uint64_t nextMaterialId = 1;
     std::uint64_t nextImageId = 1;
-    std::uint64_t revision = 1;
 #if defined(HBN_HAS_PARCEL)
     bool placeholders = false;
 #endif
@@ -765,6 +775,30 @@ struct RenderAssetRegistry::Impl {
 RenderAssetRegistry::RenderAssetRegistry() : impl_(std::make_unique<Impl>()) {}
 
 RenderAssetRegistry::~RenderAssetRegistry() = default;
+
+void RenderAssetRegistry::setVariantResolver(std::function<AssetGuid(AssetGuid)> resolver) {
+    impl_->variantResolver = std::move(resolver);
+}
+
+AssetGuid RenderAssetRegistry::resolveGuid(const AssetGuid logical) const noexcept {
+    if (!logical.valid() || !impl_->variantResolver) {
+        return logical;
+    }
+    const AssetGuid resolved = impl_->variantResolver(logical);
+    return resolved.valid() ? resolved : logical;
+}
+
+void RenderAssetRegistry::bumpRevision() noexcept {
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    impl_->scene.assetRevision = ++impl_->revision;
+#else
+    ++impl_->revision;
+#endif
+}
+
+bool RenderAssetRegistry::removeMesh(const AssetGuid physical, std::string* error) {
+    return removeProceduralMesh(physical, error);
+}
 
 #if defined(HBN_HAS_PARCEL) && (defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
 
@@ -790,7 +824,8 @@ bool RenderAssetRegistry::addMesh(AssetService& service, AssetHandle handle,
             if (submesh.materialIndex >= submeshMaterials.size()) {
                 return fail(error, "mesh submesh material index is out of range");
             }
-            const auto found = impl_->materialIndices.find(submeshMaterials[submesh.materialIndex]);
+            const auto found =
+                impl_->materialIndices.find(resolveGuid(submeshMaterials[submesh.materialIndex]));
             if (found == impl_->materialIndices.end()) {
                 return fail(error, "mesh references an unregistered material");
             }
@@ -801,16 +836,10 @@ bool RenderAssetRegistry::addMesh(AssetService& service, AssetHandle handle,
     const std::uint32_t index = static_cast<std::uint32_t>(impl_->scene.meshes.size());
     const std::uint64_t id = impl_->nextMeshId++;
     impl_->scene.meshes.push_back(std::move(mesh));
-#if defined(HBN_HAS_HBG)
     impl_->scene.meshIds.push_back(id);
-#endif
     impl_->meshIndices.emplace(handle.guid, index);
     impl_->meshIds.emplace(handle.guid, id);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return true;
 }
 
@@ -841,16 +870,10 @@ bool RenderAssetRegistry::addTexture(AssetService& service, AssetHandle handle,
     const std::uint64_t id = impl_->nextImageId++;
     impl_->scene.images.push_back(std::move(image));
     impl_->scene.imageRevisions.push_back(1);
-#if defined(HBN_HAS_HBG)
     impl_->scene.imageIds.push_back(id);
-#endif
     impl_->imageIndices.emplace(handle.guid, index);
     impl_->imageIds.emplace(handle.guid, id);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return true;
 }
 
@@ -898,16 +921,10 @@ bool RenderAssetRegistry::addMaterial(AssetService& service, AssetHandle handle,
     const std::uint32_t index = static_cast<std::uint32_t>(impl_->scene.materials.size());
     const std::uint64_t id = impl_->nextMaterialId++;
     impl_->scene.materials.push_back(std::move(material));
-#if defined(HBN_HAS_HBG)
     impl_->scene.materialIds.push_back(id);
-#endif
     impl_->materialIndices.emplace(handle.guid, index);
     impl_->materialIds.emplace(handle.guid, id);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return true;
 }
 
@@ -1044,6 +1061,106 @@ bool RenderAssetRegistry::addSpriteAsync(AssetService& service, AssetHandle hand
     }
 
     impl_->pendingSprites.push_back(Impl::PendingSprite{&service, handle, std::move(textures)});
+    return true;
+}
+
+bool RenderAssetRegistry::reloadTexture(AssetService& service, const AssetHandle handle,
+                                        std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (!handle.valid() || service.assetKind(handle) != AssetKind::Texture) {
+        return fail(error, "asset handle is not a texture");
+    }
+    const auto* object = static_cast<const TextureAsset*>(service.readyAsset(handle));
+    if (object == nullptr) {
+        return fail(error, "texture asset is not ready");
+    }
+    const auto found = impl_->imageIndices.find(handle.guid);
+    if (found == impl_->imageIndices.end() || found->second >= impl_->scene.images.size()) {
+        return fail(error, "texture is not registered");
+    }
+
+    MaterializedTexture texture;
+    if (!materializeTexture(*object, texture, error)) {
+        return false;
+    }
+    TextureUsage usage = TextureUsage::Generic;
+    if (const auto previous = impl_->residency.info(handle.guid)) {
+        usage = previous->usage;
+    }
+    if (!registerTextureResidency(impl_->residency, handle.guid, usage, texture, error)) {
+        return false;
+    }
+
+    const auto resident = impl_->residency.info(handle.guid);
+    const std::uint32_t mip = resident ? resident->residentMip : 0U;
+    hbg::asset::ImageAsset image = makeImage(handle.guid.toHex(), texture, mip);
+    impl_->textureMips.insert_or_assign(handle.guid, std::move(texture));
+    impl_->scene.images[found->second] = std::move(image);
+    impl_->scene.imageRevisions.resize(impl_->scene.images.size(), 1);
+    ++impl_->scene.imageRevisions[found->second];
+    impl_->scene.assetRevision = ++impl_->revision;
+    return true;
+}
+
+bool RenderAssetRegistry::reloadMaterial(AssetService& service, const AssetHandle handle,
+                                         std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (!handle.valid() || service.assetKind(handle) != AssetKind::Material) {
+        return fail(error, "asset handle is not a material");
+    }
+    const auto* object = static_cast<const MaterialAsset*>(service.readyAsset(handle));
+    if (object == nullptr) {
+        return fail(error, "material asset is not ready");
+    }
+    const auto found = impl_->materialIndices.find(handle.guid);
+    if (found == impl_->materialIndices.end() || found->second >= impl_->scene.materials.size()) {
+        return fail(error, "material is not registered");
+    }
+
+    hbg::asset::Material material;
+    if (!materializeMaterial(*object, impl_->imageIndices, material, error)) {
+        return false;
+    }
+    impl_->scene.materials[found->second] = std::move(material);
+    impl_->scene.assetRevision = ++impl_->revision;
+    return true;
+}
+
+bool RenderAssetRegistry::reloadSprite(AssetService& service, const AssetHandle handle,
+                                       std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (!handle.valid() || service.assetKind(handle) != AssetKind::Sprite) {
+        return fail(error, "asset handle is not a sprite");
+    }
+    const auto* object = static_cast<const SpriteAsset*>(service.readyAsset(handle));
+    if (object == nullptr) {
+        return fail(error, "sprite asset is not ready");
+    }
+    const auto found = impl_->sprites.find(handle.guid);
+    if (found == impl_->sprites.end()) {
+        return fail(error, "sprite is not registered");
+    }
+
+    const AssetGuid textureGuid = toEngineGuid(object->texture);
+    const auto image = impl_->imageIndices.find(textureGuid);
+    if (!textureGuid.valid() || image == impl_->imageIndices.end() ||
+        image->second >= impl_->scene.images.size()) {
+        return fail(error, "sprite texture is not registered");
+    }
+    SpriteView view = makeSpriteView(*object, handle.guid, textureGuid,
+                                     impl_->scene.images[image->second], image->second);
+    if (!view.valid) {
+        return fail(error, "sprite texture has invalid dimensions");
+    }
+    (void)resolveSecondaryImages(view, impl_->imageIndices, impl_->scene.images);
+    found->second = std::move(view);
+    ++impl_->revision;
     return true;
 }
 
@@ -1242,11 +1359,7 @@ bool RenderAssetRegistry::applyTextureResidency(std::string* error) {
         applyImageMip(texture->second, upload.mip, impl_->scene.images[image->second]);
         impl_->scene.imageRevisions.resize(impl_->scene.images.size(), 1);
         ++impl_->scene.imageRevisions[image->second];
-#if defined(HBN_HAS_HBG)
         impl_->scene.assetRevision = ++impl_->revision;
-#else
-        ++impl_->revision;
-#endif
     }
     if (success && error != nullptr) {
         error->clear();
@@ -1268,22 +1381,14 @@ bool RenderAssetRegistry::ensurePlaceholders(std::string* error) {
     image.pixels = {255, 255, 255, 255, 32, 32, 32, 255, 32, 32, 32, 255, 255, 255, 255, 255};
     impl_->scene.images.push_back(std::move(image));
     impl_->scene.imageRevisions.push_back(1);
-#if defined(HBN_HAS_HBG)
     impl_->scene.imageIds.push_back(impl_->nextImageId++);
-#else
-    ++impl_->nextImageId;
-#endif
 
     const std::uint32_t materialIndex = static_cast<std::uint32_t>(impl_->scene.materials.size());
     hbg::asset::Material material;
     material.name = "PlaceholderMaterial";
     material.baseColorTexture = hbg::asset::TextureRef{static_cast<int>(imageIndex), 0};
     impl_->scene.materials.push_back(std::move(material));
-#if defined(HBN_HAS_HBG)
     impl_->scene.materialIds.push_back(impl_->nextMaterialId++);
-#else
-    ++impl_->nextMaterialId;
-#endif
 
     hbg::asset::Mesh mesh;
     mesh.name = "PlaceholderMesh";
@@ -1297,18 +1402,10 @@ bool RenderAssetRegistry::ensurePlaceholders(std::string* error) {
         hbg::Bounds{hbg::Vec3(-0.5f, -0.5f, 0.0f), hbg::Vec3(0.5f, 0.5f, 0.0f)}});
     mesh.recomputeBounds();
     impl_->scene.meshes.push_back(std::move(mesh));
-#if defined(HBN_HAS_HBG)
     impl_->scene.meshIds.push_back(impl_->nextMeshId++);
-#else
-    ++impl_->nextMeshId;
-#endif
 
     impl_->placeholders = true;
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     if (error != nullptr) {
         error->clear();
     }
@@ -1347,15 +1444,51 @@ void RenderAssetRegistry::clear() {
     impl_->nextMaterialId = 1;
     impl_->nextImageId = 1;
     impl_->placeholders = false;
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
 }
 
 std::size_t RenderAssetRegistry::pendingCount() const noexcept {
     return impl_->pendingMaterials.size() + impl_->pendingSprites.size();
+}
+
+bool RenderAssetRegistry::hasPending(const AssetGuid physical) const noexcept {
+    for (const Impl::PendingMaterial& pending : impl_->pendingMaterials) {
+        if (pending.material.guid == physical) {
+            return true;
+        }
+    }
+    for (const Impl::PendingSprite& pending : impl_->pendingSprites) {
+        if (pending.sprite.guid == physical) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool RenderAssetRegistry::cancelPending(const AssetGuid physical) {
+    for (auto pending = impl_->pendingMaterials.begin(); pending != impl_->pendingMaterials.end();
+         ++pending) {
+        if (pending->material.guid != physical) {
+            continue;
+        }
+        if (pending->service != nullptr) {
+            releaseHandles(*pending->service, pending->textures);
+        }
+        impl_->pendingMaterials.erase(pending);
+        return true;
+    }
+    for (auto pending = impl_->pendingSprites.begin(); pending != impl_->pendingSprites.end();
+         ++pending) {
+        if (pending->sprite.guid != physical) {
+            continue;
+        }
+        if (pending->service != nullptr) {
+            releaseHandles(*pending->service, pending->textures);
+        }
+        impl_->pendingSprites.erase(pending);
+        return true;
+    }
+    return false;
 }
 
 std::size_t RenderAssetRegistry::meshCount() const noexcept { return impl_->scene.meshes.size(); }
@@ -1367,22 +1500,82 @@ std::size_t RenderAssetRegistry::materialCount() const noexcept {
 std::size_t RenderAssetRegistry::imageCount() const noexcept { return impl_->scene.images.size(); }
 
 std::uint64_t RenderAssetRegistry::meshId(AssetGuid guid) const noexcept {
-    const auto found = impl_->meshIds.find(guid);
+    const auto found = impl_->meshIds.find(resolveGuid(guid));
     return found != impl_->meshIds.end() ? found->second : 0;
 }
 
 std::uint64_t RenderAssetRegistry::materialId(AssetGuid guid) const noexcept {
-    const auto found = impl_->materialIds.find(guid);
+    const auto found = impl_->materialIds.find(resolveGuid(guid));
     return found != impl_->materialIds.end() ? found->second : 0;
 }
 
 std::uint64_t RenderAssetRegistry::imageId(AssetGuid guid) const noexcept {
-    const auto found = impl_->imageIds.find(guid);
+    const auto found = impl_->imageIds.find(resolveGuid(guid));
     return found != impl_->imageIds.end() ? found->second : 0;
 }
 
+std::vector<AssetGuid> RenderAssetRegistry::materialTextures(const AssetGuid guid) const {
+    std::vector<AssetGuid> result;
+    const auto found = impl_->materialIndices.find(resolveGuid(guid));
+    if (found == impl_->materialIndices.end() || found->second >= impl_->scene.materials.size()) {
+        return result;
+    }
+    const auto add = [&](const hbg::asset::TextureRef& reference) {
+        if (reference.imageIndex < 0) {
+            return;
+        }
+        const auto imageIndex = static_cast<std::uint32_t>(reference.imageIndex);
+        for (const auto& [imageGuid, index] : impl_->imageIndices) {
+            if (index != imageIndex) {
+                continue;
+            }
+            if (std::find(result.begin(), result.end(), imageGuid) == result.end()) {
+                result.push_back(imageGuid);
+            }
+            return;
+        }
+    };
+    const hbg::asset::Material& material = impl_->scene.materials[found->second];
+    add(material.baseColorTexture);
+    add(material.metallicRoughnessTexture);
+    add(material.normalTexture);
+    add(material.occlusionTexture);
+    add(material.emissiveTexture);
+    return result;
+}
+
+bool RenderAssetRegistry::setTextureUsage(const AssetGuid guid, const TextureUsage usage,
+                                          std::string* error) {
+    const AssetGuid physical = resolveGuid(guid);
+    const auto texture = impl_->textureMips.find(physical);
+    if (texture == impl_->textureMips.end() || texture->second.mips.empty()) {
+        return fail(error, "texture is not registered");
+    }
+    const auto current = impl_->residency.info(physical);
+    if (current && current->usage == usage) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    TextureResidencyDesc desc;
+    desc.guid = physical;
+    desc.usage = usage;
+    if (current) {
+        desc.cell = current->cell;
+        desc.importance = current->importance;
+    }
+    desc.width = texture->second.mips.front().width;
+    desc.height = texture->second.mips.front().height;
+    desc.mipBytes.reserve(texture->second.mips.size());
+    for (const MaterializedTextureMip& mip : texture->second.mips) {
+        desc.mipBytes.push_back(mip.pixels.size());
+    }
+    return impl_->residency.registerTexture(desc, error);
+}
+
 std::optional<std::uint32_t> RenderAssetRegistry::meshIndex(AssetGuid guid) const noexcept {
-    const auto found = impl_->meshIndices.find(guid);
+    const auto found = impl_->meshIndices.find(resolveGuid(guid));
     if (found == impl_->meshIndices.end()) {
         return std::nullopt;
     }
@@ -1390,7 +1583,7 @@ std::optional<std::uint32_t> RenderAssetRegistry::meshIndex(AssetGuid guid) cons
 }
 
 std::optional<std::uint32_t> RenderAssetRegistry::materialIndex(AssetGuid guid) const noexcept {
-    const auto found = impl_->materialIndices.find(guid);
+    const auto found = impl_->materialIndices.find(resolveGuid(guid));
     if (found == impl_->materialIndices.end()) {
         return std::nullopt;
     }
@@ -1398,7 +1591,7 @@ std::optional<std::uint32_t> RenderAssetRegistry::materialIndex(AssetGuid guid) 
 }
 
 std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid guid) const noexcept {
-    const auto found = impl_->imageIndices.find(guid);
+    const auto found = impl_->imageIndices.find(resolveGuid(guid));
     if (found == impl_->imageIndices.end()) {
         return std::nullopt;
     }
@@ -1406,12 +1599,12 @@ std::optional<std::uint32_t> RenderAssetRegistry::imageIndex(AssetGuid guid) con
 }
 
 const SpriteView* RenderAssetRegistry::sprite(AssetGuid guid) const noexcept {
-    const auto found = impl_->sprites.find(guid);
+    const auto found = impl_->sprites.find(resolveGuid(guid));
     return found != impl_->sprites.end() ? &found->second : nullptr;
 }
 
 std::optional<LightCookieImage> RenderAssetRegistry::lightCookie(AssetGuid guid) const noexcept {
-    const auto found = impl_->imageIndices.find(guid);
+    const auto found = impl_->imageIndices.find(resolveGuid(guid));
     if (found == impl_->imageIndices.end() || found->second >= impl_->scene.images.size()) {
         return std::nullopt;
     }
@@ -1437,7 +1630,7 @@ std::optional<LightCookieImage> RenderAssetRegistry::lightCookie(AssetGuid guid)
 }
 
 const LightIesProfile* RenderAssetRegistry::lightIes(AssetGuid guid) const noexcept {
-    const auto found = impl_->iesProfiles.find(guid);
+    const auto found = impl_->iesProfiles.find(resolveGuid(guid));
     return found != impl_->iesProfiles.end() ? &found->second : nullptr;
 }
 
@@ -1505,11 +1698,7 @@ std::optional<std::uint32_t> RenderAssetRegistry::resolveMeshView(const std::uin
     ++impl_->nextMeshId;
 #endif
     impl_->meshViews.emplace(key, viewIndex);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return viewIndex;
 }
 
@@ -1603,11 +1792,7 @@ RenderAssetRegistry::resolveMeshView(const std::uint32_t meshIndex,
     ++impl_->nextMeshId;
 #endif
     impl_->submeshMeshViews.emplace(std::move(key), viewIndex);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return viewIndex;
 }
 
@@ -1641,7 +1826,7 @@ bool RenderAssetRegistry::addMeshObject(const AssetGuid guid, std::string* error
     if (!guid.valid()) {
         return fail(error, "mesh object requires a valid guid");
     }
-    const auto found = impl_->meshIndices.find(guid);
+    const auto found = impl_->meshIndices.find(resolveGuid(guid));
     if (found == impl_->meshIndices.end()) {
         return fail(error, "mesh object references an unregistered mesh");
     }
@@ -1660,11 +1845,7 @@ bool RenderAssetRegistry::addMeshObject(const AssetGuid guid, std::string* error
     object.receiveShadows = false;
     object.staticShadowCaster = false;
     impl_->scene.objects.push_back(std::move(object));
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return true;
 }
 
@@ -1674,11 +1855,7 @@ std::size_t RenderAssetRegistry::sceneObjectCount() const noexcept {
 
 void RenderAssetRegistry::clearSceneObjects() noexcept {
     impl_->scene.objects.clear();
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
 }
 
 #else
@@ -1712,6 +1889,18 @@ bool RenderAssetRegistry::addSpriteAsync(AssetService&, AssetHandle, int, std::s
     return fail(error, "hbg renderer is unavailable");
 }
 
+bool RenderAssetRegistry::reloadTexture(AssetService&, AssetHandle, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
+bool RenderAssetRegistry::reloadMaterial(AssetService&, AssetHandle, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
+bool RenderAssetRegistry::reloadSprite(AssetService&, AssetHandle, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
 bool RenderAssetRegistry::update(std::string*) {
 #if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
     processDeferredMeshRemovals();
@@ -1726,6 +1915,8 @@ bool RenderAssetRegistry::ensurePlaceholders(std::string* error) {
 void RenderAssetRegistry::clear() { impl_->residency.clear(); }
 
 std::size_t RenderAssetRegistry::pendingCount() const noexcept { return 0; }
+bool RenderAssetRegistry::hasPending(AssetGuid) const noexcept { return false; }
+bool RenderAssetRegistry::cancelPending(AssetGuid) { return false; }
 
 std::size_t RenderAssetRegistry::meshCount() const noexcept { return 0; }
 std::size_t RenderAssetRegistry::materialCount() const noexcept { return 0; }
@@ -1736,6 +1927,10 @@ void RenderAssetRegistry::clearSceneObjects() noexcept {}
 std::uint64_t RenderAssetRegistry::meshId(AssetGuid) const noexcept { return 0; }
 std::uint64_t RenderAssetRegistry::materialId(AssetGuid) const noexcept { return 0; }
 std::uint64_t RenderAssetRegistry::imageId(AssetGuid) const noexcept { return 0; }
+std::vector<AssetGuid> RenderAssetRegistry::materialTextures(AssetGuid) const { return {}; }
+bool RenderAssetRegistry::setTextureUsage(AssetGuid, TextureUsage, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
 std::optional<std::uint32_t> RenderAssetRegistry::meshIndex(AssetGuid) const noexcept {
     return std::nullopt;
 }
@@ -1836,11 +2031,7 @@ bool RenderAssetRegistry::addProceduralMaterial(const AssetGuid guid,
     impl_->scene.materialIds.push_back(id);
     impl_->materialIndices.emplace(guid, index);
     impl_->materialIds.emplace(guid, id);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return true;
 }
 
@@ -1877,16 +2068,10 @@ bool RenderAssetRegistry::addProceduralImage(const AssetGuid guid, const Procedu
     const std::uint64_t id = impl_->nextImageId++;
     impl_->scene.images.push_back(std::move(image));
     impl_->scene.imageRevisions.push_back(1);
-#if defined(HBN_HAS_HBG)
     impl_->scene.imageIds.push_back(id);
-#endif
     impl_->imageIndices.emplace(guid, index);
     impl_->imageIds.emplace(guid, id);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return true;
 }
 
@@ -1921,11 +2106,7 @@ bool RenderAssetRegistry::updateProceduralImage(const AssetGuid guid,
     const std::uint32_t residentMip = residency.has_value() ? residency->residentMip : 0;
     applyImageMip(texture, residentMip, image);
     impl_->textureMips[guid] = std::move(texture);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     if (error != nullptr) {
         error->clear();
     }
@@ -1986,17 +2167,13 @@ bool RenderAssetRegistry::addProceduralMesh(const AssetGuid guid, const Procedur
     impl_->scene.meshIds.push_back(id);
     impl_->meshIndices.emplace(guid, index);
     impl_->meshIds.emplace(guid, id);
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
     return true;
 }
 
 bool RenderAssetRegistry::copyMesh(const AssetGuid guid, std::vector<ProceduralVertex>& vertices,
                                    std::vector<std::uint32_t>& indices, std::string* error) const {
-    const auto found = impl_->meshIndices.find(guid);
+    const auto found = impl_->meshIndices.find(resolveGuid(guid));
     if (found == impl_->meshIndices.end() || found->second >= impl_->scene.meshes.size()) {
         return fail(error, "mesh GUID is not registered");
     }
@@ -2089,11 +2266,174 @@ bool RenderAssetRegistry::removeProceduralMesh(const AssetGuid guid, std::string
     }
     impl_->submeshMeshViews = std::move(submeshViews);
 
-#if defined(HBN_HAS_HBG)
     impl_->scene.assetRevision = ++impl_->revision;
-#else
-    ++impl_->revision;
-#endif
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool RenderAssetRegistry::removeMaterial(const AssetGuid physical, std::string* error) {
+    const auto found = impl_->materialIndices.find(physical);
+    if (found == impl_->materialIndices.end()) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    const std::uint32_t index = found->second;
+    for (const hbg::asset::Mesh& mesh : impl_->scene.meshes) {
+        for (const hbg::asset::SubMesh& submesh : mesh.submeshes) {
+            if (submesh.materialIndex == index) {
+                return fail(error, "material is referenced by a mesh");
+            }
+        }
+    }
+    for (const auto& [key, value] : impl_->meshViews) {
+        (void)value;
+        if (std::get<1>(key) == index) {
+            return fail(error, "material has a resolved mesh view");
+        }
+    }
+    for (const auto& [key, value] : impl_->submeshMeshViews) {
+        (void)value;
+        if (std::find(key.second.begin(), key.second.end(), index) != key.second.end()) {
+            return fail(error, "material has a resolved submesh view");
+        }
+    }
+
+    impl_->scene.materials.erase(impl_->scene.materials.begin() + index);
+    impl_->scene.materialIds.erase(impl_->scene.materialIds.begin() + index);
+    impl_->materialIndices.erase(found);
+    impl_->materialIds.erase(physical);
+    for (auto& [otherGuid, otherIndex] : impl_->materialIndices) {
+        (void)otherGuid;
+        if (otherIndex > index) {
+            --otherIndex;
+        }
+    }
+    for (hbg::asset::Mesh& mesh : impl_->scene.meshes) {
+        for (hbg::asset::SubMesh& submesh : mesh.submeshes) {
+            if (submesh.materialIndex > index) {
+                --submesh.materialIndex;
+            }
+        }
+    }
+
+    std::map<std::tuple<std::uint32_t, std::uint32_t, std::int32_t>, std::uint32_t> views;
+    for (auto& [key, value] : impl_->meshViews) {
+        std::uint32_t materialIndex = std::get<1>(key);
+        if (materialIndex > index) {
+            --materialIndex;
+        }
+        std::tuple<std::uint32_t, std::uint32_t, std::int32_t> adjusted = key;
+        std::get<1>(adjusted) = materialIndex;
+        views.emplace(std::move(adjusted), value);
+    }
+    impl_->meshViews = std::move(views);
+
+    std::map<std::pair<std::uint32_t, std::vector<std::uint32_t>>, std::uint32_t> submeshViews;
+    for (auto& [key, value] : impl_->submeshMeshViews) {
+        std::vector<std::uint32_t> materials = key.second;
+        for (std::uint32_t& materialIndex : materials) {
+            if (materialIndex > index) {
+                --materialIndex;
+            }
+        }
+        submeshViews.emplace(std::make_pair(key.first, std::move(materials)), value);
+    }
+    impl_->submeshMeshViews = std::move(submeshViews);
+    bumpRevision();
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool RenderAssetRegistry::removeImage(const AssetGuid physical, std::string* error) {
+    const auto found = impl_->imageIndices.find(physical);
+    if (found == impl_->imageIndices.end()) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    const std::uint32_t index = found->second;
+    for (const hbg::asset::Material& material : impl_->scene.materials) {
+        const hbg::asset::TextureRef* refs[] = {
+            &material.baseColorTexture, &material.metallicRoughnessTexture, &material.normalTexture,
+            &material.occlusionTexture, &material.emissiveTexture,
+        };
+        for (const hbg::asset::TextureRef* ref : refs) {
+            if (ref->imageIndex == static_cast<int>(index)) {
+                return fail(error, "image is referenced by a material");
+            }
+        }
+    }
+    for (const auto& [guid, view] : impl_->sprites) {
+        (void)guid;
+        if (view.imageIndex == index) {
+            return fail(error, "image is referenced by a sprite");
+        }
+        for (const SpriteSecondaryTextureView& secondary : view.secondaryTextures) {
+            if (secondary.imageIndex == index) {
+                return fail(error, "image is referenced by a sprite secondary texture");
+            }
+        }
+    }
+
+    impl_->scene.images.erase(impl_->scene.images.begin() + index);
+    impl_->scene.imageRevisions.erase(impl_->scene.imageRevisions.begin() + index);
+    impl_->scene.imageIds.erase(impl_->scene.imageIds.begin() + index);
+    impl_->imageIndices.erase(found);
+    impl_->imageIds.erase(physical);
+    impl_->textureMips.erase(physical);
+    impl_->residency.unregisterTexture(physical);
+    for (auto& [otherGuid, otherIndex] : impl_->imageIndices) {
+        (void)otherGuid;
+        if (otherIndex > index) {
+            --otherIndex;
+        }
+    }
+    for (hbg::asset::Material& material : impl_->scene.materials) {
+        hbg::asset::TextureRef* refs[] = {
+            &material.baseColorTexture, &material.metallicRoughnessTexture, &material.normalTexture,
+            &material.occlusionTexture, &material.emissiveTexture,
+        };
+        for (hbg::asset::TextureRef* ref : refs) {
+            if (ref->imageIndex > static_cast<int>(index)) {
+                --ref->imageIndex;
+            }
+        }
+    }
+    for (auto& [guid, view] : impl_->sprites) {
+        (void)guid;
+        if (view.imageIndex > index) {
+            --view.imageIndex;
+        }
+        for (SpriteSecondaryTextureView& secondary : view.secondaryTextures) {
+            if (secondary.imageIndex > index) {
+                --secondary.imageIndex;
+            }
+        }
+    }
+    bumpRevision();
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool RenderAssetRegistry::removeSprite(const AssetGuid physical, std::string* error) {
+    const auto found = impl_->sprites.find(physical);
+    if (found == impl_->sprites.end()) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    impl_->sprites.erase(found);
+    bumpRevision();
     if (error != nullptr) {
         error->clear();
     }
@@ -2155,6 +2495,18 @@ bool RenderAssetRegistry::copyMesh(AssetGuid, std::vector<ProceduralVertex>&,
 }
 
 bool RenderAssetRegistry::removeProceduralMesh(AssetGuid, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
+bool RenderAssetRegistry::removeMaterial(AssetGuid, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
+bool RenderAssetRegistry::removeImage(AssetGuid, std::string* error) {
+    return fail(error, "hbg renderer is unavailable");
+}
+
+bool RenderAssetRegistry::removeSprite(AssetGuid, std::string* error) {
     return fail(error, "hbg renderer is unavailable");
 }
 

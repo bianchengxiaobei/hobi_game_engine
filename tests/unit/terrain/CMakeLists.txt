@@ -1,7 +1,7 @@
 find_package(doctest CONFIG REQUIRED)
 include("${doctest_DIR}/doctest.cmake")
 
-add_executable(hbn_terrain_tests test_terrain.cpp)
+add_executable(hbn_terrain_tests test_terrain.cpp test_terrain_editor.cpp)
 target_link_libraries(hbn_terrain_tests PRIVATE hbn_terrain doctest::doctest)
 if(TARGET parcel_assets)
     target_compile_definitions(hbn_terrain_tests PRIVATE HBN_TERRAIN_TEST_HAS_PARCEL=1)

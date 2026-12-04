@@ -1,9 +1,16 @@
+#include "animator_editor_window.hpp"
 #include "app/debug_ui.h"
 #include "app/window.h"
+#include "asset_import_window.hpp"
+#include "avatar_mask_editor_window.hpp"
+#include "clip_editor_window.hpp"
 #include "csharp_ui_host.hpp"
+#include "editor_variant_window.hpp"
 #include "localization_panel_ui.hpp"
+#include "material_editor_window.hpp"
 #include "profiler_window.hpp"
 #include "sprite_editor_window.hpp"
+#include "timeline_editor_window.hpp"
 #include "vfx_editor_window.hpp"
 
 #include "core/log.h"
@@ -14,15 +21,26 @@
 #include <parcel/assets/json.hpp>
 
 #include <hbn/asset/asset.hpp>
+#include <hbn/asset/asset_variant.hpp>
 #include <hbn/asset/render_assets.hpp>
+#include <hbn/audio/audio.hpp>
 #include <hbn/core/frame_profiler.hpp>
 #include <hbn/core/jobs.hpp>
+#include <hbn/diagnostics/console.hpp>
+#include <hbn/diagnostics/cvar.hpp>
+#include <hbn/diagnostics/debug_cvars.hpp>
 #include <hbn/editor/editor_asset_browser.hpp>
 #include <hbn/editor/editor_asset_drop.hpp>
+#include <hbn/editor/editor_asset_import.hpp>
+#include <hbn/editor/editor_command_service.hpp>
 #include <hbn/editor/editor_command_stack.hpp>
 #include <hbn/editor/editor_console.hpp>
+#include <hbn/editor/editor_console_batch.hpp>
+#include <hbn/editor/editor_console_commands.hpp>
 #include <hbn/editor/editor_entity_ops.hpp>
 #include <hbn/editor/editor_hierarchy.hpp>
+#include <hbn/editor/editor_hlod_bake_panel.hpp>
+#include <hbn/editor/editor_input_panel.hpp>
 #include <hbn/editor/editor_inspector.hpp>
 #include <hbn/editor/editor_localization.hpp>
 #include <hbn/editor/editor_localization_project.hpp>
@@ -31,22 +49,30 @@
 #include <hbn/editor/editor_plugin_panel.hpp>
 #include <hbn/editor/editor_prefab_panel.hpp>
 #include <hbn/editor/editor_profiler.hpp>
+#include <hbn/editor/editor_project.hpp>
 #include <hbn/editor/editor_scene_snapshot.hpp>
 #include <hbn/editor/editor_settings.hpp>
 #include <hbn/editor/editor_viewport.hpp>
+#if defined(HBN_EDITOR_HAS_WATER)
+#include <hbn/editor/editor_water_panel.hpp>
+#endif
 #include <hbn/editor/script_build_panel.hpp>
 #include <hbn/editor/sprite_default_assets.hpp>
+#include <hbn/input/input.hpp>
 #include <hbn/physics/physics.hpp>
 #if defined(HBN_HAS_PHYSICS2D)
 #include <hbn/physics2d/physics2d.hpp>
 #endif
 #include <hbn/platform/paths.hpp>
+#include <hbn/platform/platform.hpp>
 #include <hbn/platform/process_memory.hpp>
 #include <hbn/plugin/plugin_library_cache.hpp>
 #include <hbn/plugin/plugin_manager.hpp>
 #include <hbn/plugin/sandbox_plugin_runtime.hpp>
+#include <hbn/render/debug_draw.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/transform.hpp>
+#include <hbn/scene/animator_controller.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/planar_light_resolve.hpp>
 #include <hbn/scene/sprite_geometry.hpp>
@@ -62,6 +88,11 @@
 #include <hbn/vegetation/vegetation_density_editor.hpp>
 #include <hbn/vegetation/vegetation_runtime.hpp>
 #endif
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+#include <hbn/terrain/terrain_editor.hpp>
+#include <hbn/terrain/terrain_height_sampler.hpp>
+#include <hbn/terrain/terrain_loader.hpp>
+#endif
 #if defined(HBN_EDITOR_HAS_AI)
 #include <hbn/ai/ai.hpp>
 #endif
@@ -75,6 +106,7 @@
 #endif
 #include <hbn/script_csharp/script_service.hpp>
 #include <hbn/script_csharp/script_system.hpp>
+#include <hbn/session/script_runtime_bindings.hpp>
 #if defined(HBN_HAS_VIDEO)
 #include <hbn/video/video.hpp>
 #endif
@@ -100,6 +132,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -677,6 +710,9 @@ const ComponentProbe kComponentProbes[] = {
     {"MeshRenderer", "MeshRenderer", &entityHasComponent<hbn::MeshRenderer>},
     {"SpriteRenderer", "SpriteRenderer", &entityHasComponent<hbn::SpriteRenderer>},
     {"SpriteMask", "SpriteMask", &entityHasComponent<hbn::SpriteMask>},
+    {"PlanarLight", "Planar Light", &entityHasComponent<hbn::PlanarLight>},
+    {"PlanarShadowCaster", "Planar Shadow Caster", &entityHasComponent<hbn::PlanarShadowCaster>},
+    {"PlanarLightSettings", "Planar Light Settings", &entityHasComponent<hbn::PlanarLightSettings>},
     {"Script", "Script", &entityHasComponent<hbn::Script>},
     {"AudioSource", "AudioSource", &entityHasComponent<hbn::AudioSource>},
     {"VideoPlayer", "VideoPlayer", &entityHasComponent<hbn::VideoPlayer>},
@@ -716,6 +752,7 @@ struct Options {
     int width = 1100;
     int height = 720;
     int frames = 0;
+    std::string projectFile;
     std::string scriptProject;
     std::string scriptOutput;
     std::string runtimeConfig;
@@ -729,11 +766,23 @@ struct Options {
     std::string assetsRoot;
     std::string sourceRoot;
     std::string localizationRoot;
+    std::string langPackTool;
+    std::string languageOutput;
     std::string package = "hbn_sample";
     std::string packageVersion = "1.0.0";
     std::string packageOutput;
     std::string spriteEditorScreenshot;
     std::string spriteEditorSheet;
+    std::string timelineEditorScreenshot;
+    std::string timelineEditorAsset;
+    bool timelineEditorPreview = false;
+    std::string animatorEditorAsset;
+    std::string animatorEditorScreenshot;
+    std::string clipEditorAsset;
+    std::string clipEditorScreenshot;
+    bool clipEditorDemo = false;
+    std::string avatarMaskEditorAsset;
+    std::string avatarMaskEditorScreenshot;
     std::string vfxEditorAsset;
     bool vfxEditorViewportPreview = false;
     bool vfxEditorViewportIsolate = false;
@@ -764,7 +813,15 @@ struct Options {
 bool parseOptions(int argc, char** argv, Options& options) {
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument(argv[index]);
-        if (argument.starts_with("--script-project=")) {
+        if (argument == "--project") {
+            if (index + 1 >= argc || argv[index + 1] == nullptr || argv[index + 1][0] == '\0') {
+                std::fprintf(stderr, "--project requires a directory or hobi.project.json path\n");
+                return false;
+            }
+            options.projectFile = std::string(argv[++index]);
+        } else if (argument.starts_with("--project=")) {
+            options.projectFile = std::string(argument.substr(10));
+        } else if (argument.starts_with("--script-project=")) {
             options.scriptProject = std::string(argument.substr(17));
         } else if (argument.starts_with("--script-output-dir=")) {
             options.scriptOutput = std::string(argument.substr(20));
@@ -792,6 +849,10 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.sourceRoot = std::string(argument.substr(14));
         } else if (argument.starts_with("--localization-root=")) {
             options.localizationRoot = std::string(argument.substr(20));
+        } else if (argument.starts_with("--lang-pack=")) {
+            options.langPackTool = std::string(argument.substr(12));
+        } else if (argument.starts_with("--language-output=")) {
+            options.languageOutput = std::string(argument.substr(18));
         } else if (argument.starts_with("--editor-ui-assembly=")) {
             options.editorUiAssembly = std::string(argument.substr(21));
         } else if (argument.starts_with("--editor-ui-host-assembly=")) {
@@ -835,6 +896,26 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.spriteEditorSheet = std::string(argument.substr(22));
         } else if (argument == "--sprite-editor-demo") {
             options.spriteEditorDemo = true;
+        } else if (argument.starts_with("--timeline-editor-screenshot=")) {
+            options.timelineEditorScreenshot = std::string(argument.substr(29));
+        } else if (argument.starts_with("--timeline-editor-asset=")) {
+            options.timelineEditorAsset = std::string(argument.substr(24));
+        } else if (argument == "--timeline-editor-preview") {
+            options.timelineEditorPreview = true;
+        } else if (argument.starts_with("--animator-editor-asset=")) {
+            options.animatorEditorAsset = std::string(argument.substr(24));
+        } else if (argument.starts_with("--animator-editor-screenshot=")) {
+            options.animatorEditorScreenshot = std::string(argument.substr(29));
+        } else if (argument.starts_with("--clip-editor-asset=")) {
+            options.clipEditorAsset = std::string(argument.substr(20));
+        } else if (argument.starts_with("--clip-editor-screenshot=")) {
+            options.clipEditorScreenshot = std::string(argument.substr(25));
+        } else if (argument == "--clip-editor-demo") {
+            options.clipEditorDemo = true;
+        } else if (argument.starts_with("--avatar-mask-editor-asset=")) {
+            options.avatarMaskEditorAsset = std::string(argument.substr(27));
+        } else if (argument.starts_with("--avatar-mask-editor-screenshot=")) {
+            options.avatarMaskEditorScreenshot = std::string(argument.substr(32));
         } else if (argument.starts_with("--vfx-editor-asset=")) {
             options.vfxEditorAsset = std::string(argument.substr(19));
         } else if (argument == "--vfx-editor-viewport-preview") {
@@ -867,9 +948,6 @@ bool parseOptions(int argc, char** argv, Options& options) {
             std::fprintf(stderr, "unknown editor argument: %s\n", argv[index]);
             return false;
         }
-    }
-    if (options.packageOutput.empty()) {
-        options.packageOutput = "build/package/" + options.package;
     }
     if (!options.sandboxPluginPaths.empty() && !options.pluginsEnabled) {
         std::fprintf(stderr, "--sandbox-plugin cannot be combined with --no-plugins\n");
@@ -1186,6 +1264,184 @@ void appendEditorSelectionBounds(hbg::render::RenderScene& scene,
     }
 }
 
+void appendEditorWorldAxes(hbn::render::DebugDraw& debugDraw) {
+    constexpr float kAxisLength = 1.5F;
+    const hbn::Vec3 origin{};
+    debugDraw.line(origin, {kAxisLength, 0.0F, 0.0F}, {0.95F, 0.20F, 0.20F, 1.0F}, 0.0F, false);
+    debugDraw.line(origin, {0.0F, kAxisLength, 0.0F}, {0.30F, 0.90F, 0.30F, 1.0F}, 0.0F, false);
+    debugDraw.line(origin, {0.0F, 0.0F, kAxisLength}, {0.25F, 0.45F, 1.0F, 1.0F}, 0.0F, false);
+}
+
+void appendEditorBounds(hbn::render::DebugDraw& debugDraw, const hbg::Bounds& bounds) {
+    if (!bounds.valid()) {
+        return;
+    }
+    hbg::Mat4 transform = hbg::Mat4::identity();
+    transform.values[12] = (bounds.min.x + bounds.max.x) * 0.5F;
+    transform.values[13] = (bounds.min.y + bounds.max.y) * 0.5F;
+    transform.values[14] = (bounds.min.z + bounds.max.z) * 0.5F;
+    const hbn::Vec3 halfExtent{(bounds.max.x - bounds.min.x) * 0.5F,
+                               (bounds.max.y - bounds.min.y) * 0.5F,
+                               (bounds.max.z - bounds.min.z) * 0.5F};
+    debugDraw.box(transform, halfExtent, {1.0F, 0.62F, 0.18F, 1.0F});
+}
+
+void appendEditorCameraFrustum(hbn::render::DebugDraw& debugDraw, const hbg::Mat4& world,
+                               const hbn::Camera& camera) {
+    const float nearClip = std::max(camera.nearClip, 0.01F);
+    const float farClip = std::max(camera.farClip, nearClip + 0.01F);
+    float nearHalfWidth = 0.0F;
+    float nearHalfHeight = 0.0F;
+    float farHalfWidth = 0.0F;
+    float farHalfHeight = 0.0F;
+    if (camera.projection == hbn::CameraProjection::Perspective) {
+        const float tangent = std::tan(std::max(camera.yfov, 0.01F) * 0.5F);
+        nearHalfHeight = tangent * nearClip;
+        nearHalfWidth = nearHalfHeight * camera.aspect;
+        farHalfHeight = tangent * farClip;
+        farHalfWidth = farHalfHeight * camera.aspect;
+    } else {
+        nearHalfWidth = camera.xmag;
+        nearHalfHeight = camera.ymag;
+        farHalfWidth = camera.xmag;
+        farHalfHeight = camera.ymag;
+    }
+    const hbn::Vec3 nearCorners[4] = {
+        {-nearHalfWidth, -nearHalfHeight, -nearClip},
+        {nearHalfWidth, -nearHalfHeight, -nearClip},
+        {nearHalfWidth, nearHalfHeight, -nearClip},
+        {-nearHalfWidth, nearHalfHeight, -nearClip},
+    };
+    const hbn::Vec3 farCorners[4] = {
+        {-farHalfWidth, -farHalfHeight, -farClip},
+        {farHalfWidth, -farHalfHeight, -farClip},
+        {farHalfWidth, farHalfHeight, -farClip},
+        {-farHalfWidth, farHalfHeight, -farClip},
+    };
+    const hbn::Vec4 color{1.0F, 0.85F, 0.20F, 0.85F};
+    for (int index = 0; index < 4; ++index) {
+        const int next = (index + 1) % 4;
+        const hbn::Vec3 nearA = hbg::transformPoint(world, nearCorners[index]);
+        const hbn::Vec3 nearB = hbg::transformPoint(world, nearCorners[next]);
+        const hbn::Vec3 farA = hbg::transformPoint(world, farCorners[index]);
+        const hbn::Vec3 farB = hbg::transformPoint(world, farCorners[next]);
+        debugDraw.line(nearA, nearB, color, 0.0F, false);
+        debugDraw.line(farA, farB, color, 0.0F, false);
+        debugDraw.line(nearA, farA, color, 0.0F, false);
+    }
+}
+
+void appendPlanarCircle(hbn::render::DebugDraw& debugDraw, const hbg::Mat4& world,
+                        const float radius, const hbn::Vec4& color, const int segments = 48) {
+    if (!(radius > 0.0F) || segments < 3) {
+        return;
+    }
+    constexpr float kTwoPi = 6.28318530717958647692F;
+    for (int index = 0; index < segments; ++index) {
+        const float a = kTwoPi * static_cast<float>(index) / static_cast<float>(segments);
+        const float b = kTwoPi * static_cast<float>(index + 1) / static_cast<float>(segments);
+        const hbn::Vec3 from =
+            hbg::transformPoint(world, hbg::Vec3{std::cos(a) * radius, std::sin(a) * radius, 0.0F});
+        const hbn::Vec3 to =
+            hbg::transformPoint(world, hbg::Vec3{std::cos(b) * radius, std::sin(b) * radius, 0.0F});
+        debugDraw.line(from, to, color, 0.0F, false);
+    }
+}
+
+void appendPlanarPath(hbn::render::DebugDraw& debugDraw, const hbg::Mat4& world,
+                      const std::vector<hbn::Vec2>& path, const hbn::Vec4& color) {
+    if (path.size() < 2) {
+        return;
+    }
+    for (std::size_t index = 0; index < path.size(); ++index) {
+        const hbn::Vec2& from = path[index];
+        const hbn::Vec2& to = path[(index + 1) % path.size()];
+        debugDraw.line(hbg::transformPoint(world, hbg::Vec3{from.x, from.y, 0.0F}),
+                       hbg::transformPoint(world, hbg::Vec3{to.x, to.y, 0.0F}), color, 0.0F, false);
+    }
+}
+
+void appendPlanarRect(hbn::render::DebugDraw& debugDraw, const hbg::Mat4& world,
+                      const hbn::Vec2& size, const hbn::Vec4& color) {
+    if (!(size.x > 0.0F) || !(size.y > 0.0F)) {
+        return;
+    }
+    const std::vector<hbn::Vec2> path{{-size.x * 0.5F, -size.y * 0.5F},
+                                      {size.x * 0.5F, -size.y * 0.5F},
+                                      {size.x * 0.5F, size.y * 0.5F},
+                                      {-size.x * 0.5F, size.y * 0.5F}};
+    appendPlanarPath(debugDraw, world, path, color);
+}
+
+void appendEditorPlanarGizmos(hbn::render::DebugDraw& debugDraw, hbn::World& world) {
+    constexpr float kDegreesToRadians = 0.01745329251994329577F;
+    for (const entt::entity entity : world.registry().view<const hbn::PlanarLight>()) {
+        const auto* light = world.registry().try_get<hbn::PlanarLight>(entity);
+        if (light == nullptr || world.registry().try_get<hbn::LocalTransform>(entity) == nullptr) {
+            continue;
+        }
+        const hbg::Mat4 matrix = editorEntityWorldMatrix(world, entity);
+        const float alpha = light->enabled ? 0.75F : 0.3F;
+        const hbn::Vec4 color{1.0F, 0.75F, 0.2F, alpha};
+        if (light->shape == hbn::PlanarLightShape::Point) {
+            appendPlanarCircle(debugDraw, matrix, light->pointOuterRadius, color);
+            appendPlanarCircle(debugDraw, matrix, light->pointInnerRadius, color, 32);
+            const float inner = light->pointInnerAngle * kDegreesToRadians;
+            const float outer = light->pointOuterAngle * kDegreesToRadians;
+            const hbn::Vec3 origin = hbg::transformPoint(matrix, hbg::Vec3{0.0F, 0.0F, 0.0F});
+            debugDraw.line(origin,
+                           hbg::transformPoint(
+                               matrix, hbg::Vec3{std::cos(inner) * light->pointOuterRadius,
+                                                 std::sin(inner) * light->pointOuterRadius, 0.0F}),
+                           color, 0.0F, false);
+            debugDraw.line(origin,
+                           hbg::transformPoint(
+                               matrix, hbg::Vec3{std::cos(outer) * light->pointOuterRadius,
+                                                 std::sin(outer) * light->pointOuterRadius, 0.0F}),
+                           color, 0.0F, false);
+            if (outer - inner < 6.2831853F) {
+                constexpr int kArcSegments = 24;
+                for (int index = 0; index < kArcSegments; ++index) {
+                    const float a = inner + (outer - inner) * static_cast<float>(index) /
+                                                static_cast<float>(kArcSegments);
+                    const float b = inner + (outer - inner) * static_cast<float>(index + 1) /
+                                                static_cast<float>(kArcSegments);
+                    debugDraw.line(
+                        hbg::transformPoint(matrix,
+                                            hbg::Vec3{std::cos(a) * light->pointOuterRadius,
+                                                      std::sin(a) * light->pointOuterRadius, 0.0F}),
+                        hbg::transformPoint(matrix,
+                                            hbg::Vec3{std::cos(b) * light->pointOuterRadius,
+                                                      std::sin(b) * light->pointOuterRadius, 0.0F}),
+                        color, 0.0F, false);
+                }
+            }
+        } else if (light->shape == hbn::PlanarLightShape::Freeform) {
+            appendPlanarPath(debugDraw, matrix, light->shapePath, color);
+        } else if (light->shape == hbn::PlanarLightShape::Sprite) {
+            if (!light->shapePath.empty()) {
+                appendPlanarPath(debugDraw, matrix, light->shapePath, color);
+            } else if (const auto* renderer =
+                           world.registry().try_get<hbn::SpriteRenderer>(entity)) {
+                appendPlanarRect(debugDraw, matrix, renderer->size, color);
+            }
+        }
+    }
+    for (const entt::entity entity : world.registry().view<const hbn::PlanarShadowCaster>()) {
+        const auto* caster = world.registry().try_get<hbn::PlanarShadowCaster>(entity);
+        if (caster == nullptr || world.registry().try_get<hbn::LocalTransform>(entity) == nullptr) {
+            continue;
+        }
+        const hbg::Mat4 matrix = editorEntityWorldMatrix(world, entity);
+        const hbn::Vec4 color{0.35F, 0.75F, 1.0F, caster->enabled ? 0.8F : 0.3F};
+        if (!caster->shapePath.empty()) {
+            appendPlanarPath(debugDraw, matrix, caster->shapePath, color);
+        } else if (const auto* renderer = world.registry().try_get<hbn::SpriteRenderer>(entity)) {
+            appendPlanarRect(debugDraw, matrix, renderer->size, color);
+        }
+    }
+}
+
 std::vector<std::byte> readBinaryFile(const std::string& path, std::string* error) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -1346,12 +1602,21 @@ struct EditorPreviewSpriteEntry {
     bool failed = false;
 };
 
+struct EditorPreviewPendingReload {
+    hbn::asset::AssetGuid guid{};
+    hbn::asset::AssetKind kind = hbn::asset::AssetKind::Raw;
+    hbn::asset::AssetHandle handle{};
+};
+
 struct EditorPreviewAssets {
     hbn::asset::RenderAssetRegistry registry;
     std::vector<EditorPreviewAssetEntry> entries;
     std::unordered_map<hbn::asset::AssetGuid, EditorPreviewSpriteEntry, EditorGuidHash>
         previewSprites;
     std::vector<hbn::asset::AssetGuid> materialGuids;
+    std::vector<EditorPreviewPendingReload> pendingReloads;
+    std::unordered_set<hbn::asset::AssetGuid, EditorGuidHash> dirtyImages;
+    std::unordered_set<hbn::asset::AssetGuid, EditorGuidHash> dirtyMaterials;
     std::size_t copiedImages = 0;
     std::size_t copiedMaterials = 0;
     std::size_t copiedMeshes = 0;
@@ -1421,6 +1686,126 @@ struct EditorPreviewAssets {
 
     const hbn::asset::SpriteView* spriteView(const hbn::asset::AssetGuid guid) const {
         return registry.sprite(guid);
+    }
+
+    bool requestReloads(hbn::asset::AssetService& service,
+                        const std::vector<hbn::editor::EditorReloadedAssetView>& assets,
+                        std::string* errorMessage = nullptr) {
+        if (!initialized) {
+            return true;
+        }
+        for (const hbn::editor::EditorReloadedAssetView& asset : assets) {
+            hbn::asset::AssetKind kind = hbn::asset::AssetKind::Raw;
+            if (asset.type == "TextureAsset") {
+                kind = hbn::asset::AssetKind::Texture;
+            } else if (asset.type == "MaterialAsset") {
+                kind = hbn::asset::AssetKind::Material;
+            } else if (asset.type == "SpriteAsset") {
+                kind = hbn::asset::AssetKind::Sprite;
+            } else {
+                continue;
+            }
+            if (kind == hbn::asset::AssetKind::Texture &&
+                !registry.imageIndex(asset.guid).has_value()) {
+                continue;
+            }
+            if (kind == hbn::asset::AssetKind::Material &&
+                !registry.materialIndex(asset.guid).has_value()) {
+                continue;
+            }
+            if (kind == hbn::asset::AssetKind::Sprite && registry.sprite(asset.guid) == nullptr) {
+                continue;
+            }
+            bool pending = false;
+            for (const EditorPreviewPendingReload& entry : pendingReloads) {
+                pending = pending || (entry.guid == asset.guid && entry.kind == kind);
+            }
+            if (pending) {
+                continue;
+            }
+            const std::optional<hbn::asset::AssetInfo> info = service.findByGuid(asset.guid);
+            if (!info.has_value()) {
+                if (errorMessage != nullptr) {
+                    *errorMessage = "reloaded asset is not in the manifest";
+                }
+                return false;
+            }
+            const hbn::asset::AssetHandle handle = service.load(info->address, kind);
+            if (!handle.valid()) {
+                if (errorMessage != nullptr) {
+                    *errorMessage = "failed to queue reloaded asset: " + info->address;
+                }
+                return false;
+            }
+            pendingReloads.push_back(EditorPreviewPendingReload{asset.guid, kind, handle});
+        }
+        return true;
+    }
+
+    void pollReloads(hbn::asset::AssetService& service) {
+        for (auto iterator = pendingReloads.begin(); iterator != pendingReloads.end();) {
+            const hbn::asset::AssetGuid guid = iterator->guid;
+            const hbn::asset::AssetKind kind = iterator->kind;
+            const hbn::asset::AssetHandle handle = iterator->handle;
+            const hbn::asset::AssetState state = service.state(handle);
+            if (state == hbn::asset::AssetState::Loading) {
+                ++iterator;
+                continue;
+            }
+            std::string localError;
+            bool applied = false;
+            if (state == hbn::asset::AssetState::Ready) {
+                if (kind == hbn::asset::AssetKind::Texture) {
+                    applied = registry.reloadTexture(service, handle, &localError);
+                    if (applied) {
+                        dirtyImages.insert(guid);
+                    }
+                } else if (kind == hbn::asset::AssetKind::Material) {
+                    EditorPreviewAssetEntry* entry = nullptr;
+                    for (EditorPreviewAssetEntry& candidate : entries) {
+                        if (candidate.kind == hbn::asset::AssetKind::Material &&
+                            candidate.handle.guid == guid) {
+                            entry = &candidate;
+                            break;
+                        }
+                    }
+                    if (entry == nullptr) {
+                        localError = "reloaded material is not registered";
+                    } else {
+                        applied = registry.reloadMaterial(service, handle, &localError);
+                        if (applied) {
+                            service.release(entry->handle);
+                            entry->handle = handle;
+                            entry->submitted = true;
+                            dirtyMaterials.insert(guid);
+                        }
+                    }
+                } else if (kind == hbn::asset::AssetKind::Sprite) {
+                    const auto entry = previewSprites.find(guid);
+                    if (entry == previewSprites.end()) {
+                        localError = "reloaded sprite is not registered";
+                    } else {
+                        applied = registry.reloadSprite(service, handle, &localError);
+                        if (applied) {
+                            service.release(entry->second.handle);
+                            entry->second.handle = handle;
+                            entry->second.submitted = true;
+                        }
+                    }
+                }
+            } else {
+                localError = "reloaded asset failed to load";
+            }
+            if (!applied) {
+                service.release(handle);
+                if (error.empty()) {
+                    error = localError.empty() ? "asset reload failed" : std::move(localError);
+                }
+            } else if (kind == hbn::asset::AssetKind::Texture) {
+                service.release(handle);
+            }
+            iterator = pendingReloads.erase(iterator);
+        }
     }
 
     void update(hbn::asset::AssetService& service, hbg::render::RenderScene& scene) {
@@ -1529,6 +1914,7 @@ struct EditorPreviewAssets {
             }
         }
 
+        pollReloads(service);
         copyTo(scene);
     }
 
@@ -1653,6 +2039,49 @@ struct EditorPreviewAssets {
             }
             changed = true;
         }
+        for (auto iterator = dirtyImages.begin(); iterator != dirtyImages.end();) {
+            const std::optional<std::uint32_t> index = registry.imageIndex(*iterator);
+            if (index.has_value() && *index < copiedImages) {
+                const std::size_t destination = imageOffset + *index;
+                if (destination < scene.images.size()) {
+                    scene.images[destination] = source->images[*index];
+                    if (*index < source->imageIds.size() && destination < scene.imageIds.size()) {
+                        scene.imageIds[destination] = source->imageIds[*index];
+                    }
+                    if (destination < scene.imageRevisions.size()) {
+                        ++scene.imageRevisions[destination];
+                    }
+                    changed = true;
+                }
+            }
+            iterator = dirtyImages.erase(iterator);
+        }
+        for (auto iterator = dirtyMaterials.begin(); iterator != dirtyMaterials.end();) {
+            const std::optional<std::uint32_t> index = registry.materialIndex(*iterator);
+            if (index.has_value() && *index < copiedMaterials) {
+                const std::size_t destination = materialOffset + *index;
+                if (destination < scene.materials.size()) {
+                    hbg::asset::Material material = source->materials[*index];
+                    const auto adjust = [this](hbg::asset::TextureRef& ref) {
+                        if (ref.imageIndex >= 0) {
+                            ref.imageIndex += static_cast<int>(imageOffset);
+                        }
+                    };
+                    adjust(material.baseColorTexture);
+                    adjust(material.metallicRoughnessTexture);
+                    adjust(material.normalTexture);
+                    adjust(material.occlusionTexture);
+                    adjust(material.emissiveTexture);
+                    scene.materials[destination] = std::move(material);
+                    if (*index < source->materialIds.size() &&
+                        destination < scene.materialIds.size()) {
+                        scene.materialIds[destination] = source->materialIds[*index];
+                    }
+                    changed = true;
+                }
+            }
+            iterator = dirtyMaterials.erase(iterator);
+        }
         if (changed) {
             ++scene.assetRevision;
         }
@@ -1736,6 +2165,14 @@ struct EditorPreviewAssets {
                 service.release(entry.handle);
             }
         }
+        for (const EditorPreviewPendingReload& pending : pendingReloads) {
+            if (pending.handle.valid()) {
+                service.release(pending.handle);
+            }
+        }
+        pendingReloads.clear();
+        dirtyImages.clear();
+        dirtyMaterials.clear();
         previewSprites.clear();
         entries.clear();
         materialGuids.clear();
@@ -1882,6 +2319,11 @@ bool collectEditorNavGeometry(hbn::World& world, EditorPreviewAssets& previewAss
     bool includeRender = false;
     bool includeCollision = false;
     bool hasVolume = false;
+    bool hasClipBounds = false;
+    hbn::Vec3 clipMin{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                      std::numeric_limits<float>::max()};
+    hbn::Vec3 clipMax{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
+                      std::numeric_limits<float>::lowest()};
     for (const entt::entity entity : world.registry().view<const hbn::NavMeshVolume>()) {
         const auto& volume = world.registry().get<hbn::NavMeshVolume>(entity);
         if (!volume.enabled) {
@@ -1890,6 +2332,16 @@ bool collectEditorNavGeometry(hbn::World& world, EditorPreviewAssets& previewAss
         hasVolume = true;
         includeRender = includeRender || volume.source != hbn::NavMeshVolumeSource::Collision;
         includeCollision = includeCollision || volume.source != hbn::NavMeshVolumeSource::Render;
+        if (volume.extents.x <= 0.0F || volume.extents.y <= 0.0F || volume.extents.z <= 0.0F) {
+            continue;
+        }
+        hasClipBounds = true;
+        clipMin.x = std::min(clipMin.x, volume.center.x - volume.extents.x);
+        clipMin.y = std::min(clipMin.y, volume.center.y - volume.extents.y);
+        clipMin.z = std::min(clipMin.z, volume.center.z - volume.extents.z);
+        clipMax.x = std::max(clipMax.x, volume.center.x + volume.extents.x);
+        clipMax.y = std::max(clipMax.y, volume.center.y + volume.extents.y);
+        clipMax.z = std::max(clipMax.z, volume.center.z + volume.extents.z);
     }
     if (!hasVolume) {
         includeRender = true;
@@ -1948,6 +2400,11 @@ bool collectEditorNavGeometry(hbn::World& world, EditorPreviewAssets& previewAss
         for (const std::int32_t index : collisionIndices) {
             indices.push_back(static_cast<std::int32_t>(base) + index);
         }
+    }
+
+    if (hasClipBounds &&
+        !hbn::nav::clipNavGeometryToBounds(vertices, indices, clipMin, clipMax, &error)) {
+        return false;
     }
 
     if (vertices.empty() || indices.empty()) {
@@ -3219,6 +3676,21 @@ struct EditorInputCapture {
 
 EditorInputCapture g_inputCapture;
 
+hbn::script::ScriptInputState pieScriptInputState(const hbn::InputSnapshot& snapshot) {
+    hbn::script::ScriptInputState state;
+    state.available = snapshot.available;
+    state.moveX = snapshot.move.x;
+    state.moveY = snapshot.move.y;
+    state.jumpPressed = snapshot.jumpPressed;
+    state.jumpHeld = snapshot.jumpHeld;
+    state.jumpReleased = snapshot.jumpReleased;
+    state.firePressed = snapshot.firePressed;
+    state.fireHeld = snapshot.fireHeld;
+    state.fireReleased = snapshot.fireReleased;
+    state.frame = snapshot.frame;
+    return state;
+}
+
 void onKeyEvent(GLFWwindow*, const int key, int, const int action, int) {
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
         g_inputCapture.keys.push_back(EditorKeyEvent{key, true, action == GLFW_REPEAT});
@@ -3300,6 +3772,65 @@ ImGuiKey editorImGuiKey(const int key) {
     }
 }
 
+std::optional<std::string> editorInputPathForGlfwKey(const int key) {
+    if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z) {
+        return "<Keyboard>/" + std::string(1, static_cast<char>('a' + key - GLFW_KEY_A));
+    }
+    if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+        return "<Keyboard>/" + std::string(1, static_cast<char>('0' + key - GLFW_KEY_0));
+    }
+    if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F12) {
+        return "<Keyboard>/f" + std::to_string(key - GLFW_KEY_F1 + 1);
+    }
+    switch (key) {
+    case GLFW_KEY_SPACE:
+        return "<Keyboard>/space";
+    case GLFW_KEY_ESCAPE:
+        return "<Keyboard>/escape";
+    case GLFW_KEY_ENTER:
+    case GLFW_KEY_KP_ENTER:
+        return "<Keyboard>/enter";
+    case GLFW_KEY_TAB:
+        return "<Keyboard>/tab";
+    case GLFW_KEY_BACKSPACE:
+        return "<Keyboard>/backspace";
+    case GLFW_KEY_INSERT:
+        return "<Keyboard>/insert";
+    case GLFW_KEY_DELETE:
+        return "<Keyboard>/delete";
+    case GLFW_KEY_HOME:
+        return "<Keyboard>/home";
+    case GLFW_KEY_END:
+        return "<Keyboard>/end";
+    case GLFW_KEY_PAGE_UP:
+        return "<Keyboard>/pageUp";
+    case GLFW_KEY_PAGE_DOWN:
+        return "<Keyboard>/pageDown";
+    case GLFW_KEY_LEFT:
+        return "<Keyboard>/leftArrow";
+    case GLFW_KEY_RIGHT:
+        return "<Keyboard>/rightArrow";
+    case GLFW_KEY_UP:
+        return "<Keyboard>/upArrow";
+    case GLFW_KEY_DOWN:
+        return "<Keyboard>/downArrow";
+    case GLFW_KEY_LEFT_SHIFT:
+        return "<Keyboard>/leftShift";
+    case GLFW_KEY_RIGHT_SHIFT:
+        return "<Keyboard>/rightShift";
+    case GLFW_KEY_LEFT_CONTROL:
+        return "<Keyboard>/leftCtrl";
+    case GLFW_KEY_RIGHT_CONTROL:
+        return "<Keyboard>/rightCtrl";
+    case GLFW_KEY_LEFT_ALT:
+        return "<Keyboard>/leftAlt";
+    case GLFW_KEY_RIGHT_ALT:
+        return "<Keyboard>/rightAlt";
+    default:
+        return std::nullopt;
+    }
+}
+
 enum class EditorShortcut {
     None,
     Undo,
@@ -3316,7 +3847,8 @@ enum class EditorShortcut {
     RotateMode,
     ScaleMode,
     ToggleSpace,
-    SelectAll
+    SelectAll,
+    CaptureGpu
 };
 
 enum class GizmoMode { Select, Translate, Rotate, Scale };
@@ -3350,6 +3882,9 @@ EditorShortcut editorShortcut(const EditorKeyEvent& event, const hbg::WindowInpu
         if (event.key == GLFW_KEY_A) {
             return EditorShortcut::SelectAll;
         }
+        if (event.key == GLFW_KEY_F11) {
+            return EditorShortcut::CaptureGpu;
+        }
         return EditorShortcut::None;
     }
     switch (event.key) {
@@ -3382,6 +3917,133 @@ int main(int argc, char** argv) {
     Options options;
     if (!parseOptions(argc, argv, options)) {
         return 1;
+    }
+
+    hbn::editor::ProjectConfig projectConfig;
+    hbn::editor::EditorAssetImportConfig assetImportConfig;
+    bool assetImportConfigured = false;
+    bool projectLoaded = false;
+    if (!options.projectFile.empty()) {
+        std::string projectError;
+        if (!projectConfig.load(options.projectFile, &projectError)) {
+            std::fprintf(stderr, "editor project failed: %s\n", projectError.c_str());
+        } else {
+            projectLoaded = true;
+            std::fprintf(stderr, "editor project loaded: %s\n", projectConfig.projectFile.c_str());
+
+            hbn::editor::ToolchainConfig toolchain;
+            bool toolchainLoaded = false;
+            std::string toolchainError;
+            if (!projectConfig.engine.toolchain.empty()) {
+                toolchainLoaded = toolchain.load(
+                    projectConfig.resolve(projectConfig.engine.toolchain), &toolchainError);
+            } else {
+                toolchainLoaded =
+                    hbn::editor::ToolchainConfig::discover(argv[0], toolchain, &toolchainError);
+                if (!toolchainLoaded && !projectConfig.projectRoot.empty()) {
+                    const std::filesystem::path adjacent =
+                        std::filesystem::path(projectConfig.projectRoot) / "hobi_toolchain.json";
+                    std::error_code adjacentError;
+                    if (std::filesystem::is_regular_file(adjacent, adjacentError)) {
+                        toolchainLoaded = toolchain.load(adjacent.string(), &toolchainError);
+                    }
+                }
+            }
+            if (!toolchainLoaded && !projectConfig.engine.toolchain.empty()) {
+                std::fprintf(stderr, "editor toolchain failed: %s\n", toolchainError.c_str());
+            } else if (toolchainLoaded) {
+                std::fprintf(stderr, "editor toolchain loaded: %s\n",
+                             toolchain.toolchainFile.c_str());
+            }
+
+            const auto fillIfEmpty = [](std::string& target, const std::string& value) {
+                if (target.empty() && !value.empty()) {
+                    target = value;
+                }
+            };
+
+            const std::string cooked = projectConfig.resolve(projectConfig.assets.cooked);
+            const std::string root = projectConfig.assets.root.empty()
+                                         ? cooked
+                                         : projectConfig.resolve(projectConfig.assets.root);
+            fillIfEmpty(options.assetsRoot, root);
+            fillIfEmpty(options.sourceRoot, projectConfig.resolve(projectConfig.assets.source));
+            if (options.sceneFile.empty() && !projectConfig.scene.empty()) {
+                options.sceneFile = projectConfig.resolve(projectConfig.scene);
+            }
+            if (options.package == "hbn_sample") {
+                fillIfEmpty(options.package, projectConfig.assets.package);
+                fillIfEmpty(options.package, projectConfig.name);
+            }
+            if (options.packageVersion == "1.0.0") {
+                fillIfEmpty(options.packageVersion, projectConfig.assets.version);
+                fillIfEmpty(options.packageVersion, projectConfig.version);
+            }
+            if (options.packageOutput.empty() && !projectConfig.package.output.empty()) {
+                options.packageOutput = projectConfig.resolve(projectConfig.package.output);
+            }
+
+            fillIfEmpty(options.scriptProject,
+                        projectConfig.resolve(projectConfig.scripts.project));
+            fillIfEmpty(options.scriptOutput, projectConfig.resolve(projectConfig.scripts.output));
+            const std::string configuredAssembly =
+                projectConfig.resolve(projectConfig.scripts.assembly);
+            if (!configuredAssembly.empty()) {
+                std::error_code assemblyError;
+                if (std::filesystem::is_regular_file(configuredAssembly, assemblyError)) {
+                    fillIfEmpty(options.scriptAssembly, configuredAssembly);
+                }
+            }
+            fillIfEmpty(options.runtimeConfig,
+                        projectConfig.resolve(projectConfig.scripts.runtimeConfig));
+            fillIfEmpty(options.bootstrap, projectConfig.resolve(projectConfig.scripts.bootstrap));
+            if (toolchainLoaded) {
+                fillIfEmpty(options.packager, toolchain.packager);
+                fillIfEmpty(options.gameExe, toolchain.game);
+                fillIfEmpty(options.runtimeConfig, toolchain.scripting.runtimeConfig);
+                fillIfEmpty(options.bootstrap, toolchain.scripting.bootstrap);
+            }
+            if (options.scriptAssembly.empty() && !options.scriptProject.empty() &&
+                !options.scriptOutput.empty()) {
+                const std::filesystem::path candidate =
+                    std::filesystem::path(options.scriptOutput) /
+                    (std::filesystem::path(options.scriptProject).stem().string() + ".dll");
+                std::error_code scriptError;
+                if (std::filesystem::is_regular_file(candidate, scriptError)) {
+                    options.scriptAssembly = candidate.string();
+                }
+            }
+
+            assetImportConfig.projectRoot = projectConfig.projectRoot;
+            assetImportConfig.sourceRoot = projectConfig.assets.source;
+            assetImportConfig.cookedRoot = projectConfig.assets.cooked;
+            assetImportConfig.database = projectConfig.assets.database;
+            assetImportConfig.importRules = projectConfig.assets.importRules;
+            assetImportConfig.packConfig = projectConfig.parcel.packConfig.config.empty()
+                                               ? projectConfig.assets.packConfig
+                                               : projectConfig.parcel.packConfig.config;
+            assetImportConfig.target = projectConfig.parcel.importConfig.target;
+            assetImportConfig.jobs =
+                static_cast<std::uint32_t>(std::max(1, projectConfig.parcel.importConfig.jobs));
+            assetImportConfig.variants = projectConfig.assets.variants;
+            assetImportConfig.variantGroups = projectConfig.assets.variantGroups;
+            assetImportConfigured =
+                !assetImportConfig.sourceRoot.empty() && !assetImportConfig.cookedRoot.empty();
+        }
+    }
+    if (options.packageOutput.empty()) {
+        options.packageOutput = "build/package/" + options.package;
+    }
+    if (!assetImportConfigured && !options.sourceRoot.empty() && !options.assetsRoot.empty()) {
+        std::error_code projectRootError;
+        assetImportConfig.projectRoot = std::filesystem::current_path(projectRootError).string();
+        assetImportConfig.sourceRoot = options.sourceRoot;
+        assetImportConfig.cookedRoot = options.assetsRoot;
+        assetImportConfig.database =
+            (std::filesystem::path(options.assetsRoot) / "import.db").string();
+        assetImportConfig.packConfig =
+            (std::filesystem::path(options.assetsRoot) / "pack.json").string();
+        assetImportConfigured = true;
     }
 
     hbg::log::init();
@@ -3421,6 +4083,16 @@ int main(int argc, char** argv) {
         std::string fallbackError;
         hbn::editor::setEditorLanguage("en", options.editorL10nPath, &fallbackError);
     }
+    std::string editorWindowTitle = tr("hobi_new editor");
+    if (projectLoaded) {
+        editorWindowTitle += " - ";
+        editorWindowTitle +=
+            projectConfig.name.empty() ? std::string("project") : projectConfig.name;
+        if (!projectConfig.scene.empty()) {
+            editorWindowTitle += " - ";
+            editorWindowTitle += std::filesystem::path(projectConfig.scene).filename().string();
+        }
+    }
     std::string jobsError;
     if (!hbn::jobs::initializeFromEnvironment(&jobsError)) {
         std::fprintf(stderr, "job system initialization failed: %s\n", jobsError.c_str());
@@ -3436,7 +4108,7 @@ int main(int argc, char** argv) {
     hbg::WindowDesc windowDesc;
     windowDesc.width = options.width;
     windowDesc.height = options.height;
-    windowDesc.title = tr("hobi_new editor");
+    windowDesc.title = editorWindowTitle;
     if (!window.init(windowDesc)) {
         hbg::log::shutdown();
         std::fprintf(stderr, "editor window initialization failed\n");
@@ -3450,6 +4122,11 @@ int main(int argc, char** argv) {
     GizmoMode gizmoMode = GizmoMode::Translate;
     GizmoSpace gizmoSpace = GizmoSpace::World;
     bool showPhysics2DGizmos = true;
+    [[maybe_unused]] bool physics2DContinuous = true;
+    bool showDebugDraw = true;
+    bool debugDrawDepthTest = true;
+    double editorTimeScale = 1.0;
+    bool editorPaused = false;
     bool multiSelectEnabled = false;
     bool additiveSelection = false;
     constexpr std::uint64_t kEditorPrimitiveIdBase = 1ull << 40;
@@ -3541,6 +4218,11 @@ int main(int argc, char** argv) {
     deviceConfig.width = static_cast<std::uint16_t>(window.width());
     deviceConfig.height = static_cast<std::uint16_t>(window.height());
     deviceConfig.vsync = false;
+    if (const hbn::Result<std::string> data = hbn::platform::userDataDirectory("hobi_new");
+        data.hasValue()) {
+        deviceConfig.psoCacheDirectory =
+            (std::filesystem::path(data.value()) / "cache" / "pso").string();
+    }
     hbn::render::RenderDevice device;
     std::string error;
     if (!device.initialize(deviceConfig, scene, &error)) {
@@ -3548,6 +4230,11 @@ int main(int argc, char** argv) {
         hbg::log::shutdown();
         std::fprintf(stderr, "editor render initialization failed: %s\n", error.c_str());
         return 77;
+    }
+
+    hbn::audio::AudioService editorAudio;
+    if (!editorAudio.initialize(&error)) {
+        std::fprintf(stderr, "editor audio unavailable: %s\n", error.c_str());
     }
 
     EditorUiStore ui;
@@ -3574,7 +4261,62 @@ int main(int argc, char** argv) {
         }
     }
 
+    hbn::InputService pieInput;
+    bool pieInputReady = false;
+    {
+        hbn::InputConfig inputConfig;
+        inputConfig.enableInHeadless = true;
+        inputConfig.requireActionAsset = false;
+        inputConfig.localPlayers =
+            static_cast<std::uint32_t>(std::max(projectConfig.input.players, 1));
+        if (!projectConfig.input.defaultMap.empty()) {
+            inputConfig.defaultActionMap = projectConfig.input.defaultMap;
+        }
+        if (!projectConfig.input.cooked.empty()) {
+            inputConfig.actionAssetPath = projectConfig.resolve(projectConfig.input.cooked);
+        } else if (!projectConfig.input.asset.empty()) {
+            inputConfig.actionAssetPath = projectConfig.resolve(projectConfig.input.asset);
+        }
+        if (!projectConfig.input.overrides.empty()) {
+            inputConfig.bindingOverridesPath = projectConfig.resolve(projectConfig.input.overrides);
+        }
+        std::string inputError;
+        pieInputReady = pieInput.initialize(inputConfig, nullptr, &inputError);
+        if (!pieInputReady) {
+            std::fprintf(stderr, "PIE input unavailable: %s\n", inputError.c_str());
+        }
+    }
+
+    hbn::editor::EditorInputPanel inputPanel;
+    std::string inputPanelMessage;
+    std::string selectedInputAction;
+    [[maybe_unused]] int inputCaptureMouseDelay = 0;
+    {
+        std::string inputAssetPath;
+        if (!projectConfig.input.cooked.empty()) {
+            inputAssetPath = projectConfig.resolve(projectConfig.input.cooked);
+        } else if (!projectConfig.input.asset.empty()) {
+            inputAssetPath = projectConfig.resolve(projectConfig.input.asset);
+        }
+        std::string inputOverridesPath;
+        if (!projectConfig.input.overrides.empty()) {
+            inputOverridesPath = projectConfig.resolve(projectConfig.input.overrides);
+        } else if (!projectConfig.projectRoot.empty()) {
+            inputOverridesPath =
+                (std::filesystem::path(projectConfig.projectRoot) / "user/input/bindings.json")
+                    .string();
+        } else {
+            inputOverridesPath = "input-overrides.json";
+        }
+        std::string inputPanelError;
+        if (!inputPanel.load(inputAssetPath, inputOverridesPath, &inputPanelError)) {
+            inputPanelMessage = "Input panel: " + inputPanelError;
+            std::fprintf(stderr, "editor input panel unavailable: %s\n", inputPanelError.c_str());
+        }
+    }
+
     hbn::World editorWorld;
+    hbn::render::installDebugDraw(editorWorld);
     hbn::plugin::PluginManager editorPlugins(editorWorld);
     std::vector<std::unique_ptr<hbn::plugin::sandbox::SandboxPluginRuntime>> editorSandboxPlugins;
     std::string pluginStartupMessage;
@@ -3596,6 +4338,7 @@ int main(int argc, char** argv) {
         startupSceneMessage = "scene file not found; using demo scene";
     }
     if (sceneLoaded) {
+        std::fprintf(stderr, "editor scene loaded: %s\n", options.sceneFile.c_str());
         for (const entt::entity entity : editorWorld.registry().view<const hbn::PersistentId>()) {
             const hbn::PersistentId id = editorWorld.persistentId(entity);
             if (!id.valid()) {
@@ -3704,6 +4447,18 @@ int main(int argc, char** argv) {
     hbn::editor::EditorEntityOps entityOps(editorWorld);
     hbn::editor::EditorAssetDrop assetDrop(editorWorld);
     hbn::editor::EditorPrefabPanel prefabPanel;
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+    hbn::terrain::TerrainHeightSampler pieTerrainHeight;
+    hbn::terrain::TerrainEditor terrainEditor;
+    std::array<char, 512> terrainEditorPath{};
+    std::array<char, 512> terrainEditorSavePath{};
+    std::string terrainEditorStatus;
+    [[maybe_unused]] float terrainPaintX = 0.0f;
+    [[maybe_unused]] float terrainPaintZ = 0.0f;
+    bool terrainViewportPaint = false;
+    bool terrainViewportPainting = false;
+    bool terrainBrushValid = false;
+#endif
 #if defined(HBN_EDITOR_HAS_STREAMING)
     hbn::streaming::WorldPartitionPanel worldPartitionPanel;
     hbn::streaming::WorldPartitionCellEditor worldCellEditor;
@@ -3724,6 +4479,13 @@ int main(int argc, char** argv) {
     int vegetationDensityHeight = 1024;
     float vegetationPaintU = 0.5f;
     float vegetationPaintV = 0.5f;
+    bool vegetationViewportPaint = false;
+    bool vegetationViewportErase = false;
+    bool vegetationViewportPainting = false;
+    bool vegetationBrushValid = false;
+    float vegetationDensityOriginX = 0.0f;
+    float vegetationDensityOriginZ = 0.0f;
+    float vegetationDensityExtent = 128.0f;
 #endif
     hbn::scene::SceneLoader pieCellLoader;
     std::string pieStreamingStatus;
@@ -3754,6 +4516,18 @@ int main(int argc, char** argv) {
     hbn::editor::EditorPluginPanel pluginPanel;
     hbn::editor::EditorSpriteEditorWindow spriteEditorWindow;
     hbn::editor::EditorVfxEditorWindow vfxEditorWindow;
+    hbn::editor::EditorTimelineWindow timelineEditorWindow;
+    hbn::editor::AnimatorEditorWindow animatorEditorWindow;
+    hbn::editor::ClipEditorWindow clipEditorWindow;
+    hbn::editor::AvatarMaskEditorWindow avatarMaskEditorWindow;
+    hbn::editor::MaterialEditorWindow materialEditorWindow;
+    const auto timelineFiles = hbn::platform::createFileSystem();
+    timelineEditorWindow.setFileSystem(timelineFiles.get());
+    animatorEditorWindow.setFileSystem(timelineFiles.get());
+    clipEditorWindow.setFileSystem(timelineFiles.get());
+    avatarMaskEditorWindow.setFileSystem(timelineFiles.get());
+    avatarMaskEditorWindow.setTargetAnimator(&animatorEditorWindow.document(), 0);
+    materialEditorWindow.setFileSystem(timelineFiles.get());
     vfxEditorWindow.setAssetRoot(options.assetsRoot);
     vfxEditorWindow.setApplyToSelectionCallback(
         [&](const std::string& sourcePath, std::string* error) {
@@ -3781,6 +4555,17 @@ int main(int argc, char** argv) {
         hbn::World* prefabWorld = prefabPanel.editWorld();
         return prefabWorld != nullptr ? *prefabWorld : editorWorld;
     };
+    timelineEditorWindow.setRecordSampler(
+        [&](hbn::editor::TimelineRecordingSession& session, const double time, std::string* error) {
+            const hbn::PersistentId selected = hierarchy.selected();
+            if (!selected.valid()) {
+                if (error != nullptr) {
+                    *error = "select an entity with a LocalTransform before recording";
+                }
+                return false;
+            }
+            return hbn::editor::recordLocalTransform(activeWorld(), selected, time, session, error);
+        });
     const auto activeRoot = [&]() -> hbn::PersistentId {
 #if defined(HBN_EDITOR_HAS_STREAMING)
         if (worldCellEditor.editing()) {
@@ -3883,7 +4668,31 @@ int main(int argc, char** argv) {
         }
         return views;
     };
-    pluginActions.load = [&activePluginManager](std::string_view name, std::string* error) {
+    const auto findSandboxPlugin =
+        [&editorSandboxPlugins](
+            std::string_view name) -> hbn::plugin::sandbox::SandboxPluginRuntime* {
+        for (const auto& runtime : editorSandboxPlugins) {
+            if (runtime->pluginName() == name || runtime->pluginPath() == name) {
+                return runtime.get();
+            }
+        }
+        return nullptr;
+    };
+    pluginActions.load = [&activePluginManager, &findSandboxPlugin](std::string_view name,
+                                                                    std::string* error) {
+        if (hbn::plugin::sandbox::SandboxPluginRuntime* runtime = findSandboxPlugin(name)) {
+            if (runtime->ready()) {
+                return true;
+            }
+            const hbn::Result<void> restarted = runtime->restart();
+            if (!restarted.hasValue()) {
+                if (error != nullptr) {
+                    *error = restarted.error();
+                }
+                return false;
+            }
+            return true;
+        }
         std::string path(name);
         for (const hbn::plugin::PluginStatus& status : activePluginManager().statuses()) {
             if (status.info.name == name && !status.info.path.empty()) {
@@ -3899,7 +4708,18 @@ int main(int argc, char** argv) {
         }
         return true;
     };
-    pluginActions.unload = [&activePluginManager](std::string_view name, std::string* error) {
+    pluginActions.unload = [&activePluginManager, &findSandboxPlugin](std::string_view name,
+                                                                      std::string* error) {
+        if (hbn::plugin::sandbox::SandboxPluginRuntime* runtime = findSandboxPlugin(name)) {
+            const hbn::Result<void> stopped = runtime->stop();
+            if (!stopped.hasValue()) {
+                if (error != nullptr) {
+                    *error = stopped.error();
+                }
+                return false;
+            }
+            return true;
+        }
         if (!activePluginManager().requestUnload(name)) {
             if (error != nullptr) {
                 *error = "unknown plugin";
@@ -3908,7 +4728,18 @@ int main(int argc, char** argv) {
         }
         return true;
     };
-    pluginActions.reload = [&activePluginManager](std::string_view name, std::string* error) {
+    pluginActions.reload = [&activePluginManager, &findSandboxPlugin](std::string_view name,
+                                                                      std::string* error) {
+        if (hbn::plugin::sandbox::SandboxPluginRuntime* runtime = findSandboxPlugin(name)) {
+            const hbn::Result<void> restarted = runtime->restart();
+            if (!restarted.hasValue()) {
+                if (error != nullptr) {
+                    *error = restarted.error();
+                }
+                return false;
+            }
+            return true;
+        }
         if (!activePluginManager().requestReload(name)) {
             if (error != nullptr) {
                 *error = "unknown plugin";
@@ -3917,8 +4748,31 @@ int main(int argc, char** argv) {
         }
         return true;
     };
-    pluginActions.setEnabled = [&activePluginManager](std::string_view name, bool enabled,
-                                                      std::string* error) {
+    pluginActions.setEnabled = [&activePluginManager, &findSandboxPlugin](
+                                   std::string_view name, bool enabled, std::string* error) {
+        if (hbn::plugin::sandbox::SandboxPluginRuntime* runtime = findSandboxPlugin(name)) {
+            if (!enabled) {
+                const hbn::Result<void> stopped = runtime->stop();
+                if (!stopped.hasValue()) {
+                    if (error != nullptr) {
+                        *error = stopped.error();
+                    }
+                    return false;
+                }
+                return true;
+            }
+            if (runtime->ready()) {
+                return true;
+            }
+            const hbn::Result<void> restarted = runtime->restart();
+            if (!restarted.hasValue()) {
+                if (error != nullptr) {
+                    *error = restarted.error();
+                }
+                return false;
+            }
+            return true;
+        }
         if (!activePluginManager().requestSetEnabled(name, enabled)) {
             if (error != nullptr) {
                 *error = "unknown plugin";
@@ -3948,32 +4802,52 @@ int main(int argc, char** argv) {
     std::unique_ptr<hbn::ai::BehaviorTreeService> pieBehaviorTrees;
 #endif
     if (serviceReady) {
+        hbn::session::ScriptRuntimeBindings hostBindings;
+        hostBindings.debugDraw = [&pie](const hbn::script::ScriptDebugDrawRequest& request) {
+            hbn::World* active = pie.playWorld();
+            if (active == nullptr) {
+                return false;
+            }
+            hbn::render::DebugDraw* draw = hbn::render::debugDraw(*active);
+            if (draw == nullptr) {
+                return false;
+            }
+            if (request.shape == hbn::script::ScriptDebugDrawShape::Line) {
+                draw->line(request.from, request.to, request.color, request.duration,
+                           request.depthTest);
+            } else {
+                const int segments = request.segments > 0 ? request.segments : 16;
+                draw->sphere(request.center, request.radius, request.color,
+                             static_cast<std::uint32_t>(segments), request.duration,
+                             request.depthTest);
+            }
+            return true;
+        };
 #if defined(HBN_HAS_VIDEO)
-        service.setVideoStatusCallback(
-            [&pieVideo, &pie](const hbn::PersistentId id, hbn::script::ScriptVideoStatus& status) {
-                if (!pieVideo || !pie.active() || pie.playWorld() == nullptr) {
-                    return false;
-                }
-                const entt::entity entity = pie.playWorld()->lookup(id);
-                if (entity == entt::null ||
-                    pie.playWorld()->registry().try_get<hbn::VideoPlayer>(entity) == nullptr) {
-                    return false;
-                }
-                const hbn::video::VideoPlayerStatus player = pieVideo->playerStatus(id);
-                status.time = player.time;
-                status.duration = player.duration;
-                status.playing = player.playing;
-                status.paused = player.paused;
-                status.ended = player.finished;
-                return true;
-            });
+        hostBindings.videoStatus = [&pieVideo, &pie](const hbn::PersistentId id,
+                                                     hbn::script::ScriptVideoStatus& status) {
+            if (!pieVideo || !pie.active() || pie.playWorld() == nullptr) {
+                return false;
+            }
+            const entt::entity entity = pie.playWorld()->lookup(id);
+            if (entity == entt::null ||
+                pie.playWorld()->registry().try_get<hbn::VideoPlayer>(entity) == nullptr) {
+                return false;
+            }
+            const hbn::video::VideoPlayerStatus player = pieVideo->playerStatus(id);
+            status.time = player.time;
+            status.duration = player.duration;
+            status.playing = player.playing;
+            status.paused = player.paused;
+            status.ended = player.finished;
+            return true;
+        };
 #endif
-        service.setPhysicsRaycastCallback([&piePhysics](const hbn::Vec3 origin,
-                                                        const hbn::Vec3 direction,
-                                                        const float maxDistance,
-                                                        const std::uint32_t layerMask,
-                                                        const hbn::PersistentId ignore,
-                                                        hbn::script::ScriptPhysicsRaycastHit& hit) {
+        hostBindings.physicsRaycast = [&piePhysics](
+                                          const hbn::Vec3 origin, const hbn::Vec3 direction,
+                                          const float maxDistance, const std::uint32_t layerMask,
+                                          const hbn::PersistentId ignore,
+                                          hbn::script::ScriptPhysicsRaycastHit& hit) {
             if (!piePhysics) {
                 return false;
             }
@@ -3986,8 +4860,8 @@ int main(int argc, char** argv) {
             hit.normal = result.normal;
             hit.distance = result.distance;
             return true;
-        });
-        service.setPhysicsApplyCallback(
+        };
+        hostBindings.physicsApply =
             [&piePhysics](const hbn::PersistentId target,
                           const hbn::script::ScriptPhysicsOperation operation,
                           const hbn::Vec3 value, const bool hasPoint, const hbn::Vec3 point) {
@@ -4011,23 +4885,30 @@ int main(int argc, char** argv) {
                     return piePhysics->setAngularVelocity(target, value);
                 }
                 return false;
-            });
-        service.setPhysicsVelocityCallback(
-            [&piePhysics](const hbn::PersistentId target,
-                          const hbn::script::ScriptPhysicsRead operation, hbn::Vec3& velocity) {
-                if (!piePhysics) {
-                    return false;
-                }
-                switch (operation) {
-                case hbn::script::ScriptPhysicsRead::LinearVelocity:
-                    return piePhysics->tryLinearVelocity(target, velocity);
-                case hbn::script::ScriptPhysicsRead::AngularVelocity:
-                    return piePhysics->tryAngularVelocity(target, velocity);
-                }
+            };
+        hostBindings.physicsVelocity = [&piePhysics](const hbn::PersistentId target,
+                                                     const hbn::script::ScriptPhysicsRead operation,
+                                                     hbn::Vec3& velocity) {
+            if (!piePhysics) {
                 return false;
-            });
+            }
+            switch (operation) {
+            case hbn::script::ScriptPhysicsRead::LinearVelocity:
+                return piePhysics->tryLinearVelocity(target, velocity);
+            case hbn::script::ScriptPhysicsRead::AngularVelocity:
+                return piePhysics->tryAngularVelocity(target, velocity);
+            }
+            return false;
+        };
 #if defined(HBN_HAS_PHYSICS2D)
-        service.setPhysics2DRaycastCallback(
+        hostBindings.physics2DOverlap =
+            [&piePhysics2D](const hbn::Vec2 center, const float radius,
+                            const std::uint32_t layerMask, const hbn::PersistentId ignore,
+                            std::vector<hbn::PersistentId>& targets, const std::size_t maxResults) {
+                return piePhysics2D && piePhysics2D->overlapCircle(center, radius, layerMask,
+                                                                   ignore, targets, maxResults);
+            };
+        hostBindings.physics2DRaycast =
             [&piePhysics2D](const hbn::Vec2 origin, const hbn::Vec2 direction,
                             const float maxDistance, const std::uint32_t layerMask,
                             const hbn::PersistentId ignore,
@@ -4045,8 +4926,8 @@ int main(int argc, char** argv) {
                 hit.normal = result.normal;
                 hit.distance = result.distance;
                 return true;
-            });
-        service.setPhysics2DApplyCallback(
+            };
+        hostBindings.physics2DApply =
             [&piePhysics2D](const hbn::PersistentId target,
                             const hbn::script::ScriptPhysics2DOperation operation,
                             const hbn::Vec2 value) {
@@ -4060,23 +4941,64 @@ int main(int argc, char** argv) {
                     return piePhysics2D->applyLinearImpulse(target, value);
                 case hbn::script::ScriptPhysics2DOperation::SetLinearVelocity:
                     return piePhysics2D->setLinearVelocity(target, value);
+                case hbn::script::ScriptPhysics2DOperation::AddTorque:
+                    return piePhysics2D->addTorque(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::AddAngularImpulse:
+                    return piePhysics2D->addAngularImpulse(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::SetAngularVelocity:
+                    return piePhysics2D->setAngularVelocity(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::SetContinuousCollision:
+                    return piePhysics2D->setContinuousCollision(value.x != 0.0F);
+                case hbn::script::ScriptPhysics2DOperation::GetContinuousCollision:
+                    return piePhysics2D->continuousCollision();
+                case hbn::script::ScriptPhysics2DOperation::SetGravity:
+                    return piePhysics2D->setGravity(value);
                 }
                 return false;
-            });
-        service.setPhysics2DVelocityCallback(
-            [&piePhysics2D](const hbn::PersistentId target, hbn::Vec2& velocity) {
-                return piePhysics2D && piePhysics2D->linearVelocity(target, velocity);
-            });
-        service.setPhysics2DLayerCollisionCallback([&piePhysics2D](const std::uint32_t layerA,
-                                                                   const std::uint32_t layerB,
-                                                                   const bool enabled) {
+            };
+        hostBindings.physics2DApplyV2 =
+            [&piePhysics2D](const hbn::PersistentId target,
+                            const hbn::script::ScriptPhysics2DOperation operation,
+                            const hbn::Vec2 value, const bool hasPoint, const hbn::Vec2 point) {
+                if (!piePhysics2D) {
+                    return false;
+                }
+                switch (operation) {
+                case hbn::script::ScriptPhysics2DOperation::AddForce:
+                    return hasPoint ? piePhysics2D->applyForce(target, value, point)
+                                    : piePhysics2D->applyForce(target, value);
+                case hbn::script::ScriptPhysics2DOperation::AddImpulse:
+                    return hasPoint ? piePhysics2D->applyLinearImpulse(target, value, point)
+                                    : piePhysics2D->applyLinearImpulse(target, value);
+                case hbn::script::ScriptPhysics2DOperation::SetLinearVelocity:
+                    return piePhysics2D->setLinearVelocity(target, value);
+                case hbn::script::ScriptPhysics2DOperation::AddTorque:
+                    return piePhysics2D->addTorque(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::AddAngularImpulse:
+                    return piePhysics2D->addAngularImpulse(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::SetAngularVelocity:
+                    return piePhysics2D->setAngularVelocity(target, value.x);
+                }
+                return false;
+            };
+        hostBindings.physics2DVelocity = [&piePhysics2D](const hbn::PersistentId target,
+                                                         hbn::Vec2& velocity) {
+            return piePhysics2D && piePhysics2D->linearVelocity(target, velocity);
+        };
+        hostBindings.physics2DAngularVelocity = [&piePhysics2D](const hbn::PersistentId target,
+                                                                float& velocity) {
+            return piePhysics2D && piePhysics2D->tryAngularVelocity(target, velocity);
+        };
+        hostBindings.physics2DLayerCollision = [&piePhysics2D](const std::uint32_t layerA,
+                                                               const std::uint32_t layerB,
+                                                               const bool enabled) {
             return piePhysics2D && piePhysics2D->setLayerCollision(layerA, layerB, enabled);
-        });
-        service.setPhysics2DLayerCollisionQueryCallback(
-            [&piePhysics2D](const std::uint32_t layerA, const std::uint32_t layerB) {
-                return piePhysics2D && piePhysics2D->layerCollision(layerA, layerB);
-            });
-        service.setPhysics2DVehicleCallback(
+        };
+        hostBindings.physics2DLayerCollisionQuery = [&piePhysics2D](const std::uint32_t layerA,
+                                                                    const std::uint32_t layerB) {
+            return piePhysics2D && piePhysics2D->layerCollision(layerA, layerB);
+        };
+        hostBindings.physics2DVehicle =
             [&piePhysics2D](const hbn::PersistentId vehicle, const hbn::PersistentId chassis,
                             const std::vector<hbn::script::ScriptPhysics2DVehicleWheel>& wheels,
                             const float motorSpeed, const float maxMotorTorque,
@@ -4115,8 +5037,8 @@ int main(int argc, char** argv) {
                     return piePhysics2D->destroyVehicle(vehicle);
                 }
                 return false;
-            });
-        service.setPhysics2DJointCallback(
+            };
+        hostBindings.physics2DJoint =
             [&piePhysics2D](const hbn::PersistentId joint, const hbn::PersistentId first,
                             const hbn::PersistentId second,
                             const hbn::script::ScriptPhysics2DJointOperation operation,
@@ -4163,13 +5085,19 @@ int main(int argc, char** argv) {
                     return piePhysics2D->destroyJoint(joint);
                 case hbn::script::ScriptPhysics2DJointOperation::Has:
                     return piePhysics2D->hasJoint(joint);
+                case hbn::script::ScriptPhysics2DJointOperation::SetMotor:
+                    return piePhysics2D->setJointMotor(joint, settings.enableMotor,
+                                                       settings.motorSpeed, settings.maxMotorForce);
+                case hbn::script::ScriptPhysics2DJointOperation::SetLimits:
+                    return piePhysics2D->setJointLimits(joint, settings.enableLimit,
+                                                        settings.minLimit, settings.maxLimit);
                 }
                 return false;
-            });
-        service.setPhysics2DContactCountCallback([&piePhysics2D]() {
+            };
+        hostBindings.physics2DContactCount = [&piePhysics2D]() {
             return piePhysics2D ? piePhysics2D->contacts().size() : std::size_t{0};
-        });
-        service.setPhysics2DContactCallback(
+        };
+        hostBindings.physics2DContact =
             [&piePhysics2D](const std::size_t index, hbn::script::ScriptPhysics2DContact& contact) {
                 if (!piePhysics2D) {
                     return false;
@@ -4187,11 +5115,11 @@ int main(int argc, char** argv) {
                 contact.normalImpulse = source.normalImpulse;
                 contact.sensor = source.sensor;
                 return true;
-            });
-        service.setPhysics2DContactEventCountCallback([&piePhysics2D]() {
+            };
+        hostBindings.physics2DContactEventCount = [&piePhysics2D]() {
             return piePhysics2D ? piePhysics2D->contactEvents().size() : std::size_t{0};
-        });
-        service.setPhysics2DContactEventCallback(
+        };
+        hostBindings.physics2DContactEvent =
             [&piePhysics2D](const std::size_t index,
                             hbn::script::ScriptPhysics2DContactEvent& event) {
                 if (!piePhysics2D) {
@@ -4211,8 +5139,8 @@ int main(int argc, char** argv) {
                 event.contact.sensor = source.contact.sensor;
                 event.phase = static_cast<hbn::script::ScriptPhysics2DContactPhase>(source.phase);
                 return true;
-            });
-        service.setPhysics2DCharacterCallback(
+            };
+        hostBindings.physics2DCharacter =
             [&piePhysics2D, &pie](const hbn::PersistentId target,
                                   const hbn::script::ScriptPhysics2DCharacterOperation operation,
                                   const hbn::Vec2 value, const float deltaSeconds,
@@ -4253,13 +5181,13 @@ int main(int argc, char** argv) {
                     return true;
                 }
                 return false;
-            });
+            };
 #endif
-        service.setJointCallback([&piePhysics](const hbn::PersistentId joint,
-                                               const hbn::PersistentId first,
-                                               const hbn::PersistentId second,
-                                               const hbn::script::ScriptJointOperation operation,
-                                               const hbn::script::ScriptJointSettings& settings) {
+        hostBindings.joint = [&piePhysics](const hbn::PersistentId joint,
+                                           const hbn::PersistentId first,
+                                           const hbn::PersistentId second,
+                                           const hbn::script::ScriptJointOperation operation,
+                                           const hbn::script::ScriptJointSettings& settings) {
             if (!piePhysics) {
                 return false;
             }
@@ -4292,28 +5220,27 @@ int main(int argc, char** argv) {
                 return piePhysics->hasJoint(joint);
             }
             return false;
-        });
-        service.setRagdollCallback(
-            [&pie, &editorWorld](const hbn::script::ScriptRagdollConfig& source,
-                                 const bool destroy) {
-                hbn::World* world = pie.active() ? pie.playWorld() : &editorWorld;
-                if (world == nullptr) {
-                    return false;
-                }
-                hbn::physics::RagdollConfig config;
-                config.layer = source.layer;
-                config.mask = source.mask;
-                config.useGravity = source.useGravity;
-                config.bones.reserve(source.bones.size());
-                for (const hbn::script::ScriptRagdollBone& bone : source.bones) {
-                    config.bones.push_back({bone.entity, bone.parent, bone.anchor, bone.radius,
-                                            bone.halfHeight, bone.mass});
-                }
-                return destroy ? hbn::physics::destroyRagdoll(*world, config)
-                               : hbn::physics::createRagdoll(*world, config);
-            });
+        };
+        hostBindings.ragdoll = [&pie, &editorWorld](const hbn::script::ScriptRagdollConfig& source,
+                                                    const bool destroy) {
+            hbn::World* world = pie.active() ? pie.playWorld() : &editorWorld;
+            if (world == nullptr) {
+                return false;
+            }
+            hbn::physics::RagdollConfig config;
+            config.layer = source.layer;
+            config.mask = source.mask;
+            config.useGravity = source.useGravity;
+            config.bones.reserve(source.bones.size());
+            for (const hbn::script::ScriptRagdollBone& bone : source.bones) {
+                config.bones.push_back({bone.entity, bone.parent, bone.anchor, bone.radius,
+                                        bone.halfHeight, bone.mass});
+            }
+            return destroy ? hbn::physics::destroyRagdoll(*world, config)
+                           : hbn::physics::createRagdoll(*world, config);
+        };
 
-        service.setVehicleCallback(
+        hostBindings.vehicle =
             [&piePhysics](const hbn::PersistentId vehicle, const hbn::PersistentId chassis,
                           const hbn::script::ScriptVehicleOperation operation,
                           const hbn::script::ScriptVehicleConfig& source, const float forward,
@@ -4364,9 +5291,9 @@ int main(int argc, char** argv) {
                     return piePhysics->setVehicleInput(vehicle, forward, right, brake, handbrake);
                 }
                 return false;
-            });
+            };
 
-        service.setCharacterCallback(
+        hostBindings.character =
             [&piePhysics](const hbn::PersistentId target,
                           const hbn::script::ScriptCharacterOperation operation,
                           const hbn::Vec3 value, const hbn::Quat rotation, const float deltaSeconds,
@@ -4421,7 +5348,8 @@ int main(int argc, char** argv) {
                 }
                 }
                 return false;
-            });
+            };
+        hostBindings.apply(service);
     }
     bool pieScriptErrorReported = false;
     std::vector<hbn::PersistentId> previewEntityIds;
@@ -4454,6 +5382,7 @@ int main(int argc, char** argv) {
     });
 #endif
     float editorVfxDeltaSeconds = 0.0F;
+    std::vector<hbg::Bounds> editorSelectedBounds;
     const auto syncEditorScene = [&]() {
         scene.objects.clear();
         scene.sprites.clear();
@@ -4464,7 +5393,10 @@ int main(int argc, char** argv) {
         scene.planarShadowCasters.clear();
         scene.planarShadowPoints.clear();
         previewEntityIds.clear();
-        hbn::World& preview = pie.active() ? *pie.playWorld() : activeWorld();
+        hbn::World& preview = pie.active() ? *pie.playWorld()
+                                           : (timelineEditorWindow.previewActive()
+                                                  ? *timelineEditorWindow.previewWorld()
+                                                  : activeWorld());
         std::string previewTransformError;
         (void)hbn::render::updateLocalToWorld(preview.registry(), &previewTransformError);
         std::unordered_map<entt::entity, hbg::Mat4> worldMatrices;
@@ -4498,7 +5430,19 @@ int main(int argc, char** argv) {
                 hbg::transformBounds(debugPoint.world, scene.meshes[meshIndex].bounds);
             scene.objects.push_back(debugPoint);
         };
-        std::vector<hbg::Bounds> selectedBounds;
+        const auto appendDebugLine = [&](const hbn::Vec3 start, const hbn::Vec3 end,
+                                         const std::uint32_t meshIndex, const char* name) {
+            hbg::render::RenderObject debugLine;
+            debugLine.name = name;
+            debugLine.meshIndex = meshIndex;
+            debugLine.world = editorJointMatrix(start, end, 0.012F);
+            debugLine.prevWorld = debugLine.world;
+            debugLine.worldBounds =
+                hbg::transformBounds(debugLine.world, scene.meshes[meshIndex].bounds);
+            scene.objects.push_back(debugLine);
+        };
+        std::vector<hbg::Bounds>& selectedBounds = editorSelectedBounds;
+        selectedBounds.clear();
         for (const entt::entity entity : preview.registry().view<const hbn::LocalTransform>()) {
             const hbn::PersistentId id = preview.persistentId(entity);
             const auto* transform = preview.registry().try_get<hbn::LocalTransform>(entity);
@@ -4692,6 +5636,95 @@ int main(int argc, char** argv) {
             previewAssets.copyPlanarTo(scene);
         }
         if (showPhysics2DGizmos) {
+            if (!pie.active()) {
+                const auto appendLocalPolyline = [&](const hbg::Mat4& world,
+                                                     const std::vector<hbn::Vec2>& points,
+                                                     const bool closed,
+                                                     const std::uint32_t meshIndex) {
+                    if (points.size() < 2U) {
+                        return;
+                    }
+                    for (std::size_t index = 0; index < points.size(); ++index) {
+                        const std::size_t next = index + 1U;
+                        if (next >= points.size() && !closed) {
+                            break;
+                        }
+                        const hbn::Vec2& current = points[index];
+                        const hbn::Vec2& following = points[next % points.size()];
+                        appendDebugLine(
+                            hbg::transformPoint(world, hbn::Vec3{current.x, current.y, 0.02F}),
+                            hbg::transformPoint(world, hbn::Vec3{following.x, following.y, 0.02F}),
+                            meshIndex, "editor-collider2d");
+                    }
+                };
+                const auto appendLocalCircle = [&](const hbg::Mat4& world, const hbn::Vec2 center,
+                                                   const float radius,
+                                                   const std::uint32_t meshIndex) {
+                    constexpr int kSegments = 24;
+                    constexpr float kPi = 3.14159265358979323846F;
+                    std::vector<hbn::Vec2> points;
+                    points.reserve(static_cast<std::size_t>(kSegments));
+                    for (int segment = 0; segment < kSegments; ++segment) {
+                        const float angle = static_cast<float>(segment) /
+                                            static_cast<float>(kSegments) * kPi * 2.0F;
+                        points.push_back({center.x + std::cos(angle) * radius,
+                                          center.y + std::sin(angle) * radius});
+                    }
+                    appendLocalPolyline(world, points, true, meshIndex);
+                };
+                for (const entt::entity entity : preview.registry().view<const hbn::Collider2D>()) {
+                    const auto* collider = preview.registry().try_get<hbn::Collider2D>(entity);
+                    if (collider == nullptr || !collider->enabled) {
+                        continue;
+                    }
+                    const hbn::PersistentId id = preview.persistentId(entity);
+                    if (!id.valid()) {
+                        continue;
+                    }
+                    const hbg::Mat4 world = worldOf(entity);
+                    const std::uint32_t meshIndex =
+                        hierarchy.isSelected(id) ? 1U : (collider->trigger ? 3U : 4U);
+                    switch (collider->shape) {
+                    case hbn::Collider2DShape::Box: {
+                        const hbn::Vec2 half{collider->size.x * 0.5F, collider->size.y * 0.5F};
+                        const std::vector<hbn::Vec2> points{
+                            {collider->offset.x - half.x, collider->offset.y - half.y},
+                            {collider->offset.x + half.x, collider->offset.y - half.y},
+                            {collider->offset.x + half.x, collider->offset.y + half.y},
+                            {collider->offset.x - half.x, collider->offset.y + half.y}};
+                        appendLocalPolyline(world, points, true, meshIndex);
+                        break;
+                    }
+                    case hbn::Collider2DShape::Circle:
+                        appendLocalCircle(world, collider->offset, collider->radius, meshIndex);
+                        break;
+                    case hbn::Collider2DShape::Capsule: {
+                        const float radius = collider->radius;
+                        const float halfHeight = std::max(collider->size.y * 0.5F - radius, 0.0F);
+                        const hbn::Vec2 first{collider->offset.x, collider->offset.y - halfHeight};
+                        const hbn::Vec2 second{collider->offset.x, collider->offset.y + halfHeight};
+                        appendLocalPolyline(world, {first, second}, false, meshIndex);
+                        appendLocalCircle(world, first, radius, meshIndex);
+                        appendLocalCircle(world, second, radius, meshIndex);
+                        break;
+                    }
+                    case hbn::Collider2DShape::Polygon:
+                    case hbn::Collider2DShape::Edge: {
+                        std::vector<hbn::Vec2> points = collider->points;
+                        for (hbn::Vec2& point : points) {
+                            point.x += collider->offset.x;
+                            point.y += collider->offset.y;
+                        }
+                        appendLocalPolyline(world, points,
+                                            collider->shape == hbn::Collider2DShape::Polygon,
+                                            meshIndex);
+                        break;
+                    }
+                    case hbn::Collider2DShape::Sprite:
+                        break;
+                    }
+                }
+            }
             for (const entt::entity entity : preview.registry().view<const hbn::Joint2D>()) {
                 const auto* joint = preview.registry().try_get<hbn::Joint2D>(entity);
                 if (joint == nullptr || !joint->enabled || !joint->connected.valid() ||
@@ -4815,6 +5848,60 @@ int main(int argc, char** argv) {
                 scene.objects.push_back(debugJoint);
                 appendDebugPoint(start, debugMesh, 0.07F, "editor-joint2d-runtime-anchor-a");
                 appendDebugPoint(end, debugMesh, 0.07F, "editor-joint2d-runtime-anchor-b");
+            }
+            const auto appendShapeSegment = [&](const hbn::Vec3 start, const hbn::Vec3 end,
+                                                const std::uint32_t meshIndex) {
+                hbg::render::RenderObject debugShape;
+                debugShape.name = "editor-collider2d-runtime";
+                debugShape.meshIndex = meshIndex;
+                debugShape.world = editorJointMatrix(start, end, 0.012F);
+                debugShape.prevWorld = debugShape.world;
+                debugShape.worldBounds =
+                    hbg::transformBounds(debugShape.world, scene.meshes[meshIndex].bounds);
+                scene.objects.push_back(debugShape);
+            };
+            const auto appendShapeCircle = [&](const hbn::Vec2 center, const float radius,
+                                               const std::uint32_t meshIndex) {
+                constexpr int kSegments = 24;
+                constexpr float kPi = 3.14159265358979323846F;
+                for (int segment = 0; segment < kSegments; ++segment) {
+                    const float first =
+                        static_cast<float>(segment) / static_cast<float>(kSegments) * kPi * 2.0F;
+                    const float second = static_cast<float>(segment + 1) /
+                                         static_cast<float>(kSegments) * kPi * 2.0F;
+                    appendShapeSegment({center.x + std::cos(first) * radius,
+                                        center.y + std::sin(first) * radius, 0.02F},
+                                       {center.x + std::cos(second) * radius,
+                                        center.y + std::sin(second) * radius, 0.02F},
+                                       meshIndex);
+                }
+            };
+            for (const hbn::physics2d::Physics2DShapeDebug& shape : piePhysics2D->debugShapes()) {
+                const std::uint32_t shapeMesh =
+                    hierarchy.isSelected(shape.owner) ? 1U : (shape.sensor ? 3U : 4U);
+                switch (shape.kind) {
+                case hbn::physics2d::Physics2DShapeKind::Circle:
+                    appendShapeCircle(shape.center, shape.radius, shapeMesh);
+                    break;
+                case hbn::physics2d::Physics2DShapeKind::Capsule:
+                    appendShapeSegment({shape.point1.x, shape.point1.y, 0.02F},
+                                       {shape.point2.x, shape.point2.y, 0.02F}, shapeMesh);
+                    appendShapeCircle(shape.point1, shape.radius, shapeMesh);
+                    appendShapeCircle(shape.point2, shape.radius, shapeMesh);
+                    break;
+                case hbn::physics2d::Physics2DShapeKind::Segment:
+                    appendShapeSegment({shape.point1.x, shape.point1.y, 0.02F},
+                                       {shape.point2.x, shape.point2.y, 0.02F}, shapeMesh);
+                    break;
+                case hbn::physics2d::Physics2DShapeKind::Polygon:
+                    for (std::size_t vertex = 0; vertex < shape.points.size(); ++vertex) {
+                        const hbn::Vec2& current = shape.points[vertex];
+                        const hbn::Vec2& next = shape.points[(vertex + 1U) % shape.points.size()];
+                        appendShapeSegment({current.x, current.y, 0.02F}, {next.x, next.y, 0.02F},
+                                           shapeMesh);
+                    }
+                    break;
+                }
             }
         }
 #endif
@@ -4960,11 +6047,154 @@ int main(int argc, char** argv) {
     };
     syncEditorScene();
 
+    const auto emitEditorDebugDraw = [&]() {
+        if (!showDebugDraw) {
+            return;
+        }
+        hbn::World& world =
+            pie.active() && pie.playWorld() != nullptr ? *pie.playWorld() : activeWorld();
+        hbn::render::DebugDraw* debugLines = hbn::render::debugDraw(world);
+        if (debugLines == nullptr) {
+            hbn::render::installDebugDraw(world);
+            debugLines = hbn::render::debugDraw(world);
+        }
+        if (debugLines == nullptr) {
+            return;
+        }
+        appendEditorWorldAxes(*debugLines);
+        if (!pie.active()) {
+            for (const hbg::Bounds& bounds : editorSelectedBounds) {
+                appendEditorBounds(*debugLines, bounds);
+            }
+        }
+        for (const entt::entity entity : world.registry().view<const hbn::Camera>()) {
+            if (world.registry().try_get<hbn::Disabled>(entity) != nullptr ||
+                world.registry().try_get<hbn::LocalTransform>(entity) == nullptr) {
+                continue;
+            }
+            const auto* camera = world.registry().try_get<hbn::Camera>(entity);
+            if (camera != nullptr) {
+                appendEditorCameraFrustum(*debugLines, editorEntityWorldMatrix(world, entity),
+                                          *camera);
+            }
+        }
+        appendEditorPlanarGizmos(*debugLines, world);
+    };
+
     hbn::script::ScriptCompileConfig compileConfig;
     compileConfig.projectPath = options.scriptProject;
     compileConfig.outputDirectory = options.scriptOutput;
     hbn::editor::EditorConsole console;
+    hbn::diagnostics::CvarRegistry cvarRegistry;
+    hbn::diagnostics::ConsoleService consoleService;
+    hbn::diagnostics::FirstBatchCvarDefaults cvarDefaults;
+    cvarDefaults.consoleEnabled = true;
+    std::string cvarError;
+    if (!hbn::diagnostics::registerFirstBatchCvars(cvarRegistry, cvarDefaults, &cvarError)) {
+        std::fprintf(stderr, "editor cvar registration failed: %s\n", cvarError.c_str());
+    }
+    if (!hbn::diagnostics::registerCvarConsoleCommands(consoleService, cvarRegistry)) {
+        std::fprintf(stderr, "editor cvar console commands unavailable\n");
+    }
+    cvarRegistry.addListener("r.shadows", [&device](const hbn::diagnostics::CvarInfo& info) {
+        device.setShadowsEnabled(info.value == "true");
+    });
+    cvarRegistry.addListener("r.gpu_deformation",
+                             [&device](const hbn::diagnostics::CvarInfo& info) {
+                                 device.setGpuDeformationEnabled(info.value == "true");
+                             });
+    cvarRegistry.addListener("r.debug_view", [&device](const hbn::diagnostics::CvarInfo& info) {
+        std::string viewError;
+        if (!device.setDebugView(info.value, &viewError)) {
+            std::fprintf(stderr, "editor debug view: %s\n", viewError.c_str());
+        }
+    });
+    cvarRegistry.addListener("time.scale",
+                             [&editorTimeScale](const hbn::diagnostics::CvarInfo& info) {
+                                 editorTimeScale = std::atof(info.value.c_str());
+                             });
+    cvarRegistry.addListener("time.paused",
+                             [&editorPaused](const hbn::diagnostics::CvarInfo& info) {
+                                 editorPaused = info.value == "true";
+                             });
+    cvarRegistry.addListener("debugdraw.enabled",
+                             [&showDebugDraw](const hbn::diagnostics::CvarInfo& info) {
+                                 showDebugDraw = info.value == "true";
+                             });
+    cvarRegistry.addListener("debugdraw.depth_test",
+                             [&debugDrawDepthTest](const hbn::diagnostics::CvarInfo& info) {
+                                 debugDrawDepthTest = info.value == "true";
+                             });
+    cvarRegistry.addListener("gpu.markers", [&device](const hbn::diagnostics::CvarInfo& info) {
+        device.setGpuMarkersEnabled(info.value == "true");
+    });
+    cvarRegistry.addListener("r.pso.cache", [&device](const hbn::diagnostics::CvarInfo& info) {
+        std::string psoError;
+        if (!device.setPsoCacheEnabled(info.value == "true", &psoError)) {
+            std::fprintf(stderr, "editor pso cache: %s\n", psoError.c_str());
+        }
+    });
+    hbn::editor::EditorCommandService editorCommandService;
+    hbn::editor::EditorConsoleCommands editorConsoleCommands(consoleService, editorCommandService,
+                                                             history);
+    hbn::editor::EditorConsoleCommandContext consoleCommandContext;
+    consoleCommandContext.activeWorld = [&]() -> hbn::World* { return &activeWorld(); };
+    consoleCommandContext.assets = [&]() -> hbn::asset::AssetService* {
+        return previewAssetService;
+    };
+    consoleCommandContext.pieActive = [&] { return pie.active(); };
+    editorConsoleCommands.setContext(std::move(consoleCommandContext));
+    if (!editorConsoleCommands.registerCommands()) {
+        ui.setText("status", "editor console commands unavailable");
+    }
+    std::array<char, 1024> consoleCommandInput{};
+    std::array<char, 64 * 1024> consoleBatchInput{};
+    std::array<char, 128> consoleFilterInput{};
+    std::string consoleCommandStatus;
+    std::string consoleBatchStatus;
+    bool consoleBatchContinueOnError = false;
+    std::string gpuCaptureStatus;
+    const auto captureGpuFrame = [&device, &gpuCaptureStatus](std::string* error) {
+        std::string captureError;
+        if (!device.requestGpuCapture(&captureError)) {
+            gpuCaptureStatus = tr("GPU capture failed: ") + captureError;
+            if (error != nullptr) {
+                *error = captureError;
+            }
+            return false;
+        }
+        gpuCaptureStatus = tr("GPU capture requested for the next frame.");
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    };
+    if (!consoleService.registerCommand(
+            hbn::diagnostics::ConsoleCommandDesc{
+                "gpu.capture", "", "Request a RenderDoc capture of the next frame", "gpu", false},
+            [&captureGpuFrame](const std::span<const std::string_view> args) {
+                if (!args.empty()) {
+                    return hbn::diagnostics::ConsoleResult{false, {}, "usage: gpu.capture"};
+                }
+                std::string captureError;
+                if (!captureGpuFrame(&captureError)) {
+                    return hbn::diagnostics::ConsoleResult{false, {}, std::move(captureError)};
+                }
+                return hbn::diagnostics::ConsoleResult{true, "GPU capture requested", {}};
+            })) {
+        ui.setText("status", "GPU capture command unavailable");
+    }
+    int consoleHistoryIndex = -1;
     hbn::editor::ScriptBuildPanel panel(console, service, compileConfig);
+    std::unique_ptr<hbn::editor::EditorAssetImport> assetImport;
+    hbn::editor::EditorAssetImportWindow assetImportWindow;
+    if (assetImportConfigured) {
+        assetImport = std::make_unique<hbn::editor::EditorAssetImport>(console, assetImportConfig);
+        std::string importError;
+        if (!assetImport->initialize(&importError) && !importError.empty()) {
+            std::fprintf(stderr, "editor asset import failed: %s\n", importError.c_str());
+        }
+    }
     hbn::editor::EditorPackConfig packConfig;
     packConfig.packagerPath = options.packager;
     packConfig.gamePath = options.gameExe;
@@ -4978,6 +6208,46 @@ int main(int argc, char** argv) {
     packConfig.scriptClass = options.scriptClass;
     hbn::editor::EditorPackPanel packPanel(console, std::move(packConfig));
     ui.setValue("package-output", packPanel.config().outputDirectory);
+    hbn::editor::EditorHlodBakeConfig hlodBakeConfig;
+    hlodBakeConfig.worldBakePath = "hbn_world_bake";
+    hlodBakeConfig.scenePath = options.sceneFile;
+    hlodBakeConfig.outputDirectory = "build/world_bake";
+    hbn::editor::EditorHlodBakePanel hlodBakePanel(console, std::move(hlodBakeConfig));
+    ui.setValue("hlod-bake-tool", hlodBakePanel.config().worldBakePath);
+    ui.setValue("hlod-bake-scene", hlodBakePanel.config().scenePath);
+    ui.setValue("hlod-bake-output", hlodBakePanel.config().outputDirectory);
+    ui.setValue("hlod-bake-name", hlodBakePanel.config().name);
+    ui.setValue("hlod-bake-grid-x", "32");
+    ui.setValue("hlod-bake-grid-z", "32");
+    ui.setValue("hlod-bake-cell-size", "128");
+    ui.setValue("hlod-bake-mesh-dir", "");
+    std::string hlodBakeStatus;
+#if defined(HBN_EDITOR_HAS_WATER)
+    hbn::editor::EditorWaterPanel waterPanel;
+    waterPanel.create("Water");
+    ui.setValue("water-panel-path", "");
+    ui.setValue("water-save-path", "");
+    ui.setValue("water-new-name", "Water");
+    ui.setValue("water-new-center-x", "0");
+    ui.setValue("water-new-center-z", "0");
+    ui.setValue("water-new-extent-x", "10");
+    ui.setValue("water-new-extent-z", "10");
+    ui.setValue("water-new-surface", "0");
+    std::string waterStatus;
+    bool waterViewportPreview = true;
+    bool waterViewportEdit = true;
+    bool waterTerrainSnap = false;
+    bool waterViewportDragging = false;
+    std::size_t waterDragVolume = 0;
+    float waterDragOffsetX = 0.0F;
+    float waterDragOffsetZ = 0.0F;
+    bool waterViewportCreate = false;
+    bool waterViewportCreating = false;
+    float waterCreateStartX = 0.0F;
+    float waterCreateStartZ = 0.0F;
+    float waterCreateCurrentX = 0.0F;
+    float waterCreateCurrentZ = 0.0F;
+#endif
     const auto refreshPackageStatus = [&]() {
         ui.setText("package-status",
                    packPanel.configured()
@@ -5009,14 +6279,21 @@ int main(int argc, char** argv) {
             std::string scanError;
             if (!localizationProject.scanRmlUsage(localizationRmlRoot, &scanError)) {
                 localizationPanelState.status = "loaded; " + scanError;
+            } else if (!localizationProject.loadResources(localizationRmlRoot, &scanError)) {
+                localizationPanelState.status = "loaded; " + scanError;
             } else {
                 localizationPanelState.status = tr("localization loaded");
             }
         }
     }
-    const hbn::editor::LocalizationPanelConfig localizationPanelConfig{
+    hbn::editor::LocalizationPanelConfig localizationPanelConfig{
         .localizationRoot = localizationRoot,
         .rmlRoot = localizationRmlRoot,
+        .basePackage = options.assetsRoot,
+        .languageOutput = options.languageOutput.empty() ? (editorSourceRoot / "languages").string()
+                                                         : options.languageOutput,
+        .languagePackTool =
+            options.langPackTool.empty() ? std::string("hbn_lang_pack") : options.langPackTool,
     };
 
     hbn::asset::AssetConfig assetConfig;
@@ -5025,6 +6302,92 @@ int main(int argc, char** argv) {
     assetConfig.workerThreads = 1;
     assetConfig.frameBudgetMs = 2.0;
     hbn::editor::EditorAssetBrowser assetBrowser(console, assetConfig);
+    localizationPanelConfig.assetExists = [&assetBrowser](std::string_view address) {
+        return assetBrowser.initialized() && assetBrowser.assets().find(address).has_value();
+    };
+    localizationPanelConfig.runBuild = [&console](const std::string& command) {
+        hbn::editor::LocalizationBuildResult result;
+        std::unique_ptr<hbn::platform::IProcess> process = hbn::platform::createProcess();
+        if (!process) {
+            result.started = false;
+            result.error = "platform process service is unavailable";
+            return result;
+        }
+        hbn::platform::ProcessDesc desc;
+        desc.commandLine = command;
+        const hbn::Result<hbn::platform::ProcessOutput> captured = process->runCapture(desc);
+        if (!captured) {
+            result.started = false;
+            result.error = captured.error();
+            return result;
+        }
+        result.exitCode = captured.value().exitCode;
+        result.output = captured.value().output;
+        console.append(hbn::editor::EditorLogSeverity::Info, "language pack build");
+        if (!result.output.empty()) {
+            console.appendOutput(result.output);
+        }
+        if (result.exitCode != 0) {
+            result.error =
+                "language pack build exited with code " + std::to_string(result.exitCode);
+            console.append(hbn::editor::EditorLogSeverity::Error, result.error);
+        }
+        return result;
+    };
+    localizationPanelConfig.previewResource =
+        [&console, localizationRmlRoot](const hbn::editor::LocalizationResourceRow& row,
+                                        std::string* error) {
+            std::string source = row.defaultSource;
+            if (source.empty()) {
+                for (const std::string& candidate : row.sources) {
+                    if (!candidate.empty()) {
+                        source = candidate;
+                        break;
+                    }
+                }
+            }
+            if (source.empty()) {
+                if (error != nullptr) {
+                    *error = "resource has no source file";
+                }
+                return false;
+            }
+            std::filesystem::path path(source);
+            if (path.is_relative()) {
+                path = std::filesystem::path(localizationRmlRoot) / path;
+            }
+            if (!std::filesystem::is_regular_file(path)) {
+                if (error != nullptr) {
+                    *error = "resource source file is missing: " + path.string();
+                }
+                return false;
+            }
+            std::unique_ptr<hbn::platform::IProcess> process = hbn::platform::createProcess();
+            if (!process) {
+                if (error != nullptr) {
+                    *error = "platform process service is unavailable";
+                }
+                return false;
+            }
+            hbn::platform::ProcessDesc desc;
+#if defined(_WIN32)
+            desc.commandLine = "cmd /c start \"\" \"" + path.string() + "\"";
+#elif defined(__APPLE__)
+            desc.commandLine = "open \"" + path.string() + "\"";
+#else
+            desc.commandLine = "xdg-open \"" + path.string() + "\"";
+#endif
+            const hbn::Result<int> opened = process->run(desc);
+            if (!opened) {
+                if (error != nullptr) {
+                    *error = opened.error();
+                }
+                return false;
+            }
+            console.append(hbn::editor::EditorLogSeverity::Info,
+                           "resource preview opened: " + path.string());
+            return true;
+        };
     std::vector<hbn::editor::EditorDependencyNode> assetDependencyNodes;
     if (!options.assetsRoot.empty()) {
         std::string assetError;
@@ -5034,12 +6397,75 @@ int main(int argc, char** argv) {
             assetBrowser.addSourceSpriteSheets(options.sourceRoot);
         }
     }
+    hbn::asset::AssetCatalogService variantCatalog;
+    hbn::asset::AssetVariantService variantService;
+    hbn::editor::EditorVariantWindow variantWindow;
+    std::string variantCatalogPath;
+    bool variantCatalogLoaded = false;
     if (assetBrowser.initialized()) {
         previewAssetService = &assetBrowser.assets();
         previewAssets.initialize(assetBrowser.assets(),
                                  static_cast<std::uint32_t>(scene.meshes.size()),
                                  static_cast<std::uint32_t>(scene.materials.size()),
                                  static_cast<std::uint32_t>(scene.images.size()));
+        const std::filesystem::path catalogCandidate =
+            std::filesystem::path(options.assetsRoot) / "asset_catalog.json";
+        std::error_code catalogError;
+        if (!options.assetsRoot.empty() &&
+            std::filesystem::is_regular_file(catalogCandidate, catalogError)) {
+            std::string loadError;
+            variantCatalogLoaded =
+                variantCatalog.load(assetBrowser.assets(), catalogCandidate.string(), &loadError);
+            if (!variantCatalogLoaded) {
+                std::fprintf(stderr, "editor variant catalog failed: %s\n", loadError.c_str());
+            }
+        }
+        if (variantCatalogLoaded) {
+            std::string initializeError;
+            if (!variantService.initialize(assetBrowser.assets(), previewAssets.registry,
+                                           variantCatalog, &initializeError)) {
+                std::fprintf(stderr, "editor variant service failed: %s\n",
+                             initializeError.c_str());
+            }
+            variantCatalogPath = catalogCandidate.string();
+            std::map<std::string, std::size_t> variantCounts;
+            for (const hbn::asset::AssetVariantSet& set : variantCatalog.assets()) {
+                variantCounts.emplace(set.logical.toHex(), set.variants.size());
+            }
+            assetBrowser.setVariantCounts(std::move(variantCounts));
+        }
+    }
+    timelineEditorWindow.setPreviewSource(
+        [&]() -> hbn::World& { return activeWorld(); },
+        [&]() -> hbn::asset::AssetService* { return previewAssetService; }, options.assetsRoot);
+    std::unordered_set<std::string> failedPreviewAudioClips;
+    bool previewAudioWasActive = false;
+    variantWindow.bindProject(projectLoaded ? &projectConfig : nullptr, projectConfig.projectFile);
+    variantWindow.bindRuntime(&variantCatalog, variantCatalogLoaded ? &variantService : nullptr);
+    if (assetImport != nullptr) {
+        assetImport->setReloadCallback(
+            [&previewAssetService, &previewAssets, &assetBrowser, &variantCatalog,
+             &variantCatalogLoaded, &variantCatalogPath, import = assetImport.get()](
+                const std::vector<std::string>& changedSources, std::string* error) {
+                if (previewAssetService == nullptr) {
+                    return true;
+                }
+                if (!previewAssetService->reloadManifest(error)) {
+                    return false;
+                }
+                if (variantCatalogLoaded && !variantCatalogPath.empty()) {
+                    if (!variantCatalog.reload(error)) {
+                        return false;
+                    }
+                    std::map<std::string, std::size_t> variantCounts;
+                    for (const hbn::asset::AssetVariantSet& set : variantCatalog.assets()) {
+                        variantCounts.emplace(set.logical.toHex(), set.variants.size());
+                    }
+                    assetBrowser.setVariantCounts(std::move(variantCounts));
+                }
+                return previewAssets.requestReloads(
+                    *previewAssetService, import->assetsForSources(changedSources), error);
+            });
     }
     if (!options.sandboxPluginPaths.empty()) {
         std::vector<std::string> allowedAssetRoots = options.sandboxAssetRoots;
@@ -5063,6 +6489,31 @@ int main(int argc, char** argv) {
                                          ? hbn::platform::ChildProcessSecurity::AppContainer
                                          : hbn::platform::ChildProcessSecurity::RestrictedToken;
             sandboxConfig.networkCapabilities = options.sandboxNetworkCapabilities;
+            sandboxConfig.logSink = [](const hbn::plugin::sandbox::SandboxLogEvent& event) {
+                const char* level = "info";
+                switch (event.level) {
+                case hbn::plugin::sandbox::SandboxLogLevel::Trace:
+                    level = "trace";
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Debug:
+                    level = "debug";
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Info:
+                    level = "info";
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Warn:
+                    level = "warn";
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Error:
+                    level = "error";
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Fatal:
+                    level = "fatal";
+                    break;
+                }
+                std::fprintf(stderr, "[sandbox:%s] %s: %s\n", level, event.category.c_str(),
+                             event.message.c_str());
+            };
             sandboxConfig.assetBridge.allowedRoots = allowedAssetRoots;
             if (sandboxAssets != nullptr) {
                 sandboxConfig.assetBridge.backend.load =
@@ -5237,6 +6688,23 @@ int main(int argc, char** argv) {
                        assetDependencyNodes.empty()
                            ? "dependencies: none"
                            : "dependencies: " + std::to_string(assetDependencyNodes.size()));
+            if (selected->address.ends_with(".animator.json")) {
+                std::ifstream file(selected->path, std::ios::binary);
+                const std::string text((std::istreambuf_iterator<char>(file)),
+                                       std::istreambuf_iterator<char>());
+                hbn::scene::AnimatorControllerAsset controller;
+                std::string parseError;
+                if (!text.empty() &&
+                    hbn::scene::parseAnimatorController(text, controller, &parseError)) {
+                    ui.setText("asset-status",
+                               status + " | animator: params=" +
+                                   std::to_string(controller.graph.parameters.size()) +
+                                   " layers=" + std::to_string(controller.graph.layers.size()) +
+                                   " clips=" + std::to_string(controller.clips.size()));
+                } else {
+                    ui.setText("asset-status", status + " | animator invalid: " + parseError);
+                }
+            }
 #if defined(HBN_HAS_VFX)
             if (selected->type == "VfxEffectAsset") {
                 hbn::vfx::VfxEffectDesc effect;
@@ -5328,6 +6796,55 @@ int main(int argc, char** argv) {
         }
         ui.setText("asset-status", "VFX Editor opened: " + item.address);
     };
+    const auto openAnimatorEditorAsset = [&](const hbn::editor::EditorAssetView& item) {
+        std::string error;
+        if (timelineFiles == nullptr ||
+            !animatorEditorWindow.openFile(item.path, *timelineFiles, &error)) {
+            ui.setText("asset-status", "Animator Editor failed: " + error);
+            return;
+        }
+        animatorEditorWindow.setVisible(true);
+        ui.setText("asset-status", "Animator Editor opened: " + item.address);
+    };
+    const auto openClipEditorAsset = [&](const hbn::editor::EditorAssetView& item) {
+        std::string error;
+        if (timelineFiles == nullptr ||
+            !clipEditorWindow.openFile(item.path, *timelineFiles, &error)) {
+            ui.setText("asset-status", "Clip Editor failed: " + error);
+            return;
+        }
+        clipEditorWindow.setVisible(true);
+        ui.setText("asset-status", "Clip Editor opened: " + item.address);
+    };
+    const auto openAvatarMaskEditorAsset = [&](const hbn::editor::EditorAssetView& item) {
+        std::string error;
+        if (timelineFiles == nullptr ||
+            !avatarMaskEditorWindow.openFile(item.path, *timelineFiles, &error)) {
+            ui.setText("asset-status", "Avatar Mask Editor failed: " + error);
+            return;
+        }
+        avatarMaskEditorWindow.setVisible(true);
+        ui.setText("asset-status", "Avatar Mask Editor opened: " + item.address);
+    };
+    const auto openTimelineEditorAsset = [&](const hbn::editor::EditorAssetView& item) {
+        std::string error;
+        if (timelineFiles == nullptr) {
+            ui.setText("asset-status", "Timeline Editor failed: file system unavailable");
+            return;
+        }
+        std::filesystem::path path(item.path);
+        std::error_code fsError;
+        if ((path.empty() || !std::filesystem::is_regular_file(path, fsError)) &&
+            !options.sourceRoot.empty()) {
+            path = std::filesystem::path(options.sourceRoot) / item.address;
+        }
+        if (!timelineEditorWindow.openFile(path.string(), *timelineFiles, &error)) {
+            ui.setText("asset-status", "Timeline Editor failed: " + error);
+            return;
+        }
+        timelineEditorWindow.setVisible(true);
+        ui.setText("asset-status", "Timeline Editor opened: " + item.address);
+    };
     const auto createDefaultSprite = [&](const hbn::editor::DefaultSpriteKind kind) {
         if (options.sourceRoot.empty()) {
             ui.setText("asset-status", "cannot create sprite: --source-root is not configured");
@@ -5378,6 +6895,36 @@ int main(int argc, char** argv) {
             openVfxEditorAsset(*selected);
         })) {
         std::fprintf(stderr, "editor VFX editor handler failed\n");
+    }
+    if (!ui.onClick("open-animator-editor", [&]() {
+            const auto selected = assetBrowser.selected();
+            if (!selected.has_value()) {
+                ui.setText("asset-status", "select an animator asset first");
+                return;
+            }
+            openAnimatorEditorAsset(*selected);
+        })) {
+        std::fprintf(stderr, "editor Animator editor handler failed\n");
+    }
+    if (!ui.onClick("open-clip-editor", [&]() {
+            const auto selected = assetBrowser.selected();
+            if (!selected.has_value()) {
+                ui.setText("asset-status", "select an animation clip first");
+                return;
+            }
+            openClipEditorAsset(*selected);
+        })) {
+        std::fprintf(stderr, "editor Clip editor handler failed\n");
+    }
+    if (!ui.onClick("open-avatar-mask-editor", [&]() {
+            const auto selected = assetBrowser.selected();
+            if (!selected.has_value()) {
+                ui.setText("asset-status", "select an avatar mask first");
+                return;
+            }
+            openAvatarMaskEditorAsset(*selected);
+        })) {
+        std::fprintf(stderr, "editor Avatar Mask editor handler failed\n");
     }
     if (!ui.onClick("apply-asset-filter", [&]() {
             assetBrowser.setFilter(ui.value("asset-filter"));
@@ -5583,6 +7130,66 @@ int main(int argc, char** argv) {
         ui.setValue("sprite-mask-front", std::to_string(spriteMaskSettings.frontRange));
         ui.setValue("sprite-mask-back", std::to_string(spriteMaskSettings.backRange));
         ui.setValue("sprite-mask-enabled", spriteMaskSettings.enabled ? "1" : "0");
+        hbn::editor::EditorPlanarLightSettings planarLight;
+        const bool hasPlanarLight = inspector.readPlanarLight(selected, planarLight);
+        ui.setValue("planar-present", hasPlanarLight && planarLight.present ? "1" : "0");
+        ui.setValue("planar-shape", std::to_string(static_cast<int>(planarLight.shape)));
+        ui.setValue("planar-color-r", formatFloat(planarLight.color.x));
+        ui.setValue("planar-color-g", formatFloat(planarLight.color.y));
+        ui.setValue("planar-color-b", formatFloat(planarLight.color.z));
+        ui.setValue("planar-color-a", formatFloat(planarLight.color.w));
+        ui.setValue("planar-intensity", formatFloat(planarLight.intensity));
+        ui.setValue("planar-falloff-intensity", formatFloat(planarLight.falloffIntensity));
+        ui.setValue("planar-falloff-distance", formatFloat(planarLight.falloffDistance));
+        ui.setValue("planar-inner-radius", formatFloat(planarLight.pointInnerRadius));
+        ui.setValue("planar-outer-radius", formatFloat(planarLight.pointOuterRadius));
+        ui.setValue("planar-inner-angle", formatFloat(planarLight.pointInnerAngle));
+        ui.setValue("planar-outer-angle", formatFloat(planarLight.pointOuterAngle));
+        ui.setValue("planar-shape-path", formatCollider2DPoints(planarLight.shapePath));
+        ui.setValue("planar-cookie",
+                    hasPlanarLight && planarLight.present ? planarLight.cookie.toHex() : "");
+        ui.setValue("planar-blend-style", std::to_string(planarLight.blendStyle));
+        ui.setValue("planar-light-order", std::to_string(planarLight.lightOrder));
+        ui.setValue("planar-overlap",
+                    std::to_string(static_cast<int>(planarLight.overlapOperation)));
+        ui.setValue("planar-normal-map", planarLight.useNormalMap ? "1" : "0");
+        ui.setValue("planar-normal-distance", formatFloat(planarLight.normalMapDistance));
+        ui.setValue("planar-shadows", planarLight.shadowsEnabled ? "1" : "0");
+        ui.setValue("planar-shadow-intensity", formatFloat(planarLight.shadowIntensity));
+        ui.setValue("planar-shadow-softness", formatFloat(planarLight.shadowSoftness));
+        ui.setValue("planar-shadow-softness-falloff",
+                    formatFloat(planarLight.shadowSoftnessFalloff));
+        ui.setValue("planar-volume", planarLight.volumetricEnabled ? "1" : "0");
+        ui.setValue("planar-volume-intensity", formatFloat(planarLight.volumeIntensity));
+        ui.setValue("planar-volume-shadows", planarLight.volumetricShadows ? "1" : "0");
+        ui.setValue("planar-shadow-volume-intensity",
+                    formatFloat(planarLight.shadowVolumeIntensity));
+        ui.setValue("planar-target-layers", integerListText(planarLight.targetSortingLayers));
+        ui.setValue("planar-light-layer", std::to_string(planarLight.lightLayerMask));
+        ui.setValue("planar-enabled", planarLight.enabled ? "1" : "0");
+        hbn::editor::EditorPlanarShadowCasterSettings planarCaster;
+        const bool hasPlanarCaster = inspector.readPlanarShadowCaster(selected, planarCaster);
+        ui.setValue("planar-caster-present", hasPlanarCaster && planarCaster.present ? "1" : "0");
+        ui.setValue("planar-caster-sprite",
+                    hasPlanarCaster && planarCaster.present ? planarCaster.sprite.toHex() : "");
+        ui.setValue("planar-caster-path", formatCollider2DPoints(planarCaster.shapePath));
+        ui.setValue("planar-caster-cutoff", formatFloat(planarCaster.alphaCutoff));
+        ui.setValue("planar-caster-casts", planarCaster.castsShadows ? "1" : "0");
+        ui.setValue("planar-caster-self", planarCaster.selfShadows ? "1" : "0");
+        ui.setValue("planar-caster-target-layers",
+                    integerListText(planarCaster.targetSortingLayers));
+        ui.setValue("planar-caster-light-layer", std::to_string(planarCaster.lightLayerMask));
+        ui.setValue("planar-caster-enabled", planarCaster.enabled ? "1" : "0");
+        hbn::editor::EditorPlanarStylesSettings planarStyles;
+        const bool hasPlanarStyles = inspector.readPlanarStyles(selected, planarStyles);
+        ui.setValue("planar-styles-present", hasPlanarStyles && planarStyles.present ? "1" : "0");
+        for (int index = 0; index < static_cast<int>(hbn::kMaxPlanarLightStyles); ++index) {
+            const auto& style = planarStyles.styles[static_cast<std::size_t>(index)];
+            const std::string prefix = "planar-style-" + std::to_string(index);
+            ui.setValue(prefix + "-enabled", style.enabled ? "1" : "0");
+            ui.setValue(prefix + "-blend", std::to_string(static_cast<int>(style.blendMode)));
+            ui.setValue(prefix + "-mask", std::to_string(static_cast<int>(style.maskChannel)));
+        }
         hbn::editor::EditorCameraSettings cameraSettings;
         const bool hasCamera = inspector.readCamera(selected, cameraSettings);
         ui.setValue("camera-present", hasCamera && cameraSettings.present ? "1" : "0");
@@ -5889,6 +7496,9 @@ int main(int argc, char** argv) {
         ui.setValue("rb2-fixed-rotation", hasBody2D && body2DSettings.present
                                               ? (body2DSettings.fixedRotation ? "1" : "0")
                                               : "0");
+        ui.setValue("rb2-continuous", hasBody2D && body2DSettings.present
+                                          ? (body2DSettings.continuous ? "1" : "0")
+                                          : "0");
         ui.setValue("rb2-enabled", hasBody2D && body2DSettings.present
                                        ? (body2DSettings.enabled ? "1" : "0")
                                        : "1");
@@ -6278,6 +7888,16 @@ int main(int argc, char** argv) {
         editorVfx.reset();
         previewAssets.clearSprites();
 #endif
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+        if (pieVegetation && pie.playWorld() != nullptr) {
+            pieVegetation->shutdown(*pie.playWorld());
+        }
+        pieVegetation.reset();
+        pieVegetationStatus.clear();
+#endif
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+        pieTerrainHeight.clear();
+#endif
 #if defined(HBN_EDITOR_HAS_STREAMING)
         if (pieStreaming && pie.playWorld() != nullptr) {
             (void)pieStreaming->unloadAll(*pie.playWorld());
@@ -6290,6 +7910,9 @@ int main(int argc, char** argv) {
         pieStreamingErrorReported = false;
         worldPartitionPanel.clearRuntimeState();
 #endif
+        if (serviceReady) {
+            service.setInputState(hbn::script::ScriptInputState{});
+        }
         pie.stop();
         piePhysics = nullptr;
 #if defined(HBN_HAS_PHYSICS2D)
@@ -6329,8 +7952,11 @@ int main(int argc, char** argv) {
             editorPlugins.suspendAll();
         }
         hbn::editor::EditorPieConfig pieConfig;
+        pieConfig.projectRoot = projectConfig.projectRoot;
         pieConfig.assetsRoot = options.assetsRoot;
+        pieConfig.scene = options.sceneFile;
         pieConfig.assets = previewAssetService;
+        pieConfig.input = pieInputReady ? &pieInput : nullptr;
         pieConfig.scripts = serviceReady ? &service : nullptr;
         pieConfig.headless = options.pieCycles > 0;
         pieConfig.realtime = !pieConfig.headless;
@@ -6346,6 +7972,9 @@ int main(int argc, char** argv) {
         piePhysics = pie.physics();
 #if defined(HBN_HAS_PHYSICS2D)
         piePhysics2D = pie.physics2D();
+        if (piePhysics2D != nullptr) {
+            piePhysics2D->setContinuousCollision(physics2DContinuous);
+        }
 #endif
         pieScripts = pie.scriptSystem();
         if (options.pluginsEnabled) {
@@ -6508,6 +8137,9 @@ int main(int argc, char** argv) {
         pieStreamingStatus.clear();
         worldStreamingControlStatus.clear();
         pieStreamingErrorReported = false;
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+        pieTerrainHeight.clear();
+#endif
         if (worldPartitionPanel.loaded() && !worldPartitionPanel.rows().empty()) {
             const auto& manifest = worldPartitionPanel.manifest();
             const auto& streaming = manifest.streaming;
@@ -6561,6 +8193,20 @@ int main(int argc, char** argv) {
                     packagedCells ? "PIE streaming packaged cells" : "PIE streaming local cells";
 #endif
             }
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+            const auto& terrainPartition = worldPartitionPanel.partition();
+            for (const hbn::streaming::WorldPartitionPanelRow& row : worldPartitionPanel.rows()) {
+                if (row.terrain.empty()) {
+                    continue;
+                }
+                std::string terrainError;
+                if (!hbn::terrain::loadTerrainHeightChunk(
+                        previewAssetService, packagedCells, worldSceneRoot(), row.terrain,
+                        terrainPartition.cellMin(row.coord), pieTerrainHeight, &terrainError)) {
+                    pieStreamingStatus = "PIE terrain unavailable: " + terrainError;
+                }
+            }
+#endif
         }
 #if defined(HBN_EDITOR_HAS_VEGETATION)
         pieVegetation.reset();
@@ -6571,10 +8217,23 @@ int main(int argc, char** argv) {
             vegetationConfig.densityWidth = 1024;
             vegetationConfig.densityHeight = 1024;
             vegetationConfig.render.maxVisibleInstances = 100'000;
+#if defined(HBN_HAS_HBG)
+            vegetationConfig.render.instancing = true;
+            vegetationConfig.render.lodFadeSeconds = 0.25f;
+            vegetationConfig.render.wind = true;
+#endif
             std::string vegetationError;
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+            hbn::vegetation::VegetationHeightSampler heightSampler = [&pieTerrainHeight](float x,
+                                                                                         float z) {
+                return pieTerrainHeight.sampleHeightWorld(hbn::Vec3{x, 0.0f, z});
+            };
+#else
+            hbn::vegetation::VegetationHeightSampler heightSampler;
+#endif
             if (pieVegetation->initialize(
                     *pie.playWorld(), *previewAssetService, previewAssets.registry, *pieStreaming,
-                    [](float, float) { return 0.0f; }, vegetationConfig, &vegetationError)) {
+                    std::move(heightSampler), vegetationConfig, &vegetationError)) {
                 pieVegetationStatus = "PIE vegetation ready";
             } else {
                 pieVegetationStatus = "PIE vegetation unavailable: " + vegetationError;
@@ -8829,6 +10488,166 @@ int main(int argc, char** argv) {
         })) {
         std::fprintf(stderr, "editor sprite mask handler failed\n");
     }
+    if (!ui.onClick("planar-from-cookie", [&]() {
+            const auto asset = assetBrowser.selected();
+            if (!asset.has_value() || asset->type != "SpriteAsset") {
+                ui.setText("inspector-message", "select a SpriteAsset in the asset browser first");
+                return;
+            }
+            ui.setValue("planar-cookie", asset->guid.toHex());
+            ui.setText("inspector-message", "planar cookie set from selected sprite");
+        })) {
+        std::fprintf(stderr, "editor planar cookie handler failed\n");
+    }
+    if (!ui.onClick("apply-planar-light", [&]() {
+            hbn::editor::EditorPlanarLightSettings light;
+            if (!parseBoolText(ui.value("planar-present"), light.present) ||
+                !parseBoolText(ui.value("planar-normal-map"), light.useNormalMap) ||
+                !parseBoolText(ui.value("planar-shadows"), light.shadowsEnabled) ||
+                !parseBoolText(ui.value("planar-volume"), light.volumetricEnabled) ||
+                !parseBoolText(ui.value("planar-volume-shadows"), light.volumetricShadows) ||
+                !parseBoolText(ui.value("planar-enabled"), light.enabled)) {
+                ui.setText("inspector-message", "planar light flags must be 0 or 1");
+                return;
+            }
+            int shape = 0;
+            int overlap = 0;
+            if (!parseIntegerText(ui.value("planar-shape"), shape) || shape < 0 || shape > 3 ||
+                !parseIntegerText(ui.value("planar-overlap"), overlap) || overlap < 0 ||
+                overlap > 1) {
+                ui.setText("inspector-message", "invalid planar light shape/overlap");
+                return;
+            }
+            light.shape = static_cast<hbn::PlanarLightShape>(shape);
+            light.overlapOperation = static_cast<hbn::PlanarLightOverlapOperation>(overlap);
+            if (!parseAssetGuid(ui.value("planar-cookie"), light.cookie) ||
+                !parseCollider2DPoints(ui.value("planar-shape-path"), light.shapePath) ||
+                light.shapePath.size() > hbn::kMaxPlanarShapePoints ||
+                !parseIntegerList(ui.value("planar-target-layers"), light.targetSortingLayers) ||
+                light.targetSortingLayers.size() > hbn::kMaxPlanarTargetSortingLayers) {
+                ui.setText("inspector-message", "invalid planar path/cookie/target layers");
+                return;
+            }
+            unsigned lightLayer = 0;
+            if (!parseFloat(ui.value("planar-color-r"), light.color.x) ||
+                !parseFloat(ui.value("planar-color-g"), light.color.y) ||
+                !parseFloat(ui.value("planar-color-b"), light.color.z) ||
+                !parseFloat(ui.value("planar-color-a"), light.color.w) ||
+                !parseFloat(ui.value("planar-intensity"), light.intensity) ||
+                !parseFloat(ui.value("planar-falloff-intensity"), light.falloffIntensity) ||
+                !parseFloat(ui.value("planar-falloff-distance"), light.falloffDistance) ||
+                !parseFloat(ui.value("planar-inner-radius"), light.pointInnerRadius) ||
+                !parseFloat(ui.value("planar-outer-radius"), light.pointOuterRadius) ||
+                !parseFloat(ui.value("planar-inner-angle"), light.pointInnerAngle) ||
+                !parseFloat(ui.value("planar-outer-angle"), light.pointOuterAngle) ||
+                !parseFloat(ui.value("planar-normal-distance"), light.normalMapDistance) ||
+                !parseFloat(ui.value("planar-shadow-intensity"), light.shadowIntensity) ||
+                !parseFloat(ui.value("planar-shadow-softness"), light.shadowSoftness) ||
+                !parseFloat(ui.value("planar-shadow-softness-falloff"),
+                            light.shadowSoftnessFalloff) ||
+                !parseFloat(ui.value("planar-volume-intensity"), light.volumeIntensity) ||
+                !parseFloat(ui.value("planar-shadow-volume-intensity"),
+                            light.shadowVolumeIntensity) ||
+                !parseIntegerText(ui.value("planar-blend-style"), light.blendStyle) ||
+                !parseIntegerText(ui.value("planar-light-order"), light.lightOrder) ||
+                !parseIntegerText(ui.value("planar-light-layer"), lightLayer) ||
+                lightLayer > 0xffffU) {
+                ui.setText("inspector-message", "invalid planar light numeric value");
+                return;
+            }
+            light.lightLayerMask = static_cast<std::uint16_t>(lightLayer);
+            const std::vector<std::byte> before = captureScene();
+            std::string planarError;
+            if (!inspector.applyPlanarLight(hierarchy.selected(), light, &planarError)) {
+                ui.setText("inspector-message", planarError);
+                return;
+            }
+            (void)pushSceneSnapshot(before);
+            panelsDirty = true;
+            syncEditorScene();
+            refreshStats();
+            ui.setText("inspector-message",
+                       light.present ? "PlanarLight updated" : "PlanarLight removed");
+            ui.setText("status", light.present ? "planar light updated" : "planar light removed");
+        })) {
+        std::fprintf(stderr, "editor planar light handler failed\n");
+    }
+    if (!ui.onClick("apply-planar-caster", [&]() {
+            hbn::editor::EditorPlanarShadowCasterSettings caster;
+            if (!parseBoolText(ui.value("planar-caster-present"), caster.present) ||
+                !parseBoolText(ui.value("planar-caster-casts"), caster.castsShadows) ||
+                !parseBoolText(ui.value("planar-caster-self"), caster.selfShadows) ||
+                !parseBoolText(ui.value("planar-caster-enabled"), caster.enabled)) {
+                ui.setText("inspector-message", "planar caster flags must be 0 or 1");
+                return;
+            }
+            unsigned lightLayer = 0;
+            if (!parseAssetGuid(ui.value("planar-caster-sprite"), caster.sprite) ||
+                !parseCollider2DPoints(ui.value("planar-caster-path"), caster.shapePath) ||
+                caster.shapePath.size() > hbn::kMaxPlanarShapePoints ||
+                !parseIntegerList(ui.value("planar-caster-target-layers"),
+                                  caster.targetSortingLayers) ||
+                caster.targetSortingLayers.size() > hbn::kMaxPlanarTargetSortingLayers ||
+                !parseFloat(ui.value("planar-caster-cutoff"), caster.alphaCutoff) ||
+                !parseIntegerText(ui.value("planar-caster-light-layer"), lightLayer) ||
+                lightLayer > 0xffffU) {
+                ui.setText("inspector-message", "invalid planar shadow caster value");
+                return;
+            }
+            caster.lightLayerMask = static_cast<std::uint16_t>(lightLayer);
+            const std::vector<std::byte> before = captureScene();
+            std::string casterError;
+            if (!inspector.applyPlanarShadowCaster(hierarchy.selected(), caster, &casterError)) {
+                ui.setText("inspector-message", casterError);
+                return;
+            }
+            (void)pushSceneSnapshot(before);
+            panelsDirty = true;
+            syncEditorScene();
+            refreshStats();
+            ui.setText("inspector-message", caster.present ? "PlanarShadowCaster updated"
+                                                           : "PlanarShadowCaster removed");
+        })) {
+        std::fprintf(stderr, "editor planar shadow caster handler failed\n");
+    }
+    if (!ui.onClick("apply-planar-styles", [&]() {
+            hbn::editor::EditorPlanarStylesSettings styles;
+            if (!parseBoolText(ui.value("planar-styles-present"), styles.present)) {
+                ui.setText("inspector-message", "planar styles present must be 0 or 1");
+                return;
+            }
+            for (int index = 0; index < static_cast<int>(hbn::kMaxPlanarLightStyles); ++index) {
+                const std::string prefix = "planar-style-" + std::to_string(index);
+                int blend = 0;
+                int mask = 0;
+                if (!parseBoolText(ui.value(prefix + "-enabled"),
+                                   styles.styles[static_cast<std::size_t>(index)].enabled) ||
+                    !parseIntegerText(ui.value(prefix + "-blend"), blend) || blend < 0 ||
+                    blend > 2 || !parseIntegerText(ui.value(prefix + "-mask"), mask) || mask < 0 ||
+                    mask > 8) {
+                    ui.setText("inspector-message", "invalid planar style value");
+                    return;
+                }
+                styles.styles[static_cast<std::size_t>(index)].blendMode =
+                    static_cast<hbn::PlanarLightBlendMode>(blend);
+                styles.styles[static_cast<std::size_t>(index)].maskChannel =
+                    static_cast<hbn::PlanarLightMaskChannel>(mask);
+            }
+            const std::vector<std::byte> before = captureScene();
+            std::string stylesError;
+            if (!inspector.applyPlanarStyles(hierarchy.selected(), styles, &stylesError)) {
+                ui.setText("inspector-message", stylesError);
+                return;
+            }
+            (void)pushSceneSnapshot(before);
+            panelsDirty = true;
+            syncEditorScene();
+            refreshStats();
+            ui.setText("inspector-message", styles.present ? "PlanarLightSettings updated"
+                                                           : "PlanarLightSettings removed");
+        })) {
+        std::fprintf(stderr, "editor planar styles handler failed\n");
+    }
     if (!ui.onClick("apply-camera", [&]() {
             hbn::editor::EditorCameraSettings cameraSettings;
             if (!parseBoolText(ui.value("camera-present"), cameraSettings.present)) {
@@ -9729,6 +11548,7 @@ int main(int argc, char** argv) {
             int motion = 0;
             if (!parseBoolText(ui.value("rb2-present"), bodySettings.present) ||
                 !parseBoolText(ui.value("rb2-fixed-rotation"), bodySettings.fixedRotation) ||
+                !parseBoolText(ui.value("rb2-continuous"), bodySettings.continuous) ||
                 !parseBoolText(ui.value("rb2-enabled"), bodySettings.enabled) ||
                 !parseIntegerText(ui.value("rb2-motion-type"), motion) || motion < 0 ||
                 motion > static_cast<int>(hbn::MotionType::Dynamic) ||
@@ -10525,6 +12345,13 @@ int main(int argc, char** argv) {
     float previousY = -1.0F;
     int frame = 0;
     hbn::profile::FrameProfiler editorProfiler;
+    if (const auto profileCvar = cvarRegistry.find("profile.enabled"); profileCvar.has_value()) {
+        editorProfiler.setEnabled(profileCvar->value == "true");
+    }
+    cvarRegistry.addListener("profile.enabled",
+                             [&editorProfiler](const hbn::diagnostics::CvarInfo& info) {
+                                 editorProfiler.setEnabled(info.value == "true");
+                             });
     hbn::profile::setActiveFrameProfiler(&editorProfiler);
     hbn::editor::EditorProfilerModel editorProfilerModel(&editorProfiler);
     hbn::editor::ProfilerWindow profilerWindow;
@@ -10571,6 +12398,100 @@ int main(int argc, char** argv) {
             viewportCamera.ray((mouseX - editorViewportX) / editorViewportWidth,
                                (mouseY - editorViewportY) / editorViewportHeight,
                                editorViewportWidth / editorViewportHeight, camera.yfov);
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+        const auto& terrainAsset = terrainEditor.asset();
+        const auto& terrainField = terrainEditor.heightfield();
+        const hbn::Vec3 terrainOrigin = terrainEditor.origin();
+        if (terrainField.resolution > 1 && terrainAsset.chunkSize > 0.0F &&
+            terrainField.heights.size() >=
+                static_cast<std::size_t>(terrainField.resolution) * terrainField.resolution) {
+            const float minX = terrainOrigin.x;
+            const float maxX = terrainOrigin.x + terrainAsset.chunkSize;
+            const float minZ = terrainOrigin.z;
+            const float maxZ = terrainOrigin.z + terrainAsset.chunkSize;
+            float nearDistance = 0.0F;
+            float farDistance = std::numeric_limits<float>::max();
+            bool intersects = true;
+            const auto slab = [&](const float origin, const float direction, const float low,
+                                  const float high) {
+                if (std::abs(direction) < 1.0e-6F) {
+                    intersects = intersects && origin >= low && origin <= high;
+                    return;
+                }
+                float first = (low - origin) / direction;
+                float second = (high - origin) / direction;
+                if (first > second) {
+                    std::swap(first, second);
+                }
+                nearDistance = std::max(nearDistance, first);
+                farDistance = std::min(farDistance, second);
+                intersects = intersects && nearDistance <= farDistance;
+            };
+            slab(ray.origin.x, ray.direction.x, minX, maxX);
+            slab(ray.origin.z, ray.direction.z, minZ, maxZ);
+            const auto sampleTerrain = [&](const float x, const float z, float& height) {
+                const float u = (x - terrainOrigin.x) / terrainAsset.chunkSize;
+                const float v = (z - terrainOrigin.z) / terrainAsset.chunkSize;
+                if (u < 0.0F || u > 1.0F || v < 0.0F || v > 1.0F) {
+                    return false;
+                }
+                height = terrainField.sample(u, v) * terrainAsset.heightScale;
+                return true;
+            };
+            const auto sampleRay = [&](const float distance, float& height) {
+                return sampleTerrain(ray.origin.x + ray.direction.x * distance,
+                                     ray.origin.z + ray.direction.z * distance, height);
+            };
+            if (intersects && farDistance > 0.0F) {
+                const float step = std::max(
+                    0.25F, terrainAsset.chunkSize /
+                               static_cast<float>(std::max(terrainField.resolution - 1, 1U)) *
+                               0.5F);
+                float previousDistance = std::max(nearDistance, 0.0F);
+                float previousHeight = 0.0F;
+                if (sampleRay(previousDistance, previousHeight)) {
+                    float previousDelta =
+                        ray.origin.y + ray.direction.y * previousDistance - previousHeight;
+                    if (previousDelta >= 0.0F) {
+                        for (float distance = previousDistance + step; distance <= farDistance;
+                             distance += step) {
+                            float height = 0.0F;
+                            if (!sampleRay(distance, height)) {
+                                break;
+                            }
+                            const float delta = ray.origin.y + ray.direction.y * distance - height;
+                            if (delta <= 0.0F) {
+                                float low = previousDistance;
+                                float high = distance;
+                                for (std::uint32_t iteration = 0; iteration < 12; ++iteration) {
+                                    const float middle = (low + high) * 0.5F;
+                                    float middleHeight = 0.0F;
+                                    if (!sampleRay(middle, middleHeight)) {
+                                        break;
+                                    }
+                                    const float middleDelta =
+                                        ray.origin.y + ray.direction.y * middle - middleHeight;
+                                    if (middleDelta > 0.0F) {
+                                        low = middle;
+                                    } else {
+                                        high = middle;
+                                    }
+                                }
+                                point = hbn::Vec3{ray.origin.x + ray.direction.x * high, 0.0F,
+                                                  ray.origin.z + ray.direction.z * high};
+                                float hitHeight = 0.0F;
+                                if (sampleTerrain(point.x, point.z, hitHeight)) {
+                                    point.y = hitHeight;
+                                }
+                                return true;
+                            }
+                            previousDistance = distance;
+                        }
+                    }
+                }
+            }
+        }
+#endif
         return hbn::editor::groundPlaneHit(ray, 0.0F, point);
     };
     const auto pickViewportCpu = [&](const float mouseX, const float mouseY) {
@@ -10986,7 +12907,7 @@ int main(int argc, char** argv) {
                 if (editorLanguageUsesCjk(hbn::editor::editorLanguage())) {
                     std::string fallbackError;
                     hbn::editor::setEditorLanguage("en", options.editorL10nPath, &fallbackError);
-                    glfwSetWindowTitle(window.glfwWindow(), tr("hobi_new editor"));
+                    glfwSetWindowTitle(window.glfwWindow(), editorWindowTitle.c_str());
                 }
                 startupLanguageUsable = false;
             }
@@ -11000,6 +12921,78 @@ int main(int argc, char** argv) {
         }
         debugUi.setDockingEnabled(false);
         debugUi.setVisible(false);
+        const auto setConsoleInput = [&](const std::string_view text) {
+            const std::size_t count = std::min(text.size(), consoleCommandInput.size() - 1);
+            consoleCommandInput.fill('\0');
+            std::copy_n(text.begin(), count, consoleCommandInput.begin());
+        };
+        const auto refreshAfterConsoleWrite = [&]() {
+            panelsDirty = true;
+            normalizeSelection();
+            syncEditorScene();
+            refreshStats();
+        };
+        const auto executeConsoleCommand = [&](const bool dryRun) {
+            const std::string line(consoleCommandInput.data());
+            std::string_view trimmed = line;
+            while (!trimmed.empty() &&
+                   std::isspace(static_cast<unsigned char>(trimmed.front())) != 0) {
+                trimmed.remove_prefix(1);
+            }
+            if (trimmed.empty()) {
+                return;
+            }
+            std::string_view token = trimmed;
+            const std::size_t space = token.find_first_of(" \t");
+            if (space != std::string_view::npos) {
+                token = token.substr(0, space);
+            }
+            if (dryRun && editorConsoleCommands.isWriteCommand(token)) {
+                consoleCommandStatus = "dry run: write command not executed";
+                ui.setText("status", consoleCommandStatus);
+                return;
+            }
+            const hbn::diagnostics::ConsoleResult result = consoleService.execute(line);
+            consoleCommandStatus =
+                result.ok ? (result.text.empty() ? std::string("ok") : result.text) : result.error;
+            if (result.ok) {
+                consoleCommandInput.fill('\0');
+                consoleHistoryIndex = -1;
+                if (editorConsoleCommands.isWriteCommand(token)) {
+                    refreshAfterConsoleWrite();
+                }
+            }
+            ui.setText("status", consoleCommandStatus);
+        };
+        const auto executeConsoleBatch = [&](const bool dryRun) {
+            const std::string input(consoleBatchInput.data());
+            hbn::editor::EditorConsoleBatchOptions options;
+            options.dryRun = dryRun;
+            options.continueOnError = consoleBatchContinueOnError;
+            const hbn::editor::EditorConsoleBatchResult result =
+                hbn::editor::runEditorConsoleBatch(input, consoleService, options);
+            if (result.lines.empty() && result.ok) {
+                consoleBatchStatus = "batch: no commands";
+            } else if (result.ok) {
+                consoleBatchStatus = "batch: applied " + std::to_string(result.applied);
+                if (result.skipped > 0) {
+                    consoleBatchStatus += ", skipped " + std::to_string(result.skipped);
+                }
+            } else {
+                consoleBatchStatus = "batch: applied " + std::to_string(result.applied);
+                if (result.skipped > 0) {
+                    consoleBatchStatus += ", skipped " + std::to_string(result.skipped);
+                }
+                consoleBatchStatus += ", failed at line " + std::to_string(result.failedLine);
+                if (!result.error.empty()) {
+                    consoleBatchStatus += ": " + result.error;
+                }
+            }
+            if (result.mutated) {
+                refreshAfterConsoleWrite();
+            }
+            ui.setText("status", consoleBatchStatus);
+        };
         debugUi.setEditorPanel([&]() {
             HBN_PROFILE_SCOPE("editor.ui", hbn::profile::ProfileCategory::Editor);
             const ImGuiWindowFlags toolbarFlags =
@@ -11085,7 +13078,28 @@ int main(int argc, char** argv) {
                     ImGui::MenuItem(tr("Inspector"), nullptr, &showInspectorWindow);
                     ImGui::MenuItem(tr("Profiler"), nullptr, &showProfilerWindow);
                     ImGui::MenuItem(tr("C# Tools"), nullptr, &showCSharpToolsWindow);
+                    if (ImGui::MenuItem(tr("Animator"), nullptr, animatorEditorWindow.visible())) {
+                        animatorEditorWindow.setVisible(!animatorEditorWindow.visible());
+                    }
+                    if (ImGui::MenuItem(tr("Clip"), nullptr, clipEditorWindow.visible())) {
+                        clipEditorWindow.setVisible(!clipEditorWindow.visible());
+                    }
+                    if (ImGui::MenuItem(tr("Avatar Mask"), nullptr,
+                                        avatarMaskEditorWindow.visible())) {
+                        avatarMaskEditorWindow.setVisible(!avatarMaskEditorWindow.visible());
+                    }
+#if defined(HBN_HAS_PHYSICS2D)
                     ImGui::MenuItem(tr("2D physics gizmos"), nullptr, &showPhysics2DGizmos);
+                    if (ImGui::MenuItem(tr("2D continuous collision"), nullptr,
+                                        &physics2DContinuous)) {
+                        if (piePhysics2D != nullptr) {
+                            piePhysics2D->setContinuousCollision(physics2DContinuous);
+                        }
+                    }
+#endif
+                    if (ImGui::MenuItem(tr("Debug Draw"), nullptr, &showDebugDraw)) {
+                        cvarRegistry.set("debugdraw.enabled", showDebugDraw ? "true" : "false");
+                    }
                     ImGui::MenuItem(tr("Renderer debug (F1)"), nullptr, false, false);
                     ImGui::Separator();
                     if (ImGui::MenuItem(tr("Reset layout"))) {
@@ -11115,8 +13129,26 @@ int main(int argc, char** argv) {
                         ui.invoke("watch-scripts");
                     }
                     ImGui::Separator();
+                    if (ImGui::MenuItem(tr("Capture GPU frame"), "Ctrl+F11", false,
+                                        device.initialized() && device.gpuCaptureAvailable())) {
+                        std::string captureError;
+                        captureGpuFrame(&captureError);
+                    }
+                    ImGui::Separator();
                     if (ImGui::MenuItem(tr("Sprite editor"))) {
                         ui.invoke("open-sprite-editor");
+                    }
+                    if (ImGui::MenuItem(tr("Timeline editor"))) {
+                        timelineEditorWindow.setVisible(true);
+                    }
+                    if (ImGui::MenuItem(tr("Animator editor"))) {
+                        animatorEditorWindow.setVisible(true);
+                    }
+                    if (ImGui::MenuItem(tr("Clip editor"))) {
+                        clipEditorWindow.setVisible(true);
+                    }
+                    if (ImGui::MenuItem(tr("Avatar Mask editor"))) {
+                        avatarMaskEditorWindow.setVisible(true);
                     }
                     if (ImGui::MenuItem(tr("Package"))) {
                         ui.invoke("package-game");
@@ -11164,6 +13196,11 @@ int main(int argc, char** argv) {
 #endif
                 ImGui::DockBuilderDockWindow("Panels", rightId);
                 ImGui::DockBuilderDockWindow("C# Tools", rightId);
+                ImGui::DockBuilderDockWindow(hbn::editor::trId("Animator", "Animator").c_str(),
+                                             rightId);
+                ImGui::DockBuilderDockWindow(hbn::editor::trId("Clip", "Clip").c_str(), rightId);
+                ImGui::DockBuilderDockWindow(hbn::editor::trId("Avatar Mask", "AvatarMask").c_str(),
+                                             rightId);
                 ImGui::DockBuilderDockWindow("Inspector", inspectorId);
                 ImGui::DockBuilderDockWindow("Profiler", inspectorId);
                 ImGui::DockBuilderFinish(dockspaceId);
@@ -11400,6 +13437,12 @@ int main(int argc, char** argv) {
                             editorButton(ui, "open-sprite-editor", "Sprite Editor");
                             ImGui::SameLine();
                             editorButton(ui, "open-vfx-editor", "VFX Editor");
+                            ImGui::SameLine();
+                            editorButton(ui, "open-animator-editor", "Animator Editor");
+                            ImGui::SameLine();
+                            editorButton(ui, "open-clip-editor", "Clip Editor");
+                            ImGui::SameLine();
+                            editorButton(ui, "open-avatar-mask-editor", "Avatar Mask Editor");
                             if (ImGui::BeginPopup("##create-sprite")) {
                                 for (const hbn::editor::DefaultSpriteKind kind :
                                      hbn::editor::defaultSpriteKinds()) {
@@ -11431,6 +13474,43 @@ int main(int argc, char** argv) {
                                     currentSheet = assetItems[index].sheet;
                                     ImGui::TextDisabled(tr("sheet: %s"), currentSheet.c_str());
                                 }
+                                const hbn::editor::EditorAssetView& assetItem = assetItems[index];
+                                ImU32 thumbnailColor = IM_COL32(96, 104, 116, 255);
+                                char thumbnailLetter = '?';
+                                if (assetItem.address.ends_with(".animator.json")) {
+                                    thumbnailColor = IM_COL32(92, 138, 214, 255);
+                                    thumbnailLetter = 'A';
+                                } else if (assetItem.address.ends_with(".ab") ||
+                                           assetItem.address.ends_with(".abh")) {
+                                    thumbnailColor = IM_COL32(148, 108, 206, 255);
+                                    thumbnailLetter = 'C';
+                                } else if (assetItem.address.ends_with(".hbnmask")) {
+                                    thumbnailColor = IM_COL32(86, 172, 132, 255);
+                                    thumbnailLetter = 'M';
+                                } else if (assetItem.address.ends_with(".timeline.json")) {
+                                    thumbnailColor = IM_COL32(206, 164, 74, 255);
+                                    thumbnailLetter = 'T';
+                                } else if (assetItem.type == "TextureAsset") {
+                                    thumbnailColor = IM_COL32(74, 156, 186, 255);
+                                    thumbnailLetter = 'X';
+                                } else if (assetItem.type == "VfxEffectAsset") {
+                                    thumbnailColor = IM_COL32(206, 106, 86, 255);
+                                    thumbnailLetter = 'V';
+                                } else if (assetItem.type == "PrefabAsset") {
+                                    thumbnailColor = IM_COL32(174, 128, 82, 255);
+                                    thumbnailLetter = 'P';
+                                }
+                                ImGui::Dummy(ImVec2(18.0F, 18.0F));
+                                const ImVec2 thumbnailMin = ImGui::GetItemRectMin();
+                                const ImVec2 thumbnailMax = ImGui::GetItemRectMax();
+                                ImDrawList* thumbnailDraw = ImGui::GetWindowDrawList();
+                                thumbnailDraw->AddRectFilled(thumbnailMin, thumbnailMax, thumbnailColor,
+                                                             3.0F);
+                                const char thumbnailText[2] = {thumbnailLetter, '\0'};
+                                thumbnailDraw->AddText(
+                                    ImVec2(thumbnailMin.x + 5.0F, thumbnailMin.y + 2.0F),
+                                    IM_COL32(245, 245, 245, 255), thumbnailText);
+                                ImGui::SameLine();
                                 const std::string label =
                                     "[" + assetItems[index].type + "] " + assetItems[index].address;
                                 if (ImGui::Selectable(label.c_str(),
@@ -11446,15 +13526,40 @@ int main(int argc, char** argv) {
                                     !assetItems[index].sheet.empty();
                                 const bool canOpenVfxEditor =
                                     assetItems[index].type == "VfxEffectAsset";
-                                if (canOpenSpriteEditor && ImGui::IsItemHovered() &&
-                                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                                const bool canOpenAnimatorEditor =
+                                    assetItems[index].address.ends_with(".animator.json");
+                                const bool canOpenClipEditor =
+                                    assetItems[index].address.ends_with(".ab") ||
+                                    assetItems[index].address.ends_with(".abh");
+                                const bool canOpenAvatarMaskEditor =
+                                    assetItems[index].address.ends_with(".hbnmask");
+                                const bool canOpenTimelineEditor =
+                                    assetItems[index].type == "TimelineAsset" ||
+                                    assetItems[index].address.ends_with(".timeline.json");
+                                const bool doubleClicked =
+                                    ImGui::IsItemHovered() &&
+                                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                                if (canOpenSpriteEditor && doubleClicked) {
                                     openSpriteEditorAsset(assetItems[index]);
                                 }
-                                if (canOpenVfxEditor && ImGui::IsItemHovered() &&
-                                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                                if (canOpenVfxEditor && doubleClicked) {
                                     openVfxEditorAsset(assetItems[index]);
                                 }
-                                if ((canOpenSpriteEditor || canOpenVfxEditor) &&
+                                if (canOpenAnimatorEditor && doubleClicked) {
+                                    openAnimatorEditorAsset(assetItems[index]);
+                                }
+                                if (canOpenClipEditor && doubleClicked) {
+                                    openClipEditorAsset(assetItems[index]);
+                                }
+                                if (canOpenAvatarMaskEditor && doubleClicked) {
+                                    openAvatarMaskEditorAsset(assetItems[index]);
+                                }
+                                if (canOpenTimelineEditor && doubleClicked) {
+                                    openTimelineEditorAsset(assetItems[index]);
+                                }
+                                if ((canOpenSpriteEditor || canOpenVfxEditor ||
+                                     canOpenAnimatorEditor || canOpenClipEditor ||
+                                     canOpenAvatarMaskEditor || canOpenTimelineEditor) &&
                                     ImGui::BeginPopupContextItem()) {
                                     if (canOpenSpriteEditor &&
                                         ImGui::MenuItem(tr("Open Sprite Editor"))) {
@@ -11463,6 +13568,22 @@ int main(int argc, char** argv) {
                                     if (canOpenVfxEditor &&
                                         ImGui::MenuItem(tr("Open VFX Editor"))) {
                                         openVfxEditorAsset(assetItems[index]);
+                                    }
+                                    if (canOpenAnimatorEditor &&
+                                        ImGui::MenuItem(tr("Open Animator Editor"))) {
+                                        openAnimatorEditorAsset(assetItems[index]);
+                                    }
+                                    if (canOpenClipEditor &&
+                                        ImGui::MenuItem(tr("Open Clip Editor"))) {
+                                        openClipEditorAsset(assetItems[index]);
+                                    }
+                                    if (canOpenAvatarMaskEditor &&
+                                        ImGui::MenuItem(tr("Open Avatar Mask Editor"))) {
+                                        openAvatarMaskEditorAsset(assetItems[index]);
+                                    }
+                                    if (canOpenTimelineEditor &&
+                                        ImGui::MenuItem(tr("Open Timeline Editor"))) {
+                                        openTimelineEditorAsset(assetItems[index]);
                                     }
                                     ImGui::EndPopup();
                                 }
@@ -11489,11 +13610,156 @@ int main(int argc, char** argv) {
                             ImGui::EndChild();
                             ImGui::EndTabItem();
                         }
+                        if (ImGui::BeginTabItem(trId("Import", "Import").c_str())) {
+                            if (assetImport != nullptr) {
+                                assetImportWindow.draw(*assetImport);
+                            } else {
+                                ImGui::TextDisabled(
+                                    "%s", tr("Open a project with --project or set --source-root "
+                                             "and --assets-root."));
+                            }
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem(trId("Variants", "Variants").c_str())) {
+                            variantWindow.drawContent();
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem(trId("Material", "Material").c_str())) {
+                            materialEditorWindow.drawContent();
+                            ImGui::EndTabItem();
+                        }
                         if (ImGui::BeginTabItem(trId("Localization", "Localization").c_str())) {
                             drawLocalizationPanel(localizationProject, localizationPanelState,
                                                   localizationPanelConfig);
                             ImGui::EndTabItem();
                         }
+                        if (ImGui::BeginTabItem(trId("Input", "Input").c_str())) {
+                            if (selectedInputAction.empty() && !inputPanel.actions().empty()) {
+                                selectedInputAction = inputPanel.actions().front().name;
+                            }
+                            if (inputPanel.captureActive()) {
+                                std::optional<std::string> capturedPath;
+                                for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key) {
+                                    if (glfwGetKey(window.glfwWindow(), key) != GLFW_PRESS) {
+                                        continue;
+                                    }
+                                    capturedPath = editorInputPathForGlfwKey(key);
+                                    if (capturedPath.has_value()) {
+                                        break;
+                                    }
+                                }
+                                if (!capturedPath.has_value() && inputCaptureMouseDelay == 0 &&
+                                    !ImGui::GetIO().WantCaptureMouse) {
+                                    if (input.mouseDown[0]) {
+                                        capturedPath = "<Mouse>/leftButton";
+                                    } else if (input.mouseDown[1]) {
+                                        capturedPath = "<Mouse>/rightButton";
+                                    }
+                                }
+                                if (capturedPath.has_value()) {
+                                    std::string captureError;
+                                    if (!inputPanel.applyCapturedPath(*capturedPath,
+                                                                      &captureError)) {
+                                        inputPanelMessage = "Input capture failed: " + captureError;
+                                    } else {
+                                        inputPanelMessage.clear();
+                                        inputCaptureMouseDelay = 0;
+                                    }
+                                } else if (inputCaptureMouseDelay > 0) {
+                                    --inputCaptureMouseDelay;
+                                }
+                            }
+                            if (ImGui::Button(tr("Reload"))) {
+                                std::string reloadError;
+                                if (!inputPanel.reload(&reloadError)) {
+                                    inputPanelMessage = "Input reload failed: " + reloadError;
+                                } else {
+                                    inputPanelMessage.clear();
+                                }
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button(tr("Save"))) {
+                                std::string saveError;
+                                if (!inputPanel.save(&saveError)) {
+                                    inputPanelMessage = "Input save failed: " + saveError;
+                                } else {
+                                    inputPanelMessage.clear();
+                                }
+                            }
+                            if (inputPanel.captureActive()) {
+                                ImGui::SameLine();
+                                if (ImGui::Button(tr("Cancel"))) {
+                                    inputPanel.cancelCapture();
+                                    inputPanelMessage.clear();
+                                    inputCaptureMouseDelay = 0;
+                                }
+                            }
+                            ImGui::TextDisabled("%s: %s", tr("Asset"),
+                                                inputPanel.assetPath().empty()
+                                                    ? "builtin"
+                                                    : inputPanel.assetPath().c_str());
+                            ImGui::TextDisabled("%s: %s", tr("Overrides"),
+                                                inputPanel.overridesPath().c_str());
+                            ImGui::TextDisabled("%s: %s", tr("Status"),
+                                                inputPanel.status().c_str());
+                            if (!inputPanelMessage.empty()) {
+                                ImGui::TextWrapped("%s", inputPanelMessage.c_str());
+                            }
+                            if (inputPanel.captureActive()) {
+                                ImGui::TextColored(ImVec4(1.0F, 0.75F, 0.25F, 1.0F), "%s",
+                                                   tr("Press a key for this binding."));
+                            }
+                            ImGui::Separator();
+                            if (ImGui::BeginChild("##input-actions", ImVec2(220.0F, 0.0F), true)) {
+                                ImGui::TextUnformatted(tr("Actions"));
+                                for (std::size_t index = 0; index < inputPanel.actions().size();
+                                     ++index) {
+                                    const auto& action = inputPanel.actions()[index];
+                                    ImGui::PushID(static_cast<int>(index));
+                                    const std::string label = action.name + " (" +
+                                                              std::to_string(action.bindingCount) +
+                                                              ")";
+                                    if (ImGui::Selectable(label.c_str(),
+                                                          selectedInputAction == action.name)) {
+                                        selectedInputAction = action.name;
+                                    }
+                                    ImGui::PopID();
+                                }
+                            }
+                            ImGui::EndChild();
+                            ImGui::SameLine();
+                            if (ImGui::BeginChild("##input-bindings", ImVec2(0.0F, 0.0F), true)) {
+                                ImGui::TextUnformatted(tr("Bindings"));
+                                const auto bindings = inputPanel.bindings(selectedInputAction);
+                                for (const auto& binding : bindings) {
+                                    ImGui::PushID(binding.id.c_str());
+                                    ImGui::TextWrapped("%s", binding.path.c_str());
+                                    if (binding.path != binding.defaultPath) {
+                                        ImGui::SameLine();
+                                        ImGui::TextDisabled("override");
+                                    }
+                                    if (ImGui::Button(tr("Rebind"))) {
+                                        inputPanel.beginCapture(selectedInputAction, binding.id);
+                                        inputCaptureMouseDelay = 2;
+                                        inputPanelMessage.clear();
+                                    }
+                                    ImGui::SameLine();
+                                    if (ImGui::Button(tr("Reset"))) {
+                                        std::string resetError;
+                                        if (!inputPanel.resetBinding(binding.action, binding.id,
+                                                                     &resetError)) {
+                                            inputPanelMessage = "Input reset failed: " + resetError;
+                                        } else {
+                                            inputPanelMessage.clear();
+                                        }
+                                    }
+                                    ImGui::PopID();
+                                }
+                            }
+                            ImGui::EndChild();
+                            ImGui::EndTabItem();
+                        }
+
                         if (ImGui::BeginTabItem(trId("Plugins", "Plugins").c_str())) {
                             pluginPanel.refresh();
                             ImGui::Text(tr("Mode: %s"),
@@ -11607,9 +13873,158 @@ int main(int argc, char** argv) {
                                         previewEntityIds.size(), scene.objects.size(),
                                         scene.meshes.size());
                             ImGui::Separator();
-                            ImGui::BeginChild("##log", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
-                            ImGui::TextUnformatted(ui.text("log").c_str());
+                            if (ImGui::Button(tr("Clear"))) {
+                                console.clear();
+                                consoleService.clearEntries();
+                                consoleCommandStatus.clear();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button(tr("Clear history"))) {
+                                consoleService.clearHistory();
+                                consoleHistoryIndex = -1;
+                            }
+                            ImGui::SameLine();
+                            ImGui::SetNextItemWidth(220.0F);
+                            ImGui::InputTextWithHint("##console-filter", tr("Filter"),
+                                                     consoleFilterInput.data(),
+                                                     consoleFilterInput.size());
+
+                            const float consoleCommandBarHeight =
+                                ImGui::GetFrameHeightWithSpacing() * 3.5F;
+                            ImGui::BeginChild("##log", ImVec2(0.0F, -consoleCommandBarHeight),
+                                              ImGuiChildFlags_Borders);
+                            const std::string_view consoleFilter(consoleFilterInput.data());
+                            const auto matchesConsoleFilter = [&](const std::string_view text) {
+                                return consoleFilter.empty() ||
+                                       text.find(consoleFilter) != std::string_view::npos;
+                            };
+                            for (const hbn::editor::EditorLogEntry& entry : console.entries()) {
+                                if (!matchesConsoleFilter(entry.text)) {
+                                    continue;
+                                }
+                                ImVec4 color(0.82F, 0.82F, 0.82F, 1.0F);
+                                std::string line;
+                                if (entry.severity == hbn::editor::EditorLogSeverity::Error) {
+                                    color = ImVec4(0.95F, 0.35F, 0.35F, 1.0F);
+                                    line = "[error] ";
+                                } else if (entry.severity ==
+                                           hbn::editor::EditorLogSeverity::Warning) {
+                                    color = ImVec4(0.95F, 0.78F, 0.30F, 1.0F);
+                                    line = "[warn] ";
+                                }
+                                line += entry.text;
+                                ImGui::TextColored(color, "%s", line.c_str());
+                            }
+                            for (const hbn::diagnostics::ConsoleEntry& entry :
+                                 consoleService.entriesSince(0)) {
+                                if (!matchesConsoleFilter(entry.text)) {
+                                    continue;
+                                }
+                                ImVec4 color(0.82F, 0.82F, 0.82F, 1.0F);
+                                if (entry.kind == hbn::diagnostics::ConsoleEntryKind::Input) {
+                                    color = ImVec4(0.45F, 0.75F, 1.0F, 1.0F);
+                                } else if (entry.kind ==
+                                               hbn::diagnostics::ConsoleEntryKind::Error ||
+                                           entry.level == hbn::LogLevel::Error ||
+                                           entry.level == hbn::LogLevel::Fatal) {
+                                    color = ImVec4(0.95F, 0.35F, 0.35F, 1.0F);
+                                } else if (entry.level == hbn::LogLevel::Warn) {
+                                    color = ImVec4(0.95F, 0.78F, 0.30F, 1.0F);
+                                }
+                                ImGui::TextColored(color, "%s", entry.text.c_str());
+                            }
                             ImGui::EndChild();
+
+                            ImGui::SetNextItemWidth(-150.0F);
+                            const bool consoleSubmitted = ImGui::InputTextWithHint(
+                                "##console-command", tr("Command"), consoleCommandInput.data(),
+                                consoleCommandInput.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+                            if (ImGui::IsItemActive()) {
+                                const std::vector<std::string> consoleHistory =
+                                    consoleService.history();
+                                if (!consoleHistory.empty() &&
+                                    ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+                                    if (consoleHistoryIndex < 0) {
+                                        consoleHistoryIndex =
+                                            static_cast<int>(consoleHistory.size()) - 1;
+                                    } else if (consoleHistoryIndex > 0) {
+                                        --consoleHistoryIndex;
+                                    }
+                                    setConsoleInput(consoleHistory[static_cast<std::size_t>(
+                                        consoleHistoryIndex)]);
+                                } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+                                    if (consoleHistoryIndex >= 0 &&
+                                        consoleHistoryIndex + 1 <
+                                            static_cast<int>(consoleHistory.size())) {
+                                        ++consoleHistoryIndex;
+                                        setConsoleInput(consoleHistory[static_cast<std::size_t>(
+                                            consoleHistoryIndex)]);
+                                    } else {
+                                        consoleHistoryIndex = -1;
+                                        setConsoleInput({});
+                                    }
+                                } else if (ImGui::IsKeyPressed(ImGuiKey_Tab)) {
+                                    const std::string prefix(consoleCommandInput.data());
+                                    const std::vector<hbn::diagnostics::ConsoleCommandDesc>
+                                        completions = consoleService.commands(prefix);
+                                    if (!completions.empty()) {
+                                        setConsoleInput(completions.front().name + " ");
+                                    }
+                                }
+                                if (ImGui::IsItemEdited()) {
+                                    consoleHistoryIndex = -1;
+                                }
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button(tr("Run"))) {
+                                executeConsoleCommand(false);
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button(tr("Dry run"))) {
+                                executeConsoleCommand(true);
+                            }
+                            ImGui::SameLine();
+                            const std::string batchPopupTitle =
+                                std::string(tr("Batch JSONL")) + "##console-batch-popup";
+                            if (ImGui::Button(tr("Run batch"))) {
+                                ImGui::OpenPopup(batchPopupTitle.c_str());
+                            }
+                            if (consoleSubmitted) {
+                                executeConsoleCommand(false);
+                            }
+                            if (!consoleCommandStatus.empty()) {
+                                ImGui::TextWrapped("%s", consoleCommandStatus.c_str());
+                            }
+                            if (ImGui::BeginPopupModal(batchPopupTitle.c_str(), nullptr,
+                                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+                                ImGui::TextUnformatted(tr("One JSON object per line."));
+                                ImGui::SetNextItemWidth(720.0F);
+                                ImGui::InputTextMultiline(
+                                    "##console-batch-input", consoleBatchInput.data(),
+                                    consoleBatchInput.size(), ImVec2(720.0F, 220.0F));
+                                ImGui::Checkbox(tr("Continue on error"),
+                                                &consoleBatchContinueOnError);
+                                if (ImGui::Button(tr("Run batch"))) {
+                                    executeConsoleBatch(false);
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::Button(tr("Dry run batch"))) {
+                                    executeConsoleBatch(true);
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::Button(tr("Clear batch"))) {
+                                    consoleBatchInput.fill('\0');
+                                    consoleBatchStatus.clear();
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::Button(tr("Close"))) {
+                                    ImGui::CloseCurrentPopup();
+                                }
+                                if (!consoleBatchStatus.empty()) {
+                                    ImGui::TextWrapped("%s", consoleBatchStatus.c_str());
+                                }
+                                ImGui::EndPopup();
+                            }
                             ImGui::EndTabItem();
                         }
 #if defined(HBN_EDITOR_HAS_STREAMING)
@@ -11742,6 +14157,13 @@ int main(int argc, char** argv) {
                             ImGui::InputFloat("hardness", &brush.hardness);
                             ImGui::InputFloat("density", &brush.density);
                             vegetationDensityEditor.setBrush(brush);
+                            ImGui::Checkbox("viewport paint", &vegetationViewportPaint);
+                            ImGui::SameLine();
+                            ImGui::Checkbox("erase", &vegetationViewportErase);
+                            ImGui::InputFloat("world origin x", &vegetationDensityOriginX);
+                            ImGui::InputFloat("world origin z", &vegetationDensityOriginZ);
+                            ImGui::InputFloat("world extent", &vegetationDensityExtent);
+                            ImGui::TextDisabled("left-drag in viewport to edit density");
                             ImGui::InputFloat("u", &vegetationPaintU);
                             ImGui::InputFloat("v", &vegetationPaintV);
                             if (ImGui::Button("Paint")) {
@@ -11790,6 +14212,288 @@ int main(int argc, char** argv) {
                             }
                             if (!pieVegetationStatus.empty()) {
                                 ImGui::TextWrapped("%s", pieVegetationStatus.c_str());
+                            }
+#endif
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+                            ImGui::Separator();
+                            ImGui::TextUnformatted("Terrain Editor");
+                            ImGui::InputText("##terrain-editor-path", terrainEditorPath.data(),
+                                             terrainEditorPath.size());
+                            if (ImGui::Button("Load terrain")) {
+                                std::string terrainError;
+                                if (terrainEditor.load(terrainEditorPath.data(), hbn::Vec3{},
+                                                       &terrainError)) {
+                                    terrainEditorStatus = "terrain loaded";
+                                } else {
+                                    terrainEditorStatus = terrainError;
+                                }
+                            }
+                            hbn::terrain::TerrainBrushSettings terrainBrush = terrainEditor.brush();
+                            const char* terrainModes[] = {"Raise",   "Lower", "Smooth",
+                                                          "Flatten", "Slope", "Splat"};
+                            int terrainMode = static_cast<int>(terrainBrush.mode);
+                            if (ImGui::Combo("terrain mode", &terrainMode, terrainModes,
+                                             IM_ARRAYSIZE(terrainModes))) {
+                                terrainBrush.mode =
+                                    static_cast<hbn::terrain::TerrainBrushMode>(terrainMode);
+                            }
+                            ImGui::InputFloat("radius", &terrainBrush.radius);
+                            ImGui::InputFloat("strength", &terrainBrush.strength);
+                            ImGui::InputFloat("hardness", &terrainBrush.hardness);
+                            ImGui::InputFloat("target height", &terrainBrush.targetHeight);
+                            ImGui::InputFloat("slope angle", &terrainBrush.slopeAngleDegrees);
+                            ImGui::InputFloat("slope direction",
+                                              &terrainBrush.slopeDirectionRadians);
+                            int terrainLayer = static_cast<int>(terrainBrush.layer);
+                            if (ImGui::InputInt("splat layer", &terrainLayer)) {
+                                terrainBrush.layer =
+                                    static_cast<std::uint8_t>(std::clamp(terrainLayer, 0, 3));
+                            }
+                            terrainEditor.setBrush(terrainBrush);
+                            ImGui::InputFloat("paint x", &terrainPaintX);
+                            ImGui::InputFloat("paint z", &terrainPaintZ);
+                            if (ImGui::Button("Paint terrain")) {
+                                terrainEditor.beginStroke();
+                                (void)terrainEditor.paint(terrainPaintX, terrainPaintZ);
+                                terrainEditor.endStroke();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Undo terrain")) {
+                                (void)terrainEditor.undo();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Redo terrain")) {
+                                (void)terrainEditor.redo();
+                            }
+                            ImGui::Checkbox("viewport paint", &terrainViewportPaint);
+                            const auto& terrainStats = terrainEditor.stats();
+                            ImGui::Text("dirty %d  %ux%u  strokes %zu  redo %zu",
+                                        terrainStats.dirty ? 1 : 0, terrainStats.width,
+                                        terrainStats.height, terrainStats.strokes,
+                                        terrainStats.redoStrokes);
+                            ImGui::InputText("##terrain-editor-save", terrainEditorSavePath.data(),
+                                             terrainEditorSavePath.size());
+                            ImGui::SameLine();
+                            if (ImGui::Button("Save terrain")) {
+                                std::string terrainError;
+                                if (terrainEditorSavePath[0] == '\0') {
+                                    terrainEditorStatus = "save path is empty";
+                                } else if (terrainEditor.save(terrainEditorSavePath.data(),
+                                                              &terrainError)) {
+                                    terrainEditorStatus = "terrain saved";
+                                } else {
+                                    terrainEditorStatus = terrainError;
+                                }
+                            }
+                            if (!terrainEditorStatus.empty()) {
+                                ImGui::TextWrapped("%s", terrainEditorStatus.c_str());
+                            }
+#endif
+                            ImGui::Separator();
+                            ImGui::TextUnformatted("HLOD Bake");
+                            if (hlodBakePanel.poll()) {
+                                const auto& result = hlodBakePanel.lastResult();
+                                hlodBakeStatus = result.success
+                                                     ? "baked " + std::to_string(result.entities) +
+                                                           " entities / " +
+                                                           std::to_string(result.cells) + " cells"
+                                                     : result.error;
+                            }
+                            editorField(ui, "hlod-bake-tool", "world bake", 260.0F);
+                            editorField(ui, "hlod-bake-scene", "scene", 260.0F);
+                            editorField(ui, "hlod-bake-output", "output", 260.0F);
+                            editorField(ui, "hlod-bake-name", "name", 120.0F);
+                            editorField(ui, "hlod-bake-grid-x", "grid x", 70.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "hlod-bake-grid-z", "grid z", 70.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "hlod-bake-cell-size", "cell size", 90.0F);
+                            editorField(ui, "hlod-bake-mesh-dir", "hlod mesh dir", 260.0F);
+                            bool hlodBakeEnabled = hlodBakePanel.config().bakeHlod;
+                            if (ImGui::Checkbox("bake hlod", &hlodBakeEnabled)) {
+                                hlodBakePanel.config().bakeHlod = hlodBakeEnabled;
+                            }
+                            if (hlodBakePanel.running()) {
+                                ImGui::TextUnformatted("baking...");
+                                ImGui::ProgressBar(0.0F, ImVec2(-1.0F, 0.0F));
+                            } else {
+                                ImGui::ProgressBar(1.0F, ImVec2(-1.0F, 0.0F));
+                            }
+                            if (ImGui::Button("Bake HLOD")) {
+                                auto& config = hlodBakePanel.config();
+                                config.worldBakePath = ui.value("hlod-bake-tool");
+                                config.scenePath = ui.value("hlod-bake-scene");
+                                config.outputDirectory = ui.value("hlod-bake-output");
+                                config.name = ui.value("hlod-bake-name");
+                                config.hlodMeshDir = ui.value("hlod-bake-mesh-dir");
+                                if (std::uint32_t gridX = 0;
+                                    parseIntegerText(ui.value("hlod-bake-grid-x"), gridX)) {
+                                    config.gridX = gridX;
+                                }
+                                if (std::uint32_t gridZ = 0;
+                                    parseIntegerText(ui.value("hlod-bake-grid-z"), gridZ)) {
+                                    config.gridZ = gridZ;
+                                }
+                                if (float cellSize = 0.0F;
+                                    parseFloat(ui.value("hlod-bake-cell-size"), cellSize)) {
+                                    config.cellSize = cellSize;
+                                }
+                                std::string bakeError;
+                                if (!hlodBakePanel.start(&bakeError)) {
+                                    hlodBakeStatus = bakeError;
+                                }
+                            }
+                            if (!hlodBakeStatus.empty()) {
+                                ImGui::TextWrapped("%s", hlodBakeStatus.c_str());
+                            }
+#if defined(HBN_EDITOR_HAS_WATER)
+                            ImGui::Separator();
+                            ImGui::TextUnformatted("Water Editor");
+                            editorField(ui, "water-panel-path", "water sidecar", 260.0F);
+                            if (ImGui::Button("Load water")) {
+                                std::string waterError;
+                                const std::string path = ui.value("water-panel-path");
+                                if (path.empty()) {
+                                    waterStatus = "water path is empty";
+                                } else if (waterPanel.load(path, &waterError)) {
+                                    ui.setValue("water-save-path", path);
+                                    waterStatus = "water loaded";
+                                } else {
+                                    waterStatus = waterError;
+                                }
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("New water")) {
+                                waterPanel.create("Water");
+                                ui.setValue("water-save-path", "");
+                                waterStatus = "new water asset";
+                            }
+                            editorField(ui, "water-save-path", "save path", 260.0F);
+                            ImGui::SameLine();
+                            if (ImGui::Button("Save water")) {
+                                std::string waterError;
+                                const std::string path = ui.value("water-save-path");
+                                if (path.empty()) {
+                                    waterStatus = "save path is empty";
+                                } else if (waterPanel.save(path, &waterError)) {
+                                    waterStatus = "water saved";
+                                } else {
+                                    waterStatus = waterError;
+                                }
+                            }
+                            ImGui::Checkbox("preview volumes", &waterViewportPreview);
+                            ImGui::SameLine();
+                            ImGui::Checkbox("edit volumes (Alt+drag)", &waterViewportEdit);
+                            ImGui::SameLine();
+                            ImGui::Checkbox("create volume (Ctrl+drag)", &waterViewportCreate);
+                            ImGui::SameLine();
+                            ImGui::Checkbox("snap surface to terrain", &waterTerrainSnap);
+                            ImGui::Text("volumes %zu  dirty %d", waterPanel.volumeCount(),
+                                        waterPanel.dirty() ? 1 : 0);
+                            if (waterPanel.volumeCount() > 0) {
+                                std::vector<const char*> volumeNames;
+                                volumeNames.reserve(waterPanel.volumeCount());
+                                for (const hbn::water::WaterVolume& volume :
+                                     waterPanel.asset().volumes) {
+                                    volumeNames.push_back(volume.name.c_str());
+                                }
+                                int selectedVolume = static_cast<int>(waterPanel.selected());
+                                if (ImGui::Combo("water volume", &selectedVolume,
+                                                 volumeNames.data(),
+                                                 static_cast<int>(volumeNames.size()))) {
+                                    (void)waterPanel.select(
+                                        static_cast<std::size_t>(selectedVolume));
+                                }
+                                if (const hbn::water::WaterVolume* selected =
+                                        waterPanel.selectedVolume();
+                                    selected != nullptr) {
+                                    hbn::water::WaterVolume volume = *selected;
+                                    bool changed = false;
+                                    std::array<char, 128> volumeName{};
+                                    std::snprintf(volumeName.data(), volumeName.size(), "%s",
+                                                  volume.name.c_str());
+                                    if (ImGui::InputText("volume name", volumeName.data(),
+                                                         volumeName.size())) {
+                                        volume.name = volumeName.data();
+                                        changed = true;
+                                    }
+                                    changed |= ImGui::InputFloat("center x", &volume.center.x);
+                                    changed |= ImGui::InputFloat("center z", &volume.center.z);
+                                    changed |= ImGui::InputFloat("extent x", &volume.extents.x);
+                                    changed |= ImGui::InputFloat("extent z", &volume.extents.z);
+                                    changed |= ImGui::InputFloat("surface", &volume.surfaceHeight);
+                                    changed |= ImGui::InputFloat("depth", &volume.depth);
+                                    float shallow[4] = {
+                                        volume.shallowColor.x, volume.shallowColor.y,
+                                        volume.shallowColor.z, volume.shallowColor.w};
+                                    if (ImGui::InputFloat4("shallow", shallow)) {
+                                        volume.shallowColor = {shallow[0], shallow[1], shallow[2],
+                                                               shallow[3]};
+                                        changed = true;
+                                    }
+                                    float deep[4] = {volume.deepColor.x, volume.deepColor.y,
+                                                     volume.deepColor.z, volume.deepColor.w};
+                                    if (ImGui::InputFloat4("deep", deep)) {
+                                        volume.deepColor = {deep[0], deep[1], deep[2], deep[3]};
+                                        changed = true;
+                                    }
+                                    changed |= ImGui::InputFloat("flow x", &volume.flow.x);
+                                    changed |= ImGui::InputFloat("flow z", &volume.flow.y);
+                                    changed |= ImGui::InputFloat("foam", &volume.foam);
+                                    changed |= ImGui::Checkbox("reflection", &volume.reflection);
+                                    changed |= ImGui::Checkbox("refraction", &volume.refraction);
+                                    int renderLayer = static_cast<int>(volume.renderLayer);
+                                    if (ImGui::InputInt("render layer", &renderLayer)) {
+                                        volume.renderLayer =
+                                            static_cast<std::uint32_t>(std::max(0, renderLayer));
+                                        changed = true;
+                                    }
+                                    if (changed) {
+                                        std::string waterError;
+                                        if (waterPanel.replaceSelected(volume, &waterError)) {
+                                            waterStatus = "water volume updated";
+                                        } else {
+                                            waterStatus = waterError;
+                                        }
+                                    }
+                                }
+                                if (ImGui::Button("Delete water volume")) {
+                                    (void)waterPanel.removeSelected();
+                                    waterStatus = "water volume removed";
+                                }
+                            }
+                            ImGui::Separator();
+                            ImGui::TextUnformatted("Add water volume");
+                            editorField(ui, "water-new-name", "name", 120.0F);
+                            editorField(ui, "water-new-center-x", "center x", 80.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "water-new-center-z", "center z", 80.0F);
+                            editorField(ui, "water-new-extent-x", "extent x", 80.0F);
+                            ImGui::SameLine();
+                            editorField(ui, "water-new-extent-z", "extent z", 80.0F);
+                            editorField(ui, "water-new-surface", "surface", 80.0F);
+                            if (ImGui::Button("Add water volume")) {
+                                hbn::Vec3 center{};
+                                hbn::Vec3 extents{10.0F, 0.0F, 10.0F};
+                                float surface = 0.0F;
+                                (void)parseFloat(ui.value("water-new-center-x"), center.x);
+                                (void)parseFloat(ui.value("water-new-center-z"), center.z);
+                                (void)parseFloat(ui.value("water-new-extent-x"), extents.x);
+                                (void)parseFloat(ui.value("water-new-extent-z"), extents.z);
+                                (void)parseFloat(ui.value("water-new-surface"), surface);
+                                std::string waterError;
+                                const std::string name = ui.value("water-new-name").empty()
+                                                             ? "Water"
+                                                             : ui.value("water-new-name");
+                                if (waterPanel.addVolume(name, center, extents, surface,
+                                                         &waterError)) {
+                                    waterStatus = "water volume added";
+                                } else {
+                                    waterStatus = waterError;
+                                }
+                            }
+                            if (!waterStatus.empty()) {
+                                ImGui::TextWrapped("%s", waterStatus.c_str());
                             }
 #endif
                             ImGui::EndTabItem();
@@ -11860,7 +14564,8 @@ int main(int argc, char** argv) {
                             }
                             ImGui::EndTabItem();
                         }
-#endif ImGui::EndTabBar();
+#endif
+                        ImGui::EndTabBar();
                     }
                 }
                 ImGui::End();
@@ -12173,6 +14878,88 @@ int main(int argc, char** argv) {
                         editorButton(ui, "apply-sprite-mask", "Apply SpriteMask");
                         componentRemoveButton("SpriteMask", "SpriteMask");
                     }
+                    if (componentHeader("Planar Light", "PlanarLight")) {
+                        editorField(ui, "planar-present", "present (0/1)", 60.0F);
+                        static const char* planarShapes[] = {"Freeform", "Sprite", "Point",
+                                                             "Global"};
+                        static const char* planarOverlaps[] = {"Additive", "AlphaBlend"};
+                        static const char* planarBlendModes[] = {"Additive", "Multiply",
+                                                                 "Subtractive"};
+                        static const char* planarMaskChannels[] = {
+                            "None",      "R",         "G",         "B",        "A",
+                            "OneMinusR", "OneMinusG", "OneMinusB", "OneMinusA"};
+                        ImGui::TextUnformatted(tr("shape"));
+                        ImGui::SameLine();
+                        editorCombo(ui, "planar-shape", planarShapes, 4, 100.0F);
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted(tr("overlap"));
+                        ImGui::SameLine();
+                        editorCombo(ui, "planar-overlap", planarOverlaps, 2, 100.0F);
+                        row2("rgba r/g", "planar-color-r", "planar-color-g", 70.0F);
+                        row2("rgba b/a", "planar-color-b", "planar-color-a", 70.0F);
+                        row3("intensity/falloff/distance", "planar-intensity",
+                             "planar-falloff-intensity", "planar-falloff-distance");
+                        row3("inner/outer radius", "planar-inner-radius", "planar-outer-radius",
+                             "planar-inner-angle");
+                        row2("outer angle/blend style", "planar-outer-angle", "planar-blend-style",
+                             80.0F);
+                        row2("light order/light layer", "planar-light-order", "planar-light-layer",
+                             80.0F);
+                        editorField(ui, "planar-shape-path", "shape path (x y, ...)", 300.0F);
+                        editorField(ui, "planar-cookie", "cookie guid", 250.0F);
+                        editorField(ui, "planar-target-layers", "target sorting layers (ids)",
+                                    250.0F);
+                        row2("normal/distance", "planar-normal-map", "planar-normal-distance",
+                             80.0F);
+                        row3("shadows/intensity/softness", "planar-shadows",
+                             "planar-shadow-intensity", "planar-shadow-softness");
+                        row2("shadow falloff/volume", "planar-shadow-softness-falloff",
+                             "planar-volume", 80.0F);
+                        row2("volume intensity/shadow volume", "planar-volume-intensity",
+                             "planar-shadow-volume-intensity", 90.0F);
+                        row2("volume shadows/enabled", "planar-volume-shadows", "planar-enabled",
+                             80.0F);
+                        editorButton(ui, "planar-from-cookie", "Use selected sprite");
+                        ImGui::SameLine();
+                        editorButton(ui, "apply-planar-light", "Apply Planar Light");
+                        componentRemoveButton("Planar Light", "PlanarLight");
+                    }
+                    if (componentHeader("Planar Shadow Caster", "PlanarShadowCaster")) {
+                        editorField(ui, "planar-caster-present", "present (0/1)", 60.0F);
+                        editorField(ui, "planar-caster-sprite", "sprite guid", 250.0F);
+                        editorField(ui, "planar-caster-path", "shape path (x y, ...)", 300.0F);
+                        row3("cutoff/casts/self", "planar-caster-cutoff", "planar-caster-casts",
+                             "planar-caster-self");
+                        editorField(ui, "planar-caster-target-layers",
+                                    "target sorting layers (ids)", 250.0F);
+                        row2("light layer/enabled", "planar-caster-light-layer",
+                             "planar-caster-enabled", 90.0F);
+                        editorButton(ui, "apply-planar-caster", "Apply Planar Shadow Caster");
+                        componentRemoveButton("Planar Shadow Caster", "PlanarShadowCaster");
+                    }
+                    if (componentHeader("Planar Light Settings", "PlanarLightSettings")) {
+                        static const char* planarStyleBlendModes[] = {"Additive", "Multiply",
+                                                                      "Subtractive"};
+                        static const char* planarStyleMaskChannels[] = {
+                            "None",      "R",         "G",         "B",        "A",
+                            "OneMinusR", "OneMinusG", "OneMinusB", "OneMinusA"};
+                        editorField(ui, "planar-styles-present", "present (0/1)", 60.0F);
+                        for (int index = 0; index < static_cast<int>(hbn::kMaxPlanarLightStyles);
+                             ++index) {
+                            const std::string prefix = "planar-style-" + std::to_string(index);
+                            ImGui::PushID(prefix.c_str());
+                            ImGui::Text("style %d", index);
+                            ImGui::SameLine();
+                            editorField(ui, prefix + "-enabled", "enabled", 55.0F);
+                            ImGui::SameLine();
+                            editorCombo(ui, prefix + "-blend", planarStyleBlendModes, 3, 100.0F);
+                            ImGui::SameLine();
+                            editorCombo(ui, prefix + "-mask", planarStyleMaskChannels, 9, 110.0F);
+                            ImGui::PopID();
+                        }
+                        editorButton(ui, "apply-planar-styles", "Apply Planar Light Settings");
+                        componentRemoveButton("Planar Light Settings", "PlanarLightSettings");
+                    }
                     if (componentHeader("Camera", "Camera")) {
                         row2("present/ortho (0/1)", "camera-present", "camera-projection", 60.0F);
                         row3("yfov/near/far", "camera-yfov", "camera-near", "camera-far");
@@ -12377,7 +15164,8 @@ int main(int argc, char** argv) {
                              "rb2-enabled");
                         row2("mass/gravity", "rb2-mass", "rb2-gravity", 70.0F);
                         row2("linear/angular drag", "rb2-linear-drag", "rb2-angular-drag", 70.0F);
-                        editorField(ui, "rb2-fixed-rotation", "fixed rotation (0/1)", 80.0F);
+                        row2("fixed rotation/continuous", "rb2-fixed-rotation", "rb2-continuous",
+                             80.0F);
                         editorButton(ui, "apply-rigidbody2d", "Apply RigidBody2D");
                         componentRemoveButton("RigidBody2D", "RigidBody2D");
                     }
@@ -12574,6 +15362,9 @@ int main(int argc, char** argv) {
                                                                "Light",
                                                                "MeshRenderer",
                                                                "SpriteRenderer",
+                                                               "PlanarLight",
+                                                               "PlanarShadowCaster",
+                                                               "PlanarLightSettings",
                                                                "Script",
                                                                "AudioSource",
                                                                "VideoPlayer",
@@ -12604,7 +15395,7 @@ int main(int argc, char** argv) {
                                                                "VfxEmitter"};
                         ImGui::TextUnformatted(tr("type"));
                         ImGui::SameLine();
-                        editorCombo(ui, "component-type", componentTypes, 32, 180.0F);
+                        editorCombo(ui, "component-type", componentTypes, 35, 180.0F);
                         editorButton(ui, "add-component", "Add component");
                         ImGui::SameLine();
                         editorButton(ui, "remove-component", "Remove component");
@@ -12615,7 +15406,8 @@ int main(int argc, char** argv) {
             }
 
             if (showProfilerWindow) {
-                profilerWindow.draw(editorProfilerModel, &showProfilerWindow);
+                profilerWindow.draw(editorProfilerModel, &showProfilerWindow, &device,
+                                    &gpuCaptureStatus);
             }
 
             if (csharpUiReady) {
@@ -13459,6 +16251,8 @@ int main(int argc, char** argv) {
                             formatFloat(csharpBody2D.angularDamping) +
                             "\",\"rigidBody2DFixedRotation\":" +
                             (csharpBody2D.fixedRotation ? "true" : "false") +
+                            ",\"rigidBody2DContinuous\":" +
+                            (csharpBody2D.continuous ? "true" : "false") +
                             ",\"rigidBody2DEnabled\":" + (csharpBody2D.enabled ? "true" : "false") +
                             ",\"hasCollider2D\":" + (csharpHasCollider2D ? "true" : "false") +
                             ",\"collider2DShape\":\"" +
@@ -13539,11 +16333,21 @@ int main(int argc, char** argv) {
                 ImGui::End();
             }
 
+            hbn::World& animatorTargetWorld = activeWorld();
+            animatorEditorWindow.setTarget(&animatorTargetWorld,
+                                           animatorTargetWorld.lookup(hierarchy.selected()));
+            clipEditorWindow.setTarget(&animatorTargetWorld,
+                                       animatorTargetWorld.lookup(hierarchy.selected()));
+            avatarMaskEditorWindow.setTargetAnimator(&animatorEditorWindow.document(), 0);
             spriteEditorWindow.draw();
 #if defined(HBN_HAS_HBG)
             vfxEditorWindow.setViewportPreviewTexture(lastViewportTextureId, editorViewportAspect);
 #endif
             vfxEditorWindow.draw();
+            timelineEditorWindow.draw();
+            animatorEditorWindow.draw();
+            clipEditorWindow.draw();
+            avatarMaskEditorWindow.draw();
 
             if (ui.selectionBoxVisible) {
                 const ImVec2 boxMin(ui.selectionBoxLeft, ui.selectionBoxTop);
@@ -13716,6 +16520,87 @@ int main(int argc, char** argv) {
                      options.vfxEditorAsset.c_str());
         return 1;
     }
+    if (!options.timelineEditorAsset.empty()) {
+        std::string timelineError;
+        if (timelineFiles == nullptr ||
+            !timelineEditorWindow.openFile(options.timelineEditorAsset, *timelineFiles,
+                                           &timelineError)) {
+            std::fprintf(stderr, "editor timeline asset failed: %s\n",
+                         timelineError.empty() ? options.timelineEditorAsset.c_str()
+                                               : timelineError.c_str());
+            return 1;
+        }
+        timelineEditorWindow.setVisible(true);
+        if (options.timelineEditorPreview && !timelineEditorWindow.playPreview(&timelineError)) {
+            std::fprintf(stderr, "editor timeline preview failed: %s\n", timelineError.c_str());
+            return 1;
+        }
+    }
+    if (!options.animatorEditorAsset.empty()) {
+        std::string animatorError;
+        if (timelineFiles == nullptr ||
+            !animatorEditorWindow.openFile(options.animatorEditorAsset, *timelineFiles,
+                                           &animatorError)) {
+            std::fprintf(stderr, "editor animator asset failed: %s\n",
+                         animatorError.empty() ? options.animatorEditorAsset.c_str()
+                                               : animatorError.c_str());
+            return 1;
+        }
+        animatorEditorWindow.setVisible(true);
+    }
+    if (!options.clipEditorAsset.empty()) {
+        std::string clipError;
+        if (timelineFiles == nullptr ||
+            !clipEditorWindow.openFile(options.clipEditorAsset, *timelineFiles, &clipError)) {
+            std::fprintf(stderr, "editor clip asset failed: %s\n",
+                         clipError.empty() ? options.clipEditorAsset.c_str() : clipError.c_str());
+            return 1;
+        }
+        clipEditorWindow.setVisible(true);
+    } else if (options.clipEditorDemo) {
+        if (!clipEditorWindow.createNew()) {
+            std::fprintf(stderr, "editor clip demo failed\n");
+            return 1;
+        }
+        std::string clipError;
+        if (clipEditorWindow.document().addBoneChannel(0, true, true, true, &clipError) < 0) {
+            std::fprintf(stderr, "editor clip demo channel failed: %s\n", clipError.c_str());
+            return 1;
+        }
+        clipEditorWindow.setVisible(true);
+    }
+    if (!options.avatarMaskEditorAsset.empty()) {
+        std::string maskError;
+        if (timelineFiles == nullptr ||
+            !avatarMaskEditorWindow.openFile(options.avatarMaskEditorAsset, *timelineFiles,
+                                             &maskError)) {
+            std::fprintf(stderr, "editor avatar mask asset failed: %s\n",
+                         maskError.empty() ? options.avatarMaskEditorAsset.c_str()
+                                           : maskError.c_str());
+            return 1;
+        }
+        avatarMaskEditorWindow.setVisible(true);
+    }
+    if (!options.timelineEditorScreenshot.empty()) {
+        timelineEditorWindow.setVisible(true);
+        std::error_code removeError;
+        std::filesystem::remove(options.timelineEditorScreenshot, removeError);
+    }
+    if (!options.animatorEditorScreenshot.empty()) {
+        animatorEditorWindow.setVisible(true);
+        std::error_code removeError;
+        std::filesystem::remove(options.animatorEditorScreenshot, removeError);
+    }
+    if (!options.clipEditorScreenshot.empty()) {
+        clipEditorWindow.setVisible(true);
+        std::error_code removeError;
+        std::filesystem::remove(options.clipEditorScreenshot, removeError);
+    }
+    if (!options.avatarMaskEditorScreenshot.empty()) {
+        avatarMaskEditorWindow.setVisible(true);
+        std::error_code removeError;
+        std::filesystem::remove(options.avatarMaskEditorScreenshot, removeError);
+    }
     if (options.vfxEditorViewportPreview) {
         vfxEditorWindow.setViewportPreview(true);
     }
@@ -13727,6 +16612,25 @@ int main(int argc, char** argv) {
         std::filesystem::remove(options.spriteEditorScreenshot, removeError);
     }
     bool screenshotRequested = false;
+    bool timelineScreenshotRequested = false;
+    bool animatorScreenshotRequested = false;
+    bool clipScreenshotRequested = false;
+    bool avatarMaskScreenshotRequested = false;
+
+    const auto beginDebugDrawFrame = [&](hbn::World* world,
+                                         const hbn::render::DebugDraw::Clock::time_point now) {
+        if (world == nullptr) {
+            return;
+        }
+        hbn::render::DebugDraw* debugState = hbn::render::debugDraw(*world);
+        if (debugState == nullptr) {
+            hbn::render::installDebugDraw(*world);
+            debugState = hbn::render::debugDraw(*world);
+        }
+        if (debugState != nullptr) {
+            debugState->beginFrame(now);
+        }
+    };
 
     while (window.pollEvents()) {
 #if defined(HBN_EDITOR_HAS_NAV)
@@ -13741,6 +16645,23 @@ int main(int argc, char** argv) {
 #endif
         editorPlugins.beginFrame();
         editorProfiler.beginFrame(static_cast<std::uint64_t>(frame));
+        {
+            const auto debugNow = hbn::render::DebugDraw::Clock::now();
+            std::unordered_set<hbn::World*> debugWorlds;
+            const auto beginWorld = [&](hbn::World* world) {
+                if (world != nullptr && debugWorlds.insert(world).second) {
+                    beginDebugDrawFrame(world, debugNow);
+                }
+            };
+            beginWorld(&editorWorld);
+            beginWorld(prefabPanel.editWorld());
+#if defined(HBN_EDITOR_HAS_STREAMING)
+            beginWorld(worldCellEditor.world());
+#endif
+            if (pie.active()) {
+                beginWorld(pie.playWorld());
+            }
+        }
         if (window.takeResize()) {
             width = static_cast<std::uint16_t>(window.width());
             height = static_cast<std::uint16_t>(window.height());
@@ -13785,9 +16706,22 @@ int main(int argc, char** argv) {
         }
         const bool inViewport = editorViewportHovered && !ui.textInputFocused();
         const bool down = input.mouseDown[0];
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+        const bool vegetationViewportMode = vegetationViewportPaint && inViewport;
+#else
+        const bool vegetationViewportMode = false;
+#endif
+#if defined(HBN_EDITOR_HAS_WATER)
+        const bool waterViewportMode = inViewport && ImGui::GetCurrentContext() != nullptr &&
+                                       ((waterViewportEdit && ImGui::GetIO().KeyAlt) ||
+                                        (waterViewportCreate && ImGui::GetIO().KeyCtrl));
+#else
+        const bool waterViewportMode = false;
+#endif
+        const bool viewportPaintMode = vegetationViewportMode || waterViewportMode;
         if (down != previousDown) {
             additiveSelection = input.keyShift || input.keyCtrl;
-            if (down && inViewport) {
+            if (down && inViewport && !viewportPaintMode) {
                 if (gizmoMode == GizmoMode::Select && !pie.active()) {
                     boxSelecting = true;
                     boxMoved = false;
@@ -13926,6 +16860,335 @@ int main(int argc, char** argv) {
             }
             previousDown = down;
         }
+#if defined(HBN_EDITOR_HAS_VEGETATION)
+        vegetationBrushValid = false;
+        if (vegetationViewportPaint && inViewport && editorViewportWidth > 0.0f &&
+            editorViewportHeight > 0.0f) {
+            hbn::Vec3 hit{};
+            if (groundPoint(input.mouseX, input.mouseY, hit)) {
+                vegetationBrushValid = true;
+            }
+            if (vegetationBrushValid && down) {
+                if (!vegetationViewportPainting) {
+                    vegetationDensityEditor.beginStroke();
+                    vegetationViewportPainting = true;
+                }
+                if (vegetationDensityEditor.paintWorld(
+                        hit.x, hit.z, hbn::Vec2{vegetationDensityOriginX, vegetationDensityOriginZ},
+                        vegetationDensityExtent, vegetationViewportErase)) {
+                    vegetationDensityStatus = "density painted from viewport";
+                }
+            } else if (vegetationViewportPainting) {
+                vegetationDensityEditor.endStroke();
+                vegetationViewportPainting = false;
+            }
+        } else if (vegetationViewportPainting) {
+            vegetationDensityEditor.endStroke();
+            vegetationViewportPainting = false;
+        }
+        if (vegetationViewportPaint && inViewport && vegetationBrushValid && debugUiReady &&
+            ImGui::GetCurrentContext() != nullptr) {
+            const auto& densityStats = vegetationDensityEditor.stats();
+            const float texels =
+                static_cast<float>(std::max(densityStats.width, densityStats.height));
+            const float worldRadius = texels > 0.0f ? vegetationDensityEditor.brush().radius /
+                                                          texels * vegetationDensityExtent
+                                                    : 0.0f;
+            const float pixelsPerWorld =
+                viewportCamera.distance() > 0.0f
+                    ? editorViewportHeight /
+                          (2.0f * viewportCamera.distance() * std::tan(camera.yfov * 0.5f))
+                    : 0.0f;
+            const float radiusPixels = std::max(2.0f, worldRadius * pixelsPerWorld);
+            const ImU32 color =
+                vegetationViewportErase ? IM_COL32(255, 96, 96, 220) : IM_COL32(96, 220, 128, 220);
+            ImDrawList* draw = ImGui::GetForegroundDrawList();
+            draw->AddCircle(ImVec2(input.mouseX, input.mouseY), radiusPixels, color, 32, 1.5f);
+            draw->AddLine(ImVec2(input.mouseX - 4.0f, input.mouseY),
+                          ImVec2(input.mouseX + 4.0f, input.mouseY), color, 1.0f);
+            draw->AddLine(ImVec2(input.mouseX, input.mouseY - 4.0f),
+                          ImVec2(input.mouseX, input.mouseY + 4.0f), color, 1.0f);
+        }
+#endif
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+        terrainBrushValid = false;
+        if (terrainViewportPaint && inViewport && editorViewportWidth > 0.0f &&
+            editorViewportHeight > 0.0f) {
+            hbn::Vec3 hit{};
+            if (groundPoint(input.mouseX, input.mouseY, hit)) {
+                terrainBrushValid = true;
+            }
+            if (terrainBrushValid && down) {
+                if (!terrainViewportPainting) {
+                    terrainEditor.beginStroke();
+                    terrainViewportPainting = true;
+                }
+                if (terrainEditor.paintWorld(hit)) {
+                    terrainEditorStatus = "terrain painted from viewport";
+                }
+            } else if (terrainViewportPainting) {
+                terrainEditor.endStroke();
+                terrainViewportPainting = false;
+            }
+        } else if (terrainViewportPainting) {
+            terrainEditor.endStroke();
+            terrainViewportPainting = false;
+        }
+        if (terrainViewportPaint && inViewport && terrainBrushValid && debugUiReady &&
+            ImGui::GetCurrentContext() != nullptr) {
+            const float pixelsPerWorld =
+                viewportCamera.distance() > 0.0f
+                    ? editorViewportHeight /
+                          (2.0f * viewportCamera.distance() * std::tan(camera.yfov * 0.5f))
+                    : 0.0f;
+            const float radiusPixels =
+                std::max(2.0f, terrainEditor.brush().radius * pixelsPerWorld);
+            const ImU32 color = IM_COL32(240, 190, 80, 220);
+            ImDrawList* draw = ImGui::GetForegroundDrawList();
+            draw->AddCircle(ImVec2(input.mouseX, input.mouseY), radiusPixels, color, 32, 1.5f);
+            draw->AddLine(ImVec2(input.mouseX - 4.0f, input.mouseY),
+                          ImVec2(input.mouseX + 4.0f, input.mouseY), color, 1.0f);
+            draw->AddLine(ImVec2(input.mouseX, input.mouseY - 4.0f),
+                          ImVec2(input.mouseX, input.mouseY + 4.0f), color, 1.0f);
+        }
+#endif
+#if defined(HBN_EDITOR_HAS_WATER)
+        const auto& waterVolumes = waterPanel.asset().volumes;
+        const auto sampleTerrainHeight = [&](const float x, const float z, float& height) {
+#if defined(HBN_EDITOR_HAS_TERRAIN)
+            const auto& terrainAsset = terrainEditor.asset();
+            const auto& terrainField = terrainEditor.heightfield();
+            if (terrainField.resolution > 1 && terrainAsset.chunkSize > 0.0F) {
+                const hbn::Vec3 origin = terrainEditor.origin();
+                const float u = (x - origin.x) / terrainAsset.chunkSize;
+                const float v = (z - origin.z) / terrainAsset.chunkSize;
+                if (u >= 0.0F && u <= 1.0F && v >= 0.0F && v <= 1.0F) {
+                    height = terrainField.sample(u, v) * terrainAsset.heightScale;
+                    return true;
+                }
+            }
+#else
+            (void)x;
+            (void)z;
+            (void)height;
+#endif
+            return false;
+        };
+        const bool waterEditActive = waterViewportEdit && debugUiReady &&
+                                     ImGui::GetCurrentContext() != nullptr && inViewport &&
+                                     editorViewportWidth > 0.0F && editorViewportHeight > 0.0F &&
+                                     ImGui::GetIO().KeyAlt;
+        if (waterEditActive) {
+            const hbn::editor::EditorViewportRay ray =
+                viewportCamera.ray((input.mouseX - editorViewportX) / editorViewportWidth,
+                                   (input.mouseY - editorViewportY) / editorViewportHeight,
+                                   editorViewportWidth / editorViewportHeight, camera.yfov);
+            const auto hitPlane = [&](const float planeY, hbn::Vec3& hit) {
+                if (std::abs(ray.direction.y) < 1.0e-6F) {
+                    return false;
+                }
+                const float distance = (planeY - ray.origin.y) / ray.direction.y;
+                if (!(distance > 0.0F)) {
+                    return false;
+                }
+                hit = hbn::Vec3{ray.origin.x + ray.direction.x * distance, planeY,
+                                ray.origin.z + ray.direction.z * distance};
+                return true;
+            };
+            std::size_t hitVolume = waterVolumes.size();
+            float hitDistance = std::numeric_limits<float>::max();
+            for (std::size_t index = 0; index < waterPanel.asset().volumes.size(); ++index) {
+                const hbn::water::WaterVolume& volume = waterPanel.asset().volumes[index];
+                hbn::Vec3 hit{};
+                if (!hitPlane(volume.surfaceHeight, hit)) {
+                    continue;
+                }
+                if (std::abs(hit.x - volume.center.x) > volume.extents.x ||
+                    std::abs(hit.z - volume.center.z) > volume.extents.z) {
+                    continue;
+                }
+                const float distance = (hit.x - ray.origin.x) * (hit.x - ray.origin.x) +
+                                       (hit.z - ray.origin.z) * (hit.z - ray.origin.z);
+                if (distance < hitDistance) {
+                    hitDistance = distance;
+                    hitVolume = index;
+                }
+            }
+            if (down) {
+                if (!waterViewportDragging && hitVolume < waterVolumes.size()) {
+                    (void)waterPanel.select(hitVolume);
+                    waterDragVolume = hitVolume;
+                    hbn::Vec3 hit{};
+                    if (hitPlane(waterVolumes[hitVolume].surfaceHeight, hit)) {
+                        waterDragOffsetX = hit.x - waterVolumes[hitVolume].center.x;
+                        waterDragOffsetZ = hit.z - waterVolumes[hitVolume].center.z;
+                        waterViewportDragging = true;
+                        waterStatus = "water volume selected";
+                    }
+                }
+                if (waterViewportDragging && waterDragVolume < waterPanel.asset().volumes.size()) {
+                    hbn::water::WaterVolume volume = waterPanel.asset().volumes[waterDragVolume];
+                    hbn::Vec3 hit{};
+                    if (hitPlane(volume.surfaceHeight, hit)) {
+                        volume.center.x = hit.x - waterDragOffsetX;
+                        volume.center.z = hit.z - waterDragOffsetZ;
+                        float snappedHeight = 0.0F;
+                        if (waterTerrainSnap &&
+                            sampleTerrainHeight(volume.center.x, volume.center.z, snappedHeight)) {
+                            volume.surfaceHeight = snappedHeight;
+                        }
+                        std::string waterError;
+                        if (waterPanel.replaceSelected(volume, &waterError)) {
+                            waterStatus = "water volume moved";
+                        } else {
+                            waterStatus = waterError;
+                        }
+                    }
+                }
+            } else if (waterViewportDragging) {
+                waterViewportDragging = false;
+            }
+        } else if (waterViewportDragging) {
+            waterViewportDragging = false;
+        }
+        const bool waterCreateActive = waterViewportCreate && debugUiReady &&
+                                       ImGui::GetCurrentContext() != nullptr && inViewport &&
+                                       editorViewportWidth > 0.0F && editorViewportHeight > 0.0F &&
+                                       ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt;
+        if (waterCreateActive) {
+            hbn::Vec3 ground{};
+            if (groundPoint(input.mouseX, input.mouseY, ground)) {
+                if (down && !waterViewportCreating) {
+                    waterViewportCreating = true;
+                    waterCreateStartX = ground.x;
+                    waterCreateStartZ = ground.z;
+                    waterCreateCurrentX = ground.x;
+                    waterCreateCurrentZ = ground.z;
+                    waterStatus = "drag to size the water volume";
+                } else if (down) {
+                    waterCreateCurrentX = ground.x;
+                    waterCreateCurrentZ = ground.z;
+                }
+            }
+            if (!down && waterViewportCreating) {
+                waterViewportCreating = false;
+                const float x0 = std::min(waterCreateStartX, waterCreateCurrentX);
+                const float x1 = std::max(waterCreateStartX, waterCreateCurrentX);
+                const float z0 = std::min(waterCreateStartZ, waterCreateCurrentZ);
+                const float z1 = std::max(waterCreateStartZ, waterCreateCurrentZ);
+                if (x1 - x0 >= 0.5F && z1 - z0 >= 0.5F) {
+                    float surface = 0.0F;
+                    (void)parseFloat(ui.value("water-new-surface"), surface);
+                    if (waterTerrainSnap) {
+                        float snappedHeight = 0.0F;
+                        if (sampleTerrainHeight((x0 + x1) * 0.5F, (z0 + z1) * 0.5F,
+                                                snappedHeight)) {
+                            surface = snappedHeight;
+                        }
+                    }
+                    const std::string baseName =
+                        ui.value("water-new-name").empty() ? "Water" : ui.value("water-new-name");
+                    const std::string name =
+                        baseName + " " + std::to_string(waterPanel.volumeCount() + 1);
+                    std::string waterError;
+                    if (waterPanel.addVolume(name,
+                                             hbn::Vec3{(x0 + x1) * 0.5F, 0.0F, (z0 + z1) * 0.5F},
+                                             hbn::Vec3{(x1 - x0) * 0.5F, 0.0F, (z1 - z0) * 0.5F},
+                                             surface, &waterError)) {
+                        waterStatus = "water volume created";
+                    } else {
+                        waterStatus = waterError;
+                    }
+                }
+            }
+        } else if (waterViewportCreating) {
+            waterViewportCreating = false;
+        }
+        if (waterViewportPreview && debugUiReady && ImGui::GetCurrentContext() != nullptr &&
+            editorViewportWidth > 0.0F && editorViewportHeight > 0.0F) {
+            ImDrawList* draw = ImGui::GetForegroundDrawList();
+            draw->PushClipRect(ImVec2(editorViewportX, editorViewportY),
+                               ImVec2(editorViewportX + editorViewportWidth,
+                                      editorViewportY + editorViewportHeight),
+                               true);
+            if (waterViewportCreating) {
+                const float x0 = std::min(waterCreateStartX, waterCreateCurrentX);
+                const float x1 = std::max(waterCreateStartX, waterCreateCurrentX);
+                const float z0 = std::min(waterCreateStartZ, waterCreateCurrentZ);
+                const float z1 = std::max(waterCreateStartZ, waterCreateCurrentZ);
+                float surface = 0.0F;
+                (void)parseFloat(ui.value("water-new-surface"), surface);
+                if (waterTerrainSnap) {
+                    float snappedHeight = 0.0F;
+                    if (sampleTerrainHeight((x0 + x1) * 0.5F, (z0 + z1) * 0.5F, snappedHeight)) {
+                        surface = snappedHeight;
+                    }
+                }
+                const hbn::Vec3 corners[4] = {
+                    {x0, surface, z0}, {x1, surface, z0}, {x1, surface, z1}, {x0, surface, z1}};
+                ImVec2 screen[4];
+                bool visible = true;
+                for (std::size_t corner = 0; corner < 4; ++corner) {
+                    if (!projectPoint(corners[corner], screen[corner])) {
+                        visible = false;
+                        break;
+                    }
+                }
+                if (visible) {
+                    const ImU32 color = IM_COL32(255, 208, 96, 235);
+                    for (std::size_t corner = 0; corner < 4; ++corner) {
+                        draw->AddLine(screen[corner], screen[(corner + 1) % 4], color, 2.0F);
+                    }
+                    draw->AddText(ImVec2(screen[0].x + 4.0F, screen[0].y - 18.0F), color,
+                                  "new water volume");
+                }
+            }
+            for (std::size_t index = 0; index < waterPanel.asset().volumes.size(); ++index) {
+                const hbn::water::WaterVolume& volume = waterPanel.asset().volumes[index];
+                const bool selected = index == waterPanel.selected();
+                const ImU32 color =
+                    selected ? IM_COL32(96, 220, 255, 235) : IM_COL32(72, 150, 210, 170);
+                const ImU32 depthColor =
+                    selected ? IM_COL32(96, 220, 255, 120) : IM_COL32(72, 150, 210, 90);
+                const float x0 = volume.center.x - volume.extents.x;
+                const float x1 = volume.center.x + volume.extents.x;
+                const float z0 = volume.center.z - volume.extents.z;
+                const float z1 = volume.center.z + volume.extents.z;
+                const float y = volume.surfaceHeight;
+                const hbn::Vec3 corners[4] = {{x0, y, z0}, {x1, y, z0}, {x1, y, z1}, {x0, y, z1}};
+                ImVec2 screen[4];
+                bool visible = true;
+                for (std::size_t corner = 0; corner < 4; ++corner) {
+                    if (!projectPoint(corners[corner], screen[corner])) {
+                        visible = false;
+                        break;
+                    }
+                }
+                if (!visible) {
+                    continue;
+                }
+                for (std::size_t corner = 0; corner < 4; ++corner) {
+                    draw->AddLine(screen[corner], screen[(corner + 1) % 4], color,
+                                  selected ? 2.0F : 1.0F);
+                }
+                if (selected) {
+                    ImVec2 top{};
+                    ImVec2 bottom{};
+                    if (projectPoint(
+                            hbn::Vec3{volume.center.x, volume.surfaceHeight, volume.center.z},
+                            top) &&
+                        projectPoint(hbn::Vec3{volume.center.x, volume.surfaceHeight - volume.depth,
+                                               volume.center.z},
+                                     bottom)) {
+                        draw->AddLine(top, bottom, depthColor, 1.0F);
+                    }
+                    draw->AddText(ImVec2(screen[0].x + 4.0F, screen[0].y - 18.0F), color,
+                                  volume.name.c_str());
+                }
+            }
+            draw->PopClipRect();
+        }
+#endif
         if (!down && gizmoAxis >= 0) {
             if (gizmoMoved) {
                 (void)pushSceneSnapshot(gizmoBefore);
@@ -14014,7 +17277,7 @@ int main(int argc, char** argv) {
         if (gizmoAxis >= 0 && input.mouseDown[0]) {
             applyGizmoDrag(input.mouseX, input.mouseY, gizmoAxis);
         } else if (inViewport && input.mouseDown[0] && assetDragAddress.empty() &&
-                   gizmoMode != GizmoMode::Select) {
+                   gizmoMode != GizmoMode::Select && !viewportPaintMode) {
             if (!viewportDragging) {
                 viewportDragging = true;
                 viewportDragged = false;
@@ -14032,7 +17295,7 @@ int main(int argc, char** argv) {
                 viewportLastX = input.mouseX;
                 viewportLastY = input.mouseY;
             }
-        } else if (viewportDragging && !input.mouseDown[0]) {
+        } else if (viewportDragging && !input.mouseDown[0] && !viewportPaintMode) {
             if (!viewportDragged && inViewport) {
                 requestViewportPick(input.mouseX, input.mouseY);
             }
@@ -14093,6 +17356,11 @@ int main(int argc, char** argv) {
                 case EditorShortcut::SelectAll:
                     selectAll();
                     break;
+                case EditorShortcut::CaptureGpu: {
+                    std::string captureError;
+                    captureGpuFrame(&captureError);
+                    break;
+                }
                 case EditorShortcut::None:
                     break;
                 }
@@ -14107,7 +17375,10 @@ int main(int argc, char** argv) {
         const auto now = std::chrono::steady_clock::now();
         const double deltaSeconds = std::chrono::duration<double>(now - lastFrame).count();
         lastFrame = now;
-        editorVfxDeltaSeconds = std::clamp(static_cast<float>(deltaSeconds), 0.0F, 0.1F);
+        const double simulationSeconds = editorPaused ? 0.0 : deltaSeconds * editorTimeScale;
+        const float simulationDeltaSeconds =
+            static_cast<float>(std::clamp(simulationSeconds, 0.0, 0.1));
+        editorVfxDeltaSeconds = simulationDeltaSeconds;
         for (const auto& runtime : editorSandboxPlugins) {
             if (!runtime->ready()) {
                 continue;
@@ -14119,12 +17390,9 @@ int main(int argc, char** argv) {
                 runtime->terminate();
             }
         }
-#if defined(HBN_EDITOR_HAS_AI) || defined(HBN_EDITOR_HAS_NAV)
-        const float pieSimDeltaSeconds = static_cast<float>(std::clamp(deltaSeconds, 0.0, 0.1));
-#endif
 #if defined(HBN_EDITOR_HAS_AI)
         if (pie.active() && pieBehaviorTrees) {
-            pieBehaviorTrees->update(*pie.playWorld(), pieSimDeltaSeconds);
+            pieBehaviorTrees->update(*pie.playWorld(), simulationDeltaSeconds);
 #if defined(HBN_EDITOR_HAS_NAV)
             if (pieNavAgents) {
                 for (const hbn::ai::NavRequest& request : pieBehaviorTrees->navRequests()) {
@@ -14141,9 +17409,31 @@ int main(int argc, char** argv) {
 #endif
 #if defined(HBN_EDITOR_HAS_NAV)
         if (pie.active() && pieNavAgents) {
-            pieNavAgents->update(*pie.playWorld(), pieSimDeltaSeconds);
+            pieNavAgents->update(*pie.playWorld(), simulationDeltaSeconds);
         }
 #endif
+        if (pie.active() && serviceReady) {
+            if (pieInputReady) {
+                const bool keyboardActive = !ui.textInputFocused();
+                const auto keyDown = [&](const int key) {
+                    return keyboardActive && glfwGetKey(window.glfwWindow(), key) == GLFW_PRESS;
+                };
+                hbn::InputMouseState mouse;
+                mouse.available = true;
+                mouse.position = hbn::InputVector2{input.mouseX, input.mouseY};
+                mouse.down[0] = keyboardActive && editorViewportHovered && input.mouseDown[0];
+                pieInput.injectMouseState(mouse);
+                pieInput.injectKey('w', keyDown(GLFW_KEY_W));
+                pieInput.injectKey('a', keyDown(GLFW_KEY_A));
+                pieInput.injectKey('s', keyDown(GLFW_KEY_S));
+                pieInput.injectKey('d', keyDown(GLFW_KEY_D));
+                pieInput.injectKey(' ', keyDown(GLFW_KEY_SPACE));
+                pieInput.update(deltaSeconds);
+                service.setInputState(pieScriptInputState(pieInput.snapshot()));
+            } else {
+                service.setInputState(hbn::script::ScriptInputState{});
+            }
+        }
         if (pie.active()) {
             if (piePlugins) {
                 piePlugins->beginFrame();
@@ -14152,7 +17442,7 @@ int main(int argc, char** argv) {
             bool pieStepSucceeded = true;
             {
                 HBN_PROFILE_SCOPE("PIE step", hbn::profile::ProfileCategory::Editor);
-                pieStepSucceeded = pie.step(static_cast<float>(deltaSeconds), &runtimeError);
+                pieStepSucceeded = pie.step(simulationDeltaSeconds, &runtimeError);
             }
             if (!pieStepSucceeded && !pieScriptErrorReported) {
                 pieScriptErrorReported = true;
@@ -14174,8 +17464,7 @@ int main(int argc, char** argv) {
 #if defined(HBN_HAS_VIDEO)
         if (pie.active() && pieVideo) {
             std::string videoError;
-            if (!pieVideo->update(*pie.playWorld(), static_cast<float>(deltaSeconds),
-                                  &videoError) &&
+            if (!pieVideo->update(*pie.playWorld(), simulationDeltaSeconds, &videoError) &&
                 !pieScriptErrorReported) {
                 pieScriptErrorReported = true;
                 std::fprintf(stderr, "PIE video update failed: %s\n", videoError.c_str());
@@ -14225,7 +17514,7 @@ int main(int argc, char** argv) {
 #if defined(HBN_EDITOR_HAS_VEGETATION)
         if (pieVegetation && pie.playWorld() != nullptr) {
             std::string vegetationError;
-            if (!pieVegetation->update(*pie.playWorld(), viewportCamera.position(),
+            if (!pieVegetation->update(*pie.playWorld(), viewportCamera.position(), 1.0f / 60.0f,
                                        &vegetationError) &&
                 !vegetationError.empty()) {
                 pieVegetationStatus = "PIE vegetation error: " + vegetationError;
@@ -14243,12 +17532,83 @@ int main(int argc, char** argv) {
             HBN_PROFILE_SCOPE("syncEditorScene", hbn::profile::ProfileCategory::Editor);
             syncEditorScene();
         }
+        if (timelineEditorWindow.previewActive()) {
+            if (hbn::World* previewWorld = timelineEditorWindow.previewWorld();
+                previewWorld != nullptr) {
+                editorAudio.setListener(viewportCamera.position(), hbn::Quat{});
+                for (const hbn::timeline::TimelineAudioEvent& event :
+                     timelineEditorWindow.previewAudioEvents()) {
+                    if (event.action == hbn::timeline::TimelineAudioEvent::Action::Schedule &&
+                        !event.missing && !event.clip.empty() && previewAssetService != nullptr &&
+                        editorAudio.findClip(event.clip) == 0 &&
+                        failedPreviewAudioClips.insert(event.clip).second) {
+                        std::string audioError;
+                        if (!editorAudio.loadWav(*previewAssetService, event.clip, &audioError)) {
+                            std::fprintf(stderr, "editor timeline preview audio '%s': %s\n",
+                                         event.clip.c_str(), audioError.c_str());
+                        }
+                    }
+                    editorAudio.consumeTimelineEvent(event, *previewWorld);
+                }
+            }
+            previewAudioWasActive = true;
+        } else if (previewAudioWasActive) {
+            editorAudio.stopAll();
+            previewAudioWasActive = false;
+        }
+        editorAudio.update(simulationDeltaSeconds);
+        emitEditorDebugDraw();
+        {
+            hbn::World& debugWorld =
+                pie.active() && pie.playWorld() != nullptr ? *pie.playWorld() : activeWorld();
+            hbn::render::DebugDraw* draw = hbn::render::debugDraw(debugWorld);
+            if (draw != nullptr) {
+                draw->setDepthTestEnabled(debugDrawDepthTest);
+            }
+            device.setDebugDraw(showDebugDraw ? draw : nullptr);
+            device.setDebugDrawEnabled(showDebugDraw);
+        }
         if (!options.spriteEditorScreenshot.empty() && !screenshotRequested && frame >= 1) {
             if (!device.requestScreenshot(options.spriteEditorScreenshot, &error)) {
                 std::fprintf(stderr, "editor sprite editor screenshot failed: %s\n", error.c_str());
                 break;
             }
             screenshotRequested = true;
+        }
+        if (!options.timelineEditorScreenshot.empty() && !timelineScreenshotRequested &&
+            frame >= 1) {
+            if (!device.requestScreenshot(options.timelineEditorScreenshot, &error)) {
+                std::fprintf(stderr, "editor timeline editor screenshot failed: %s\n",
+                             error.c_str());
+                break;
+            }
+            timelineScreenshotRequested = true;
+        }
+        if (!options.animatorEditorScreenshot.empty() && !animatorScreenshotRequested &&
+            frame >= 1) {
+            if (!device.requestScreenshot(options.animatorEditorScreenshot, &error)) {
+                std::fprintf(stderr, "editor animator editor screenshot failed: %s\n",
+                             error.c_str());
+                break;
+            }
+            animatorScreenshotRequested = true;
+        }
+        if (!options.clipEditorScreenshot.empty() && !clipScreenshotRequested && frame >= 1) {
+            if (!device.requestScreenshot(options.clipEditorScreenshot, &error)) {
+                std::fprintf(stderr, "editor clip editor screenshot failed: %s\n",
+                             error.c_str());
+                break;
+            }
+            clipScreenshotRequested = true;
+        }
+        if (!options.avatarMaskEditorScreenshot.empty() && !avatarMaskScreenshotRequested &&
+            frame >= 1) {
+            if (!device.requestScreenshot(options.avatarMaskEditorScreenshot, &error)) {
+                std::fprintf(stderr, "editor avatar mask editor screenshot failed: %s\n",
+                             error.c_str());
+                break;
+            }
+            avatarMaskScreenshotRequested = true;
         }
         bool renderSucceeded = true;
         {
@@ -14304,6 +17664,35 @@ int main(int argc, char** argv) {
     }
 
     int exitCode = 0;
+    const auto waitForEditorScreenshot = [](const std::string& path) {
+        for (int attempt = 0; attempt < 300; ++attempt) {
+            std::error_code sizeError;
+            const std::uintmax_t size = std::filesystem::file_size(path, sizeError);
+            if (!sizeError && size > 0) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    if (!options.animatorEditorScreenshot.empty() &&
+        !waitForEditorScreenshot(options.animatorEditorScreenshot)) {
+        std::fprintf(stderr, "editor animator editor screenshot was not written: %s\n",
+                     options.animatorEditorScreenshot.c_str());
+        exitCode = 1;
+    }
+    if (!options.clipEditorScreenshot.empty() &&
+        !waitForEditorScreenshot(options.clipEditorScreenshot)) {
+        std::fprintf(stderr, "editor clip editor screenshot was not written: %s\n",
+                     options.clipEditorScreenshot.c_str());
+        exitCode = 1;
+    }
+    if (!options.avatarMaskEditorScreenshot.empty() &&
+        !waitForEditorScreenshot(options.avatarMaskEditorScreenshot)) {
+        std::fprintf(stderr, "editor avatar mask editor screenshot was not written: %s\n",
+                     options.avatarMaskEditorScreenshot.c_str());
+        exitCode = 1;
+    }
     if (!options.spriteEditorScreenshot.empty()) {
         bool screenshotReady = false;
         for (int attempt = 0; attempt < 300; ++attempt) {
@@ -14319,6 +17708,25 @@ int main(int argc, char** argv) {
         if (!screenshotReady) {
             std::fprintf(stderr, "editor sprite editor screenshot was not written: %s\n",
                          options.spriteEditorScreenshot.c_str());
+            exitCode = 1;
+        }
+    }
+
+    if (!options.timelineEditorScreenshot.empty()) {
+        bool screenshotReady = false;
+        for (int attempt = 0; attempt < 300; ++attempt) {
+            std::error_code sizeError;
+            const std::uintmax_t size =
+                std::filesystem::file_size(options.timelineEditorScreenshot, sizeError);
+            if (!sizeError && size > 0) {
+                screenshotReady = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!screenshotReady) {
+            std::fprintf(stderr, "editor timeline editor screenshot was not written: %s\n",
+                         options.timelineEditorScreenshot.c_str());
             exitCode = 1;
         }
     }

@@ -359,6 +359,269 @@ TEST_CASE("editor command service round-trips first batch component codecs") {
     CHECK(invalidRange.errorCode == "invalid_argument");
 }
 
+TEST_CASE("editor command service round-trips extended component codecs") {
+    hbn::editor::SceneDocument document;
+    document.createNew();
+    Callbacks callbacks;
+    const hbn::editor::CommandContext context = makeContext(document, callbacks);
+    hbn::editor::EditorCommandService service;
+
+    const hbn::PersistentId player = findEntityId(document.world(), "Player");
+    REQUIRE(player.valid());
+    const auto schema =
+        service.execute("component.schema", R"({"type":"TimelinePlayerConfig"})", context);
+    REQUIRE_MESSAGE(schema.ok, schema.error);
+    CHECK(contains(schema.json, "\"bindings\""));
+    CHECK(contains(schema.json, "\"startTime\""));
+    const std::string assetGuid = "00112233445566778899aabbccddeeff";
+    const auto args = [player](const std::string_view type, const std::string_view values) {
+        return "{\"entity\":" + idArgs(player) + ",\"type\":\"" + std::string(type) +
+               "\",\"values\":" + std::string(values) + "}";
+    };
+    const auto add = [&](const std::string_view type, const std::string_view values) {
+        return service.execute("component.add", args(type, values), context);
+    };
+    const auto get = [&](const std::string_view type) {
+        return service.execute(
+            "component.get",
+            "{\"entity\":" + idArgs(player) + ",\"type\":\"" + std::string(type) + "\"}", context);
+    };
+
+    const hbn::editor::CommandResult prefab =
+        add("PrefabSource", "{\"guid\":\"" + assetGuid + "\",\"sourceId\":\"" +
+                                std::to_string(player.value) + "\",\"root\":true}");
+    REQUIRE_MESSAGE(prefab.ok, prefab.error);
+    CHECK(contains(get("PrefabSource").json, "\"root\":true"));
+
+    const hbn::editor::CommandResult listener = add("AudioListener", R"({"enabled":false})");
+    REQUIRE_MESSAGE(listener.ok, listener.error);
+    CHECK(contains(get("AudioListener").json, "\"enabled\":false"));
+
+    const hbn::editor::CommandResult reverb = add(
+        "AudioReverbZone",
+        R"({"halfExtents":[2,3,4],"preset":"hall","priority":2,"transitionSeconds":0.2,"enabled":true})");
+    REQUIRE_MESSAGE(reverb.ok, reverb.error);
+    CHECK(contains(get("AudioReverbZone").json, "\"hall\""));
+
+    const hbn::editor::CommandResult audio = add(
+        "AudioSource",
+        R"({"clip":"00112233445566778899aabbccddeeff","priority":3,"rolloff":"linear","occlusionEnabled":true,"occlusionGain":0.25,"occlusionLowPassGain":0.5,"occlusionLowPassGainHighFrequency":0.75})");
+    REQUIRE_MESSAGE(audio.ok, audio.error);
+    CHECK(contains(get("AudioSource").json, "\"linear\""));
+
+    const hbn::editor::CommandResult animation =
+        add("AnimationPlayer",
+            "{\"clips\":[\"" + assetGuid +
+                "\"],\"layers\":[{\"clipIndex\":0,\"weight\":0.5,\"boneMask\":[1,0]}],"
+                "\"fadeDuration\":0.2,\"fadeMode\":\"fixedDuration\","
+                "\"sequenceMode\":\"once\",\"applyRootMotion\":true}");
+    REQUIRE_MESSAGE(animation.ok, animation.error);
+    const hbn::editor::CommandResult animationGet = get("AnimationPlayer");
+    REQUIRE_MESSAGE(animationGet.ok, animationGet.error);
+    CHECK(contains(animationGet.json, "\"fixedDuration\""));
+    CHECK(contains(animationGet.json, "\"once\""));
+    CHECK(contains(animationGet.json, "\"boneMask\""));
+
+    const hbn::editor::CommandResult blend = add(
+        "AnimationBlendTree",
+        R"({"enabled":true,"mode":"directional2D","parameterX":0.5,"parameterY":0.25,"samples":[{"clipIndex":0,"x":0,"y":1}]})");
+    REQUIRE_MESSAGE(blend.ok, blend.error);
+    CHECK(contains(get("AnimationBlendTree").json, "\"directional2D\""));
+
+    const hbn::editor::CommandResult lod = add(
+        "AnimationLOD",
+        R"({"enabled":true,"fullRateDistance":10,"halfRateDistance":20,"lowRateDistance":40,"cullDistance":80,"maxUpdateStride":3})");
+    REQUIRE_MESSAGE(lod.ok, lod.error);
+    CHECK(contains(get("AnimationLOD").json, "\"maxUpdateStride\":3"));
+
+    const hbn::editor::CommandResult rig =
+        add("AnimationRig",
+            R"({"bones":[{"role":"hips","bone":"Hips"},{"role":"head","bone":"Head"}]})");
+    REQUIRE_MESSAGE(rig.ok, rig.error);
+    CHECK(contains(get("AnimationRig").json, "\"head\""));
+
+    const hbn::editor::CommandResult foot =
+        add("AnimationFootIK",
+            "{\"enabled\":true,\"left\":{\"space\":\"entity\",\"entity\":\"" +
+                std::to_string(player.value) +
+                "\",\"position\":[0,0,0],\"positionWeight\":0.5},\"right\":{\"space\":\"world\","
+                "\"position\":[1,0,0]},\"useGroundQuery\":false,\"groundLayerMask\":3,"
+                "\"maxStepHeight\":0.4,\"footOffset\":0.1,\"hipOffset\":0.2,\"weight\":0.75}");
+    REQUIRE_MESSAGE(foot.ok, foot.error);
+    CHECK(contains(get("AnimationFootIK").json, "\"maxStepHeight\""));
+
+    const hbn::editor::CommandResult hand =
+        add("AnimationHandIK", "{\"enabled\":true,\"left\":{\"space\":\"entity\",\"entity\":\"" +
+                                   std::to_string(player.value) + "\"},\"weight\":0.5}");
+    REQUIRE_MESSAGE(hand.ok, hand.error);
+    CHECK(contains(get("AnimationHandIK").json, "\"left\""));
+
+    const hbn::editor::CommandResult lookAt = add(
+        "AnimationLookAtIK",
+        R"({"enabled":true,"target":{"space":"world","position":[1,2,3]},"bodyWeight":0.2,"headWeight":0.8,"eyesWeight":0.1,"clampWeight":0.5,"maxYawDegrees":90,"maxPitchDegrees":60})");
+    REQUIRE_MESSAGE(lookAt.ok, lookAt.error);
+    CHECK(contains(get("AnimationLookAtIK").json, "\"headWeight\""));
+
+    const hbn::editor::CommandResult morph =
+        add("MorphWeights", R"({"weights":[0.25,0.75],"targetNames":["Smile","Blink"]})");
+    REQUIRE_MESSAGE(morph.ok, morph.error);
+    CHECK(contains(get("MorphWeights").json, "\"Blink\""));
+
+    const hbn::editor::CommandResult nav = add(
+        "NavAgent",
+        R"({"agentType":2,"radius":0.5,"height":2,"speed":4,"acceleration":9,"angularSpeed":180,"stoppingDistance":0.25,"areaMask":7,"avoidance":"crowd","destination":[1,2,3],"destinationSet":true})");
+    REQUIRE_MESSAGE(nav.ok, nav.error);
+    CHECK(contains(get("NavAgent").json, "\"crowd\""));
+
+    const hbn::editor::CommandResult volume = add(
+        "NavMeshVolume",
+        R"({"center":[0,1,0],"extents":[8,4,8],"agentType":1,"area":2,"includeLayers":3,"excludeLayers":4,"source":"render","enabled":true})");
+    REQUIRE_MESSAGE(volume.ok, volume.error);
+    CHECK(contains(get("NavMeshVolume").json, "\"render\""));
+
+    const hbn::editor::CommandResult behavior =
+        add("BehaviorTreeAgent",
+            "{\"asset\":\"" + assetGuid +
+                "\",\"tickInterval\":0.2,\"enabled\":true,\"blackboard\":[{\"name\":\"state\","
+                "\"type\":\"int\",\"value\":3}]}");
+    REQUIRE_MESSAGE(behavior.ok, behavior.error);
+    CHECK(contains(get("BehaviorTreeAgent").json, "\"state\""));
+
+    const hbn::editor::CommandResult timeline =
+        add("TimelinePlayerConfig", "{\"asset\":\"" + assetGuid +
+                                        "\",\"loop\":true,\"speed\":2,\"bindings\":[\"" +
+                                        std::to_string(player.value) + "\"],\"startTime\":1.5}");
+    REQUIRE_MESSAGE(timeline.ok, timeline.error);
+    const hbn::editor::CommandResult timelineGet = get("TimelinePlayerConfig");
+    REQUIRE_MESSAGE(timelineGet.ok, timelineGet.error);
+    CHECK(contains(timelineGet.json, "\"bindings\""));
+    CHECK(contains(timelineGet.json, "\"startTime\":1.5"));
+
+    const hbn::editor::CommandResult video = add(
+        "VideoPlayer",
+        R"({"assetPath":"video/intro.webm","playOnAwake":false,"paused":true,"loop":true,"muted":true,"muteEmbeddedAudio":true,"volume":0.5,"playbackSpeed":1.5,"renderMode":"fullscreen","aspectMode":"cover","surfaceSize":[2,1],"doubleSided":true,"receiveScenePostProcess":false,"subtitlePath":"video/intro.vtt","subtitlesEnabled":false,"sortingLayer":1,"sortingOrder":2,"rendererPriority":3})");
+    REQUIRE_MESSAGE(video.ok, video.error);
+    CHECK(contains(get("VideoPlayer").json, "\"fullscreen\""));
+    CHECK(contains(get("VideoPlayer").json, "\"cover\""));
+
+#if defined(HBN_EDITOR_HAS_VFX)
+    const hbn::editor::CommandResult vfx = add(
+        "VfxEmitter",
+        R"({"name":"spark","assetPath":"Assets/fx.vfx","emissionRate":12,"lifetime":2,"startSpeed":3,"gravity":[0,-5,0],"size":0.2,"duration":4,"looping":false,"maxParticles":64,"seed":7,"color":[1,0.5,0.25,1],"softParticles":false,"softDistance":0.2,"unlit":true,"playing":true,"playOnAwake":false,"playRate":0.5,"gpuUseEffectDesc":true,"sortingLayer":2,"sortingOrder":3,"rendererPriority":4})");
+    REQUIRE_MESSAGE(vfx.ok, vfx.error);
+    const hbn::editor::CommandResult vfxGet = get("VfxEmitter");
+    REQUIRE_MESSAGE(vfxGet.ok, vfxGet.error);
+    CHECK(contains(vfxGet.json, "\"spark\""));
+    CHECK(contains(vfxGet.json, "\"maxParticles\":64"));
+#endif
+
+    const hbn::editor::CommandResult badLod = service.execute(
+        "component.set", args("AnimationLOD", R"({"fullRateDistance":50,"halfRateDistance":10})"),
+        context);
+    CHECK_FALSE(badLod.ok);
+    CHECK(badLod.errorCode == "invalid_argument");
+
+    const hbn::editor::CommandResult badTimeline =
+        service.execute("component.set", args("TimelinePlayerConfig", R"({"speed":-1})"), context);
+    CHECK_FALSE(badTimeline.ok);
+    CHECK(badTimeline.errorCode == "invalid_argument");
+}
+
+TEST_CASE("editor command service edits planar light components") {
+    hbn::editor::SceneDocument document;
+    document.createNew();
+    Callbacks callbacks;
+    const hbn::editor::CommandContext context = makeContext(document, callbacks);
+    hbn::editor::EditorCommandService service;
+
+    const hbn::PersistentId player = findEntityId(document.world(), "Player");
+    REQUIRE(player.valid());
+    const auto args = [player](const std::string_view type, const std::string_view values) {
+        return "{\"entity\":" + idArgs(player) + ",\"type\":\"" + std::string(type) +
+               "\",\"values\":" + std::string(values) + "}";
+    };
+    const auto add = [&](const std::string_view type, const std::string_view values) {
+        return service.execute("component.add", args(type, values), context);
+    };
+    const auto get = [&](const std::string_view type) {
+        return service.execute(
+            "component.get",
+            "{\"entity\":" + idArgs(player) + ",\"type\":\"" + std::string(type) + "\"}", context);
+    };
+
+    const hbn::editor::CommandResult light = add(
+        "PlanarLight",
+        R"({"shape":"freeform","color":[1,0.5,0.25,1],"intensity":2,"falloffIntensity":0.4,"falloffDistance":0.6,"pointInnerRadius":0.25,"pointOuterRadius":3,"pointInnerAngle":15,"pointOuterAngle":45,"shapePath":[[-1,0],[0,1],[1,0]],"cookie":"00112233445566778899aabbccddeeff","blendStyle":2,"lightOrder":-1,"overlapOperation":"alphaBlend","useNormalMap":true,"normalMapDistance":2,"shadowsEnabled":true,"shadowIntensity":0.8,"shadowSoftness":0.35,"shadowSoftnessFalloff":0.4,"volumetricEnabled":true,"volumeIntensity":1.5,"volumetricShadows":true,"shadowVolumeIntensity":0.7,"targetSortingLayers":[3,5],"lightLayerMask":255,"enabled":false})");
+    REQUIRE_MESSAGE(light.ok, light.error);
+    const entt::entity entity = document.world().lookup(player);
+    REQUIRE((entity != entt::null));
+    const auto* lightComponent = document.world().registry().try_get<hbn::PlanarLight>(entity);
+    REQUIRE(lightComponent != nullptr);
+    CHECK(lightComponent->shape == hbn::PlanarLightShape::Freeform);
+    CHECK(lightComponent->shapePath.size() == 3);
+    CHECK(lightComponent->targetSortingLayerCount == 2);
+    CHECK(lightComponent->targetSortingLayers[1] == 5);
+    CHECK(lightComponent->overlapOperation == hbn::PlanarLightOverlapOperation::AlphaBlend);
+    const hbn::editor::CommandResult lightGet = get("PlanarLight");
+    REQUIRE_MESSAGE(lightGet.ok, lightGet.error);
+    CHECK(contains(lightGet.json, "\"freeform\""));
+    CHECK(contains(lightGet.json, "\"alphaBlend\""));
+    CHECK(contains(lightGet.json, "\"shapePath\""));
+
+    const hbn::editor::CommandResult caster = add(
+        "PlanarShadowCaster",
+        R"({"sprite":"00112233445566778899aabbccddeeff","shapePath":[[0,0],[1,0]],"alphaCutoff":0.2,"castsShadows":false,"selfShadows":true,"targetSortingLayers":[4],"lightLayerMask":15,"enabled":false})");
+    REQUIRE_MESSAGE(caster.ok, caster.error);
+    const auto* casterComponent =
+        document.world().registry().try_get<hbn::PlanarShadowCaster>(entity);
+    REQUIRE(casterComponent != nullptr);
+    CHECK(casterComponent->shapePath.size() == 2);
+    CHECK_FALSE(casterComponent->castsShadows);
+    CHECK(casterComponent->targetSortingLayers[0] == 4);
+    const hbn::editor::CommandResult casterGet = get("PlanarShadowCaster");
+    REQUIRE_MESSAGE(casterGet.ok, casterGet.error);
+    CHECK(contains(casterGet.json, "\"selfShadows\":true"));
+
+    const hbn::editor::CommandResult styles = add(
+        "PlanarLightSettings",
+        R"({"styles":[{"enabled":true,"blendMode":"multiply","maskChannel":"g"},{"enabled":false,"blendMode":"subtractive","maskChannel":"oneMinusA"},{"enabled":true,"blendMode":"additive","maskChannel":"none"},{"enabled":true,"blendMode":"additive","maskChannel":"r"}]})");
+    REQUIRE_MESSAGE(styles.ok, styles.error);
+    const auto* settingsComponent =
+        document.world().registry().try_get<hbn::PlanarLightSettings>(entity);
+    REQUIRE(settingsComponent != nullptr);
+    CHECK(settingsComponent->styles[0].maskChannel == hbn::PlanarLightMaskChannel::G);
+    CHECK(settingsComponent->styles[1].blendMode == hbn::PlanarLightBlendMode::Subtractive);
+    const hbn::editor::CommandResult stylesGet = get("PlanarLightSettings");
+    REQUIRE_MESSAGE(stylesGet.ok, stylesGet.error);
+    CHECK(contains(stylesGet.json, "\"styles\""));
+
+    std::string tooManyPoints = "{\"shapePath\":[";
+    for (int index = 0; index < 257; ++index) {
+        if (index != 0) {
+            tooManyPoints += ',';
+        }
+        tooManyPoints += "[0,0]";
+    }
+    tooManyPoints += "]}";
+    const hbn::editor::CommandResult invalidPath =
+        service.execute("component.set", args("PlanarLight", tooManyPoints), context);
+    CHECK_FALSE(invalidPath.ok);
+    CHECK(invalidPath.errorCode == "invalid_argument");
+
+    const hbn::editor::CommandResult invalidLayers = service.execute(
+        "component.set",
+        args("PlanarShadowCaster",
+             R"({"targetSortingLayers":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]})"),
+        context);
+    CHECK_FALSE(invalidLayers.ok);
+    CHECK(invalidLayers.errorCode == "invalid_argument");
+
+    const hbn::editor::CommandResult invalidShape =
+        service.execute("component.set", args("PlanarLight", R"({"shape":"wat"})"), context);
+    CHECK_FALSE(invalidShape.ok);
+    CHECK(invalidShape.errorCode == "invalid_argument");
+}
+
 TEST_CASE("editor command service reparents duplicates and destroys subtrees") {
     hbn::editor::SceneDocument document;
     document.createNew();

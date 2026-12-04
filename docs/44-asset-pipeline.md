@@ -1,8 +1,16 @@
 # 44 资产管线：导入设置、依赖图、运行时变体、材质源与 LOD
 
-> 状态：需求与实施规划（2026-12-03）；D050/D051 已登记；AIP-000/010/020/030 已完成，
-> AIP-035..AIP-670 待实现。
+> 状态：需求与实施规划（2026-12-03）；D050/D051 已登记；AIP-000/010/020/030/035/040/050/060/080/090 已完成，
+> AIP-070 的 `asset import/sync` 与 ASSET-002 的 `asset pack/verify` 已完成；AIP-100 的
+> 项目模式/数据层/Import 面板/typed controls 已完成，UI smoke 待补；AIP-110 的 watcher/
+> debounce/coordinator 与 editor 接线已完成，AIP-120 的 image/material/sprite 覆盖同步已完成；
+> AIP-130/200/210/220/230/240/250（`-Mode asset`、`.hbnmaterial` importer、材质文档模型、
+> 材质编辑器 UI、parent 重导传播、DCC 提取/全局替换、Phase 2 测试/文档、
+> asset_catalog 生成、Parcel variant 地址/report）已实现；AIP-220 的 UI smoke
+> 待完整 editor 构建；AIP-430..AIP-670 待实现。
 > 后续按本文 `AIP-*` 任务逐项落地；每完成一项更新状态、实现证据与测试命令。
+> P2 渲染现代化新增 `.hbnvt`（VT 页表/页 blob）与 `.hbnrt`（RenderTarget）资产；
+> 需求、schema 与 import/pack 规则见 `docs/50-rendering-modernization.md`，落地时在本文补 AIP 任务。
 > 关联：`docs/01-decisions.md`、`docs/02-architecture.md`、`docs/03-modules-and-plugins.md`、
 > `docs/06-assets-and-scene.md`、`docs/10-editor.md`、`docs/16-post-beta-backlog.md`、
 > `docs/17-testing-and-perf.md`、`docs/18-preflight-checklist.md`、`docs/22-editor-manual.md`、
@@ -33,27 +41,27 @@ cook/pack/manifest 之上补齐现代引擎的资产工作流：
 
 | 能力 | 当前实现 | 缺口 |
 |---|---|---|
-| 导入设置 | Parcel `.parcelmeta` 保存 importer/settings/sourceHash/settingsHash；`parcel::import::ImportOptions` 已有 `project/source/output/db/target/jobs/force/dry_run` | AIP-030 已提供 source 扫描/状态与原始 meta 读写；编辑 UI、规则仍待实现 |
-| 增量导入 | `ImportDB` 按 sourceHash + settingsHash + importerVersion + dependencyOutputHash 跳过 | 显式源导入会只写回本次 outcomes，覆盖其他 source 记录 |
+| 导入设置 | Parcel `.parcelmeta` 保存 importer/settings/sourceHash/settingsHash；`parcel::import::ImportOptions` 已有 `project/source/output/db/target/jobs/force/dry_run` | AIP-030 已提供 source 扫描/状态与原始 meta 读写；AIP-040 已提供规则解析/glob/合并；AIP-100 提供 Import 面板 typed controls |
+| 增量导入 | `ImportDB` 按 sourceHash + settingsHash + importerVersion + dependencyOutputHash 跳过 | AIP-035 已合并显式源旧记录；失败源保留旧记录 |
 | 依赖数据 | `.parcelmeta.dependencies`、`ImportDBRecord.dependencies`、manifest dependency table | 无源码级反向图/影响集 API；无环/重复/失效的可视化 |
 | 打包 | `parcel::pack::RunPack` + `build_db.json` 增量 bundle、collector/address/pack/filter rule | 无 variant 地址/bundle 语义；无 variant 报告 |
-| manifest 热切换 | `ResourcePackage::ReloadManifest()`（`parcel/cpp/include/parcel/runtime/resource_package.hpp:141`） | Hobi `AssetService` 未暴露 |
-| 编辑器快速迭代 | Parcel `PlayMode::EditorSimulate` 直接读松散 `.prca` | Hobi 未接；`ReloadManifest` 不重扫 simulate root，新 GUID 找不到 |
-| 资产级热替换 | 无 Parcel `ReloadAsset`；Hobi 只有 `updateProceduralImage`（`src/asset/render_assets.cpp:1893`）的可替换模式 | 需 `reloadTexture/reloadMaterial/reloadSprite`，保持 index/id 稳定 |
+| manifest 热切换 | `ResourcePackage::ReloadManifest()`（`parcel/cpp/include/parcel/runtime/resource_package.hpp:141`） | AIP-080 已暴露 `AssetService::reloadManifest`；EditorSimulate 组合重扫 |
+| 编辑器快速迭代 | Parcel `PlayMode::EditorSimulate` 直接读松散 `.prca` | AIP-080 已接 Hobi；`AssetService::reloadManifest` 先 `RescanSimulateAssets` 再 reload，新 GUID 可加载 |
+| 资产级热替换 | AIP-090 已提供 `RenderAssetRegistry::reloadTexture/reloadMaterial/reloadSprite` | 保持 index/id 稳定，替换后 revision 递增 |
 | 运行时变体 | glTF 仅 `KHR_materials_variants` 单次选择；Parcel 无 per-asset variants | 需 `.parcelmeta` v2、variant catalog、runtime alias、on-demand load |
 | 材质源 | 只有 importer 生成的 `MaterialAsset`；无 `.hbnmaterial` | 需材质源 importer、parent/instance、编辑器 |
 | 材质参数覆盖 | ECS 已有 `MaterialPropertyOverride` / `HDRPMaterialProperty*`；HDRP `RenderObject` 无 override 字段 | 需引擎 `MaterialPropertyBlock` + HDRP 渲染器 patch |
 | LOD | 无 MeshAsset LOD；渲染器有 `MeshLODGroupComponent`，Hobi 场景未序列化，HDRP 无对应路径 | 需 MeshAsset v3 index-only LOD + 运行时距离选择 |
-| 编辑器预览 | `EditorPreviewAssets` 拷贝 registry 到主 RenderScene 时只追加（`editor/main.cpp:1326`、`copyTo` 附近） | 热重载需要按 stable id 覆盖已拷贝数据 |
+| 编辑器预览 | `EditorPreviewAssets` 拷贝 registry 到主 RenderScene；AIP-120 已按 stable id 覆盖已拷贝 image/material | 热重载覆盖已落地；mesh 覆盖后续扩展 |
 | 源资产选择 | 编辑器已有 manifest 浏览、依赖树、Mesh/Prefab/Sprite/VFX 操作 | 无 source 文件树、无导入设置、无变体/材质/LOD 面板 |
 
 补充事实：
 
-- Parcel 的 `RunImport` 在 `explicit_sources` 非空时，最终只把本次 outcomes 写入
-  `next_records`，会丢掉其他 source 的 ImportDB 记录。AIP-035 必须合并旧记录，
-  或编辑器默认全量增量扫描。
-- `EditorSimulate` 的 `ReloadManifest` 只重读 manifest，不重扫资产目录。新增 GUID
-  需要重扫 API（AIP-080）或重建 AssetService。
+- Parcel 的 `RunImport` 已由 AIP-035 改为：显式源导入合并旧 DB，未触及记录保留，
+  失败源保留旧记录；全量扫描才删除已不存在的 source 记录。
+- Parcel `ReloadManifest` 只重读 manifest；AIP-080 新增 `RescanSimulateAssets`，
+  Hobi `AssetService::reloadManifest` 在 EditorSimulate 下组合 rescan + reload manifest，
+  新增 GUID 不需要重建 AssetService。
 - Parcel 当前只编译了 meshoptimizer 的优化器，没有 `simplifier.cpp`
   （`Parcel/third_party/CMakeLists.txt:99`）；自动 LOD 需要补同版本 0.18 的 simplifier。
 - ECS 渲染器已有 per-entity 材质属性组件；HDRP 的 `RenderObject` 只有
@@ -93,7 +101,7 @@ cook/pack/manifest 之上补齐现代引擎的资产工作流：
 |---|---|---|
 | S1 | 改贴图保存后 1 秒内编辑器/PIE 更新，无手工 pack | `hbn.integration.asset_hot_reload` + 手工录屏/日志 |
 | S2 | 导入设置面板可改 texture/FBX/glTF/shader 设置并触发 reimport | `hbn.editor.asset_import.*` + CLI JSON |
-| S3 | 源码级依赖图/反向影响集正确，循环不崩溃 | `hbn.asset_import.dependency_graph` |
+| S3 | 源码级依赖图/反向影响集正确，循环不崩溃 | `hbn.asset_import.dependency graph*` |
 | S4 | 同一 logical GUID 的 texture/material/sprite 在运行时切换变体 | `hbn.asset.variant_runtime` |
 | S5 | 变体 group 一起切换；缺变体回退 default | `hbn.asset.variant_group` |
 | S6 | 变体 on-demand 加载/释放无句柄泄漏 | `hbn.asset.variant_leaks` |
@@ -330,6 +338,8 @@ red ：Assets/Textures/Hero.png#v=red
 - 纹理 `variant` 显式指定目标纹理变体；未指定时先找同名变体，再回退 default。
 - 纹理路径必须解析到项目内源文件；缺失/越界/非法 sampler 产生 importer error。
 - `variants` 只在 `.parcelmeta` 声明了同名变体时生效；多余变体产生 warning。
+- 实现（2026-12-04）：importer 支持全字段、parent 深度/环检测、纹理路径归一化与
+  `materialVariant` 选择；纹理 `variant` 在 P-01 前使用 default 并产生 warning。
 - `.hbnmaterial` 不是 `.parcelmeta` 的替代；导入设置（target/压缩等）仍在 `.parcelmeta`。
 
 ### 5.4 MeshAsset v3 LOD 链
@@ -431,8 +441,94 @@ struct MaterialPropertyBlock {
 }
 ```
 
-优先级：`.parcelmeta` per-source override > 最具体 glob 规则 > importer defaults。
-UI 必须显示字段来源（default/rule/meta）；保留 `.parcelmeta` 中 UI 不认识的字段。
+优先级：`.parcelmeta` per-source override > 规则 > importer defaults。
+所有匹配规则按 specificity 从低到高合并，字段级由更具体规则覆盖；specificity 相同时后声明者胜。
+specificity 依次比较：literal 字符更多、wildcard 更少、`**` 更少、路径段更多。
+
+- glob 支持 `*`（不跨 `/`）、`?`（单字符，不匹配 `/`）、`**`（跨 `/`）；
+  source 路径为项目相对、正斜杠、区分大小写。
+- `defaults` 按 importer 名匹配；规则 `importer` 可省略，非空时必须匹配。
+- `applyImportRulesToMetaFile` 只 patch `.parcelmeta` 的 `settings`，保留未知顶层/设置字段，
+  不重写 `settingsHash`（下次导入由 Parcel 重算）。
+- UI 必须显示字段来源（default/rule/meta）；保留 `.parcelmeta` 中 UI 不认识的字段。
+
+### 5.7 源码级依赖图
+
+`hbn::asset_import` 提供后端无关的 source 图；source 路径为项目相对、正斜杠、区分大小写。
+ImportDB 的 dependency GUID 通过 output GUID ownership 映射到 source；找不到 owner 的 GUID
+进入 `unresolved`，不伪造 source 节点。
+
+```cpp
+struct SourceDependencies {
+    std::string source;
+    std::vector<std::string> outputs;      // 本 source 产出的 asset GUID
+    std::vector<std::string> dependencies; // 本 source 引用的 asset GUID
+};
+struct UnresolvedDependency {
+    std::string source;
+    std::string guid;
+};
+struct DependencyGraph {
+    std::vector<std::string> sources;
+    std::map<std::string, std::vector<std::string>> dependencies;
+    std::map<std::string, std::vector<std::string>> dependents;
+    std::vector<UnresolvedDependency> unresolved;
+    std::vector<std::vector<std::string>> cycles;
+    std::string error;
+};
+DependencyGraph buildDependencyGraph(const std::vector<SourceDependencies>& sources);
+DependencyGraph loadDependencyGraph(std::string_view importDbPath);
+std::vector<std::string> directDependencies(const DependencyGraph&, std::string_view source);
+std::vector<std::string> transitiveDependencies(const DependencyGraph&, std::string_view source);
+std::vector<std::string> affectedSources(const DependencyGraph&, std::string_view source);
+```
+
+- `sources`、`dependencies`、`dependents` 均排序并去重；反向闭包用于 `Reimport + dependents`。
+- 依赖/反向闭包不包含查询起点；环通过 visited 终止，不会无限递归。
+- `cycles` 为 Tarjan 强连通分量（自环为单元素环），只用于检测/高亮，不枚举所有简单环。
+- 同一 output GUID 指向不同 source、空 source/output/dependency GUID 返回 `error`。
+- `loadDependencyGraph` 读取 Parcel ImportDB；stub 仅保留纯图构建/查询并对加载返回错误。
+
+### 5.8 后台 import/pack job
+
+`AssetJob` 将 `runImport` 或 Parcel `RunPack` 放到独立 worker；主线程只轮询进度并在完成后应用结果，
+worker 不访问 entt/World/RenderScene。
+
+```cpp
+enum class JobKind { Import, Pack };
+enum class JobState { Idle, Running, Succeeded, Failed, Cancelled };
+struct JobProgress {
+    JobKind kind;
+    JobState state;
+    std::string stage;       // queued/importing/packing/done/failed/cancelled
+    std::uint32_t completed;
+    std::uint32_t total;
+    double fraction;
+    std::uint64_t elapsedMs;
+    std::string message;
+    std::string error;
+};
+class AssetJob {
+    bool start(std::string* error = nullptr);
+    bool cancel() noexcept;
+    void wait();
+    JobProgress progress() const;
+    ImportSummary importSummary() const;
+    PackSummary packSummary() const;
+};
+```
+
+- 同一项目同一时间只允许一个 job；`start` 原子创建 `<projectRoot>/.hbn_import.lock`，
+  完成、失败、取消或析构时释放。锁已存在时 `start` 返回 false，不启动 worker。
+  进程崩溃可能遗留锁文件，AIP-060 不自动清理（后续可加 PID/lease）。
+- `start` 不等待导入/打包；`wait` 只供 CLI/测试或退出前 join，UI 不调用。
+- `cancel` 是 best effort：Parcel 操作不可中断，只会在操作返回后标记 `Cancelled`；
+  已写入的 cooked/meta/pack 文件不回滚。取消发生在 worker 启动前时不会执行导入/打包。
+- import 失败（fatal 或任一 source import 失败）进入 `Failed`，同时保留 `ImportSummary`；
+  pack 失败/报告 errors 同样进入 `Failed`，`PackSummary` 保留输出目录、计数和 diagnostics。
+- 进度按稳定 stage 暴露；当前 Parcel 没有 per-source progress callback，所以 import 的
+  `completed/total` 在完成时给出，UI 主要显示 stage/耗时，不应假设细粒度进度。
+- `pack` capability 在 Parcel 可用时启用；stub 的 `start` 仍可启动 worker 但任务立即失败。
 
 ## 6. 运行时设计
 
@@ -517,6 +613,29 @@ Idle -> resolve physical -> load AssetService handle -> wait Ready
 - 同一 logical 的 active variant 只影响所有引用该 GUID 的实体。
 - group 切换按成员顺序执行；成员缺变体时回退 default。
 - `update` 在 BeginFrame 后调用，预算 2–4ms；不阻塞主线程。
+- 实现（2026-12-04）：catalog schema/asset/group/lod 解析、`resolve` 缺失变体回退
+  default、group 成员批量选择与状态记录已接入；AIP-340 已接入 AssetService
+  异步 load、按 kind 注册、registry alias、旧 handle 释放与失败回退。
+- `update(budgetMs)` 轮询 Loading handle；material/sprite 依赖纹理时复用
+  `addMaterialAsync`/`addSpriteAsync`/registry update，未注册前保持 Loading。
+- AIP-340 验证（2026-12-04，renderer lane）：真实 EditorSimulate texture/material/sprite 包
+  default/low 切换、失败保留旧 alias、旧 handle 释放与 removeImage 清理，
+  `hbn.asset.asset variant service loads releases and removes physical variants`
+  1/1、74 assertions；material/image remove 1/1、21 assertions。
+- C# API（2026-12-04，AIP-360）：HostApi v17 在尾部追加 `assetVariantSet`/
+  `assetVariantSetGroup`/`assetVariantActive`/`assetVariantStatus`，保持旧字段偏移；
+  managed `Assets` 提供 `SetVariant(string|Guid128, variant)`、`SetGroupVariant`、
+  `ActiveVariant`、`TryGetVariantStatus`（Idle/Loading/Ready/Failed）。未注入
+  `ScriptService::setAssetVariantCallbacks` 时返回 false/空状态，切换本身仍由
+  `AssetVariantService` 异步完成；迁移时不解析物理地址，逻辑 GUID 用 32 位 hex。
+  验证：`hbn.script.script host ABI contract is v17...` 1/1、11 assertions；
+  `hbn.script.script asset variant api delegates selections and status` 1/1、36 assertions。
+- AIP-370 验证（2026-12-04）：integration fixture 用 Parcel `RunPack` 生成真实 package
+  （manifest + bundles），`AssetService` 以 Package 模式加载；catalog 写入 package root。
+  `hbn.asset.variant_runtime` 覆盖 texture/material/sprite 的 default/low 切换与 alias
+  （1/1、55 assertions）；`hbn.asset.variant_group` 覆盖 group 批量切换、缺变体回退
+  default 和未知 group（1/1、41 assertions）；`hbn.asset.variant_leaks` 覆盖重复切换、
+  pending `releaseUnused` 与 shutdown 句柄归零（1/1、41 assertions）。
 
 ### 6.3 RenderAssetRegistry alias 与移除
 
@@ -539,9 +658,17 @@ public:
 ```
 
 - alias 在 `RenderScene` 查找前解析；物理资产仍按 physical GUID 注册。
-- 移除/压缩必须保持既有 stable id 语义，并递增 `assetRevision`；两个后端都要验证
-  旧 GPU 资源释放。
-- 现有 `removeProceduralMesh` 可作为 mesh 移除参考；material/image 移除新增。
+- 实现（2026-12-04）：`setVariantResolver`/`resolveGuid` 已接入 mesh/material/image/
+  sprite/id/light 查询及 mesh object、submesh material 查找；无效 resolver 结果回退
+  logical。
+- `removeMesh`/`removeProceduralMesh`、`removeMaterial`、`removeImage`、`removeSprite`
+  已实现：引用中的 material/image 返回失败；移除后压缩索引、保留剩余 stable id，
+  并递增 `assetRevision`。`removeImage` 同步清理 textureMips/residency；实际 GPU
+  资源在下一次 renderer asset update 释放。
+- HBG/HDRP 的 `scene.meshIds/materialIds/imageIds` 与 `assetRevision` 统一维护；本
+  轮只在 ecs-graphics/HBG lane 验证，HDRP 构建与 GPU 资源释放 smoke 未跑。
+- 验证：renderer lane material/image 移除与索引压缩 1/1、21 assertions；未知 mesh/
+  sprite 移除幂等成功。压缩/池化仍待后续数据驱动优化。
 
 ### 6.4 热重载
 
@@ -559,15 +686,42 @@ source 保存
 
 - 编辑器使用 `AssetConfig.playMode = EditorSimulate`、`simulateRoot=<cooked>`、
   `simulateManifest=<packageRoot>/manifest.bytes`，已存在 GUID 的改动不需要 pack。
+- `AssetService::reloadManifest()` 在 EditorSimulate 下先调用 Parcel
+  `RescanSimulateAssets()` 重建 loose GUID 索引，再 `ReloadManifest()`；新增 GUID 可直接加载。
+  内置 Package 模式只 reload manifest，行为不变。
+- `RenderAssetRegistry::reloadTexture/Material/Sprite` 接收已 ready 的新 handle；成功时保持
+  image/material index 与 stable id，texture 更新 `imageRevision`，所有类型递增 registry
+  revision；失败在替换前返回，旧数据不变。调用方在 reload 后释放旧 handle。
 - 新增/删除 GUID、address 变化、pack 设置变化时执行增量 pack 并 reload manifest。
-- `EditorPreviewAssets` 必须按 `physical guid`/stable id 覆盖已拷贝的 image/material/mesh，
-  不能只追加（`editor/main.cpp` 的 `copyTo`）。
+- `EditorPreviewAssets` 已按 `physical guid`/stable id 覆盖已拷贝的 image/material；sprite 走
+  `reloadSprite` 后由 `copySpritesTo` 更新。mesh 覆盖仍待后续扩展（`editor/main.cpp` 的 `copyTo`）。
 - 失败保留旧资产并写 Console warning；watcher 进入退避，避免循环重试。
 
 ### 6.5 材质参数覆盖
 
 - `MaterialPropertyBlock` 由 `SceneWriter`/`SceneLoader` 作为引擎 metadata 序列化，
   与 `AnimationLOD`/`VFX` 的 metadata version 模式一致。
+- AIP-400 实现（2026-12-04）：scene metadata 版本增至 9，在 animator controller 段后追加
+  material property block 段（entity + 有界属性名/分量/4 float）；`SceneData` 暴露
+  `materialPropertyBlocks()`；`SceneWriter` 收集组件，`SceneLoader` 的普通/延迟实例化应用，
+  `writeCell` 复制，Prefab create/encode/decode/instantiate/deferred/override 均保留。
+  `hbn.scene.scene and prefab round-trip material property blocks` 1/1、61 assertions。
+- AIP-410 实现（2026-12-04）：`SceneResolveSystem` 在 HBG/ECS 路径遍历 `MeshRenderer` +
+  `MaterialPropertyBlock`，经 `CommandBuffer` 写入 `hbn::components::HDRPMaterialProperty*`；
+  未知/非法属性 warning 一次，属性子集变化或组件移除时清理上次写入的 override，直接编写的
+  HDRP 组件在无 block 时保持不变。`hbn.scene.scene resolve maps material property blocks to
+  ecs overrides` 1/1、31 assertions；像素/golden 验收并入 AIP-440。
+- AIP-420 ECS 接线（2026-12-04）：`EcsBridge` 持有 `MaterialPropertyRegistry`，每帧在
+  `extractAll` 后调用 `setMaterialPropertySource`；`HDRPMaterialProperty*` 进入
+  `instancePropertyMask` 并由 ecs-graphics batch builder 打包到实例属性块。
+  `hbn.render.ECS bridge packs per-entity material property overrides` 1/1、14 assertions；
+  `hbn_render_tests` 11/11、167 assertions。
+- AIP-420 HDRP 实现（2026-12-04）：`RenderObject` 增加 `MaterialPropertyOverrides` 与
+  `materialIndices`；`DrawList` 按对象选择 variant material，forward/prepass/shadow/
+  motion-vector 共用；`SceneResolveSystem` HDRP 分支生成有界材质 variant 并应用五属性。
+  `hbn.scene.hdrp_sync` 覆盖设置/清除 override，
+  `hbn.render.hdrp_material_override_d3d11` 通过新 D3D11 golden，
+  既有 `hbn.render.hdrp_smoke_d3d11` 0-diff。补丁记录 `patches/0012-material-property-overrides.md`。
 - `SceneResolveSystem`/编辑器预览在解析实体材质后，把 override 写入：
   - ECS：`HDRPMaterialProperty*` 组件（优先复用已有 MaterialPropertyRegistry）。
   - HDRP：`RenderObject::materialOverrides`，由 forward/depth/shadow/motion-vector pass 消费。
@@ -590,7 +744,9 @@ source 保存
 - `hobi_editor --project <hobi.project.json>`：
   - 读取 `ProjectConfig` 的 source/cooked/database/root/packConfig/importRules/variants/variantGroups。
   - 兼容现有 `--assets-root/--source-root/--packager`；显式参数优先。
-  - 打开项目后初始化 `AssetImportService`、`AssetCatalogService`、watcher。
+  - 已初始化 Editor import 模型并显示 Import tab；watcher 已由 AIP-110 接入，
+    catalog 生成已由 AIP-300 接入，`AssetCatalogService`/`AssetVariantService` 与
+    运行时切换已由 AIP-320/330/340 接入；变体 UI 已由 AIP-350 接入。
 - 没有 `--project` 时保持现有 manifest 浏览模式；导入/变体/材质源面板禁用并提示。
 
 ### 7.2 Import 面板
@@ -604,19 +760,29 @@ source 保存
   `Watch source root`、`Apply rules`、`Reveal in Explorer`。
 - 状态栏：target、cooked root、package root、manifest dirty、job stage/耗时。
 
+实现状态（2026-12-03）：source 列表/筛选、settings 来源、规则、依赖/反向依赖、last import、
+reimport（含 dependents）、apply rules、sync、reveal 已接入；bool/number/string typed
+controls 写回 `.parcelmeta` 并支持 Reset；Watch source root 由 AIP-110 watcher 驱动，
+变更后同步 import 并 reload manifest；UI smoke 待补。
+
 ### 7.3 材质编辑器
 
 - 新 window/panel，非 `main.cpp` 内联：
-  `editor/material_editor_window.hpp/.cpp` + `hbn_editor::EditorMaterialDocument`。
+  `editor/material_editor_window.hpp/.cpp` + `hbn_editor::MaterialDocument`。
 - 字段：name/type/alpha/doubleSided/renderQueue/baseColor/metallic/roughness/emissive/
   normalScale/occlusion/alphaCutoff/clearCoat/transmission/ior/iridescence/anisotropy/textures。
-- 实例：parent 选择、继承字段只读、覆盖标记、Revert/Apply。
-- 变体 tabs：新增/删除变体、复制默认、绑定纹理变体。
-- 保存：原子写 `.hbnmaterial`；触发 import + hot reload；Undo/Redo 基于文档快照。
+- 实例：parent 路径；继承字段由 material importer 扁平化。UI 尚未灰显继承字段，
+  Revert/Apply 继承编辑待补。
+- 变体：新增/删除变体及 override 编辑；复制默认、绑定纹理变体待补。
+- 保存：原子写 `.hbnmaterial`，Undo/Redo 基于文档快照；import/hot reload 由 Import
+  面板或外部流程触发。
 - DCC 提取：
   - 读取 cooked `MaterialAsset` + `.parcelmeta`，生成 `.hbnmaterial`。
   - 建立场景/Prefab 材质引用索引；事务式全局替换旧 GUID → 新 GUID；失败整体回滚。
   - 嵌套 Prefab、Prefab 实例覆盖都要覆盖；替换后重导/热重载。
+  - 实现（2026-12-04）：`extractMaterialSourceFromBytes/AssetService` 生成 source，
+    纹理通过 resolver 映射；`replaceMaterialReferencesInProject` 先解码/改写全部
+    `.hbnscene`/`.hbnprefab`，全部成功后才原子替换，失败回滚已写文件。
 
 ### 7.4 变体 UI
 
@@ -625,6 +791,13 @@ source 保存
 - group 编辑器：成员选择、顺序、缺变体回退提示。
 - 运行时预览：工具栏选择 active variant/group；切换触发 `AssetVariantService`。
 - 未保存的变体设置与 import job 状态分开显示，避免误以为已生效。
+- 实现（2026-12-04）：新增 Variants tab；项目 variants/groups draft 支持新增/删除/复制、
+  成员添加/删除/排序和 Save project（写回 `hobi.project.json`）；资产浏览器显示
+  variantCount 并提供 `Variants...` 入口。catalog 加载 `<assetsRoot>/asset_catalog.json`，
+  预览使用 `AssetVariantService::setVariant/setGroupVariant` 驱动同一 preview registry。
+- 未接入：每变体 import override 编辑（依赖 P-02）与 catalog 保存；预览需先由 import/pack
+  生成 catalog。验证：`hbn.editor.editor variant document.*` 2/2、31 assertions，`hobi_editor`
+  编译通过；`hbn.editor.shell_smoke` 与 `hbn.editor.project` 通过。
 
 ### 7.5 LOD UI
 
@@ -656,14 +829,14 @@ asset variant list/set --asset <guid|source> --variant <name> [--json]
 
 | 编号 | 改动 | 验收 |
 |---|---|---|
-| P-01 | `.parcelmeta` v2：`variants[]`、`logicalGuid`、默认字段兼容 | v1/v2 往返；旧资产可读 |
+| P-01 | `.parcelmeta` v2：`variants[]`、`logicalGuid`、默认字段兼容（完成 2026-12-04） | v1/v2 往返；旧资产可读 |
 | P-02 | `ImportRequest.variant`、`MakeVariantSubAssetGuid`；importers 改造 | texture/FBX/glTF/sprite/material variant GUID 稳定 |
 | P-03 | `RunImport` 显式源合并 ImportDB；variant 记录 | 单 source 导入不丢其他记录 |
 | P-04 | `ImportDB` variant key + dependency output hash | 变体增量/依赖重导正确 |
 | P-05 | `material` importer + `.hbnmaterial` schema | 纹理解析、parent、变体单测 |
-| P-06 | pack variant 地址/bundle/report | 地址唯一、report 含 logicalGuid/variant |
+| P-06 | pack variant 地址/bundle/report（完成 2026-12-04） | 地址唯一、report 含 logicalGuid/variant |
 | P-07 | MeshAsset v3 `lods` + serializer + `simplifier.cpp` | 旧 mesh 可读；LOD round-trip |
-| P-08 | `EditorSimulate` 重扫 API + `ReloadManifest` 行为 | 新增 GUID 可加载 |
+| P-08 | `EditorSimulate` 重扫 API + `ReloadManifest` 行为（完成 2026-12-03） | 新增 GUID 可加载 |
 | P-09 | Parcel 导入/打包/report 测试 | Parcel 自身测试通过 |
 
 ### 8.2 ecs-graphics / hdrp-bgfx
@@ -678,8 +851,8 @@ asset variant list/set --asset <guid|source> --variant <name> [--json]
 
 ## 9. 任务清单
 
-> 依赖关系：AIP-000/010/020/030 -> AIP-035..070 -> AIP-080..130 -> AIP-200..250 ->
-> AIP-300..370 -> AIP-400..440 -> AIP-500..540 -> AIP-600..670。
+> 依赖关系：AIP-000/010/020/030/035/040/050/060 -> AIP-070 -> AIP-080 -> AIP-090 -> AIP-100..130 -> AIP-200..250 ->
+> AIP-300..410 -> AIP-420..440 -> AIP-500..540 -> AIP-600..670。
 > 每个任务完成必须补测试、文档与命令输出。
 
 ### 9.1 P0/P1A：契约、导入与热重载
@@ -690,17 +863,17 @@ asset variant list/set --asset <guid|source> --variant <name> [--json]
 | AIP-010 | `hbn_asset_import` 模块骨架/CMake/stub（完成 2026-12-03） | `include/hbn/asset_import/*`、`src/asset_import/*`、`tests/unit/asset_import/*`、`cmake/VerifyAssetImportMatrix.cmake` | Parcel 缺失可编译；`hbn_min` 不受影响；`hbn.asset_import.*` 与矩阵契约通过 |
 | AIP-020 | ProjectConfig 扩展 importRules/variants/variantGroups（完成 2026-12-03） | `include/hbn/editor/editor_project.hpp`、`src/editor/editor_project.cpp`、`tests/unit/editor/test_editor_project.cpp`、`docs/32` | 加载/保存/doctor 单测 |
 | AIP-030 | source 扫描、`.parcelmeta` 读写、状态判断（完成 2026-12-03） | `asset_import.cpp`、`asset_import_meta.cpp`、`tests/unit/asset_import/test_asset_import_meta.cpp` | 未导入/最新/过期/失败/不支持单测 |
-| AIP-035 | Parcel 显式源 ImportDB 合并/失败原子性 | `Parcel/cpp/src/import/pipeline.cpp`、`import_db.cpp` | 单 source 重导不丢其他记录 |
-| AIP-040 | import rules glob/优先级/应用 | `asset_import_rules.cpp` | 规则覆盖/未知字段保留单测 |
-| AIP-050 | 源码级依赖图/反向闭包/环检测 | `asset_dependency_graph.cpp` | 直接/传递/环/缺失依赖单测 |
-| AIP-060 | import/pack 后台 job、锁、进度 | `asset_import_job.cpp` | 并发/失败/取消（best effort）/UI 不阻塞 |
-| AIP-070 | CLI asset import/sync | `tools/hobi_cli/commands_asset.cpp`、`main.cpp`、CMake | JSON/退出码测试 |
-| AIP-080 | `AssetService` EditorSimulate + reloadManifest | `include/hbn/asset/asset.hpp`、`src/asset/asset.cpp` | simulate/内置模式回归；新增 GUID 重扫 |
-| AIP-090 | registry reloadTexture/reloadMaterial/reloadSprite | `src/asset/render_assets.cpp` | index/id 稳定、revision 递增、泄漏 0 |
-| AIP-100 | 编辑器 Import 面板/依赖图/规则 UI | `include/hbn/editor/editor_asset_import.hpp`、`src/editor/*`、`editor/asset_import_window.*` | l10n/coverage；UI smoke |
-| AIP-110 | watcher/debounce/hot reload coordinator | `src/asset/asset_reload.cpp`、`editor/main.cpp` | 改贴图 1 秒内更新；失败回退 |
-| AIP-120 | EditorPreviewAssets 覆盖同步 | `editor/main.cpp` `copyTo` | 已拷贝 image/material 热更新 |
-| AIP-130 | Phase 1 测试/文档/`-Mode asset` | `tests/unit/asset_import/*`、`tools/run-tests.ps1`、`AGENTS.md` | 单测/集成通过；模式可选 |
+| AIP-035 | Parcel 显式源 ImportDB 合并/失败原子性（完成 2026-12-03） | `Parcel/cpp/src/import/pipeline.cpp`、`Parcel/cpp/tests/unit/test_import.cpp`、`Parcel/docs/04-import-pack.md` | 单 source 重导不丢其他记录；失败 DB 不变 |
+| AIP-040 | import rules glob/优先级/应用（完成 2026-12-03） | `asset_import_rules.cpp`、`tests/unit/asset_import/test_asset_import_rules.cpp` | 规则覆盖/未知字段保留单测 |
+| AIP-050 | 源码级依赖图/反向闭包/环检测（完成 2026-12-03） | `asset_dependency_graph.cpp`、`tests/unit/asset_import/test_asset_import_dependency_graph.cpp`、`asset_import.hpp` | 直接/传递/反向/环/缺失依赖单测 |
+| AIP-060 | import/pack 后台 job、锁、进度（完成 2026-12-03） | `asset_import_job.cpp`、`tests/unit/asset_import/test_asset_import_job.cpp`、`asset_import.hpp` | 并发/失败/取消（best effort）/UI 不阻塞 |
+| AIP-070 | CLI asset import/sync/pack/verify（完成 2026-12-03） | `tools/hobi_cli/commands_asset.cpp`、`main.cpp`、CMake | JSON/退出码测试 |
+| AIP-080 | `AssetService` EditorSimulate + reloadManifest（完成 2026-12-03） | `include/hbn/asset/asset.hpp`、`src/asset/asset.cpp`、`Parcel/cpp/{include,src}/runtime/resource_package.*`、`tests/unit/asset/test_asset.cpp` | simulate/内置模式回归；新增 GUID 重扫 |
+| AIP-090 | registry reloadTexture/reloadMaterial/reloadSprite（完成 2026-12-03） | `include/hbn/asset/render_assets.hpp`、`src/asset/render_assets.cpp`、`tests/unit/asset/test_asset.cpp` | index/id 稳定、revision 递增、泄漏 0 |
+| AIP-100 | 编辑器 Import 面板/依赖图/规则 UI（项目模式/数据层/面板/typed controls 完成 2026-12-03；UI smoke 待） | `include/hbn/editor/editor_asset_import.hpp`、`src/editor/editor_asset_import.cpp`、`editor/asset_import_window.*`、`editor/main.cpp` | l10n/coverage；UI smoke |
+| AIP-110 | watcher/debounce/hot reload coordinator（完成 2026-12-04；已加载资源覆盖由 AIP-120） | `include/hbn/asset/asset_reload.hpp`、`src/asset/asset_reload.cpp`、`tests/unit/asset/test_asset_reload.cpp`、`src/editor/editor_asset_import.cpp`、`editor/main.cpp` | watcher debounce/失败重试 2/2；import+manifest reload 接线 |
+| AIP-120 | EditorPreviewAssets 覆盖同步（完成 2026-12-04） | `editor/main.cpp` `requestReloads`/`pollReloads`/`copyTo`、`src/editor/editor_asset_import.cpp` | 已拷贝 image/material 热更新；sprite 同步；main 编译通过 |
+| AIP-130 | Phase 1 测试/文档/`-Mode asset`（完成 2026-12-04） | `tests/unit/asset_import/*`、`tools/run-tests.ps1`、`AGENTS.md` | `asset` 为 data 别名；AIP-110/120 测试通过；DryRun 验证 |
 
 > AIP-010 验证（2026-12-03）：分别在有/无 Parcel 的独立 build 目录构建
 > `hbn_asset_import_tests` 并通过
@@ -711,40 +884,119 @@ asset variant list/set --asset <guid|source> --variant <name> [--json]
 > 无 Parcel 配置下路径与降级用例通过。
 > AIP-030 验证（2026-12-03）：`hbn.asset_import.*` 5/5 通过（源扫描
 > 未导入/最新/过期/失败/不支持、meta 原始读写与未知字段保留、stub 降级）；
-> 无 Parcel 构建同样 5/5 通过。当前 meta 读写沿用 Parcel v1；v2 由 P-01/AIP-200
-> 引入后扩展。`Failed` 指 meta 不可读/损坏；上次导入失败记录属于 AIP-060。
+> 无 Parcel 构建同样 5/5 通过。当前 meta 读写仍为 Parcel v1；meta v2（P-01）仍待后续，
+> AIP-200 只新增 `.hbnmaterial` importer。`Failed` 指 meta 不可读/损坏；上次导入失败
+> 记录属于 AIP-060。
+> AIP-035 验证（2026-12-03）：Parcel `parcel_tests "*import*"` 45/45 用例、
+> 4024 断言通过（显式合并、失败保留旧记录/DB 字节不变、全量删除已删 source）；
+> Hobi `hbn.asset_import.*` 5/5 通过，确认集成构建不受影响。
+> AIP-040 验证（2026-12-03）：`hbn.asset_import.import rules*` 4/4 通过
+> （defaults/rule/meta 优先级、重叠 glob、特定规则覆盖、未知顶层/设置字段保留、
+> 非法配置与 stub 降级）；Hobi 全量 `hbn.asset_import.*` 12/12 通过。
+> AIP-050 验证（2026-12-03）：`hbn.asset_import.dependency graph*` 5/5 通过
+> （直接/传递/反向闭包、二节点环、自环、缺失 GUID、ImportDB 加载、非法数据库路径）；
+> 有/无 Parcel 构建均通过；有 Parcel 时 `hbn.asset_import.*` 17/17（stub 的 ImportDB
+> 加载用例按 capability 跳过，纯图用例仍运行）。
+> AIP-060 验证（2026-12-03）：`hbn.asset_import.asset (import job|job|pack job)` 4/4 通过
+> （后台 import、锁竞争/重试、import 失败、pack 成功）；有 Parcel 时全量
+> `hbn.asset_import.*` 21/21；无 Parcel 构建通过，job 用例按 capability 跳过。
+> `cancel` 为 best effort：Parcel 操作返回后才标记 Cancelled，不做 timing 断言。
+> AIP-070 验证（2026-12-03）：`hbn.cli.asset_import` 独立临时项目通过两源导入/增量
+> skip/`--source-file` 合并/`--dry-run`，`hbn.asset_import.asset import runs...` 覆盖
+> 增量与显式源记录保留，`hbn.cli.smoke` 增加 CLI 导入与 schema 检查。
+> ASSET-002 验证（2026-12-03）：`hbn.asset_import.asset pack writes and verifies...`、
+> `asset pack and verify report missing inputs`、`asset sync imports packs...` 通过；
+> `hbn.cli.asset_pack` 覆盖 pack/verify/sync、manifest/bundle/catalog、缺失配置与损坏
+> bundle 的退出码；有 Parcel 时 `hbn.asset_import.*` 25/25。
+> AIP-080 验证（2026-12-03）：`hbn.asset.asset service*` 5/5 通过（内置 Package
+> 回归、EditorSimulate 加载、追加 loose `.prca` + manifest 后 `reloadManifest` 加载新
+> GUID、Video/Scene 包路径回归）；Parcel `RescanSimulateAssets` 由 simulate 用例覆盖；
+> 无 Parcel 构建 `hbn_asset` 通过。
+> AIP-090 验证（2026-12-03）：`render asset registry reloads texture material and sprite`
+> 通过（EditorSimulate 改贴图/材质/Sprite 后 reload，index/id 不变、texture `imageRevision`
+> 与 registry revision 递增、失败回退、shutdown 泄漏 0）；无 Parcel stub `hbn_asset` 编译通过。
+> AIP-100 验证（2026-12-03）：`hbn.editor.asset_import.*` 3/3 通过（必填路径、source 扫描/
+> 规则 settings、sync 打包、typed setting set/reset 往返）；`check_l10n_coverage.py` 通过；
+> Import 窗口对象和无渲染 CPU build 的 `editor/main.cpp` 编译通过。编辑器完整构建仍受
+> 并行 VFX/physics warning 阻塞，故 UI smoke 尚未执行。
+> AIP-110 验证（2026-12-04）：`hbn.asset.asset reload watcher debounces source changes`、
+> `hbn.asset.asset reload coordinator retries failed batches` 2/2 通过；`-Mode editor` 的
+> `hbn.editor.asset_import.*` 通过；Import 窗口与 `editor/main.cpp` 编译通过。
+> AIP-120 验证（2026-12-04）：`assetsForSources` 在 sync 场景测试中返回有效 GUID/type；
+> `EditorPreviewAssets` 的 reload 队列与 image/material copyTo 覆盖已接线，`editor/main.cpp`
+> 编译通过。完整 editor/UI smoke 仍受并行 VFX/physics warning 阻塞。
+> AIP-130 验证（2026-12-04）：`.\tools\run-tests.ps1 -Mode asset -DryRun` 正确映射到
+> asset/scene target 与 `^hbn\.(asset|scene|asset_import)\.` 过滤；`asset` 为 `data` 别名。
+> AIP-200 验证（2026-12-04）：Parcel `parcel_material_tests "material importer*"` 3/3、
+> 67 assertions 通过（全字段/纹理 sampler、parent 合并、变体选择与环检测）；
+> Hobi `hbn_asset_import_tests` 使用更新后的 Parcel 构建通过。
+> AIP-210 验证（2026-12-04）：`hbn.editor.material.*` 2/2、74 assertions 通过
+> （全字段、纹理/features/variants、Undo/Redo、文本与文件保存/重开一致、非法输入拒绝）。
+> AIP-220 验证（2026-12-04）：`hbn_editor_material_ui_check` 编译通过；Material tab
+> 已接线，支持字段/纹理槽/parent/变体编辑；完整 editor/UI smoke 仍受 `hbg_app`/渲染
+> 构建阻塞。
+> AIP-230 验证（2026-12-04）：Parcel material importer 对 parent 输出 material GUID
+> 依赖（3/3、70 assertions）；Hobi `hbn.editor.asset_import.*` 4/4 通过，父材质变更后
+> child 自动加入重导 batch；环检测仍由 importer 报错。
+> AIP-240 验证（2026-12-04）：`hbn.editor.material_extract.*` 2/2 与
+> `hbn.integration.material_extract_replace` 通过（Cooked MaterialAsset 字段/纹理提取、
+> scene+prefab 全局 GUID 替换、无效文件时全量回滚）。
+> AIP-250 验证（2026-12-04）：`hbn.editor.material.*` 3/3、88 assertions 通过；新增
+> `.hbnmaterial` 文档保存→Parcel material importer 端到端用例；docs/22 更新实现状态/
+> 已知限制。完整 editor UI smoke 仍待完整 editor 构建。
+> AIP-300 验证（2026-12-04）：`hbn.asset_import.asset catalog*` 4/4、30 assertions 通过
+> （schema-1、default/variant 分组、GUID/group/LOD 排序、重复 GUID 去重、原子写、重复
+> 构建字节一致）；`asset pack writes...` 写出 `asset_catalog.json`，clean 重跑字节一致；
+> `hbn_packager` scene fixture 验证 catalog 原样复制到 package assets。
+> AIP-310 验证（2026-12-04）：Parcel `parcel_variant_tests` 2/2、30 assertions
+> （`.parcelmeta` v1/v2、logicalGuid/variant round-trip；pack report logical/variant、
+> `#v=low` 地址唯一）；`parcel_tests "*import*"` 48/48（4101 assertions）、
+> `"*pack*"` 33/33（1692 assertions）通过；Hobi catalog variant 分组 4/4、30 assertions。
+> AIP-320 验证（2026-12-04）：`hbn.asset.asset catalog*` 2/2、40 assertions 通过
+> （catalog load/find/resolve/default fallback/variantNames/group/lod；未知资产
+> Failed 状态）。真实 load/register/alias 由 AIP-330/340 的 1/1、74 assertions
+> 覆盖。
+> AIP-330 验证（2026-12-04）：`hbn.asset.render asset registry resolves logical variant
+> aliases` 1/1、4 assertions 通过（CPU/stub）；renderer 构建额外覆盖 procedural material
+> 的 logical alias 查询。alias 已接入 registry 全部 GUID 查询。
+> AIP-340 验证（2026-12-04）：真实 EditorSimulate texture/material/sprite default/low 切换 1/1、
+> 74 assertions，失败保留旧 alias；material/image remove 与索引压缩 1/1、21 assertions；
+> 旧 AssetHandle 在切换/shutdown 释放。
+> AIP-350 验证（2026-12-04）：`hbn.editor.editor variant document.*` 2/2、31
+> assertions 通过（项目 variant/group draft、copy/move/remove、路径校验、applyTo）；
+> `hobi_editor` 与 Variants tab 编译通过；`hbn.editor.shell_smoke`、`hbn.editor.project` 通过。
 
 ### 9.2 P1：材质源与实例
 
 | ID | 交付 | 主要文件 | 验收 |
 |---|---|---|---|
-| AIP-200 | `.hbnmaterial` schema + material importer | `Parcel/cpp/src/import/material_importer.cpp`、`schemas`、`standard_importers.cpp` | 全字段往返、纹理/父/变体单测 |
-| AIP-210 | 材质文档/编辑器模型 | `include/hbn/editor/editor_material.hpp`、`src/editor/editor_material.cpp` | 字段/Undo/保存/重开一致 |
-| AIP-220 | 材质编辑器 UI | `editor/material_editor_window.*` | 字段/纹理槽/实例/变体 UI smoke |
-| AIP-230 | parent/instance 合并与重导传播 | Parcel material importer + source graph | 父变更子实例重导；环报错 |
-| AIP-240 | DCC 材质提取 + 全局引用替换 | `editor_material_extract.cpp`、场景/Prefab 引用索引 | 场景+Prefab+嵌套替换；失败回滚 |
-| AIP-250 | Phase 2 测试/文档 | `tests/unit/editor/test_editor_material.cpp`、`docs/22` | 全流程通过 |
+| AIP-200 | `.hbnmaterial` schema + material importer（完成 2026-12-04） | `Parcel/cpp/src/import/material_importer.cpp`、`schemas/parcel.material.schema.json`、`standard_importers.cpp`、`tests/unit/test_material.cpp` | 全字段/纹理/父/变体 3/3；67 assertions |
+| AIP-210 | 材质文档/编辑器模型（完成 2026-12-04） | `include/hbn/editor/editor_material.hpp`、`src/editor/editor_material.cpp`、`tests/unit/editor/test_editor_material.cpp` | 字段/纹理/features/variants/Undo/保存重开 2/2；74 assertions |
+| AIP-220 | 材质编辑器 UI（实现 2026-12-04；smoke 待完整 editor） | `editor/material_editor_window.*` | 字段/纹理槽/parent/变体 UI；对象编译通过 |
+| AIP-230 | parent/instance 合并与重导传播（完成 2026-12-04） | Parcel material importer + source graph；`test_editor_asset_import.cpp` | 父变更子实例重导 4/4；环报错 3/3、70 assertions |
+| AIP-240 | DCC 材质提取 + 全局引用替换（完成 2026-12-04） | `editor_material_extract.cpp`、`test_editor_material_extract.cpp` | scene+prefab+嵌套扫描替换；失败回滚 2/2 |
+| AIP-250 | Phase 2 测试/文档（完成 2026-12-04） | `tests/unit/editor/test_editor_material.cpp`、`docs/22` | 文档→importer 全流程 3/3、88 assertions |
 
 ### 9.3 P1：运行时变体
 
 | ID | 交付 | 主要文件 | 验收 |
 |---|---|---|---|
-| AIP-300 | asset_catalog 生成 | `asset_catalog.cpp`、`hbn_packager` | catalog schema/排序/重启一致 |
-| AIP-310 | Parcel variant 地址/report | Parcel pack/meta | 地址唯一；report 含 logicalGuid/variant |
-| AIP-320 | `AssetCatalogService`/`AssetVariantService` | `include/hbn/asset/asset_variant.hpp`、`src/asset/asset_variant.cpp` | per-asset/group/fallback 单测 |
-| AIP-330 | registry alias 解析 | `render_assets.cpp`、scene/editor 调用点 | logical GUID 切换正确 |
-| AIP-340 | on-demand load/release + remove API | `asset_variant.cpp`、`render_assets.cpp` | 切换/释放/泄漏/失败回退 |
-| AIP-350 | 编辑器变体 UI/预览 | `editor_variant_window.*` | 新增/删除/group/运行时预览 |
-| AIP-360 | C# 变体 API | HostApi、`managed/Hobi.Scripting` | ABI 版本/托管测试 |
-| AIP-370 | Phase 3 测试/文档 | `tests/unit/asset/test_asset_variants.cpp`、`tests/integration/asset_variant_runtime.cpp` | 打包运行时切换通过 |
+| AIP-300 | asset_catalog 生成（完成 2026-12-04） | `asset_catalog.cpp`、`hbn_packager` | schema-1/排序/重启一致 4/4、30 assertions；pack 写出 catalog |
+| AIP-310 | Parcel variant 地址/report（完成 2026-12-04） | Parcel `meta.cpp`、`pack.cpp`、`test_variant.cpp` | 地址唯一；report 含 logicalGuid/variant 2/2、30 assertions |
+| AIP-320 | `AssetCatalogService`/`AssetVariantService`（完成 2026-12-04） | `include/hbn/asset/asset_variant.hpp`、`src/asset/asset_variant.cpp` | catalog/fallback 单测 2/2、40 assertions |
+| AIP-330 | registry alias 解析（完成 2026-12-04） | `render_assets.cpp`、`scene/editor` 调用点 | logical GUID 切换 1/1、4 assertions |
+| AIP-340 | on-demand load/release + remove API（完成 2026-12-04） | `asset_variant.cpp`、`render_assets.cpp` | 真实 texture/material/sprite 切换/失败回退 1/1、74；remove 1/1、21 |
+| AIP-350 | 编辑器变体 UI/预览（完成 2026-12-04） | `editor_variant_window.*`、`editor_variant.*` | 项目 draft 编辑/保存、group、catalog 预览；2/2、31 |
+| AIP-360 | C# 变体 API（完成 2026-12-04） | HostApi、`managed/Hobi.Scripting`、`tests/unit/script/test_script.cpp` | HostApi v17、Assets.SetVariant/group/status；1/1、36 assertions |
+| AIP-370 | Phase 3 测试/文档（完成 2026-12-04） | `tests/unit/asset/test_asset_variants.cpp`、`tests/integration/asset_variant_runtime.cpp` | Parcel package 运行时 texture/material/sprite/group/回退/句柄 3/3；55/41/41 assertions |
 
 ### 9.4 P1：运行时材质参数覆盖
 
 | ID | 交付 | 主要文件 | 验收 |
 |---|---|---|---|
-| AIP-400 | `MaterialPropertyBlock` 组件/序列化 | `include/hbn/scene/components.hpp`、`scene_format.cpp`、`scene_writer.cpp` | 场景/Prefab 往返 |
-| AIP-410 | ECS 映射 | `scene_resolve.cpp`、`src/render/*` | 颜色/标量 override 像素测试 |
-| AIP-420 | HDRP RenderObject/shader/pass | `hdrp-bgfx/src/render/scene/render_object.h`、`forward_renderer.cpp`、shaders | D3D11 golden；无 override 0-diff |
+| AIP-400 | `MaterialPropertyBlock` 组件/序列化（完成 2026-12-04） | `include/hbn/scene/components.hpp`、`scene_loader.hpp`、`scene_format.cpp`、`scene_writer.cpp`、`prefab.cpp` | scene metadata v9 + Prefab 往返（含 deferred）；1/1、61 assertions |
+| AIP-410 | ECS 映射（完成 2026-12-04；像素验收在 AIP-440） | `include/hbn/components/render.hpp`、`scene_resolve.cpp`、`tests/unit/scene/test_material_property_resolve.cpp` | 五属性组件映射/更新/清理；1/1、31 assertions |
+| AIP-420 | HDRP RenderObject/shader/pass（完成 2026-12-04；variant material 方案） | `hdrp-bgfx/src/render/scene/render_object.h`、`src/render/culling/draw_list.cpp`、`src/render/ecs_bridge.cpp`、`src/scene/scene_resolve.cpp` | ECS override 1/1、14 assertions；HDRP D3D11 golden；无 override 0-diff |
 | AIP-430 | 编辑器 Inspector + C# API | `editor_inspector.*`、HostApi/managed | 编辑/保存/脚本设置 |
 | AIP-440 | Phase 4 测试/性能/文档 | `tests/integration/material_override_render.cpp` | 双后端/批处理基准 |
 
@@ -779,34 +1031,34 @@ asset variant list/set --asset <guid|source> --variant <name> [--json]
 - [x] AIP-010 `hbn_asset_import` 模块骨架/CMake/stub（2026-12-03；`hbn.asset_import.*`、`hbn.contract.asset_import_matrix`）
 - [x] AIP-020 ProjectConfig 扩展 importRules/variants/variantGroups（2026-12-03；`hbn.editor.editor project*`）
 - [x] AIP-030 source 扫描/meta/状态（2026-12-03；`hbn.asset_import.*`）
-- [ ] AIP-035 Parcel ImportDB 合并
-- [ ] AIP-040 import rules
-- [ ] AIP-050 源码依赖图
-- [ ] AIP-060 import/pack job
-- [ ] AIP-070 CLI asset import/sync
-- [ ] AIP-080 `AssetService` EditorSimulate/reloadManifest
-- [ ] AIP-090 registry reload
-- [ ] AIP-100 编辑器 Import 面板/依赖图
-- [ ] AIP-110 watcher/hot reload coordinator
-- [ ] AIP-120 EditorPreviewAssets 覆盖同步
-- [ ] AIP-130 Phase 1 测试/`-Mode asset`
-- [ ] AIP-200 `.hbnmaterial` importer
-- [ ] AIP-210 材质文档/编辑器模型
-- [ ] AIP-220 材质编辑器 UI
-- [ ] AIP-230 parent/instance
-- [ ] AIP-240 DCC 提取/全局替换
-- [ ] AIP-250 Phase 2 测试/文档
-- [ ] AIP-300 asset_catalog 生成
-- [ ] AIP-310 Parcel variant 地址/report
-- [ ] AIP-320 `AssetCatalogService`/`AssetVariantService`
-- [ ] AIP-330 registry alias
-- [ ] AIP-340 on-demand load/release/remove
-- [ ] AIP-350 编辑器变体 UI
-- [ ] AIP-360 C# 变体 API
-- [ ] AIP-370 Phase 3 测试/文档
-- [ ] AIP-400 `MaterialPropertyBlock` 组件/序列化
-- [ ] AIP-410 ECS 映射
-- [ ] AIP-420 HDRP override
+- [x] AIP-035 Parcel ImportDB 合并（2026-12-03；`parcel_tests "*import*"`）
+- [x] AIP-040 import rules（2026-12-03；`hbn.asset_import.import rules*`）
+- [x] AIP-050 源码依赖图（2026-12-03；`hbn.asset_import.dependency graph*`）
+- [x] AIP-060 import/pack job（2026-12-03；`hbn.asset_import.asset (import job|job|pack job)`）
+- [x] AIP-070 CLI `asset import/sync/pack/verify`（2026-12-03；`hbn.asset_import.*`、`hbn.cli.asset_import`、`hbn.cli.asset_pack`、`hbn.cli.smoke`）
+- [x] AIP-080 `AssetService` EditorSimulate/reloadManifest（2026-12-03；`hbn.asset.asset service*`）
+- [x] AIP-090 registry reload（2026-12-03；`hbn.asset.render asset registry reloads*`）
+- [ ] AIP-100 编辑器 Import 面板/依赖图（项目模式、source/settings/依赖图、reimport/apply rules/sync/reveal、typed controls 完成；UI smoke 待）
+- [x] AIP-110 watcher/hot reload coordinator（watcher/debounce/失败重试/import+manifest reload；已加载资源覆盖由 AIP-120）
+- [x] AIP-120 EditorPreviewAssets 覆盖同步（image/material/sprite；mesh 后续）
+- [x] AIP-130 Phase 1 测试/`-Mode asset`（data 别名；AIP-110/120 测试通过）
+- [x] AIP-200 `.hbnmaterial` importer（全字段/parent/变体；meta v2 待 P-01）
+- [x] AIP-210 材质文档/编辑器模型（全字段/variants/Undo/save-reopen）
+- [x] AIP-220 材质编辑器 UI（对象编译；UI smoke 待完整 editor 构建）
+- [x] AIP-230 parent/instance 合并与重导传播（parent GUID 依赖、child 自动重导、环报错）
+- [x] AIP-240 DCC 提取/全局替换（Cooked MaterialAsset→.hbnmaterial、事务式 scene/prefab 替换）
+- [x] AIP-250 Phase 2 测试/文档（文档→Parcel importer 全流程；UI smoke 仍待）
+- [x] AIP-300 asset_catalog 生成（schema-1/default variants/稳定排序；pack 写出、packager 复制）
+- [x] AIP-310 Parcel variant 地址/report（meta v2、logicalGuid/variant、唯一 `#v=` 地址）
+- [x] AIP-320 `AssetCatalogService`/`AssetVariantService`（catalog/resolve/group/fallback；load/alias 由 AIP-330/340 接入）
+- [x] AIP-330 registry alias（resolveGuid 接入全部 GUID 查询；真实切换由 AIP-340 接入）
+- [x] AIP-340 on-demand load/release/remove（真实 EditorSimulate 切换；registry remove API）
+- [x] AIP-350 编辑器变体 UI（项目变体/group draft、保存、catalog 运行时预览）
+- [x] AIP-360 C# 变体 API（HostApi v17；managed Assets.SetVariant/SetGroupVariant/ActiveVariant/TryGetVariantStatus）
+- [x] AIP-370 Phase 3 测试/文档（打包运行时 texture/material/sprite/group/fallback/leak；`hbn.asset.variant_*`）
+- [x] AIP-400 `MaterialPropertyBlock` 组件/序列化（scene metadata v9；场景/Prefab/deferred）
+- [x] AIP-410 ECS 映射（五属性写入/清理；像素验收并入 AIP-440）
+- [x] AIP-420 HDRP override（ECS registry + HDRP variant material；D3D11 golden）
 - [ ] AIP-430 编辑器/C# 材质覆盖
 - [ ] AIP-440 Phase 4 测试/性能
 - [ ] AIP-500 MeshAsset v3 LOD/simplifier
@@ -840,6 +1092,7 @@ asset variant list/set --asset <guid|source> --variant <name> [--json]
 .\tools\run-tests.ps1 -Mode asset       # 导入/打包/变体/LOD CPU 测试
 .\tools\run-tests.ps1 -Mode editor      # 编辑器材质/导入/变体 UI
 .\tools\run-tests.ps1 -Mode cli         # hobi_cli asset 命令
+.\tools\run-tests.ps1 -Mode physics     # C# host ABI/变体 API 托管测试
 .\tools\run-tests.ps1 -Mode render      # registry/renderer golden
 .\tools\run-tests.ps1 -Mode full        # 跨模块/依赖/发布前
 py -3 tools\check_l10n_coverage.py

@@ -4,6 +4,7 @@ hbn_module_add(hbn_streaming
         "${CMAKE_CURRENT_SOURCE_DIR}/world_partition.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/world_manifest.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hlod.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/hlod_provider.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hlod_proxy_system.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/streaming_plan.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/streaming_service.cpp"

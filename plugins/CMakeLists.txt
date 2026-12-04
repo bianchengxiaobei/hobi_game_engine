@@ -30,6 +30,28 @@ set_target_properties(hbn_dep_plugin PROPERTIES
     FOLDER "plugins"
     WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
+add_library(hbn_plugin_dependency SHARED dependency/dependency.cpp)
+hbn_set_engine_warnings(hbn_plugin_dependency)
+hbn_set_runtime_library(hbn_plugin_dependency)
+set_target_properties(hbn_plugin_dependency PROPERTIES
+    OUTPUT_NAME "sandbox_dependency"
+    PREFIX ""
+    FOLDER "plugins"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dependency"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dependency"
+    WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+add_library(hbn_dependency_plugin SHARED dependency_plugin/dependency_plugin.cpp)
+target_include_directories(hbn_dependency_plugin PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_link_libraries(hbn_dependency_plugin PRIVATE hbn_plugin_dependency)
+hbn_set_engine_warnings(hbn_dependency_plugin)
+hbn_set_runtime_library(hbn_dependency_plugin)
+set_target_properties(hbn_dependency_plugin PROPERTIES
+    OUTPUT_NAME "dependency_plugin"
+    PREFIX ""
+    FOLDER "plugins"
+    WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
 add_library(hbn_crash_plugin SHARED crash/crash_plugin.cpp)
 target_include_directories(hbn_crash_plugin PRIVATE "${PROJECT_SOURCE_DIR}/include")
 hbn_set_engine_warnings(hbn_crash_plugin)
@@ -67,6 +89,16 @@ hbn_set_engine_warnings(hbn_thread_plugin)
 hbn_set_runtime_library(hbn_thread_plugin)
 set_target_properties(hbn_thread_plugin PROPERTIES
     OUTPUT_NAME "thread"
+    PREFIX ""
+    FOLDER "plugins"
+    WINDOWS_EXPORT_ALL_SYMBOLS ON)
+
+add_library(hbn_unauthorized_plugin SHARED unauthorized/unauthorized_plugin.cpp)
+target_include_directories(hbn_unauthorized_plugin PRIVATE "${PROJECT_SOURCE_DIR}/include")
+hbn_set_engine_warnings(hbn_unauthorized_plugin)
+hbn_set_runtime_library(hbn_unauthorized_plugin)
+set_target_properties(hbn_unauthorized_plugin PROPERTIES
+    OUTPUT_NAME "unauthorized"
     PREFIX ""
     FOLDER "plugins"
     WINDOWS_EXPORT_ALL_SYMBOLS ON)

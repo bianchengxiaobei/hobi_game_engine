@@ -1,4 +1,5 @@
 #include <hbn/nav/nav.hpp>
+#include <hbn/nav/scene_geometry.hpp>
 
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/scene_loader.hpp>
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <span>
@@ -30,15 +32,31 @@ namespace {
 
 namespace fs = std::filesystem;
 
+enum class GeometrySource { Render, Collision, Both };
+
 struct Options {
     fs::path scene;
     fs::path meshDir;
     fs::path output;
     fs::path gridOutputDir;
+    fs::path report;
     hbn::nav::NavMeshBuildSettings settings;
+    GeometrySource source = GeometrySource::Render;
     bool demo = false;
     bool showHelp = false;
 };
+
+const char* geometrySourceName(const GeometrySource source) {
+    switch (source) {
+    case GeometrySource::Render:
+        return "render";
+    case GeometrySource::Collision:
+        return "collision";
+    case GeometrySource::Both:
+        return "both";
+    }
+    return "render";
+}
 
 void printUsage() {
     std::cout << "usage: hbn_nav_bake --scene=<file.hbns> --mesh-dir=<dir> --output=<file.hbnnav>\n"
@@ -46,8 +64,10 @@ void printUsage() {
               << "options:\n"
               << "  --scene=<file>            engine scene (.hbns/.hbnscene)\n"
               << "  --mesh-dir=<dir>          directory with <guid>.prca MeshAssets\n"
+              << "  --source=<kind>           render|collision|both (default render)\n"
               << "  --output=<file>           output .hbnnav (single tile)\n"
               << "  --grid-output-dir=<dir>   split into tile_<x>_<y>.hbnnav files\n"
+              << "  --report=<file>           write a JSON bake report\n"
               << "  --agent-radius=<m>        default 0.4\n"
               << "  --agent-height=<m>        default 1.8\n"
               << "  --max-climb=<m>           default 0.4\n"
@@ -101,10 +121,23 @@ bool parseOptions(const int argc, char** argv, Options& options) {
             options.scene = fs::path(std::string(value));
         } else if (key == "--mesh-dir") {
             options.meshDir = fs::path(std::string(value));
+        } else if (key == "--source") {
+            if (value == "render") {
+                options.source = GeometrySource::Render;
+            } else if (value == "collision") {
+                options.source = GeometrySource::Collision;
+            } else if (value == "both") {
+                options.source = GeometrySource::Both;
+            } else {
+                std::cerr << "--source must be render, collision, or both\n";
+                return false;
+            }
         } else if (key == "--output") {
             options.output = fs::path(std::string(value));
         } else if (key == "--grid-output-dir") {
             options.gridOutputDir = fs::path(std::string(value));
+        } else if (key == "--report") {
+            options.report = fs::path(std::string(value));
         } else if (key == "--agent-radius") {
             if (!parseFloat(value, options.settings.agentRadius)) {
                 return false;
@@ -203,6 +236,41 @@ bool writeFile(const fs::path& path, const std::span<const std::byte> bytes, std
     }
     file.write(reinterpret_cast<const char*>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
+    if (!file) {
+        error = "failed to write " + path.string();
+        return false;
+    }
+    return true;
+}
+
+bool writeReport(const fs::path& path, const Options& options, const bool split,
+                 const std::size_t tiles, const std::size_t polygons, const std::size_t bytes,
+                 const std::uint64_t sourceHash, std::string& error) {
+    if (path.empty()) {
+        return true;
+    }
+    std::error_code fsError;
+    if (!path.parent_path().empty()) {
+        fs::create_directories(path.parent_path(), fsError);
+    }
+    if (fsError) {
+        error = "failed to create report directory: " + fsError.message();
+        return false;
+    }
+    std::ofstream file(path);
+    if (!file) {
+        error = "failed to write " + path.string();
+        return false;
+    }
+    file << "{\n"
+         << "  \"source\": \"" << geometrySourceName(options.source) << "\",\n"
+         << "  \"split\": " << (split ? "true" : "false") << ",\n"
+         << "  \"tiles\": " << tiles << ",\n"
+         << "  \"polygons\": " << polygons << ",\n"
+         << "  \"bytes\": " << bytes << ",\n"
+         << "  \"sourceHash\": \"" << std::hex << std::setw(16) << std::setfill('0') << sourceHash
+         << "\"\n"
+         << "}\n";
     if (!file) {
         error = "failed to write " + path.string();
         return false;
@@ -324,73 +392,95 @@ bool collectSceneGeometry(const Options& options, std::vector<float>& vertices,
         }
     }
 
-    parcel::assets::TypeRegistry registry;
-    const auto registered = parcel::assets::RegisterStandardAssetSerializers(registry);
-    if (!registered) {
-        error = registered.GetError().ToString();
-        return false;
+    const bool includeRender = options.source != GeometrySource::Collision;
+    const bool includeCollision = options.source != GeometrySource::Render;
+
+    if (includeRender) {
+        parcel::assets::TypeRegistry registry;
+        const auto registered = parcel::assets::RegisterStandardAssetSerializers(registry);
+        if (!registered) {
+            error = registered.GetError().ToString();
+            return false;
+        }
+        std::unordered_map<std::string, std::shared_ptr<parcel::assets::MeshAsset>> meshes;
+        for (const entt::entity entity :
+             world.registry().view<const hbn::MeshRenderer, const hbn::LocalTransform>()) {
+            const hbn::MeshRenderer& renderer = world.registry().get<hbn::MeshRenderer>(entity);
+            if (!renderer.mesh.valid()) {
+                continue;
+            }
+            const auto matrixIt = matrices.find(entity);
+            if (matrixIt == matrices.end()) {
+                continue;
+            }
+            const hbn::Mat4& worldMatrix = matrixIt->second;
+            const std::string meshHex = renderer.mesh.toHex();
+            auto cached = meshes.find(meshHex);
+            if (cached == meshes.end()) {
+                fs::path meshPath = options.meshDir / (meshHex + ".prca");
+                std::error_code fsError;
+                if (!fs::is_regular_file(meshPath, fsError)) {
+                    meshPath = options.meshDir / "meshes" / (meshHex + ".prca");
+                }
+                std::vector<std::byte> meshBytes = readFile(meshPath, error);
+                if (meshBytes.empty()) {
+                    return false;
+                }
+                const auto decoded = parcel::assets::DecodeAssetBytes(meshBytes, registry);
+                if (!decoded) {
+                    error = decoded.GetError().ToString();
+                    return false;
+                }
+                if (decoded.Value()->Type() != parcel::assets::kMeshAssetType) {
+                    error = "not a MeshAsset: " + meshPath.string();
+                    return false;
+                }
+                cached = meshes
+                             .emplace(meshHex, std::static_pointer_cast<parcel::assets::MeshAsset>(
+                                                   decoded.Value()))
+                             .first;
+            }
+            const parcel::assets::MeshAsset& mesh = *cached->second;
+            if (mesh.vertices.empty() || mesh.indices.empty()) {
+                continue;
+            }
+            const std::uint32_t base = static_cast<std::uint32_t>(vertices.size() / 3);
+            for (const parcel::assets::MeshVertex& vertex : mesh.vertices) {
+                const hbn::Vec3 position =
+                    transformScenePoint(worldMatrix, hbn::Vec3{vertex.position.x, vertex.position.y,
+                                                               vertex.position.z});
+                vertices.push_back(position.x);
+                vertices.push_back(position.y);
+                vertices.push_back(position.z);
+            }
+            for (const std::uint32_t index : mesh.indices) {
+                if (index >= mesh.vertices.size()) {
+                    error = "mesh index is out of range: " + meshHex;
+                    return false;
+                }
+                indices.push_back(static_cast<std::int32_t>(base + index));
+            }
+        }
     }
-    std::unordered_map<std::string, std::shared_ptr<parcel::assets::MeshAsset>> meshes;
-    for (const entt::entity entity :
-         world.registry().view<const hbn::MeshRenderer, const hbn::LocalTransform>()) {
-        const hbn::MeshRenderer& renderer = world.registry().get<hbn::MeshRenderer>(entity);
-        if (!renderer.mesh.valid()) {
-            continue;
-        }
-        const auto matrixIt = matrices.find(entity);
-        if (matrixIt == matrices.end()) {
-            continue;
-        }
-        const hbn::Mat4& worldMatrix = matrixIt->second;
-        const std::string meshHex = renderer.mesh.toHex();
-        auto cached = meshes.find(meshHex);
-        if (cached == meshes.end()) {
-            fs::path meshPath = options.meshDir / (meshHex + ".prca");
-            std::error_code fsError;
-            if (!fs::is_regular_file(meshPath, fsError)) {
-                meshPath = options.meshDir / "meshes" / (meshHex + ".prca");
-            }
-            std::vector<std::byte> meshBytes = readFile(meshPath, error);
-            if (meshBytes.empty()) {
-                return false;
-            }
-            const auto decoded = parcel::assets::DecodeAssetBytes(meshBytes, registry);
-            if (!decoded) {
-                error = decoded.GetError().ToString();
-                return false;
-            }
-            if (decoded.Value()->Type() != parcel::assets::kMeshAssetType) {
-                error = "not a MeshAsset: " + meshPath.string();
-                return false;
-            }
-            cached =
-                meshes
-                    .emplace(meshHex,
-                             std::static_pointer_cast<parcel::assets::MeshAsset>(decoded.Value()))
-                    .first;
-        }
-        const parcel::assets::MeshAsset& mesh = *cached->second;
-        if (mesh.vertices.empty() || mesh.indices.empty()) {
-            continue;
+
+    if (includeCollision) {
+        std::vector<float> collisionVertices;
+        std::vector<std::int32_t> collisionIndices;
+        if (!hbn::nav::collectNavCollisionGeometry(world, {}, collisionVertices, collisionIndices,
+                                                   &error)) {
+            return false;
         }
         const std::uint32_t base = static_cast<std::uint32_t>(vertices.size() / 3);
-        for (const parcel::assets::MeshVertex& vertex : mesh.vertices) {
-            const hbn::Vec3 position = transformScenePoint(
-                worldMatrix, hbn::Vec3{vertex.position.x, vertex.position.y, vertex.position.z});
-            vertices.push_back(position.x);
-            vertices.push_back(position.y);
-            vertices.push_back(position.z);
-        }
-        for (const std::uint32_t index : mesh.indices) {
-            if (index >= mesh.vertices.size()) {
-                error = "mesh index is out of range: " + meshHex;
-                return false;
-            }
-            indices.push_back(static_cast<std::int32_t>(base + index));
+        vertices.insert(vertices.end(), collisionVertices.begin(), collisionVertices.end());
+        indices.reserve(indices.size() + collisionIndices.size());
+        for (const std::int32_t index : collisionIndices) {
+            indices.push_back(static_cast<std::int32_t>(base) + index);
         }
     }
+
     if (vertices.empty() || indices.empty()) {
-        error = "scene has no static mesh geometry for navmesh baking";
+        error = std::string("scene has no ") + geometrySourceName(options.source) +
+                " geometry for navmesh baking";
         return false;
     }
     return true;
@@ -423,6 +513,10 @@ int main(const int argc, char** argv) {
         std::cerr << "grid output requires --grid-tile-width and --grid-tile-height\n";
         return 1;
     }
+    if (options.demo && options.source != GeometrySource::Render) {
+        std::cerr << "--source requires --scene; --demo always uses render geometry\n";
+        return 1;
+    }
 
     std::vector<float> vertices;
     std::vector<std::int32_t> indices;
@@ -441,6 +535,7 @@ int main(const int argc, char** argv) {
             return 1;
         }
         std::size_t totalBytes = 0;
+        std::size_t totalPolygons = 0;
         for (const hbn::nav::NavMeshBuildResult& tile : tiles) {
             std::ostringstream name;
             name << "tile_" << tile.tileX << '_' << tile.tileY;
@@ -454,6 +549,12 @@ int main(const int argc, char** argv) {
                 return 1;
             }
             totalBytes += tile.bytes.size();
+            totalPolygons += tile.polygonCount;
+        }
+        if (!writeReport(options.report, options, true, tiles.size(), totalPolygons, totalBytes,
+                         tiles.front().sourceHash, error)) {
+            std::cerr << "navmesh report write failed: " << error << '\n';
+            return 1;
         }
         std::cout << "wrote " << tiles.size() << " tiles to " << options.gridOutputDir.string()
                   << " bytes=" << totalBytes << " sourceHash=" << std::hex
@@ -468,6 +569,11 @@ int main(const int argc, char** argv) {
     }
     if (!writeFile(options.output, result.bytes, error)) {
         std::cerr << "navmesh write failed: " << error << '\n';
+        return 1;
+    }
+    if (!writeReport(options.report, options, false, 1, result.polygonCount, result.bytes.size(),
+                     result.sourceHash, error)) {
+        std::cerr << "navmesh report write failed: " << error << '\n';
         return 1;
     }
 

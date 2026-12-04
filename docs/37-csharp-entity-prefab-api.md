@@ -2,9 +2,12 @@
 
 ## 0. 状态与范围
 
-- 状态（2026-12-03）：ENT-001～ENT-005 已完成，ABI v8 已加入实体/组件/Prefab 回调类型与
-  `ScriptService` setter；`Entities.Create/Destroy`、POD `Entity.Add/Remove<T>`、
-  `Count/FindAll/TryFindByName` 与名字/父子 API 已可用。ENT-006～ENT-010 待实施。
+- 状态（2026-12-04）：ENT-001～ENT-010 已完成，ABI 当前 v15；v9 已加入实体/组件/Prefab/
+  脚本回调，v12 追加输入查询，v13 追加场景请求/状态，v14/v15 追加 Animator 参数/层状态。`ScriptService` setter；`Entities.Create/Destroy`、POD
+  `Entity.Add/Remove<T>`、`Count/FindAll/TryFindByName`、名字/父子 API、
+  `Scripts.Attach/Detach/Has` 与 `Prefab.Exists/Instantiate` 已可用；默认句柄、
+  未注册组件与 bridge warning 已统一。`docs/09`/`docs/21`/`docs/06` 已同步，
+  `tools/gen_csharp.py --check` 通过。
 - 目标：让 C# 脚本在运行时创建实体、组装组件、实例化 Prefab、查询实体，
   仍然遵守 `CommandBuffer` + `EndFrame` 的结构变更规则。
 - 非目标：Unity `GameObject`/`Transform` 层级 API、任意反射组件、运行时编译新组件类型、
@@ -13,16 +16,25 @@
 ## 1. 现状
 
 - `Entity` 提供 `Exists`、`Destroy`、Transform、`Get/TryGet/Set/Has`、`Add/Remove<T>`、
-  `Name`、`Parent`、`SetParent`、`GetChildren`；`Entities.Create/Destroy` 与
+  `Name`、`Parent`、`SetParent`、`GetChildren`，`Scripts` 提供 `Attach/Detach/Has`，
+  `Prefab` 提供 `Exists/Instantiate`；`Entities.Create/Destroy`、`Entities.Find` 与
   `Entities.Count/FindAll/TryFindByName` 已提供（`managed/Hobi.Scripting/ScriptBehaviour.cs`）。
-- 原生 host 已声明 ABI v8 的 `CreateEntity`、`AddComponent`/`RemoveComponent`、查询、
-  父子、脚本 attach/detach、Prefab 回调；`CreateEntity`、`AddComponent`、`RemoveComponent`、
-  `FindEntityByName`、`ComponentCount`、`QueryComponent`、`Get/SetEntityName`、
-  `Get/SetParent`、`GetChildren` bridge 已实现并接入。
+- 托管侧对 `Id == 0` 的默认句柄提前返回默认值/`false`，不调用原生 registry；
+  `Entities.Find` 对不存在/未 flush 的 id 返回 `Entity(0)`。
+- `ComponentRegistry.IdOf<T>()` 对未注册类型抛 `NotSupportedException`；
+  `IsBridge<T>()` 标记 `Collider2D`/`WheeledVehicle2D`，`Add/Remove` 返回 `false`
+  并每个类型记录一次 warning。
+- 原生 host 已声明 ABI v15（实体/组件/Prefab 回调自 v9）的 `CreateEntity`、
+  `AddComponent`/`RemoveComponent`、查询、
+  父子、脚本 attach/detach/has、Prefab 回调；`CreateEntity`、`AddComponent`、
+  `RemoveComponent`、`FindEntityByName`、`ComponentCount`、`QueryComponent`、
+  `Get/SetEntityName`、`Get/SetParent`、`GetChildren`、`Attach/Detach/HasScript`、
+  `PrefabExists/Instantiate` bridge 已实现并接入。
 - 当前 `EntityAliveFn`、`DestroyEntityFn`、`CreateEntityFn`、`ComponentHas/Get/Set`、
   `AddComponentFn`、`RemoveComponentFn`、`FindEntityByNameFn`、`ComponentCountFn`、
-  `QueryComponentFn`、`Get/SetEntityNameFn`、`Get/SetParentFn`、`GetChildrenFn` 有实际实现
-  （`src/script_csharp/script_host.hpp`）；其余回调待 ENT-006～ENT-007。
+  `QueryComponentFn`、`Get/SetEntityNameFn`、`Get/SetParentFn`、`GetChildrenFn`、
+  `Attach/Detach/HasScriptFn`、`PrefabExists/InstantiateFn` 均有实际实现
+  （`src/script_csharp/script_host.hpp`）。
 - 原生侧已具备能力：
   - `CommandBuffer::create/createWithId/destroy/addComponent/removeComponent/withComponent`
     （`include/hbn/world/command_buffer.hpp:28`）；
@@ -69,7 +81,7 @@ public static class Entities
 - `Create` 后立即 `Add<T>` 会按调用顺序排队，flush 后可见。
 - `FindAll` 返回实际数量；缓冲区不足时只填前 N 个，返回值可能大于 `results.Length`，
   调用方据此扩容。
-- `Find` 对无效 id 返回 `Entity(0)`；不抛异常。
+- `Find` 只返回已 flush 且存活的实体；无效/未知 id 返回 `Entity(0)`，不抛异常。
 
 ### 3.2 组件结构操作
 
@@ -85,8 +97,7 @@ public readonly struct Entity
 
 - `Add` 对已存在组件使用 `emplace_or_replace` 语义；`Remove` 对不存在组件是 no-op。
 - `Add/Remove` 只支持生成清单中的 POD 组件；`Collider2D`/`WheeledVehicle2D` 等 bridge
-  组件返回 `false` 并记录一次 warning，改用场景/Prefab 或专用 API。
-- `Has<T>` 读已 flush 状态；同帧 `Add` 后 `Has` 仍为 false，文档必须明确。
+  组件返回 `false` 并记录一次 warning，改用场景/Prefab 或专用 API。- `Has<T>` 读已 flush 状态；同帧 `Add` 后 `Has` 仍为 false，文档必须明确。
 - `LocalTransform` 可用 `Add<LocalTransform>` 添加；`Name` 用属性 API，不用组件 API。
 
 ### 3.3 名字、父子与层级
@@ -120,6 +131,7 @@ public static class Scripts
 
 - 走 `CommandBuffer` 添加/移除 `hbn::Script`；`className` 为空返回 false。
 - `Attach` 不立即创建脚本实例；`ScriptUpdateSystem` 在下一帧发现组件后创建。
+- `Has` 读取已 flush 的 `hbn::Script` 组件；同帧 Attach/Detach 后仍返回旧状态。
 - 这是生成敌人的主要方式；Prefab 中已有 `Script` 时由 Prefab 实例化负责。
 
 ### 3.5 Prefab
@@ -139,12 +151,25 @@ public static class Prefab
 - `address` 使用资产地址（Parcel/项目根），不是绝对文件路径。
 - 实例化经 `Prefab::decode` + `instantiateDeferred`；父实体无效时按根实体处理。
 - 返回根 `Entity`；子实体可通过 `GetChildren` 递归获得。
-- 失败返回 `Entity(0)`，错误进入 `ScriptService::lastError`。
+- 失败返回 `Entity(0)`，不抛托管异常。
 - `Prefab.Exists` 只做资产查找，不加载/实例化。
+
+### 3.6 校验与降级
+
+- `Entity` 的 `Id == 0` 句柄：`Exists/Destroy/SetTransform/SetParent/Add/Remove`
+  返回 `false`，`Get<T>` 返回默认值，`Name` 返回空串且写入被忽略，父子/Transform/
+  脚本 API 不进入原生调用。
+- `ComponentRegistry.IdOf<T>()` 未注册类型抛 `NotSupportedException`；
+  `Count/FindAll/Get/TryGet/Set/Add/Remove/Has` 均先做类型校验。
+- `Collider2D`/`WheeledVehicle2D` 的 `Add/Remove` 返回 `false`，每个类型只记录一次
+  `script` warning；查询与 `Get/Set/Has` 仍支持 bridge 组件。
+- `Entities.Find` 只返回当前已 flush 且存活的实体；无效/未知 id 返回 `Entity(0)`。
+- 无 World、无 Prefab/Asset callback 时，实体创建/查询/组件操作与 Prefab 实例化
+  返回 `0`/`false`，不崩溃；场景加载与脚本系统连续帧集成测试覆盖该降级路径。
 
 ## 4. 原生与 ABI 设计
 
-### 4.1 新增 host 回调（ABI v8，ENT-001 已加入）
+### 4.1 新增 host 回调（ABI v9，ENT-001/ENT-006）
 
 ```cpp
 using CreateEntityFn = int (*)(const std::uint8_t* name, int nameLength,
@@ -167,6 +192,7 @@ using GetChildrenFn = int (*)(std::uint64_t entity, std::uint64_t* outChildren,
 using AttachScriptFn = int (*)(std::uint64_t entity, const std::uint8_t* className,
     int length);
 using DetachScriptFn = int (*)(std::uint64_t entity);
+using HasScriptFn = int (*)(std::uint64_t entity);
 using PrefabExistsFn = int (*)(const std::uint8_t* address, int length);
 using PrefabInstantiateFn = int (*)(const std::uint8_t* address, int length,
     std::uint64_t parent, const float* position, const float* rotation,
@@ -180,17 +206,21 @@ using PrefabInstantiateFn = int (*)(const std::uint8_t* address, int length,
 - `QueryComponent` 用 `registry.view<T>()` 遍历，按 `PersistentId` 写出；容量不足时
   返回总数量，不截断错误。`Count`/`Query` 同时适用于 POD 与 bridge 组件。
 - `FindEntityByName` 精确匹配 `Name`，重复名字返回遍历到的第一个带 `PersistentId` 的实体。
+- `AttachScript`/`DetachScript` 通过 `commands().withComponent` 增删 `hbn::Script`；
+  `HasScript` 直接读当前组件，不做排队。
 - `PrefabInstantiate` 需要 `AssetService`（由运行时组合层注入），读取 raw prefab 字节后
-  `Prefab::decode`，再 `instantiateDeferred`。
+  `Prefab::decode`，再 `instantiateDeferred`；解码后的 Prefab 缓存到 flush 之后，
+  避免 `CommandBuffer` 持有悬垂 staging 数据。
 
 ### 4.2 ABI 与错误码
 
 - `1` 成功；`0` 服务缺失/非法参数/未注册类型；不返回负值给 C#（C# 统一转 bool）。
 - 字符串查询沿用「先查长度，再拷贝」。
 - `PersistentId` 使用 u64；`0` 为无效。
-- 结构尾部追加新回调，ABI 版本已从 v7 升到 v8；native 与 `Hobi.Scripting` 同版本。
-  ENT-001 完成字段/setter，ENT-002～ENT-005 已接入 create/add/remove/query/name/parent；
-  其余 bridge 按 ENT-006～ENT-007 接入。
+- 结构尾部追加新回调，ABI 版本已从 v7 升到 v15；native 与 `Hobi.Scripting` 同版本。
+   ENT-001 完成 v8 字段/setter，ENT-002～ENT-005 接入 create/add/remove/query/name/parent，
+  ENT-006 在尾部追加 `hasScript` 并升到 v9，ENT-007 接入 Prefab 回调；
+  ENT-008 只做托管侧校验/warning，不改 ABI。
 
 ## 5. 生命周期与持久化
 
@@ -205,14 +235,17 @@ using PrefabInstantiateFn = int (*)(const std::uint8_t* address, int length,
 
 | 测试 | 类型 | 内容 |
 |---|---|---|
-| `script.entity.create` | 单测 | 创建实体、Name/Transform、EndFrame 后可见 |
-| `script.entity.components` | 单测 | Add/Remove POD、重复 Add、bridge 组件拒绝 |
+| `script.entity.create` | 单测 | 创建实体、Name/Transform、默认句柄、无效 Find、未注册类型、EndFrame 后可见 |
+| `script.entity.components` | 单测 | Add/Remove POD、重复 Add、bridge 组件拒绝与 warning |
 | `script.entity.query` | 单测 | Count/FindAll、容量不足、按名字查找 |
 | `script.entity.parent` | 单测 | SetParent/Children、keepWorld 基本情形 |
 | `script.entity.scripts` | 单测 | Attach/Detach Script、下一帧实例化 |
 | `script.prefab.instantiate` | 单测 | 真实 `.hbnprefab` 字节、根/子实体、PrefabSource |
 | `script.prefab.failure` | 单测 | 缺失资产、坏字节、无效父实体 |
+| `script.entity.fallback` | 单测 | 无 World/Asset callback 时创建、查询、Prefab 降级 |
+| `script.scene.runtime` | 集成 | SceneLoader + ScriptUpdateSystem 连续帧实体创建/删除 |
 | `hbn.script.game_runtime` | 集成 | 运行时创建 + 销毁，无泄漏 |
+| 生成物 | `py -3 tools/gen_csharp.py --check` | C# 组件镜像与 manifest 一致 |
 | 性能 | 基准 | 1000 实体创建 + 查询，记录中位耗时（不强制预算，先建基线） |
 
 测试沿用 `tests/unit/script/test_script.cpp` 的 stub host 模式；Prefab 测试可直接构造
@@ -225,11 +258,11 @@ using PrefabInstantiateFn = int (*)(const std::uint8_t* address, int length,
 - [x] ENT-003 实现 `AddComponent`/`RemoveComponent` 的生成组件 dispatch。
 - [x] ENT-004 实现 `Count<T>`/`FindAll<T>`/`FindByName`。
 - [x] ENT-005 实现 `Parent`/`Children`/`SetParent`，复用现有父子维护逻辑。
-- [ ] ENT-006 实现 `Scripts.Attach/Detach/Has`。
-- [ ] ENT-007 实现 `Prefab.Exists/Instantiate`，注入 `AssetService`。
-- [ ] ENT-008 托管 API + `ComponentRegistry` 校验 + 异常/警告。
-- [ ] ENT-009 单测/集成/缺失服务降级。
-- [ ] ENT-010 更新 `docs/09`、`docs/21`、`docs/06` 与 `tools/gen_csharp.py --check`。
+- [x] ENT-006 实现 `Scripts.Attach/Detach/Has`。
+- [x] ENT-007 实现 `Prefab.Exists/Instantiate`，注入 `AssetService`。
+- [x] ENT-008 托管 API 校验、`ComponentRegistry` bridge/未注册检查、异常与 warning。
+- [x] ENT-009 缺失服务降级单测与场景脚本集成测试。
+- [x] ENT-010 更新 `docs/09`、`docs/21`、`docs/06` 与 `tools/gen_csharp.py --check`。
 
 ## 8. 验收标准
 

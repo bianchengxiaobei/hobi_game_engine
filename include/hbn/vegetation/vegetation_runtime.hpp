@@ -66,6 +66,7 @@ class VegetationRuntime {
     // Call after AssetService::update() and WorldRuntime::update() so new cell
     // descriptors have been requested and ready mesh loads are visible.
     bool update(World& world, Vec3 camera, std::string* error = nullptr);
+    bool update(World& world, Vec3 camera, float deltaSeconds, std::string* error = nullptr);
     void shutdown(World& world);
 
     bool initialized() const noexcept;

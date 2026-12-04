@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <hbn/asset/asset.hpp>
+#include <hbn/terrain/terrain_height_sampler.hpp>
 #include <hbn/terrain/terrain_service.hpp>
 
 namespace hbn::terrain {
@@ -193,6 +194,27 @@ bool loadTerrainService(asset::AssetService& assets, const std::string_view desc
         error->clear();
     }
     return true;
+}
+
+bool loadTerrainHeightChunk(asset::AssetService* assets, const bool packaged,
+                            const std::string_view root, const std::string_view address,
+                            const Vec3 origin, TerrainHeightSampler& sampler, std::string* error) {
+    if (address.empty()) {
+        return fail(error, "terrain height chunk address is empty");
+    }
+    TerrainService service;
+    if (packaged) {
+        if (assets == nullptr) {
+            return fail(error, "packaged terrain chunk requires an AssetService");
+        }
+        if (!loadTerrainService(*assets, address, origin, service, error)) {
+            return false;
+        }
+    } else if (!loadTerrainService(std::filesystem::path(root) / std::filesystem::path(address),
+                                   origin, service, error)) {
+        return false;
+    }
+    return sampler.addChunk(std::move(service), error);
 }
 
 } // namespace hbn::terrain

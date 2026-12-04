@@ -27,6 +27,10 @@ bool matches(const hbn::asset::AssetInfo& asset, const std::string& filter) {
            lowerText(asset.type).find(filter) != std::string::npos;
 }
 
+bool isTimelineAddress(const std::string_view address) {
+    return lowerText(address).ends_with(".timeline.json");
+}
+
 std::string SheetAddress(std::string_view address) {
     if (address.empty()) {
         return {};
@@ -67,6 +71,7 @@ bool EditorAssetBrowser::initialize(std::string* error) {
         return false;
     }
     assets_ = service_.assets();
+    promoteTimelineAssets(assets_);
     const auto appendSourceAssets = [this](const std::vector<EditorAssetView>& scanned) {
         for (const EditorAssetView& source : scanned) {
             const bool exists = std::any_of(assets_.begin(), assets_.end(),
@@ -82,6 +87,7 @@ bool EditorAssetBrowser::initialize(std::string* error) {
     appendSourceAssets(scanPrefabAssets(config_.root));
     appendSourceAssets(scanVfxAssets(config_.root));
     appendSourceAssets(scanVideoAssets(config_.root));
+    appendSourceAssets(scanTimelineAssets(config_.root));
     initialized_ = true;
     error_.clear();
     console_->append(EditorLogSeverity::Info,
@@ -95,6 +101,7 @@ bool EditorAssetBrowser::initialize(std::string* error) {
 void EditorAssetBrowser::shutdown() {
     service_.shutdown();
     assets_.clear();
+    variantCounts_.clear();
     selectedAddress_.clear();
     filter_.clear();
     error_.clear();
@@ -112,7 +119,14 @@ void EditorAssetBrowser::setFilter(std::string filter) { filter_ = std::move(fil
 const std::string& EditorAssetBrowser::filter() const noexcept { return filter_; }
 
 std::vector<EditorAssetView> EditorAssetBrowser::items() const {
-    return filterItems(assets_, filter_);
+    std::vector<EditorAssetView> result = filterItems(assets_, filter_);
+    for (EditorAssetView& item : result) {
+        const auto found = variantCounts_.find(item.guid.toHex());
+        if (found != variantCounts_.end()) {
+            item.variantCount = found->second;
+        }
+    }
+    return result;
 }
 
 std::vector<hbn::asset::AssetDependency>
@@ -352,6 +366,52 @@ std::vector<EditorAssetView> EditorAssetBrowser::scanVideoAssets(std::string_vie
     return result;
 }
 
+std::vector<EditorAssetView> EditorAssetBrowser::scanTimelineAssets(std::string_view root) {
+    std::vector<EditorAssetView> result;
+    if (root.empty()) {
+        return result;
+    }
+    const std::filesystem::path rootPath(root);
+    std::error_code fsError;
+    if (!std::filesystem::is_directory(rootPath, fsError)) {
+        return result;
+    }
+    std::filesystem::recursive_directory_iterator iterator(
+        rootPath, std::filesystem::directory_options::skip_permission_denied, fsError);
+    const std::filesystem::recursive_directory_iterator end;
+    while (iterator != end && !fsError) {
+        const std::filesystem::directory_entry& entry = *iterator;
+        const std::string filename = lowerText(entry.path().filename().string());
+        if (entry.is_regular_file(fsError) && filename.ends_with(".timeline.json")) {
+            std::filesystem::path relative =
+                std::filesystem::relative(entry.path(), rootPath, fsError);
+            if (fsError) {
+                fsError.clear();
+                relative = entry.path().filename();
+            }
+            EditorAssetView view;
+            view.address = relative.generic_string();
+            view.path = entry.path().string();
+            view.type = "TimelineAsset";
+            result.push_back(std::move(view));
+        }
+        iterator.increment(fsError);
+    }
+    std::sort(result.begin(), result.end(),
+              [](const EditorAssetView& left, const EditorAssetView& right) {
+                  return left.address < right.address;
+              });
+    return result;
+}
+
+void EditorAssetBrowser::promoteTimelineAssets(std::vector<hbn::asset::AssetInfo>& assets) {
+    for (hbn::asset::AssetInfo& asset : assets) {
+        if (isTimelineAddress(asset.address)) {
+            asset.type = "TimelineAsset";
+        }
+    }
+}
+
 void EditorAssetBrowser::addSourceSpriteSheets(std::string_view root) {
     for (EditorAssetView& sheet : scanSpriteSheetAssets(root)) {
         const bool exists = std::any_of(assets_.begin(), assets_.end(),
@@ -363,6 +423,10 @@ void EditorAssetBrowser::addSourceSpriteSheets(std::string_view root) {
                 hbn::asset::AssetInfo{sheet.guid, sheet.address, sheet.path, sheet.type, {}});
         }
     }
+}
+
+void EditorAssetBrowser::setVariantCounts(std::map<std::string, std::size_t> counts) {
+    variantCounts_ = std::move(counts);
 }
 
 std::vector<EditorAssetView>

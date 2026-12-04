@@ -20,6 +20,7 @@ struct LogRecord {
 };
 
 using LogSink = std::function<void(const LogRecord&)>;
+using LogSinkId = std::uint64_t;
 
 struct LogFileOptions {
     std::string path;
@@ -39,6 +40,8 @@ LogLevel categoryLevel(std::string_view category) noexcept;
 void clearCategoryLevel(std::string_view category);
 
 void setSink(LogSink sink);
+LogSinkId addSink(LogSink sink);
+void removeSink(LogSinkId id);
 void write(LogLevel level, std::string_view category, std::string_view message) noexcept;
 void flush() noexcept;
 

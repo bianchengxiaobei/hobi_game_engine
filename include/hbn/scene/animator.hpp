@@ -5,6 +5,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <entt/entity/entity.hpp>
@@ -22,6 +23,10 @@ namespace asset {
 class AssetService;
 }
 
+namespace animation {
+class HumanoidAvatar;
+}
+
 namespace scene {
 
 enum class AnimationEventKind : std::uint8_t { Marker, End };
@@ -33,6 +38,7 @@ struct AnimationEvent {
     float normalizedTime = 0.0f;
     float time = 0.0f;
     AnimationEventKind kind = AnimationEventKind::Marker;
+    std::uint8_t layerIndex = 0;
 };
 
 struct AnimationGroundHit {
@@ -57,6 +63,16 @@ enum class AnimationIKIssue : std::uint8_t {
     InvalidTargetRotation,
     SolverFailure,
     BudgetExceeded,
+};
+
+struct AnimatorLayerState {
+    bool valid = false;
+    std::int32_t clipIndex = -1;
+    float time = 0.0F;
+    float speed = 1.0F;
+    float weight = 1.0F;
+    float targetWeight = 1.0F;
+    bool additive = false;
 };
 
 struct AnimatorStats {
@@ -104,6 +120,10 @@ struct AnimatorStats {
 bool buildSkeleton(World& world, const SkinBinding& binding, animation::Skeleton& skeleton,
                    std::string* error = nullptr);
 
+// Builds the humanoid avatar from the entity's AnimationRig and skeleton.
+bool buildEntityAvatar(World& world, entt::entity entity, const animation::Skeleton& skeleton,
+                       animation::HumanoidAvatar& avatar, std::string* error = nullptr);
+
 class AnimatorSystem {
   public:
     AnimatorSystem();
@@ -143,6 +163,28 @@ class AnimatorSystem {
     void clearClips() noexcept;
 
     bool update(World& world, float dt, std::string* error = nullptr);
+
+    // Script-facing graph parameter access. Controller graphs take priority;
+    // otherwise the entity's baked AnimationGraph is used. Names are resolved
+    // by the current graph and unknown/missing entities return false.
+    bool setParameterFloat(World& world, PersistentId entity, std::string_view name, float value,
+                           std::string* error = nullptr);
+    bool setParameterBool(World& world, PersistentId entity, std::string_view name, bool value,
+                          std::string* error = nullptr);
+    bool setTrigger(World& world, PersistentId entity, std::string_view name,
+                    std::string* error = nullptr);
+    bool resetTrigger(World& world, PersistentId entity, std::string_view name,
+                      std::string* error = nullptr);
+    bool tryGetParameterFloat(World& world, PersistentId entity, std::string_view name,
+                              float& value, std::string* error = nullptr);
+    bool tryGetParameterBool(World& world, PersistentId entity, std::string_view name, bool& value,
+                             std::string* error = nullptr);
+    bool tryGetLayerState(World& world, PersistentId entity, int layer, AnimatorLayerState& state,
+                          std::string* error = nullptr);
+    bool tryGetClipDuration(asset::AssetGuid guid, float& seconds) const;
+    /// Queues an animation event for the script runtime and drains the P4 event queue.
+    void enqueueEvent(AnimationEvent event);
+    void drainEvents(std::vector<AnimationEvent>& out);
 
     const AnimatorStats& stats() const noexcept;
     void reset() noexcept;

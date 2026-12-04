@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <hbn/streaming/hlod.hpp>
+#include <hbn/streaming/hlod_provider.hpp>
 #include <hbn/streaming/streaming_service.hpp>
 #include <hbn/streaming/world_manifest.hpp>
 
@@ -49,8 +50,9 @@ class WorldRuntime {
     const std::string& manifestPath() const noexcept { return manifestPath_; }
     const std::string& root() const noexcept { return root_; }
     const std::unordered_map<std::uint16_t, HlodAsset>& hlodAssets() const noexcept {
-        return hlodAssets_;
+        return hlodProvider_.assets();
     }
+    const HlodAssetProvider& hlodProvider() const noexcept { return hlodProvider_; }
     const std::vector<HlodProxy>& hlodProxies() const noexcept { return hlodProxies_; }
 
   private:
@@ -58,7 +60,7 @@ class WorldRuntime {
     StreamingService service_;
     std::unique_ptr<ICellSceneSource> source_;
     std::unique_ptr<scene::SceneLoader> loader_;
-    std::unordered_map<std::uint16_t, HlodAsset> hlodAssets_;
+    HlodAssetProvider hlodProvider_;
     std::vector<HlodProxy> hlodProxies_;
     std::string manifestPath_;
     std::string root_;

@@ -11,6 +11,7 @@
 namespace hbn::scene {
 
 inline constexpr std::size_t kMaxSpritePhysicsShapePoints = 4096;
+inline constexpr std::size_t kMaxSpritePhysicsShapes = 64;
 inline constexpr std::size_t kRecommendedSpritePhysicsShapePoints = 256;
 
 struct SpritePhysicsShapeInfo {
@@ -29,10 +30,11 @@ struct SpritePhysicsShapeInfo {
                                              std::string* error = nullptr);
 
 // Builds a planar, double-sided local MeshCollision from the sprite's authored
-// physics contour. Jolt has no separate 2D shape, so the contour is triangulated
+// physics contour(s). Jolt has no separate 2D shape, so contours are triangulated
 // in the sprite plane (local XY, z = 0) and consumed through ColliderShape::Mesh.
-// An empty physicsShape falls back to the full sprite rectangle; a non-empty
-// shape with fewer than three points is rejected.
+// physicsShapes takes precedence over physicsShape; otherwise an empty shape
+// falls back to the full sprite rectangle. Each authored contour must have at
+// least three points.
 [[nodiscard]] bool buildSpriteCollisionMesh(const asset::SpriteView& view,
                                             const SpriteRenderer& renderer, std::uint64_t revision,
                                             MeshCollision& collision, std::string* error = nullptr);

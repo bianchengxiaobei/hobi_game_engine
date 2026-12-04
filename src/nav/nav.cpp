@@ -28,8 +28,9 @@
 #include <vector>
 
 #if defined(TRACY_ENABLE)
+#include <hbn/core/profile.hpp>
 #include <tracy/Tracy.hpp>
-#define HBN_NAV_ZONE(name) ZoneScopedN(name)
+#define HBN_NAV_ZONE(name) ZoneNamedN(hbnNavZone, name, hbn::profile::tracyEnabled())
 #else
 #define HBN_NAV_ZONE(name)
 #endif
@@ -1442,6 +1443,7 @@ struct NavAgentSystem::Impl {
     std::unordered_map<std::uint64_t, std::size_t> traversalNotified;
     std::unordered_map<std::uint64_t, AgentTuning> tuning;
     std::unordered_map<std::uint64_t, CrowdSlot> crowdSlots;
+    std::vector<Snapshot> agentSnapshots;
     std::unique_ptr<dtCrowd> crowd;
     void* crowdNavMesh = nullptr;
     std::uint64_t crowdRevision = 0;
@@ -1815,7 +1817,8 @@ void NavAgentSystem::update(World& world, const float deltaSeconds) {
     }
 
     auto view = world.registry().view<const NavAgent, LocalTransform>();
-    std::vector<Impl::Snapshot> snapshots;
+    std::vector<Impl::Snapshot>& snapshots = impl_->agentSnapshots;
+    snapshots.clear();
     snapshots.reserve(world.registry().view<const NavAgent>().size());
 
     for (const entt::entity entity : view) {
@@ -2006,6 +2009,7 @@ void NavAgentSystem::reset() {
     impl_->dirtyPaths.clear();
     impl_->traversalNotified.clear();
     impl_->tuning.clear();
+    impl_->agentSnapshots.clear();
     impl_->resetCrowd();
     impl_->stats.pathQueries = 0;
     impl_->stats.pendingPathRequests = 0;

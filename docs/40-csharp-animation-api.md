@@ -2,7 +2,7 @@
 
 ## 0. 状态与范围
 
-- 状态：规划稿，依赖 `docs/36` 的 P0/G1–G9、`docs/07` 的 AnimatorSystem。
+- 状态：P4.1 完成（ANIM-001~009 完成；P4.2 实现另开任务）。
 - 目标：让 C# 脚本控制已有的 `AnimationPlayer`：播放/暂停/时间/速度/层/事件，
   并明确根运动、混合树、IK、Morph 的首版边界。
 - 非目标：运行时创建动画 Clip、运行时编辑骨骼/蒙皮、替换 AnimatorSystem、
@@ -257,25 +257,44 @@ using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
 | `script.animator.play` | 单测 | clipIndex/GUID/address 播放、时间重置 |
 | `script.animator.control` | 单测 | pause/resume/speed/time/root motion 开关 |
 | `script.animator.layers` | 单测 | 层权重/速度/Clip/时间，越界 |
-| `script.animator.events` | 单测 | marker/end 事件派发到 OnAnimationEvent |
-| `script.animator.hotreload` | 单测 | 热重载后状态/事件仍工作 |
+| `script.animator.events` | 单测 | marker/end 事件派发到 OnAnimationEvent（24 断言） |
+| `script.animator.hotreload` | 单测 | 热重载后动画事件仍工作（17 断言） |
 | `hbn.animator.*` | 现有 | 不回归采样/事件/根运动/层/IK |
 | `hbn.script.game_runtime` | 集成 | 真实 AnimatorSystem + 脚本播放 |
 
 测试可用最小 Clip/Skeleton fixture；事件测试可直接构造 `AnimationEvent` 队列，
 不必依赖渲染。涉及根运动时验证 `CharacterController`/`LocalTransform` 的现有行为。
 
+### 4.4 AE-140 当前实现
+
+- `HostApiV1` 当前 ABI v19/1048，尾部已有 `AnimatorParameterFn`、`AnimatorLayerStateFn` 和
+  P4 的 `AnimatorGetStateFn`/`AnimatorOpFn`/Clip 列表回调。
+- 原生 `AnimatorSystem`：`setParameterFloat/SetBool/SetTrigger/ResetTrigger/
+  TryGetParameterFloat/TryGetBool`、`tryGetLayerState`；controller graph 优先，
+  baked graph 回退。
+- managed `Hobi.Scripting.Animator`：`SetFloat/SetBool/SetTrigger/ResetTrigger/
+  TryGetFloat/TryGetBool/TryGetState`；`AnimatorLayerState` 暴露 Clip/时间/速度/
+  权重。
+- session bindings 已把 `AnimatorSystem` 接入 `ScriptService`。
+- CLI：`hobi_cli animator set-float/set-bool/trigger/state`；`hbn.cli.animator`
+  覆盖 float/bool/trigger/state 与错误路径，`hobi_cli` 已完整链接。
+- 已实现：Play/CrossFade/Stop/Pause/Resume/SetTime/SetSpeed/SetPlaying、Clip 列表、
+  状态/层权重/速度/Clip/时间；`AnimatorSystem::drainEvents` + managed `OnAnimationEvent`
+  marker/end 派发；session animator 单测 51 断言、script 动画事件 24 断言、
+  animator 事件回归 50 断言。
+- 尚未实现：P4.2 状态机强制切换/混合树参数写入/IK/Morph/根运动 delta；`TryGetLayer` 仍复用现有 graph layer 读取。
+
 ## 6. 任务清单
 
-- [ ] ANIM-001 定义 POD 快照/事件结构 + ABI 追加。
-- [ ] ANIM-002 native `Animator` 读写：状态、Clip 列表、播放/暂停/时间/速度。
-- [ ] ANIM-003 层 API：数量/状态/权重/速度/Clip/时间。
-- [ ] ANIM-004 事件队列 drain + `ScriptBehaviour.OnAnimationEvent` 派发。
-- [ ] ANIM-005 托管 `Animator` API + `HashName` + 无效句柄降级。
-- [ ] ANIM-006 game/session/editor PIE 事件接线。
-- [ ] ANIM-007 单测/集成/热重载。
-- [ ] ANIM-008 更新 `docs/07`、`docs/09`、`docs/21`、`docs/24`。
-- [ ] ANIM-009 P4.2 评估状态机/混合树/IK/Morph API（单独任务）。
+- [x] ANIM-001 定义 POD 快照/事件结构 + ABI 追加（`HbnAnimatorStateV1`，ABI v18）。
+- [x] ANIM-002 native `Animator` 读写：状态、Clip 列表、播放/暂停/时间/速度。
+- [x] ANIM-003 层 API：数量/权重/速度/Clip/时间；层 0 基层权重写入暂不支持。
+- [x] ANIM-004 事件队列 drain + `ScriptBehaviour.OnAnimationEvent` 派发；`AnimatorSystem::drainEvents` 接入 ScriptService。
+- [x] ANIM-005 托管 `Animator` API + Clip GUID/索引 + 无效句柄降级。
+- [x] ANIM-006 game/session/editor PIE Animator 服务与动画事件接线。
+- [x] ANIM-007 状态/播放/控制/层单测（session 51 断言）、动画事件单测（24 断言）与热重载事件单测（17 断言）。
+- [x] ANIM-008 更新 `docs/09`、`docs/21`、`docs/40`；`docs/07`/`docs/24` 后续同步。
+- [x] ANIM-009 P4.2 评估状态机/混合树/IK/Morph API；结论见 §9，实现另开任务。
 
 ## 7. 验收标准
 
@@ -292,3 +311,41 @@ using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
 - 根运动逐帧 delta 读取、混合树参数/IK/Morph 写入放到 P4.2。
 - 状态机转移仍由场景/Prefab 配置，脚本只读/置 state；不做运行时图编辑。
 - 不把 `AnimationPlayer` 加进通用 `Entity.Get<T>`；避免非 POD 跨 ABI。
+
+## 9. P4.2 评估（ANIM-009）
+
+### 9.1 现有能力
+
+- 状态机：`AnimationStateMachine`（简单状态/过渡）与 `AnimationGraph`（参数/层/状态/条件/过渡）
+  已由 AnimatorSystem 执行；脚本可设置参数/触发器，但不能读取当前 state，也不能强制切换。
+- 混合树：`AnimationBlendTree` 有 `parameterX/parameterY`；graph state 有 `blendParameterX/Y`
+  与 `synchronizePhase`。graph 参数已可由脚本设置，独立场景 BlendTree 参数未暴露。
+- IK：`AnimationFootIK`/`AnimationHandIK`/`AnimationLookAtIK` 与 `AnimationIKTarget`
+  已由 AnimatorSystem 解算，支持 entity/世界空间、权重、ground query 和链预算；脚本无写入接口。
+- Morph：`MorphWeights` 有 weights/targetNames，AnimatorSystem 已从 Clip 属性写权重并支持层增量；
+  脚本只能间接设置，无法按索引/名称读写。
+- 根运动：`applyRootMotion` 可开关；累计结果写入 `CharacterController.rootMotionTranslation/rotation`，
+  没有逐帧 delta 读取或消费接口。
+
+### 9.2 建议 API 与优先级
+
+| 批次 | API | 原因 |
+|---|---|---|
+| P4.2-A | `MorphCount/GetMorphWeight/SetMorphWeight`、`GetRootMotionDelta` | 只读写既有组件/缓存，跨系统依赖最小 |
+| P4.2-B | `GetStateMachineState/SetStateMachineState/SetStateMachineEnabled`、独立 BlendTree `SetParameterX/Y` | 复用 `animatorOp` 或少量新回调；状态强制切换需定义缓存/过渡重置 |
+| P4.2-C | `SetFootIK/SetHandIK/SetLookAtIK` 目标与权重、读取 `lastIKIssue` | 需要 PersistentId/空间/权重完整校验，且依赖 ground query 与骨骼绑定 |
+| 后置 | Morph 覆盖语义、运行时 graph 编辑、增删 Clip/层、`boneMask` 暴露 | 会改变资产/状态机权威边界，不进入 P4.2 |
+
+### 9.3 约束与测试
+
+- 强制状态切换只允许已有 state index；越界/无状态机返回 false；切换后清理当前过渡、重置层时间和
+  `firedMarkers`，不绕过 `OnAnimationEvent`。
+- Morph 写入定义为基值覆盖，AnimatorSystem 下一帧以该值为 base 重新叠加 Clip/层增量；不改变现有
+  Clip 采样顺序。
+- 根运动 delta 为只读快照，读取不清零；若提供 consume，必须显式 API，避免与 CharacterController
+  现有累计重复应用。
+- IK 写入走现有组件字段，不新增跨 World 目标解析；缺失 entity/ground query 时返回 false 并记录
+  `lastIKIssue`。
+- 建议新增单测：`script.animator.state`、`script.animator.blendtree`、`script.animator.morph`、
+  `script.animator.rootmotion`、`script.animator.ik`；继续跑现有 `hbn.animator.*` 回归，不跑
+  render smoke。

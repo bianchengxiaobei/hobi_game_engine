@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include <hbn/platform/process.hpp>
 #include <hbn/platform/shared_memory.hpp>
 #include <hbn/plugin/sandbox_asset_bridge.hpp>
+#include <hbn/plugin/sandbox_event_wire.hpp>
 #include <hbn/plugin/sandbox_host_controller.hpp>
 #include <hbn/plugin/sandbox_snapshot.hpp>
 #include <hbn/plugin/sandbox_world_applier.hpp>
@@ -25,6 +27,7 @@ namespace hbn::plugin::sandbox {
 struct SandboxPluginRuntimeConfig {
     std::string hostExecutable;
     std::string pluginPath;
+    std::string expectedPluginSha256;
     std::vector<std::string> allowedPluginRoots;
     std::string workingDirectory;
     std::string appContainerName;
@@ -34,6 +37,8 @@ struct SandboxPluginRuntimeConfig {
     std::uint32_t attachTimeoutMs = 5000;
     std::uint32_t frameTimeoutMs = 100;
     std::uint32_t stopTimeoutMs = 5000;
+    std::uint32_t autoRestartAttempts = 0;
+    std::function<void(const SandboxLogEvent&)> logSink;
     std::vector<SandboxComponentBinding> componentBindings;
     SandboxAssetBridgeConfig assetBridge;
 };
@@ -63,6 +68,7 @@ class SandboxPluginRuntime {
     const std::string& pluginPath() const noexcept { return config_.pluginPath; }
     const std::string& pluginName() const noexcept { return pluginName_; }
     const std::string& lastError() const noexcept { return lastError_; }
+    std::uint32_t restartCount() const noexcept { return restartCount_; }
     std::size_t assetCount() const noexcept;
 
   private:
@@ -70,6 +76,8 @@ class SandboxPluginRuntime {
     Result<void> pumpUntilHeartbeat();
     Result<SandboxCommandOutcome> handleCommand(const SandboxReceivedCommand& command);
     Result<void> readResultSnapshot();
+    Result<void> recoverFromCrash(std::string error);
+    void releaseOwnedEntities() noexcept;
     void fail(std::string message);
     void resetTransport();
 
@@ -84,6 +92,7 @@ class SandboxPluginRuntime {
     std::unique_ptr<SandboxSnapshotWriter> inputWriter_;
     std::unique_ptr<SandboxSnapshotReader> resultReader_;
     std::size_t snapshotSlotBytes_ = 0;
+    std::uint32_t restartCount_ = 0;
     bool ready_ = false;
     std::string lastError_;
 };

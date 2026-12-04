@@ -933,7 +933,13 @@ void EditorSpriteEditorWindow::drawCanvas() {
             }
         };
         drawShape(selected->outline, kOutlineColor);
-        drawShape(selected->physicsShape, kPhysicsColor);
+        if (selected->physicsShapes.empty()) {
+            drawShape(selected->physicsShape, kPhysicsColor);
+        } else {
+            for (const std::vector<hbn::Vec2>& shape : selected->physicsShapes) {
+                drawShape(shape, kPhysicsColor);
+            }
+        }
 
         if ((showSkinHeatmap_ || tool_ == 5) && !selected->skin.empty()) {
             const std::uint32_t columns = selected->skin.columns;
@@ -1113,7 +1119,16 @@ void EditorSpriteEditorWindow::drawProperties() {
         std::string physicsError;
         const bool physicsValid = hbn::scene::inspectSpritePhysicsShape(
             selected->physicsShape, physicsInfo, &physicsError);
-        ImGui::Text(tr("Physics polygon: %zu points"), selected->physicsShape.size());
+        if (selected->physicsShapes.empty()) {
+            ImGui::Text(tr("Physics polygon: %zu points"), selected->physicsShape.size());
+        } else {
+            std::size_t totalPoints = 0U;
+            for (const std::vector<hbn::Vec2>& shape : selected->physicsShapes) {
+                totalPoints += shape.size();
+            }
+            ImGui::Text(tr("Physics contours: %zu (%zu points)"), selected->physicsShapes.size(),
+                        totalPoints);
+        }
         if (physicsValid) {
             ImGui::TextDisabled(tr("Convex parts: %zu / limit %zu points (recommended %zu)"),
                                 physicsInfo.convexPartCount,
@@ -1161,6 +1176,28 @@ void EditorSpriteEditorWindow::drawProperties() {
                 setError(error);
             } else {
                 setStatus(tr("Generated physics shape from alpha"));
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Generate all physics components"))) {
+            std::string error;
+            if (!editor_.generateSelectedPhysicsShapesFromAlpha(
+                    static_cast<std::uint8_t>(alphaThreshold_), contourTolerance_,
+                    hbn::scene::kRecommendedSpritePhysicsShapePoints, &error)) {
+                setError(error);
+            } else {
+                setStatus(tr("Generated physics shapes from alpha"));
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Simplify physics"))) {
+            std::string error;
+            if (!editor_.simplifySelectedPhysicsShape(
+                    contourTolerance_, hbn::scene::kRecommendedSpritePhysicsShapePoints,
+                    &error)) {
+                setError(error);
+            } else {
+                setStatus(tr("Simplified physics shape"));
             }
         }
         ImGui::TextDisabled(tr("Polygon edits use normalized sprite-local points; "

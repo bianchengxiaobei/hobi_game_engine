@@ -13,6 +13,8 @@
 namespace hbn::editor {
 namespace {
 
+constexpr std::size_t kMaxSpritePhysicsShapeContours = 64;
+
 bool fail(std::string* error, std::string message) {
     if (error != nullptr) {
         *error = std::move(message);
@@ -220,6 +222,19 @@ bool entryError(const SpriteSheetEntry& entry, std::string* error) {
     if (!shapeError(entry.outline, "sprite outline", error) ||
         !shapeError(entry.physicsShape, "sprite physics shape", error)) {
         return false;
+    }
+    if (entry.physicsShapes.size() > kMaxSpritePhysicsShapeContours) {
+        return fail(error, "sprite has too many physics shape contours");
+    }
+    for (std::size_t index = 0; index < entry.physicsShapes.size(); ++index) {
+        if (entry.physicsShapes[index].size() < 3U) {
+            return fail(error, "sprite physics shape " + std::to_string(index) +
+                                   " requires at least three points");
+        }
+        if (!shapeError(entry.physicsShapes[index],
+                        "sprite physics shape " + std::to_string(index), error)) {
+            return false;
+        }
     }
     if (!bonesError(entry.bones, error) || !skinError(entry, error)) {
         return false;
@@ -1089,6 +1104,27 @@ bool SpriteSheetDocument::setPhysicsShape(std::string_view id, std::vector<Vec2>
     }
     SpriteSheetEntry candidate = *entry;
     candidate.physicsShape = std::move(points);
+    if (!candidate.physicsShapes.empty()) {
+        candidate.physicsShapes.front() = candidate.physicsShape;
+    }
+    if (!entryError(candidate, error)) {
+        return false;
+    }
+    *entry = std::move(candidate);
+    return true;
+}
+
+bool SpriteSheetDocument::setPhysicsShapes(std::string_view id,
+                                           std::vector<std::vector<Vec2>> shapes,
+                                           std::string* error) {
+    SpriteSheetEntry* entry = find(id);
+    if (entry == nullptr) {
+        return fail(error, "sprite id '" + std::string(id) + "' was not found");
+    }
+    SpriteSheetEntry candidate = *entry;
+    candidate.physicsShapes = std::move(shapes);
+    candidate.physicsShape = candidate.physicsShapes.empty() ? std::vector<Vec2>{}
+                                                             : candidate.physicsShapes.front();
     if (!entryError(candidate, error)) {
         return false;
     }

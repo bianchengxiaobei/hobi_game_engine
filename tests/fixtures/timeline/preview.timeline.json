@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "PreviewTimeline",
+  "duration": 2.0,
+  "bindings": [],
+  "tracks": [],
+  "clips": [],
+  "markers": [],
+  "editor": {
+    "frameRate": 60,
+    "durationMode": "fixed",
+    "showMarkers": true
+  }
+}

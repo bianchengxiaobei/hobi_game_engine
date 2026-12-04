@@ -14,6 +14,38 @@ if(TARGET hbn_core)
         TIMEOUT 120)
 endif()
 
+if(TARGET hbn_secondary)
+    add_executable(hbn_secondary_bench secondary_bench.cpp)
+    target_link_libraries(hbn_secondary_bench PRIVATE hbn_secondary)
+    hbn_set_engine_warnings(hbn_secondary_bench)
+    hbn_set_runtime_library(hbn_secondary_bench)
+    set_target_properties(hbn_secondary_bench PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.secondary.bench_springbone
+        COMMAND hbn_secondary_bench --chains=400 --links=8 --frames=60 --warmup=10
+            --budget-ms=$<IF:$<CONFIG:Debug>,8.0,2.0>)
+    set_tests_properties(hbn.secondary.bench_springbone PROPERTIES
+        LABELS "secondary;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+endif()
+
+if(TARGET hbn_destruction)
+    add_executable(hbn_destruction_bench destruction_bench.cpp)
+    target_link_libraries(hbn_destruction_bench PRIVATE hbn_destruction)
+    hbn_set_engine_warnings(hbn_destruction_bench)
+    hbn_set_runtime_library(hbn_destruction_bench)
+    set_target_properties(hbn_destruction_bench PROPERTIES FOLDER "tests")
+
+    add_test(NAME hbn.destruction.bench_fracture
+        COMMAND hbn_destruction_bench --chunks=32 --samples=7
+            --budget-ms=$<IF:$<CONFIG:Debug>,8.0,2.0>)
+    set_tests_properties(hbn.destruction.bench_fracture PROPERTIES
+        LABELS "secondary;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+endif()
+
 if(TARGET hbn_scene)
     add_executable(hbn_vfx_particles_bench vfx_particles_bench.cpp)
     target_link_libraries(hbn_vfx_particles_bench PRIVATE hbn_scene)
@@ -81,6 +113,15 @@ if(TARGET hbn_scene AND TARGET hbn_animation)
             --frames=$<IF:$<CONFIG:Debug>,20,60> --blend
             --budget-ms=$<IF:$<CONFIG:Debug>,20.0,8.0>)
     set_tests_properties(hbn.animator.bench_blend_1000 PROPERTIES
+        LABELS "anim;perf"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 120)
+
+    add_test(NAME hbn.animator.bench_layers
+        COMMAND hbn_animator_bench --instances=1000 --bones=8 --warmup=10
+            --frames=$<IF:$<CONFIG:Debug>,20,60> --graph-layers
+            --budget-ms=$<IF:$<CONFIG:Debug>,20.0,10.0>)
+    set_tests_properties(hbn.animator.bench_layers PROPERTIES
         LABELS "anim;perf"
         SKIP_RETURN_CODE 77
         TIMEOUT 120)

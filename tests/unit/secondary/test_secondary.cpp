@@ -11,8 +11,8 @@ TEST_CASE("module exposes the SEC-010 skeleton contract") {
     CHECK(info.apiVersion == hbn::secondary::kApiVersion);
 
     const hbn::secondary::Capabilities caps = hbn::secondary::capabilities();
-    CHECK_FALSE(caps.springBone);
-    CHECK_FALSE(caps.softBody);
+    CHECK(caps.springBone);
+    CHECK(caps.softBody);
     CHECK_FALSE(caps.dynamicMesh);
 }
 
@@ -36,4 +36,16 @@ TEST_CASE("spring bone component exposes authoring defaults") {
     CHECK_FALSE(collider.entity.valid());
     CHECK(collider.radius == doctest::Approx(0.05F));
     CHECK(collider.height == doctest::Approx(0.0F));
+}
+
+TEST_CASE("soft body component exposes authoring defaults") {
+    const hbn::SoftBody body;
+    CHECK_FALSE(body.cloth.valid());
+    CHECK(body.enabled);
+    CHECK(body.gravityFactor == doctest::Approx(1.0F));
+    CHECK(body.pressure == doctest::Approx(0.0F));
+    CHECK(body.friction == doctest::Approx(0.2F));
+    CHECK(body.iterations == 5U);
+    CHECK(body.doubleSided);
+    CHECK_FALSE(body.selfCollision);
 }

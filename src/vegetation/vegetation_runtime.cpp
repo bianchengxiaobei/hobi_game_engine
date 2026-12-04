@@ -158,6 +158,11 @@ bool VegetationRuntime::initialize(World& world, asset::AssetService& assets,
 }
 
 bool VegetationRuntime::update(World& world, const Vec3 camera, std::string* error) {
+    return update(world, camera, 0.0f, error);
+}
+
+bool VegetationRuntime::update(World& world, const Vec3 camera, const float deltaSeconds,
+                               std::string* error) {
     if (!impl_->initialized || impl_->provider == nullptr || impl_->renderer == nullptr ||
         impl_->renderSystem == nullptr) {
         return fail(error, "vegetation runtime is not initialized");
@@ -176,7 +181,7 @@ bool VegetationRuntime::update(World& world, const Vec3 camera, std::string* err
         }
     }
     localError.clear();
-    if (!impl_->renderSystem->update(world, camera, &localError)) {
+    if (!impl_->renderSystem->update(world, camera, deltaSeconds, &localError)) {
         success = false;
         if (!localError.empty()) {
             impl_->lastError = localError;

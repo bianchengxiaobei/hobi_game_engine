@@ -5,6 +5,7 @@
 #include <hbn/editor/editor_console.hpp>
 #include <hbn/editor/editor_entity_ops.hpp>
 #include <hbn/editor/editor_hierarchy.hpp>
+#include <hbn/editor/editor_hlod_bake_panel.hpp>
 #include <hbn/editor/editor_inspector.hpp>
 #include <hbn/editor/editor_pack_panel.hpp>
 #include <hbn/editor/editor_pie.hpp>
@@ -32,6 +33,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -492,6 +494,72 @@ TEST_CASE("editor inspector edits camera and light settings") {
     light.present = false;
     REQUIRE_MESSAGE(inspector.applyLight(entityId, light, &error), error);
     CHECK((world.registry().try_get<hbn::Light>(entity) == nullptr));
+}
+
+TEST_CASE("editor inspector edits planar light settings") {
+    hbn::World world;
+    const hbn::PersistentId entityId = world.commands().create();
+    world.endFrame();
+    hbn::editor::EditorInspector inspector(world);
+    std::string error;
+    const entt::entity entity = world.lookup(entityId);
+    REQUIRE((entity != entt::null));
+
+    hbn::editor::EditorPlanarLightSettings light;
+    REQUIRE(inspector.readPlanarLight(entityId, light));
+    CHECK_FALSE(light.present);
+    light.present = true;
+    light.shape = hbn::PlanarLightShape::Freeform;
+    light.color = {0.8F, 0.7F, 0.6F, 1.0F};
+    light.intensity = 3.0F;
+    light.shapePath = {{-1.0F, 0.0F}, {0.0F, 1.0F}};
+    light.targetSortingLayers = {3, 5};
+    light.lightLayerMask = 0x00ffU;
+    light.overlapOperation = hbn::PlanarLightOverlapOperation::AlphaBlend;
+    REQUIRE_MESSAGE(inspector.applyPlanarLight(entityId, light, &error), error);
+    const auto* appliedLight = world.registry().try_get<hbn::PlanarLight>(entity);
+    REQUIRE(appliedLight != nullptr);
+    CHECK(appliedLight->shape == hbn::PlanarLightShape::Freeform);
+    CHECK(appliedLight->shapePath.size() == 2);
+    CHECK(appliedLight->targetSortingLayerCount == 2);
+    CHECK(appliedLight->targetSortingLayers[1] == 5);
+    CHECK(appliedLight->overlapOperation == hbn::PlanarLightOverlapOperation::AlphaBlend);
+    hbn::editor::EditorPlanarLightSettings readLight;
+    REQUIRE(inspector.readPlanarLight(entityId, readLight));
+    CHECK(readLight.present);
+    CHECK(readLight.targetSortingLayers.size() == 2);
+    light.present = false;
+    REQUIRE_MESSAGE(inspector.applyPlanarLight(entityId, light, &error), error);
+    CHECK((world.registry().try_get<hbn::PlanarLight>(entity) == nullptr));
+
+    hbn::editor::EditorPlanarShadowCasterSettings caster;
+    caster.present = true;
+    caster.shapePath = {{0.0F, 0.0F}, {1.0F, 0.0F}};
+    caster.targetSortingLayers = {4};
+    caster.alphaCutoff = 0.2F;
+    caster.castsShadows = false;
+    REQUIRE_MESSAGE(inspector.applyPlanarShadowCaster(entityId, caster, &error), error);
+    const auto* appliedCaster = world.registry().try_get<hbn::PlanarShadowCaster>(entity);
+    REQUIRE(appliedCaster != nullptr);
+    CHECK(appliedCaster->shapePath.size() == 2);
+    CHECK(appliedCaster->targetSortingLayerCount == 1);
+    CHECK_FALSE(appliedCaster->castsShadows);
+    caster.present = false;
+    REQUIRE_MESSAGE(inspector.applyPlanarShadowCaster(entityId, caster, &error), error);
+    CHECK((world.registry().try_get<hbn::PlanarShadowCaster>(entity) == nullptr));
+
+    hbn::editor::EditorPlanarStylesSettings styles;
+    styles.present = true;
+    styles.styles[0].blendMode = hbn::PlanarLightBlendMode::Multiply;
+    styles.styles[1].maskChannel = hbn::PlanarLightMaskChannel::G;
+    REQUIRE_MESSAGE(inspector.applyPlanarStyles(entityId, styles, &error), error);
+    const auto* appliedStyles = world.registry().try_get<hbn::PlanarLightSettings>(entity);
+    REQUIRE(appliedStyles != nullptr);
+    CHECK(appliedStyles->styles[0].blendMode == hbn::PlanarLightBlendMode::Multiply);
+    CHECK(appliedStyles->styles[1].maskChannel == hbn::PlanarLightMaskChannel::G);
+    styles.present = false;
+    REQUIRE_MESSAGE(inspector.applyPlanarStyles(entityId, styles, &error), error);
+    CHECK((world.registry().try_get<hbn::PlanarLightSettings>(entity) == nullptr));
 }
 
 TEST_CASE("editor inspector edits audio source settings") {
@@ -2248,6 +2316,59 @@ TEST_CASE("editor asset browser scans vfx effect assets") {
     std::filesystem::remove_all(root, fsError);
 }
 
+TEST_CASE("editor asset browser scans timeline assets") {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_editor_timeline_assets";
+    std::error_code fsError;
+    std::filesystem::remove_all(root, fsError);
+    std::filesystem::create_directories(root / "timelines", fsError);
+    REQUIRE_FALSE(fsError);
+
+    const auto writeFile = [&root](const char* name) {
+        std::ofstream file(root / name, std::ios::binary);
+        file << "{}";
+        return static_cast<bool>(file);
+    };
+    REQUIRE(writeFile("timelines/hero.timeline.json"));
+    REQUIRE(writeFile("timelines/Upper.TIMELINE.JSON"));
+    REQUIRE(writeFile("timelines/hero.curves.json"));
+    REQUIRE(writeFile("timelines/notes.json"));
+
+    const auto items = hbn::editor::EditorAssetBrowser::scanTimelineAssets(root.string());
+    REQUIRE(items.size() == 2);
+    CHECK(items[0].type == "TimelineAsset");
+    CHECK(items[1].type == "TimelineAsset");
+    const auto hasAddress = [&items](std::string_view address) {
+        return std::any_of(items.begin(), items.end(),
+                           [address](const auto& item) { return item.address == address; });
+    };
+    CHECK(hasAddress("timelines/hero.timeline.json"));
+    CHECK(hasAddress("timelines/Upper.TIMELINE.JSON"));
+    CHECK_FALSE(hasAddress("timelines/hero.curves.json"));
+    CHECK_FALSE(hasAddress("timelines/notes.json"));
+    CHECK_FALSE(items[0].path.empty());
+
+    std::filesystem::remove_all(root, fsError);
+}
+
+TEST_CASE("editor asset browser promotes packaged timeline text assets") {
+    std::vector<hbn::asset::AssetInfo> assets(4);
+    assets[0].address = "timelines/hero.timeline.json";
+    assets[0].type = "TextAsset";
+    assets[1].address = "timelines/Upper.TIMELINE.JSON";
+    assets[1].type = "TextAsset";
+    assets[2].address = "timelines/hero.curves.json";
+    assets[2].type = "TextAsset";
+    assets[3].address = "timelines/hero.timeline.json#nested";
+    assets[3].type = "TimelineAsset";
+
+    hbn::editor::EditorAssetBrowser::promoteTimelineAssets(assets);
+    CHECK(assets[0].type == "TimelineAsset");
+    CHECK(assets[1].type == "TimelineAsset");
+    CHECK(assets[2].type == "TextAsset");
+    CHECK(assets[3].type == "TimelineAsset");
+}
+
 TEST_CASE("editor asset browser scans video and subtitle assets") {
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() / "hbn_editor_video_assets";
@@ -2511,7 +2632,7 @@ TEST_CASE("sprite sheet stores versioned outline and physics polygons") {
 
     std::string json;
     REQUIRE(hbn::editor::saveSpriteSheetJson(document, json, true, &error));
-    CHECK(json.find("\"version\": 7") != std::string::npos);
+    CHECK(json.find("\"version\": 8") != std::string::npos);
     CHECK(json.find("\"outline\"") != std::string::npos);
     CHECK(json.find("\"physicsShape\"") != std::string::npos);
 
@@ -2534,6 +2655,43 @@ TEST_CASE("sprite sheet stores versioned outline and physics polygons") {
     REQUIRE(loaded.sprites.size() == 1);
     CHECK(loaded.sprites[0].outline.empty());
     CHECK(loaded.sprites[0].physicsShape.empty());
+}
+
+TEST_CASE("sprite sheet round-trips disconnected physics shapes") {
+    hbn::editor::SpriteSheetDocument document;
+    document.texture = "hero.png";
+    document.textureWidth = 16;
+    document.textureHeight = 16;
+    hbn::editor::SpriteSheetEntry entry;
+    entry.id = "hero";
+    entry.name = "Hero";
+    entry.rect = {0.0F, 0.0F, 8.0F, 8.0F};
+    REQUIRE(document.addEntry(entry));
+    const std::vector<std::vector<hbn::Vec2>> shapes = {
+        {{0.1F, 0.1F}, {0.4F, 0.1F}, {0.4F, 0.4F}},
+        {{0.6F, 0.6F}, {0.9F, 0.6F}, {0.9F, 0.9F}},
+    };
+    std::string error;
+    REQUIRE_MESSAGE(document.setPhysicsShapes("hero", shapes, &error), error);
+    CHECK(document.find("hero")->physicsShape == shapes.front());
+    CHECK(document.find("hero")->physicsShapes == shapes);
+    CHECK(document.validate(&error));
+
+    std::string json;
+    REQUIRE_MESSAGE(hbn::editor::saveSpriteSheetJson(document, json, true, &error), error);
+    CHECK(json.find("\"version\": 8") != std::string::npos);
+    CHECK(json.find("\"physicsShapes\"") != std::string::npos);
+    CHECK(json.find("\"physicsShape\":") == std::string::npos);
+    hbn::editor::SpriteSheetDocument loaded;
+    REQUIRE_MESSAGE(hbn::editor::loadSpriteSheetJson(json, loaded, &error), error);
+    REQUIRE(loaded.sprites.size() == 1U);
+    CHECK(loaded.sprites[0].physicsShapes == shapes);
+    CHECK(loaded.sprites[0].physicsShape == shapes.front());
+
+    CHECK_FALSE(
+        document.setPhysicsShapes("hero", {{{0.0F, 0.0F}, {2.0F, 0.0F}, {0.0F, 1.0F}}}, &error));
+    CHECK(error.find("normalized") != std::string::npos);
+    CHECK(document.find("hero")->physicsShapes == shapes);
 }
 
 TEST_CASE("sprite sheet stores secondary texture bindings") {
@@ -2560,7 +2718,7 @@ TEST_CASE("sprite sheet stores secondary texture bindings") {
     std::string json;
     std::string error;
     REQUIRE(hbn::editor::saveSpriteSheetJson(document, json, true, &error));
-    CHECK(json.find("\"version\": 7") != std::string::npos);
+    CHECK(json.find("\"version\": 8") != std::string::npos);
     CHECK(json.find("\"secondaryTextures\"") != std::string::npos);
     CHECK(json.find("\"_NormalMap\"") != std::string::npos);
     CHECK(json.find("\"_AlphaTex\"") != std::string::npos);
@@ -2627,7 +2785,7 @@ TEST_CASE("sprite sheet stores versioned bones and resolves local poses") {
 
     std::string json;
     REQUIRE(hbn::editor::saveSpriteSheetJson(document, json, true, &error));
-    CHECK(json.find("\"version\": 7") != std::string::npos);
+    CHECK(json.find("\"version\": 8") != std::string::npos);
     CHECK(json.find("\"bones\"") != std::string::npos);
     CHECK(json.find("\"parent\": \"root\"") != std::string::npos);
     hbn::editor::SpriteSheetDocument loaded;
@@ -2690,7 +2848,7 @@ TEST_CASE("sprite sheet auto-weights and round-trips a skin lattice") {
 
     std::string json;
     REQUIRE_MESSAGE(hbn::editor::saveSpriteSheetJson(document, json, true, &error), error);
-    CHECK(json.find("\"version\": 7") != std::string::npos);
+    CHECK(json.find("\"version\": 8") != std::string::npos);
     CHECK(json.find("\"skin\"") != std::string::npos);
     hbn::editor::SpriteSheetDocument loaded;
     REQUIRE_MESSAGE(hbn::editor::loadSpriteSheetJson(json, loaded, &error), error);
@@ -2699,13 +2857,12 @@ TEST_CASE("sprite sheet auto-weights and round-trips a skin lattice") {
     hbn::editor::EditorSpriteEditor editor;
     REQUIRE_MESSAGE(editor.open(document, "hero.spritesheet", &error), error);
     REQUIRE(editor.select("hero"));
-    const hbn::Vec4 heatmap = hbn::editor::spriteSkinHeatmapColor(*document.find("hero"),
-                                                                  skin.vertices.front());
+    const hbn::Vec4 heatmap =
+        hbn::editor::spriteSkinHeatmapColor(*document.find("hero"), skin.vertices.front());
     CHECK(heatmap.w == 1.0F);
     CHECK(heatmap.x >= 0.0F);
     CHECK(heatmap.x <= 1.0F);
-    REQUIRE_MESSAGE(editor.paintSelectedSkinWeight({0.0F, 0.0F}, "tip", 1.0F, 2.0F, &error),
-                    error);
+    REQUIRE_MESSAGE(editor.paintSelectedSkinWeight({0.0F, 0.0F}, "tip", 1.0F, 2.0F, &error), error);
     const hbn::editor::SpriteSkinVertex& painted =
         editor.document().find("hero")->skin.vertices.front();
     REQUIRE(painted.influences.size() == 1U);
@@ -2737,6 +2894,7 @@ TEST_CASE("sprite editor generates a physics shape from alpha") {
             rgba[(static_cast<std::size_t>(y) * 8U + x) * 4U + 3U] = 255;
         }
     }
+    rgba[3U] = 255;
 
     hbn::editor::EditorSpriteEditor editor;
     std::string error;
@@ -2755,6 +2913,27 @@ TEST_CASE("sprite editor generates a physics shape from alpha") {
     }
     REQUIRE(editor.undo());
     CHECK(editor.selected()->physicsShape.empty());
+
+    REQUIRE_MESSAGE(editor.generateSelectedPhysicsShapesFromAlpha(128, 0.5F, 256, &error), error);
+    const hbn::editor::SpriteSheetEntry* generatedAll = editor.selected();
+    REQUIRE(generatedAll != nullptr);
+    REQUIRE(generatedAll->physicsShapes.size() == 2U);
+    CHECK(generatedAll->physicsShape == generatedAll->physicsShapes.front());
+    CHECK(generatedAll->physicsShapes[0].size() == 4U);
+    CHECK(generatedAll->physicsShapes[1].size() == 4U);
+    REQUIRE(editor.undo());
+    CHECK(editor.selected()->physicsShapes.empty());
+    CHECK(editor.selected()->physicsShape.empty());
+
+    REQUIRE_MESSAGE(
+        editor.setSelectedPhysicsShape(
+            {{0.0F, 0.0F}, {0.5F, 0.0F}, {1.0F, 0.0F}, {1.0F, 1.0F}, {0.5F, 1.0F}, {0.0F, 1.0F}},
+            &error),
+        error);
+    REQUIRE_MESSAGE(editor.simplifySelectedPhysicsShape(0.0F, 256, &error), error);
+    CHECK(editor.selected()->physicsShape.size() == 4U);
+    REQUIRE(editor.undo());
+    CHECK(editor.selected()->physicsShape.size() == 6U);
 
     REQUIRE_MESSAGE(editor.generateSelectedOutlineFromAlpha(128, 0.5F, 256, &error), error);
     CHECK(editor.selected()->outline.size() == 4U);
@@ -3196,6 +3375,89 @@ TEST_CASE("editor sprite editor slice is one undo step") {
     REQUIRE(editor.redo());
     CHECK(editor.document().sprites.size() == 16);
     CHECK(editor.selectedId() == "tile_0");
+}
+
+TEST_CASE("editor HLOD bake panel builds a complete world bake command") {
+    hbn::editor::EditorConsole console;
+    hbn::editor::EditorHlodBakeConfig config;
+    config.worldBakePath = "C:/build/hbn_world_bake.exe";
+    config.scenePath = "C:/world/source.hbns";
+    config.outputDirectory = "C:/world/bake";
+    config.name = "open_world";
+    config.gridX = 16;
+    config.gridZ = 8;
+    config.cellSize = 256.0f;
+    config.hlodMeshDir = "C:/world/meshes";
+
+    hbn::editor::EditorHlodBakePanel panel(console, config);
+    REQUIRE(panel.configured());
+    const std::string command = panel.commandLine();
+    CHECK(command.find("\"C:/build/hbn_world_bake.exe\"") != std::string::npos);
+    CHECK(command.find("--partition") != std::string::npos);
+    CHECK(command.find("\"--scene=C:/world/source.hbns\"") != std::string::npos);
+    CHECK(command.find("\"--output=C:/world/bake\"") != std::string::npos);
+    CHECK(command.find("\"--grid=16,8\"") != std::string::npos);
+    CHECK(command.find("\"--cell-size=256.000000\"") != std::string::npos);
+    CHECK(command.find("--hlod") != std::string::npos);
+    CHECK(command.find("\"--hlod-mesh-dir=C:/world/meshes\"") != std::string::npos);
+}
+
+TEST_CASE("editor HLOD bake panel publishes parsed bake stats") {
+    hbn::editor::EditorConsole console;
+    hbn::editor::EditorHlodBakeConfig config;
+    config.worldBakePath = "hbn_world_bake";
+    config.scenePath = "source.hbns";
+    config.outputDirectory = "bake";
+    int calls = 0;
+    hbn::editor::EditorHlodBakePanel panel(console, config, [&](const std::string&) {
+        ++calls;
+        return hbn::editor::EditorHlodBakeProcessResult{
+            true, 0, "baked 200 entities into 100 cells\nmanifest: bake/open_world.hbnworld\n"};
+    });
+
+    std::string error;
+    REQUIRE(panel.start(&error));
+    bool finished = false;
+    for (int attempt = 0; attempt < 2000 && !finished; ++attempt) {
+        finished = panel.poll();
+        if (!finished) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    REQUIRE(finished);
+    CHECK(calls == 1);
+    CHECK(panel.lastResult().success);
+    CHECK(panel.lastResult().entities == 200);
+    CHECK(panel.lastResult().cells == 100);
+    CHECK(panel.lastResult().manifestPath == "bake/open_world.hbnworld");
+    CHECK_FALSE(panel.running());
+}
+
+TEST_CASE("editor HLOD bake panel reports failures and missing config") {
+    hbn::editor::EditorConsole console;
+    hbn::editor::EditorHlodBakePanel missing(console, {});
+    std::string error;
+    CHECK_FALSE(missing.start(&error));
+    CHECK(error.find("not configured") != std::string::npos);
+
+    hbn::editor::EditorHlodBakeConfig config;
+    config.worldBakePath = "hbn_world_bake";
+    config.scenePath = "source.hbns";
+    config.outputDirectory = "bake";
+    hbn::editor::EditorHlodBakePanel panel(console, config, [](const std::string&) {
+        return hbn::editor::EditorHlodBakeProcessResult{true, 7, "error: bad scene\n"};
+    });
+    REQUIRE(panel.start(&error));
+    bool finished = false;
+    for (int attempt = 0; attempt < 2000 && !finished; ++attempt) {
+        finished = panel.poll();
+        if (!finished) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    REQUIRE(finished);
+    CHECK_FALSE(panel.lastResult().success);
+    CHECK(panel.lastResult().error.find("code 7") != std::string::npos);
 }
 
 TEST_CASE("editor pack panel builds a complete packager command") {
@@ -3842,6 +4104,49 @@ TEST_CASE("editor pie can start and stop ten times") {
         CHECK(pie.playWorld() == nullptr);
     }
 }
+
+#if defined(HBN_EDITOR_HAS_SESSION)
+TEST_CASE("editor pie scene requests run after the script frame and keep the old scene") {
+    hbn::World editWorld;
+    const hbn::PersistentId child =
+        editWorld.commands().create({}, [&editWorld](const entt::entity entity) {
+            editWorld.registry().emplace<hbn::Name>(entity, hbn::Name{"Player"});
+            editWorld.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    editWorld.endFrame();
+
+    hbn::editor::EditorPieSession pie;
+    hbn::editor::EditorPieConfig config;
+    config.scene = "missing_scene_for_pie.hbnscene";
+    config.enablePhysics = false;
+    config.enablePhysics2D = false;
+    config.enableAnimation = false;
+    config.enableAudio = false;
+    config.enableTimeline = false;
+    config.enableUi = false;
+    std::string error;
+    REQUIRE_MESSAGE(pie.start(editWorld, config, &error), error);
+    CHECK(pie.sceneLoaded());
+    hbn::World* playWorld = pie.playWorld();
+    REQUIRE(playWorld != nullptr);
+    REQUIRE((playWorld->lookup(child) != entt::null));
+
+    REQUIRE(pie.requestSceneLoad(config.scene, &error));
+    CHECK_FALSE(pie.requestSceneUnload(&error));
+    CHECK(error.find("pending") != std::string::npos);
+    CHECK(pie.step(1.0F / 60.0F, &error));
+    CHECK(pie.sceneLoaded());
+    CHECK((playWorld->lookup(child) != entt::null));
+    CHECK(pie.lastError().find("missing_scene_for_pie.hbnscene") != std::string::npos);
+
+    REQUIRE(pie.requestSceneUnload(&error));
+    CHECK(pie.step(1.0F / 60.0F, &error));
+    CHECK_FALSE(pie.sceneLoaded());
+    CHECK(playWorld->registry().view<entt::entity>().size() == 0);
+    pie.stop();
+    CHECK_FALSE(pie.sceneLoaded());
+}
+#endif
 #else
 TEST_CASE("editor pie reports unavailable without parcel scene") {
     hbn::World editWorld;

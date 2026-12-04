@@ -10,6 +10,10 @@
 - 可选：.NET 8 运行时与 `dotnet`，仅打包 C# 示例/项目时需要。
 - `HBN_USE_LOCAL_DEPS=OFF` 时默认使用 ecs-graphics 的 `renderer/shaders/build.zip`；不需要本机 shader 编译器。
 - 发布构建必须开启 `HBN_MSVC_DEBUG_INFO=ON`（默认 ON），否则无法收集 PDB。
+- 发布/打包前建议运行 `hobi_cli project doctor --project <dir> --json`，确认 toolchain
+  的 renderer（`ecs`/`hdrp`/`stub`）、packager 与 scripting 配对配置可用；通过
+  `hobi_cli` 执行发布命令时可加 `--audit-log=<path>`，保留命令、参数、结果与耗时的
+  JSONL 审计记录。
 
 ## 2. 标准演练
 
@@ -26,7 +30,8 @@ ctest --preset win-release
    `HBN_FFMPEG_ROOT`；发布必须使用 LGPL FFmpeg。
 2. 构建指定配置（可用 `-SkipBuild` 跳过）。
 3. 跑完整 `ctest`（可用 `-SkipTests` 跳过）。
-4. 生成 `hbn_sample` 资产 fixture，调用 `hbn_packager` 打包游戏。
+4. 生成 `hbn_sample` 资产 fixture；指定 `-LocalizationDir` 时构建非默认语言包，
+   再调用 `hbn_packager` 打包游戏与 `languages/`。
 5. 在包目录运行 `run.bat --headless --frames=3 --no-audio --expect-scene` 冒烟。
 6. 收集游戏与运行时 DLL 的 PDB，生成符号 zip。
 7. 生成主发布 zip。
@@ -52,11 +57,18 @@ ctest --preset win-release
   -ScriptAssembly path\to\GameScripts.dll `
   -ScriptRuntimeConfig path\to\Hobi.Scripting.runtimeconfig.json `
   -ScriptBootstrap path\to\Hobi.Scripting.dll `
-  -ScriptClass GameMain
+  -ScriptClass GameMain `
+  -LocalizationDir path\to\localization `
+  -DefaultLocale zh-Hans `
+  -RemoteManifest https://example.invalid/languages.json
 ```
 
 `-AssetsDir` 的目录布局必须与 Parcel `package/<platform>/<package>/<version>` 一致。
-未指定 `-AssetsDir` 时只支持 `hbn_sample`。
+未指定 `-AssetsDir` 时只支持 `hbn_sample`。`-LocalizationDir` 会读取
+`catalog.json`，对每个非默认 locale 调用 `hbn_lang_pack`（发布构建需
+`-DHBN_BUILD_LANG_PACK=ON`）；已有语言包可用 `-LanguagesDir` 与
+`-LanguagesManifest` 直接传入。`-LanguageBaseUrl` 支持 `{locale}` 占位，
+`-LanguageJobs` 透传 pack 构建并发。
 
 ## 3. 产物布局
 
@@ -67,8 +79,10 @@ build/release-artifacts/
     hobi_new_game.exe
     run.bat
     package.json
+    languages.json
     *.dll
     assets/
+    languages/
   symbols/
     hobi_new_game.pdb
     fmt.pdb

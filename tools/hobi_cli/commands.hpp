@@ -42,6 +42,12 @@ Response runEntity(const Options& options);
 Response runComponent(const Options& options);
 Response runBatch(const Options& options);
 Response runScript(const Options& options);
+Response runAnimator(const Options& options);
+Response runAnimator(const Options& options, SceneSession& session);
 Response runRuntime(const Options& options);
+Response runAsset(const Options& options);
+Response runInput(const Options& options);
+Response runPackage(const Options& options);
+Response runRelease(const Options& options);
 
 } // namespace hobi::cli

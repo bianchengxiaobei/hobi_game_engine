@@ -58,6 +58,16 @@ std::optional<std::string> Options::optionalValue(const std::string_view key) co
     return found->second;
 }
 
+std::vector<std::string> Options::repeatedValues(const std::string_view key) const {
+    std::vector<std::string> result;
+    for (const auto& [name, value] : repeated) {
+        if (name == key) {
+            result.push_back(value);
+        }
+    }
+    return result;
+}
+
 JsonValue makeObject() {
     JsonValue value;
     value.type = parcel::assets::JsonType::Object;

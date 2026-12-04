@@ -245,6 +245,9 @@ bool decodePrefabSourceMetadata(std::span<const std::byte> metadata,
 }
 
 constexpr std::uint32_t kSceneMetadataMagic = 0x314D4258u;
+constexpr std::uint32_t kSceneMetadataVersionMaterialProperty = 9;
+constexpr std::uint32_t kSceneMetadataVersionAnimationGraph = 8;
+constexpr std::uint32_t kSceneMetadataVersionTimeline = 7;
 constexpr std::uint32_t kSceneMetadataVersionSpringBone = 6;
 constexpr std::uint32_t kSceneMetadataVersionLOD = 5;
 constexpr std::uint32_t kSceneMetadataVersionVideo = 4;
@@ -254,10 +257,16 @@ constexpr std::uint32_t kSceneMetadataVersionLegacy = 1;
 constexpr std::uint32_t kVfxMetadataVersion = 2;
 constexpr std::uint32_t kVfxMetadataVersionLegacy = 1;
 constexpr std::uint32_t kAnimationBlendTreeMetadataVersion = 1;
+constexpr std::uint32_t kAnimationGraphMetadataVersion = 1;
+constexpr std::uint32_t kAnimatorControllerMetadataVersion = 1;
 constexpr std::uint32_t kAnimationIKMetadataVersion = 1;
 constexpr std::uint32_t kVideoPlayerMetadataVersion = 1;
 constexpr std::uint32_t kAnimationLODMetadataVersion = 1;
+constexpr std::uint32_t kMaterialPropertyBlockMetadataVersion = 1;
 constexpr std::uint32_t kSpringBoneMetadataVersion = 1;
+constexpr std::uint32_t kSoftBodyMetadataVersion = 1;
+constexpr std::uint32_t kDestructibleMetadataVersion = 1;
+constexpr std::uint32_t kTimelinePlayerConfigMetadataVersion = 1;
 constexpr std::uint8_t kAnimationIKRig = 1u << 0;
 constexpr std::uint8_t kAnimationIKFoot = 1u << 1;
 constexpr std::uint8_t kAnimationIKHand = 1u << 2;
@@ -272,7 +281,15 @@ constexpr std::size_t kSceneMetadataHeaderSizeLOD = 32;
 constexpr std::size_t kSceneMetadataSoftBodySizeOffset = 36;
 constexpr std::size_t kSceneMetadataDestructibleSizeOffset = 40;
 constexpr std::size_t kSceneMetadataHeaderSizeV6 = 44;
+constexpr std::size_t kSceneMetadataTimelineSizeOffset = 44;
+constexpr std::size_t kSceneMetadataHeaderSizeV7 = 48;
+constexpr std::size_t kSceneMetadataAnimationGraphSizeOffset = 48;
+constexpr std::size_t kSceneMetadataAnimatorControllerSizeOffset = 52;
+constexpr std::size_t kSceneMetadataMaterialPropertySizeOffset = 56;
+constexpr std::size_t kSceneMetadataHeaderSizeV9 = 60;
+constexpr std::size_t kSceneMetadataHeaderSizeV8 = 56;
 constexpr std::uint32_t kMaxMetadataEntries = 1000000u;
+constexpr std::size_t kMaxDestructibleParts = 64;
 
 void appendU8(std::vector<std::byte>& out, const std::uint8_t value) {
     out.push_back(static_cast<std::byte>(value));
@@ -294,6 +311,12 @@ void appendF32(std::vector<std::byte>& out, const float value) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     appendU32(out, bits);
+}
+
+void appendF64(std::vector<std::byte>& out, const double value) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    appendU64(out, bits);
 }
 
 void appendBytes(std::vector<std::byte>& out, const std::span<const std::byte> bytes) {
@@ -370,6 +393,15 @@ struct ByteReader {
     bool readF32(float& value) {
         std::uint32_t bits = 0;
         if (!readU32(bits)) {
+            return false;
+        }
+        std::memcpy(&value, &bits, sizeof(value));
+        return true;
+    }
+
+    bool readF64(double& value) {
+        std::uint64_t bits = 0;
+        if (!readU64(bits)) {
             return false;
         }
         std::memcpy(&value, &bits, sizeof(value));
@@ -564,6 +596,7 @@ bool decodeVfxEmitterMetadata(std::span<const std::byte> metadata,
     if (metadata.empty()) {
         return true;
     }
+
     ByteReader reader{metadata};
     std::uint32_t version = 0;
     std::uint32_t count = 0;
@@ -585,6 +618,95 @@ bool decodeVfxEmitterMetadata(std::span<const std::byte> metadata,
     }
     if (!reader.valid() || reader.remaining() != 0) {
         return fail(error, "vfx emitter metadata has trailing bytes");
+    }
+    return true;
+}
+
+constexpr std::uint32_t kMaxMaterialPropertyNameLength = 128;
+constexpr std::uint32_t kMaxMaterialPropertyBlockProperties = 256;
+
+std::vector<std::byte>
+encodeMaterialPropertyBlockMetadata(std::span<const SceneMaterialPropertyBlockRecord> blocks) {
+    if (blocks.empty()) {
+        return {};
+    }
+    if (blocks.size() > kMaxMetadataEntries) {
+        return {};
+    }
+    std::vector<std::byte> result;
+    appendU32(result, kMaterialPropertyBlockMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(blocks.size()));
+    for (const SceneMaterialPropertyBlockRecord& record : blocks) {
+        if (record.block.properties.size() > kMaxMaterialPropertyBlockProperties) {
+            return {};
+        }
+        appendU64(result, record.entity.value);
+        appendU32(result, static_cast<std::uint32_t>(record.block.properties.size()));
+        for (const MaterialPropertyValue& property : record.block.properties) {
+            if (property.name.empty() || property.name.size() > kMaxMaterialPropertyNameLength ||
+                property.components == 0 || property.components > 4) {
+                return {};
+            }
+            for (const float component : property.value) {
+                if (!std::isfinite(component)) {
+                    return {};
+                }
+            }
+            appendString(result, property.name);
+            appendU8(result, property.components);
+            for (const float component : property.value) {
+                appendF32(result, component);
+            }
+        }
+    }
+    return result;
+}
+
+bool decodeMaterialPropertyBlockMetadata(std::span<const std::byte> metadata,
+                                         std::vector<SceneMaterialPropertyBlockRecord>& out,
+                                         std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    if (metadata.size() < 8 || readU32(metadata, 0) != kMaterialPropertyBlockMetadataVersion) {
+        return fail(error, "unsupported material property block metadata");
+    }
+    const std::uint32_t count = readU32(metadata, 4);
+    if (count > kMaxMetadataEntries) {
+        return fail(error, "material property block metadata is malformed");
+    }
+    ByteReader reader{metadata, 8};
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneMaterialPropertyBlockRecord record;
+        std::uint64_t entity = 0;
+        std::uint32_t propertyCount = 0;
+        if (!reader.readU64(entity) || !reader.readU32(propertyCount) ||
+            propertyCount > kMaxMaterialPropertyBlockProperties) {
+            return fail(error, "material property block metadata is malformed");
+        }
+        record.block.properties.reserve(propertyCount);
+        for (std::uint32_t propertyIndex = 0; propertyIndex < propertyCount; ++propertyIndex) {
+            MaterialPropertyValue property;
+            if (!reader.readString(property.name) || property.name.empty() ||
+                property.name.size() > kMaxMaterialPropertyNameLength ||
+                !reader.readU8(property.components) || property.components == 0 ||
+                property.components > 4) {
+                return fail(error, "material property block metadata is malformed");
+            }
+            for (float& component : property.value) {
+                if (!reader.readF32(component) || !std::isfinite(component)) {
+                    return fail(error, "material property block metadata is malformed");
+                }
+            }
+            record.block.properties.push_back(std::move(property));
+        }
+        record.entity = PersistentId(entity);
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "material property block metadata has trailing bytes");
     }
     return true;
 }
@@ -618,6 +740,353 @@ encodeAnimationBlendTreeMetadata(std::span<const SceneAnimationBlendTreeRecord> 
         }
     }
     return result;
+}
+
+namespace {
+
+void appendI32(std::vector<std::byte>& out, const std::int32_t value) {
+    appendU32(out, static_cast<std::uint32_t>(value));
+}
+
+bool readI32(ByteReader& reader, std::int32_t& value) {
+    std::uint32_t raw = 0;
+    if (!reader.readU32(raw)) {
+        return false;
+    }
+    if (raw > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) &&
+        raw != std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    value = static_cast<std::int32_t>(raw);
+    return true;
+}
+
+bool encodeAnimationGraphLayer(std::vector<std::byte>& out, const AnimationGraphLayer& layer) {
+    if (layer.boneMask.size() > kMaxMetadataEntries || layer.states.size() > kMaxMetadataEntries ||
+        layer.transitions.size() > kMaxMetadataEntries) {
+        return false;
+    }
+    appendString(out, layer.name);
+    appendU8(out, layer.additive ? 1u : 0u);
+    appendF32(out, layer.weight);
+    appendF32(out, layer.targetWeight);
+    appendF32(out, layer.fadeSpeed);
+    appendU32(out, static_cast<std::uint32_t>(layer.boneMask.size()));
+    for (const float weight : layer.boneMask) {
+        appendF32(out, weight);
+    }
+    appendU32(out, static_cast<std::uint32_t>(layer.states.size()));
+    for (const AnimationGraphState& state : layer.states) {
+        if (state.samples.size() > kMaxMetadataEntries) {
+            return false;
+        }
+        appendString(out, state.name);
+        appendI32(out, state.clipIndex);
+        appendU8(out, state.useBlendTree ? 1u : 0u);
+        appendU8(out, static_cast<std::uint8_t>(state.blendMode));
+        appendI32(out, state.blendParameterX);
+        appendI32(out, state.blendParameterY);
+        appendU8(out, state.synchronizePhase ? 1u : 0u);
+        appendU32(out, static_cast<std::uint32_t>(state.samples.size()));
+        for (const AnimationBlendSample& sample : state.samples) {
+            appendI32(out, sample.clipIndex);
+            appendF32(out, sample.x);
+            appendF32(out, sample.y);
+        }
+        appendF32(out, state.speed);
+        appendU8(out, state.loop ? 1u : 0u);
+    }
+    appendU32(out, static_cast<std::uint32_t>(layer.transitions.size()));
+    for (const AnimationGraphTransition& transition : layer.transitions) {
+        if (transition.conditions.size() > kMaxMetadataEntries) {
+            return false;
+        }
+        appendI32(out, transition.fromState);
+        appendI32(out, transition.toState);
+        appendU8(out, static_cast<std::uint8_t>(transition.trigger));
+        appendU64(out, transition.marker);
+        appendU8(out, transition.hasExitTime ? 1u : 0u);
+        appendF32(out, transition.exitTime);
+        appendU8(out, transition.synchronizePhase ? 1u : 0u);
+        appendF32(out, transition.fadeDuration);
+        appendU8(out, static_cast<std::uint8_t>(transition.fadeMode));
+        appendU32(out, static_cast<std::uint32_t>(transition.conditions.size()));
+        for (const AnimationTransitionCondition& condition : transition.conditions) {
+            appendI32(out, condition.parameter);
+            appendU8(out, static_cast<std::uint8_t>(condition.op));
+            appendF32(out, condition.threshold);
+        }
+    }
+    appendI32(out, layer.defaultState);
+    return true;
+}
+
+bool decodeAnimationGraphLayer(ByteReader& reader, AnimationGraphLayer& layer, std::string* error) {
+    std::uint8_t additive = 0;
+    std::uint32_t boneMaskCount = 0;
+    std::uint32_t stateCount = 0;
+    std::uint32_t transitionCount = 0;
+    if (!reader.readString(layer.name) || !reader.readU8(additive) ||
+        !reader.readF32(layer.weight) || !reader.readF32(layer.targetWeight) ||
+        !reader.readF32(layer.fadeSpeed) || !reader.readU32(boneMaskCount) ||
+        boneMaskCount > kMaxMetadataEntries) {
+        return fail(error, "animation graph layer header is malformed");
+    }
+    layer.additive = additive != 0;
+    layer.boneMask.reserve(boneMaskCount);
+    for (std::uint32_t index = 0; index < boneMaskCount; ++index) {
+        float weight = 0.0f;
+        if (!reader.readF32(weight)) {
+            return fail(error, "animation graph layer bone mask is malformed");
+        }
+        layer.boneMask.push_back(weight);
+    }
+    if (!reader.readU32(stateCount) || stateCount > kMaxMetadataEntries) {
+        return fail(error, "animation graph layer state count is malformed");
+    }
+    layer.states.reserve(stateCount);
+    for (std::uint32_t stateIndex = 0; stateIndex < stateCount; ++stateIndex) {
+        AnimationGraphState state;
+        std::uint8_t useBlendTree = 0;
+        std::uint8_t blendMode = 0;
+        std::uint8_t synchronizePhase = 0;
+        std::uint8_t loop = 0;
+        std::uint32_t sampleCount = 0;
+        if (!reader.readString(state.name) || !readI32(reader, state.clipIndex) ||
+            !reader.readU8(useBlendTree) || !reader.readU8(blendMode) ||
+            blendMode > static_cast<std::uint8_t>(AnimationBlendMode::Cartesian2D) ||
+            !readI32(reader, state.blendParameterX) || !readI32(reader, state.blendParameterY) ||
+            !reader.readU8(synchronizePhase) || !reader.readU32(sampleCount) ||
+            sampleCount > kMaxMetadataEntries) {
+            return fail(error, "animation graph layer state header is malformed");
+        }
+        state.useBlendTree = useBlendTree != 0;
+        state.blendMode = static_cast<AnimationBlendMode>(blendMode);
+        state.synchronizePhase = synchronizePhase != 0;
+        state.samples.reserve(sampleCount);
+        for (std::uint32_t sampleIndex = 0; sampleIndex < sampleCount; ++sampleIndex) {
+            AnimationBlendSample sample;
+            if (!readI32(reader, sample.clipIndex) || !reader.readF32(sample.x) ||
+                !reader.readF32(sample.y)) {
+                return fail(error, "animation graph layer sample is malformed");
+            }
+            state.samples.push_back(sample);
+        }
+        if (!reader.readF32(state.speed) || !reader.readU8(loop)) {
+            return fail(error, "animation graph layer state tail is malformed");
+        }
+        state.loop = loop != 0;
+        layer.states.push_back(std::move(state));
+    }
+    if (!reader.readU32(transitionCount) || transitionCount > kMaxMetadataEntries) {
+        return fail(error, "animation graph layer transition count is malformed");
+    }
+    layer.transitions.reserve(transitionCount);
+    for (std::uint32_t transitionIndex = 0; transitionIndex < transitionCount; ++transitionIndex) {
+        AnimationGraphTransition transition;
+        std::uint8_t trigger = 0;
+        std::uint8_t hasExitTime = 0;
+        std::uint8_t synchronizePhase = 0;
+        std::uint8_t fadeMode = 0;
+        std::uint32_t conditionCount = 0;
+        if (!readI32(reader, transition.fromState) || !readI32(reader, transition.toState) ||
+            !reader.readU8(trigger) ||
+            trigger > static_cast<std::uint8_t>(AnimationStateTrigger::Marker) ||
+            !reader.readU64(transition.marker) || !reader.readU8(hasExitTime) ||
+            !reader.readF32(transition.exitTime) || !reader.readU8(synchronizePhase) ||
+            !reader.readF32(transition.fadeDuration) || !reader.readU8(fadeMode) ||
+            fadeMode > static_cast<std::uint8_t>(AnimationFadeMode::NormalizedFromStart) ||
+            !reader.readU32(conditionCount) || conditionCount > kMaxMetadataEntries) {
+            return fail(error, "animation graph layer transition is malformed");
+        }
+        transition.trigger = static_cast<AnimationStateTrigger>(trigger);
+        transition.hasExitTime = hasExitTime != 0;
+        transition.synchronizePhase = synchronizePhase != 0;
+        transition.fadeMode = static_cast<AnimationFadeMode>(fadeMode);
+        transition.conditions.reserve(conditionCount);
+        for (std::uint32_t conditionIndex = 0; conditionIndex < conditionCount; ++conditionIndex) {
+            AnimationTransitionCondition condition;
+            std::uint8_t op = 0;
+            if (!readI32(reader, condition.parameter) || !reader.readU8(op) ||
+                op > static_cast<std::uint8_t>(AnimationConditionOp::Trigger) ||
+                !reader.readF32(condition.threshold)) {
+                return fail(error, "animation graph layer condition is malformed");
+            }
+            condition.op = static_cast<AnimationConditionOp>(op);
+            transition.conditions.push_back(condition);
+        }
+        layer.transitions.push_back(std::move(transition));
+    }
+    if (!readI32(reader, layer.defaultState)) {
+        return fail(error, "animation graph layer default state is malformed");
+    }
+    return true;
+}
+
+} // namespace
+
+std::vector<std::byte>
+encodeAnimationGraphMetadata(std::span<const SceneAnimationGraphRecord> graphs) {
+    if (graphs.empty() || graphs.size() > kMaxMetadataEntries) {
+        return {};
+    }
+    std::vector<std::byte> result;
+    appendU32(result, kAnimationGraphMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(graphs.size()));
+    for (const SceneAnimationGraphRecord& record : graphs) {
+        if (record.graph.parameters.size() > kMaxMetadataEntries ||
+            record.graph.layers.size() > kMaxMetadataEntries) {
+            return {};
+        }
+        appendU64(result, record.entity.value);
+        appendU8(result, record.graph.enabled ? 1u : 0u);
+        appendU32(result, static_cast<std::uint32_t>(record.graph.parameters.size()));
+        for (const AnimationParameter& parameter : record.graph.parameters) {
+            appendString(result, parameter.name);
+            appendU8(result, static_cast<std::uint8_t>(parameter.type));
+            appendF32(result, parameter.defaultValue);
+            appendU8(result, parameter.defaultBool ? 1u : 0u);
+        }
+        appendU32(result, static_cast<std::uint32_t>(record.graph.layers.size()));
+        for (const AnimationGraphLayer& layer : record.graph.layers) {
+            if (!encodeAnimationGraphLayer(result, layer)) {
+                return {};
+            }
+        }
+    }
+    return result;
+}
+
+bool decodeAnimationGraphMetadata(std::span<const std::byte> metadata,
+                                  std::vector<SceneAnimationGraphRecord>& out, std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    ByteReader reader{metadata};
+    std::uint32_t version = 0;
+    std::uint32_t count = 0;
+    if (!reader.readU32(version) || version != kAnimationGraphMetadataVersion ||
+        !reader.readU32(count) || count > kMaxMetadataEntries) {
+        return fail(error, "unsupported animation graph metadata");
+    }
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneAnimationGraphRecord record;
+        std::uint8_t enabled = 0;
+        std::uint32_t parameterCount = 0;
+        std::uint32_t layerCount = 0;
+        if (!reader.readU64(record.entity.value) || !reader.readU8(enabled) ||
+            !reader.readU32(parameterCount) || parameterCount > kMaxMetadataEntries) {
+            return fail(error, "animation graph metadata header is malformed at " +
+                                   std::to_string(reader.offset));
+        }
+        record.graph.enabled = enabled != 0;
+        record.graph.parameters.reserve(parameterCount);
+        for (std::uint32_t parameterIndex = 0; parameterIndex < parameterCount; ++parameterIndex) {
+            AnimationParameter parameter;
+            std::uint8_t type = 0;
+            std::uint8_t defaultBool = 0;
+            if (!reader.readString(parameter.name)) {
+                return fail(error, "animation graph parameter name is malformed at " +
+                                       std::to_string(reader.offset));
+            }
+            if (!reader.readU8(type)) {
+                return fail(error, "animation graph parameter type is malformed at " +
+                                       std::to_string(reader.offset));
+            }
+            if (type > static_cast<std::uint8_t>(AnimationParameterType::Trigger)) {
+                return fail(error, "animation graph parameter type is invalid at " +
+                                       std::to_string(reader.offset) + " value " +
+                                       std::to_string(type));
+            }
+            if (!reader.readF32(parameter.defaultValue)) {
+                return fail(error, "animation graph parameter default is malformed at " +
+                                       std::to_string(reader.offset));
+            }
+            if (!reader.readU8(defaultBool)) {
+                return fail(error, "animation graph parameter bool is malformed at " +
+                                       std::to_string(reader.offset));
+            }
+            parameter.type = static_cast<AnimationParameterType>(type);
+            parameter.defaultBool = defaultBool != 0;
+            record.graph.parameters.push_back(std::move(parameter));
+        }
+        if (!reader.readU32(layerCount) || layerCount > kMaxMetadataEntries) {
+            return fail(error, "animation graph layer count is malformed at " +
+                                   std::to_string(reader.offset));
+        }
+        record.graph.layers.reserve(layerCount);
+        for (std::uint32_t layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
+            AnimationGraphLayer layer;
+            if (!decodeAnimationGraphLayer(reader, layer, error)) {
+                return false;
+            }
+            record.graph.layers.push_back(std::move(layer));
+        }
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "animation graph metadata has trailing bytes");
+    }
+    return true;
+}
+
+std::vector<std::byte>
+encodeAnimatorControllerMetadata(std::span<const SceneAnimatorControllerRecord> controllers) {
+    if (controllers.empty() || controllers.size() > kMaxMetadataEntries) {
+        return {};
+    }
+    std::vector<std::byte> result;
+    appendU32(result, kAnimatorControllerMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(controllers.size()));
+    for (const SceneAnimatorControllerRecord& record : controllers) {
+        appendU64(result, record.entity.value);
+        for (const std::uint8_t byte : record.controller.controller.bytes) {
+            appendU8(result, byte);
+        }
+        appendU8(result, record.controller.enabled ? 1u : 0u);
+    }
+    return result;
+}
+
+bool decodeAnimatorControllerMetadata(std::span<const std::byte> metadata,
+                                      std::vector<SceneAnimatorControllerRecord>& out,
+                                      std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    ByteReader reader{metadata};
+    std::uint32_t version = 0;
+    std::uint32_t count = 0;
+    if (!reader.readU32(version) || version != kAnimatorControllerMetadataVersion ||
+        !reader.readU32(count) || count > kMaxMetadataEntries) {
+        return fail(error, "unsupported animator controller metadata");
+    }
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneAnimatorControllerRecord record;
+        if (!reader.readU64(record.entity.value) ||
+            reader.remaining() < record.controller.controller.bytes.size()) {
+            return fail(error, "animator controller metadata is malformed");
+        }
+        for (std::uint8_t& byte : record.controller.controller.bytes) {
+            if (!reader.readU8(byte)) {
+                return fail(error, "animator controller metadata is malformed");
+            }
+        }
+        std::uint8_t enabled = 0;
+        if (!reader.readU8(enabled)) {
+            return fail(error, "animator controller metadata is malformed");
+        }
+        record.controller.enabled = enabled != 0;
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "animator controller metadata has trailing bytes");
+    }
+    return true;
 }
 
 bool decodeAnimationBlendTreeMetadata(std::span<const std::byte> metadata,
@@ -1055,11 +1524,9 @@ bool decodeSpringBoneMetadata(std::span<const std::byte> metadata,
         for (std::uint32_t settingsIndex = 0; settingsIndex < settingsCount; ++settingsIndex) {
             SpringBoneJointSettings settings;
             if (!reader.readF32(settings.stiffness) || !reader.readF32(settings.drag) ||
-                !reader.readF32(settings.gravityPower) ||
-                !reader.readF32(settings.gravityDir.x) ||
-                !reader.readF32(settings.gravityDir.y) ||
-                !reader.readF32(settings.gravityDir.z) || !reader.readF32(settings.radius) ||
-                !reader.readF32(settings.maxAngleDegrees) ||
+                !reader.readF32(settings.gravityPower) || !reader.readF32(settings.gravityDir.x) ||
+                !reader.readF32(settings.gravityDir.y) || !reader.readF32(settings.gravityDir.z) ||
+                !reader.readF32(settings.radius) || !reader.readF32(settings.maxAngleDegrees) ||
                 !validSpringBoneSettings(settings)) {
                 return fail(error, "spring bone settings are malformed");
             }
@@ -1087,6 +1554,219 @@ bool decodeSpringBoneMetadata(std::span<const std::byte> metadata,
     }
     if (!reader.valid() || reader.remaining() != 0) {
         return fail(error, "spring bone metadata has trailing bytes");
+    }
+    return true;
+}
+
+bool validSoftBody(const SoftBody& body) {
+    return std::isfinite(body.gravityFactor) && std::isfinite(body.pressure) &&
+           std::isfinite(body.friction) && std::isfinite(body.restitution) &&
+           std::isfinite(body.vertexRadius) && body.friction >= 0.0f && body.restitution >= 0.0f &&
+           body.vertexRadius >= 0.0f && body.iterations != 0;
+}
+
+std::vector<std::byte> encodeSoftBodyMetadata(std::span<const SceneSoftBodyRecord> softBodies) {
+    if (softBodies.empty()) {
+        return {};
+    }
+    if (softBodies.size() > kMaxMetadataEntries) {
+        return {};
+    }
+    for (const SceneSoftBodyRecord& record : softBodies) {
+        if (!record.entity.valid() || !validSoftBody(record.softBody)) {
+            return {};
+        }
+    }
+
+    std::vector<std::byte> result;
+    result.reserve(8 + softBodies.size() * 57);
+    appendU32(result, kSoftBodyMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(softBodies.size()));
+    for (const SceneSoftBodyRecord& record : softBodies) {
+        const SoftBody& body = record.softBody;
+        appendU64(result, record.entity.value);
+        for (const std::uint8_t byte : body.cloth.bytes) {
+            appendU8(result, byte);
+        }
+        std::uint8_t flags = 0;
+        if (body.enabled) {
+            flags |= 1u << 0;
+        }
+        if (body.doubleSided) {
+            flags |= 1u << 1;
+        }
+        if (body.selfCollision) {
+            flags |= 1u << 2;
+        }
+        appendU8(result, flags);
+        appendF32(result, body.gravityFactor);
+        appendF32(result, body.pressure);
+        appendF32(result, body.friction);
+        appendF32(result, body.restitution);
+        appendF32(result, body.vertexRadius);
+        appendU32(result, body.iterations);
+        appendU32(result, body.layer);
+        appendU32(result, body.mask);
+    }
+    return result;
+}
+
+bool decodeSoftBodyMetadata(std::span<const std::byte> metadata,
+                            std::vector<SceneSoftBodyRecord>& out, std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    if (metadata.size() < 8 || readU32(metadata, 0) != kSoftBodyMetadataVersion) {
+        return fail(error, "unsupported soft body metadata");
+    }
+    const std::uint32_t count = readU32(metadata, 4);
+    if (count > kMaxMetadataEntries) {
+        return fail(error, "soft body metadata is malformed");
+    }
+
+    ByteReader reader{metadata, 8};
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneSoftBodyRecord record;
+        std::uint64_t entity = 0;
+        std::uint8_t flags = 0;
+        if (!reader.readU64(entity)) {
+            return fail(error, "soft body metadata is malformed");
+        }
+        for (std::uint8_t& byte : record.softBody.cloth.bytes) {
+            if (!reader.readU8(byte)) {
+                return fail(error, "soft body cloth guid is malformed");
+            }
+        }
+        if (!reader.readU8(flags) || (flags & ~0x7u) != 0 ||
+            !reader.readF32(record.softBody.gravityFactor) ||
+            !reader.readF32(record.softBody.pressure) ||
+            !reader.readF32(record.softBody.friction) ||
+            !reader.readF32(record.softBody.restitution) ||
+            !reader.readF32(record.softBody.vertexRadius) ||
+            !reader.readU32(record.softBody.iterations) || !reader.readU32(record.softBody.layer) ||
+            !reader.readU32(record.softBody.mask) || !validSoftBody(record.softBody)) {
+            return fail(error, "soft body metadata is malformed");
+        }
+        record.entity = PersistentId(entity);
+        record.softBody.enabled = (flags & (1u << 0)) != 0;
+        record.softBody.doubleSided = (flags & (1u << 1)) != 0;
+        record.softBody.selfCollision = (flags & (1u << 2)) != 0;
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "soft body metadata has trailing bytes");
+    }
+    return true;
+}
+
+std::vector<std::byte>
+encodeDestructibleMetadata(std::span<const SceneDestructibleRecord> destructibles) {
+    if (destructibles.empty()) {
+        return {};
+    }
+    if (destructibles.size() > kMaxMetadataEntries) {
+        return {};
+    }
+    for (const SceneDestructibleRecord& record : destructibles) {
+        const Destructible& value = record.destructible;
+        if (!record.entity.valid() || !std::isfinite(value.health) ||
+            !std::isfinite(value.impactThreshold) || !std::isfinite(value.debrisLifetime) ||
+            value.health < 0.0F || value.impactThreshold < 0.0F || value.debrisLifetime < 0.0F ||
+            value.maxChunks == 0U || value.maxChunks > 64U ||
+            value.detachableParts.size() > kMaxDestructibleParts ||
+            value.kind > DestructionKind::Character) {
+            return {};
+        }
+    }
+
+    std::vector<std::byte> result;
+    result.reserve(8 + destructibles.size() * 48);
+    appendU32(result, kDestructibleMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(destructibles.size()));
+    for (const SceneDestructibleRecord& record : destructibles) {
+        const Destructible& value = record.destructible;
+        appendU64(result, record.entity.value);
+        std::uint8_t flags = value.enabled ? 1u : 0u;
+        if (value.kind == DestructionKind::Character) {
+            flags |= 1u << 1;
+        }
+        appendU8(result, flags);
+        for (const std::uint8_t byte : value.fracture.bytes) {
+            appendU8(result, byte);
+        }
+        appendF32(result, value.health);
+        appendF32(result, value.impactThreshold);
+        appendF32(result, value.debrisLifetime);
+        appendU32(result, value.maxChunks);
+        appendU32(result, static_cast<std::uint32_t>(value.detachableParts.size()));
+        for (const PersistentId part : value.detachableParts) {
+            appendU64(result, part.value);
+        }
+    }
+    return result;
+}
+
+bool decodeDestructibleMetadata(std::span<const std::byte> metadata,
+                                std::vector<SceneDestructibleRecord>& out,
+                                std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    if (metadata.size() < 8 || readU32(metadata, 0) != kDestructibleMetadataVersion) {
+        return fail(error, "unsupported destructible metadata");
+    }
+    const std::uint32_t count = readU32(metadata, 4);
+    if (count > kMaxMetadataEntries) {
+        return fail(error, "destructible metadata is malformed");
+    }
+
+    ByteReader reader{metadata, 8};
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneDestructibleRecord record;
+        std::uint64_t entity = 0;
+        std::uint8_t flags = 0;
+        std::uint32_t partCount = 0;
+        if (!reader.readU64(entity) || !reader.readU8(flags) || (flags & ~0x3u) != 0) {
+            return fail(error, "destructible metadata is malformed");
+        }
+        record.entity = PersistentId(entity);
+        if (reader.remaining() < record.destructible.fracture.bytes.size()) {
+            return fail(error, "destructible fracture guid is malformed");
+        }
+        for (std::uint8_t& byte : record.destructible.fracture.bytes) {
+            byte = std::to_integer<std::uint8_t>(metadata[reader.offset++]);
+        }
+        if (!reader.readF32(record.destructible.health) ||
+            !reader.readF32(record.destructible.impactThreshold) ||
+            !reader.readF32(record.destructible.debrisLifetime) ||
+            !reader.readU32(record.destructible.maxChunks) || !reader.readU32(partCount) ||
+            partCount > kMaxDestructibleParts || !std::isfinite(record.destructible.health) ||
+            !std::isfinite(record.destructible.impactThreshold) ||
+            !std::isfinite(record.destructible.debrisLifetime) ||
+            record.destructible.health < 0.0F || record.destructible.impactThreshold < 0.0F ||
+            record.destructible.debrisLifetime < 0.0F ||
+            record.destructible.maxChunks == 0U || record.destructible.maxChunks > 64U) {
+            return fail(error, "destructible metadata is malformed");
+        }
+        record.destructible.enabled = (flags & 1u) != 0;
+        record.destructible.kind =
+            (flags & (1u << 1)) != 0 ? DestructionKind::Character : DestructionKind::Fracture;
+        record.destructible.detachableParts.reserve(partCount);
+        for (std::uint32_t partIndex = 0; partIndex < partCount; ++partIndex) {
+            std::uint64_t part = 0;
+            if (!reader.readU64(part)) {
+                return fail(error, "destructible parts are malformed");
+            }
+            record.destructible.detachableParts.push_back(PersistentId(part));
+        }
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "destructible metadata has trailing bytes");
     }
     return true;
 }
@@ -1222,33 +1902,268 @@ bool decodeVideoPlayerMetadata(std::span<const std::byte> metadata,
 }
 
 std::vector<std::byte>
+encodeTimelinePlayerConfigMetadata(std::span<const SceneTimelinePlayerConfigRecord> configs) {
+    if (configs.empty()) {
+        return {};
+    }
+    if (configs.size() > std::numeric_limits<std::uint32_t>::max()) {
+        return {};
+    }
+    for (const SceneTimelinePlayerConfigRecord& record : configs) {
+        if (record.config.bindings.size() > kMaxMetadataEntries) {
+            return {};
+        }
+    }
+
+    std::vector<std::byte> result;
+    result.reserve(8 + configs.size() * 48);
+    appendU32(result, kTimelinePlayerConfigMetadataVersion);
+    appendU32(result, static_cast<std::uint32_t>(configs.size()));
+    for (const SceneTimelinePlayerConfigRecord& record : configs) {
+        const TimelinePlayerConfig& config = record.config;
+        appendU64(result, record.entity.value);
+        for (const std::uint8_t byte : config.asset.bytes) {
+            appendU8(result, byte);
+        }
+        appendU8(result, config.loop ? 1u : 0u);
+        appendF32(result, config.speed);
+        appendF64(result, config.startTime);
+        appendU32(result, static_cast<std::uint32_t>(config.bindings.size()));
+        for (const PersistentId binding : config.bindings) {
+            appendU64(result, binding.value);
+        }
+    }
+    return result;
+}
+
+bool decodeTimelinePlayerConfigMetadata(std::span<const std::byte> metadata,
+                                        std::vector<SceneTimelinePlayerConfigRecord>& out,
+                                        std::string* error) {
+    out.clear();
+    if (metadata.empty()) {
+        return true;
+    }
+    if (metadata.size() < 8 || readU32(metadata, 0) != kTimelinePlayerConfigMetadataVersion) {
+        return fail(error, "unsupported timeline player config metadata");
+    }
+    const std::uint32_t count = readU32(metadata, 4);
+    if (count > kMaxMetadataEntries) {
+        return fail(error, "timeline player config metadata is malformed");
+    }
+
+    ByteReader reader{metadata, 8};
+    out.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        SceneTimelinePlayerConfigRecord record;
+        std::uint64_t entity = 0;
+        if (!reader.readU64(entity)) {
+            return fail(error, "timeline player config metadata is malformed");
+        }
+        record.entity = PersistentId(entity);
+        if (reader.remaining() < record.config.asset.bytes.size()) {
+            return fail(error, "timeline player config metadata is malformed");
+        }
+        for (std::uint8_t& byte : record.config.asset.bytes) {
+            byte = std::to_integer<std::uint8_t>(metadata[reader.offset++]);
+        }
+        std::uint8_t loop = 0;
+        std::uint32_t bindingCount = 0;
+        if (!reader.readU8(loop) || !reader.readF32(record.config.speed) ||
+            !reader.readF64(record.config.startTime) || !reader.readU32(bindingCount) ||
+            bindingCount > kMaxMetadataEntries) {
+            return fail(error, "timeline player config metadata is malformed");
+        }
+        record.config.loop = loop != 0;
+        record.config.bindings.reserve(bindingCount);
+        for (std::uint32_t bindingIndex = 0; bindingIndex < bindingCount; ++bindingIndex) {
+            std::uint64_t binding = 0;
+            if (!reader.readU64(binding)) {
+                return fail(error, "timeline player config metadata is malformed");
+            }
+            record.config.bindings.push_back(PersistentId(binding));
+        }
+        out.push_back(std::move(record));
+    }
+    if (!reader.valid() || reader.remaining() != 0) {
+        return fail(error, "timeline player config metadata has trailing bytes");
+    }
+    return true;
+}
+
+std::vector<std::byte>
 encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
                     std::span<const SceneVfxEmitterRecord> emitters,
                     std::span<const SceneAnimationBlendTreeRecord> blendTrees,
                     std::span<const SceneAnimationIKRecord> iks,
                     std::span<const SceneAnimationLODRecord> lods,
                     std::span<const SceneSpringBoneRecord> springBones,
-                    std::span<const SceneVideoPlayerRecord> videoPlayers) {
+                    std::span<const SceneSoftBodyRecord> softBodies,
+                    std::span<const SceneDestructibleRecord> destructibles,
+                    std::span<const SceneVideoPlayerRecord> videoPlayers,
+                    std::span<const SceneTimelinePlayerConfigRecord> timelineConfigs,
+                    std::span<const SceneAnimationGraphRecord> animationGraphs,
+                    std::span<const SceneAnimatorControllerRecord> animatorControllers,
+                    std::span<const SceneMaterialPropertyBlockRecord> materialPropertyBlocks) {
     const std::vector<std::byte> prefabBytes = encodePrefabSourceMetadata(prefabs);
     const std::vector<std::byte> vfxBytes = encodeVfxEmitterMetadata(emitters);
+    const std::vector<std::byte> materialPropertyBytes =
+        encodeMaterialPropertyBlockMetadata(materialPropertyBlocks);
     const std::vector<std::byte> blendTreeBytes = encodeAnimationBlendTreeMetadata(blendTrees);
     const std::vector<std::byte> ikBytes = encodeAnimationIKMetadata(iks);
     const std::vector<std::byte> lodBytes = encodeAnimationLODMetadata(lods);
     const std::vector<std::byte> springBoneBytes = encodeSpringBoneMetadata(springBones);
+    const std::vector<std::byte> softBodyBytes = encodeSoftBodyMetadata(softBodies);
+    const std::vector<std::byte> destructibleBytes = encodeDestructibleMetadata(destructibles);
     const std::vector<std::byte> videoBytes = encodeVideoPlayerMetadata(videoPlayers);
+    const std::vector<std::byte> timelineBytes =
+        encodeTimelinePlayerConfigMetadata(timelineConfigs);
+    const std::vector<std::byte> animationGraphBytes =
+        encodeAnimationGraphMetadata(animationGraphs);
+    const std::vector<std::byte> animatorControllerBytes =
+        encodeAnimatorControllerMetadata(animatorControllers);
     if (prefabBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
         vfxBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
         blendTreeBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
         ikBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
         lodBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
         springBoneBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
-        videoBytes.size() > std::numeric_limits<std::uint32_t>::max()) {
+        softBodyBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        destructibleBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        videoBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        timelineBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        animationGraphBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        animatorControllerBytes.size() > std::numeric_limits<std::uint32_t>::max() ||
+        materialPropertyBytes.size() > std::numeric_limits<std::uint32_t>::max()) {
         return {};
     }
-    if (!springBoneBytes.empty()) {
+    if ((!animationGraphs.empty() && animationGraphBytes.empty()) ||
+        (!animatorControllers.empty() && animatorControllerBytes.empty()) ||
+        (!materialPropertyBlocks.empty() && materialPropertyBytes.empty()) ||
+        (!softBodies.empty() && softBodyBytes.empty()) ||
+        (!destructibles.empty() && destructibleBytes.empty())) {
+        return {};
+    }
+    if (!materialPropertyBytes.empty()) {
+        std::vector<std::byte> result(
+            kSceneMetadataHeaderSizeV9 + prefabBytes.size() + vfxBytes.size() +
+                blendTreeBytes.size() + ikBytes.size() + lodBytes.size() + videoBytes.size() +
+                springBoneBytes.size() + softBodyBytes.size() + destructibleBytes.size() +
+                timelineBytes.size() +
+                animationGraphBytes.size() + animatorControllerBytes.size() +
+                materialPropertyBytes.size(),
+            std::byte{0});
+        writeU32(result, 0, kSceneMetadataMagic);
+        writeU32(result, 4, kSceneMetadataVersionMaterialProperty);
+        writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
+        writeU32(result, 12, static_cast<std::uint32_t>(vfxBytes.size()));
+        writeU32(result, 16, static_cast<std::uint32_t>(blendTreeBytes.size()));
+        writeU32(result, 20, static_cast<std::uint32_t>(ikBytes.size()));
+        writeU32(result, 24, static_cast<std::uint32_t>(lodBytes.size()));
+        writeU32(result, 28, static_cast<std::uint32_t>(videoBytes.size()));
+        writeU32(result, 32, static_cast<std::uint32_t>(springBoneBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataSoftBodySizeOffset),
+                 static_cast<std::uint32_t>(softBodyBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataDestructibleSizeOffset),
+                 static_cast<std::uint32_t>(destructibleBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataTimelineSizeOffset),
+                 static_cast<std::uint32_t>(timelineBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataAnimationGraphSizeOffset),
+                 static_cast<std::uint32_t>(animationGraphBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataAnimatorControllerSizeOffset),
+                 static_cast<std::uint32_t>(animatorControllerBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataMaterialPropertySizeOffset),
+                 static_cast<std::uint32_t>(materialPropertyBytes.size()));
+        std::size_t offset = kSceneMetadataHeaderSizeV9;
+        for (const std::vector<std::byte>* section :
+             {&prefabBytes, &vfxBytes, &blendTreeBytes, &ikBytes, &lodBytes, &videoBytes,
+              &springBoneBytes, &softBodyBytes, &destructibleBytes, &timelineBytes,
+              &animationGraphBytes,
+              &animatorControllerBytes, &materialPropertyBytes}) {
+            if (!section->empty()) {
+                std::copy(section->begin(), section->end(), result.begin() + offset);
+                offset += section->size();
+            }
+        }
+        return result;
+    }
+    if (!animationGraphBytes.empty() || !animatorControllerBytes.empty()) {
+        std::vector<std::byte> result(
+            kSceneMetadataHeaderSizeV8 + prefabBytes.size() + vfxBytes.size() +
+                blendTreeBytes.size() + ikBytes.size() + lodBytes.size() + videoBytes.size() +
+                springBoneBytes.size() + softBodyBytes.size() + destructibleBytes.size() +
+                timelineBytes.size() +
+                animationGraphBytes.size() + animatorControllerBytes.size(),
+            std::byte{0});
+        writeU32(result, 0, kSceneMetadataMagic);
+        writeU32(result, 4, kSceneMetadataVersionAnimationGraph);
+        writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
+        writeU32(result, 12, static_cast<std::uint32_t>(vfxBytes.size()));
+        writeU32(result, 16, static_cast<std::uint32_t>(blendTreeBytes.size()));
+        writeU32(result, 20, static_cast<std::uint32_t>(ikBytes.size()));
+        writeU32(result, 24, static_cast<std::uint32_t>(lodBytes.size()));
+        writeU32(result, 28, static_cast<std::uint32_t>(videoBytes.size()));
+        writeU32(result, 32, static_cast<std::uint32_t>(springBoneBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataSoftBodySizeOffset),
+                 static_cast<std::uint32_t>(softBodyBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataDestructibleSizeOffset),
+                 static_cast<std::uint32_t>(destructibleBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataTimelineSizeOffset),
+                 static_cast<std::uint32_t>(timelineBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataAnimationGraphSizeOffset),
+                 static_cast<std::uint32_t>(animationGraphBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataAnimatorControllerSizeOffset),
+                 static_cast<std::uint32_t>(animatorControllerBytes.size()));
+        std::size_t offset = kSceneMetadataHeaderSizeV8;
+        for (const std::vector<std::byte>* section :
+             {&prefabBytes, &vfxBytes, &blendTreeBytes, &ikBytes, &lodBytes, &videoBytes,
+              &springBoneBytes, &softBodyBytes, &destructibleBytes, &timelineBytes,
+              &animationGraphBytes,
+              &animatorControllerBytes}) {
+            if (!section->empty()) {
+                std::copy(section->begin(), section->end(), result.begin() + offset);
+                offset += section->size();
+            }
+        }
+        return result;
+    }
+    if (!timelineBytes.empty()) {
+        std::vector<std::byte> result(
+            kSceneMetadataHeaderSizeV7 + prefabBytes.size() + vfxBytes.size() +
+                blendTreeBytes.size() + ikBytes.size() + lodBytes.size() + videoBytes.size() +
+                springBoneBytes.size() + softBodyBytes.size() + destructibleBytes.size() +
+                timelineBytes.size(),
+            std::byte{0});
+        writeU32(result, 0, kSceneMetadataMagic);
+        writeU32(result, 4, kSceneMetadataVersionTimeline);
+        writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
+        writeU32(result, 12, static_cast<std::uint32_t>(vfxBytes.size()));
+        writeU32(result, 16, static_cast<std::uint32_t>(blendTreeBytes.size()));
+        writeU32(result, 20, static_cast<std::uint32_t>(ikBytes.size()));
+        writeU32(result, 24, static_cast<std::uint32_t>(lodBytes.size()));
+        writeU32(result, 28, static_cast<std::uint32_t>(videoBytes.size()));
+        writeU32(result, 32, static_cast<std::uint32_t>(springBoneBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataSoftBodySizeOffset),
+                 static_cast<std::uint32_t>(softBodyBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataDestructibleSizeOffset),
+                 static_cast<std::uint32_t>(destructibleBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataTimelineSizeOffset),
+                 static_cast<std::uint32_t>(timelineBytes.size()));
+        std::size_t offset = kSceneMetadataHeaderSizeV7;
+        for (const std::vector<std::byte>* section :
+             {&prefabBytes, &vfxBytes, &blendTreeBytes, &ikBytes, &lodBytes, &videoBytes,
+              &springBoneBytes, &softBodyBytes, &destructibleBytes, &timelineBytes}) {
+            if (!section->empty()) {
+                std::copy(section->begin(), section->end(), result.begin() + offset);
+                offset += section->size();
+            }
+        }
+        return result;
+    }
+    if (!springBoneBytes.empty() || !softBodyBytes.empty() || !destructibleBytes.empty()) {
         std::vector<std::byte> result(kSceneMetadataHeaderSizeV6 + prefabBytes.size() +
                                           vfxBytes.size() + blendTreeBytes.size() + ikBytes.size() +
                                           lodBytes.size() + springBoneBytes.size() +
+                                          softBodyBytes.size() + destructibleBytes.size() +
                                           videoBytes.size(),
                                       std::byte{0});
         writeU32(result, 0, kSceneMetadataMagic);
@@ -1260,12 +2175,14 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
         writeU32(result, 24, static_cast<std::uint32_t>(lodBytes.size()));
         writeU32(result, 28, static_cast<std::uint32_t>(videoBytes.size()));
         writeU32(result, 32, static_cast<std::uint32_t>(springBoneBytes.size()));
-        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataSoftBodySizeOffset), 0);
-        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataDestructibleSizeOffset), 0);
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataSoftBodySizeOffset),
+                 static_cast<std::uint32_t>(softBodyBytes.size()));
+        writeU32(result, static_cast<std::uint32_t>(kSceneMetadataDestructibleSizeOffset),
+                 static_cast<std::uint32_t>(destructibleBytes.size()));
         std::size_t offset = kSceneMetadataHeaderSizeV6;
         for (const std::vector<std::byte>* section :
              {&prefabBytes, &vfxBytes, &blendTreeBytes, &ikBytes, &lodBytes, &videoBytes,
-              &springBoneBytes}) {
+              &springBoneBytes, &softBodyBytes, &destructibleBytes}) {
             if (!section->empty()) {
                 std::copy(section->begin(), section->end(), result.begin() + offset);
                 offset += section->size();
@@ -1389,21 +2306,31 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
     return result;
 }
 
-bool decodeSceneMetadata(std::span<const std::byte> metadata,
-                         std::vector<ScenePrefabSourceRecord>& prefabs,
-                         std::vector<SceneVfxEmitterRecord>& emitters,
-                         std::vector<SceneAnimationBlendTreeRecord>& blendTrees,
-                         std::vector<SceneAnimationIKRecord>& iks,
-                         std::vector<SceneAnimationLODRecord>& lods,
-                         std::vector<SceneSpringBoneRecord>& springBones,
-                         std::vector<SceneVideoPlayerRecord>& videoPlayers, std::string* error) {
+bool decodeSceneMetadata(
+    std::span<const std::byte> metadata, std::vector<ScenePrefabSourceRecord>& prefabs,
+    std::vector<SceneVfxEmitterRecord>& emitters,
+    std::vector<SceneMaterialPropertyBlockRecord>& materialPropertyBlocks,
+    std::vector<SceneAnimationBlendTreeRecord>& blendTrees,
+    std::vector<SceneAnimationGraphRecord>& animationGraphs,
+    std::vector<SceneAnimatorControllerRecord>& animatorControllers,
+    std::vector<SceneAnimationIKRecord>& iks, std::vector<SceneAnimationLODRecord>& lods,
+    std::vector<SceneSpringBoneRecord>& springBones, std::vector<SceneSoftBodyRecord>& softBodies,
+    std::vector<SceneDestructibleRecord>& destructibles,
+    std::vector<SceneVideoPlayerRecord>& videoPlayers,
+    std::vector<SceneTimelinePlayerConfigRecord>& timelineConfigs, std::string* error) {
     prefabs.clear();
     emitters.clear();
+    materialPropertyBlocks.clear();
     blendTrees.clear();
+    animationGraphs.clear();
+    animatorControllers.clear();
     iks.clear();
     lods.clear();
     springBones.clear();
+    softBodies.clear();
+    destructibles.clear();
     videoPlayers.clear();
+    timelineConfigs.clear();
     if (metadata.empty()) {
         return true;
     }
@@ -1414,8 +2341,10 @@ bool decodeSceneMetadata(std::span<const std::byte> metadata,
         const std::uint32_t version = readU32(metadata, 4);
         if (version != kSceneMetadataVersionLegacy && version != kSceneMetadataVersionBlendTree &&
             version != kSceneMetadataVersion && version != kSceneMetadataVersionVideo &&
-            version != kSceneMetadataVersionLOD &&
-            version != kSceneMetadataVersionSpringBone) {
+            version != kSceneMetadataVersionLOD && version != kSceneMetadataVersionSpringBone &&
+            version != kSceneMetadataVersionTimeline &&
+            version != kSceneMetadataVersionAnimationGraph &&
+            version != kSceneMetadataVersionMaterialProperty) {
             return fail(error, "unsupported scene metadata version");
         }
         const bool hasBlendTrees = version >= kSceneMetadataVersionBlendTree;
@@ -1423,14 +2352,27 @@ bool decodeSceneMetadata(std::span<const std::byte> metadata,
         const bool hasVideo = version >= kSceneMetadataVersionVideo;
         const bool hasLOD = version >= kSceneMetadataVersionLOD;
         const bool hasSpringBone = version >= kSceneMetadataVersionSpringBone;
-        const std::size_t headerSize =
-            hasSpringBone ? kSceneMetadataHeaderSizeV6
-                          : (hasLOD ? kSceneMetadataHeaderSizeLOD
-                                    : (hasVideo ? kSceneMetadataHeaderSizeVideo
-                                                : (hasIK ? kSceneMetadataHeaderSize
-                                                         : (hasBlendTrees
-                                                                ? kSceneMetadataHeaderSizeV2
-                                                                : kSceneMetadataHeaderSizeV1))));
+        const bool hasTimeline = version >= kSceneMetadataVersionTimeline;
+        const bool hasAnimationGraph = version >= kSceneMetadataVersionAnimationGraph;
+        const bool hasMaterialPropertyBlocks = version >= kSceneMetadataVersionMaterialProperty;
+        std::size_t headerSize = kSceneMetadataHeaderSizeV1;
+        if (hasMaterialPropertyBlocks) {
+            headerSize = kSceneMetadataHeaderSizeV9;
+        } else if (hasAnimationGraph) {
+            headerSize = kSceneMetadataHeaderSizeV8;
+        } else if (hasTimeline) {
+            headerSize = kSceneMetadataHeaderSizeV7;
+        } else if (hasSpringBone) {
+            headerSize = kSceneMetadataHeaderSizeV6;
+        } else if (hasLOD) {
+            headerSize = kSceneMetadataHeaderSizeLOD;
+        } else if (hasVideo) {
+            headerSize = kSceneMetadataHeaderSizeVideo;
+        } else if (hasIK) {
+            headerSize = kSceneMetadataHeaderSize;
+        } else if (hasBlendTrees) {
+            headerSize = kSceneMetadataHeaderSizeV2;
+        }
         if (metadata.size() < headerSize) {
             return fail(error, "scene metadata header is truncated");
         }
@@ -1440,9 +2382,29 @@ bool decodeSceneMetadata(std::span<const std::byte> metadata,
         const std::uint32_t ikSize = hasIK ? readU32(metadata, 20) : 0;
         const std::uint32_t lodSize = hasLOD ? readU32(metadata, 24) : 0;
         const std::uint32_t videoSize =
-            hasSpringBone ? readU32(metadata, 28)
-                          : (hasLOD ? readU32(metadata, 28) : (hasVideo ? readU32(metadata, 24) : 0));
+            hasSpringBone
+                ? readU32(metadata, 28)
+                : (hasLOD ? readU32(metadata, 28) : (hasVideo ? readU32(metadata, 24) : 0));
         const std::uint32_t springBoneSize = hasSpringBone ? readU32(metadata, 32) : 0;
+        const std::uint32_t timelineSize =
+            hasTimeline
+                ? readU32(metadata, static_cast<std::uint32_t>(kSceneMetadataTimelineSizeOffset))
+                : 0;
+        const std::uint32_t animationGraphSize =
+            hasAnimationGraph
+                ? readU32(metadata,
+                          static_cast<std::uint32_t>(kSceneMetadataAnimationGraphSizeOffset))
+                : 0;
+        const std::uint32_t animatorControllerSize =
+            hasAnimationGraph
+                ? readU32(metadata,
+                          static_cast<std::uint32_t>(kSceneMetadataAnimatorControllerSizeOffset))
+                : 0;
+        const std::uint32_t materialPropertySize =
+            hasMaterialPropertyBlocks
+                ? readU32(metadata,
+                          static_cast<std::uint32_t>(kSceneMetadataMaterialPropertySizeOffset))
+                : 0;
         const std::uint32_t softBodySize =
             hasSpringBone
                 ? readU32(metadata, static_cast<std::uint32_t>(kSceneMetadataSoftBodySizeOffset))
@@ -1452,11 +2414,9 @@ bool decodeSceneMetadata(std::span<const std::byte> metadata,
                 ? readU32(metadata,
                           static_cast<std::uint32_t>(kSceneMetadataDestructibleSizeOffset))
                 : 0;
-        if (softBodySize != 0 || destructibleSize != 0) {
-            return fail(error, "unsupported scene metadata extension");
-        }
         if (static_cast<std::uint64_t>(headerSize) + prefabSize + vfxSize + blendTreeSize + ikSize +
-                lodSize + videoSize + springBoneSize + softBodySize + destructibleSize !=
+                lodSize + videoSize + springBoneSize + timelineSize + animationGraphSize +
+                animatorControllerSize + materialPropertySize + softBodySize + destructibleSize !=
             metadata.size()) {
             return fail(error, "scene metadata size mismatch");
         }
@@ -1474,13 +2434,33 @@ bool decodeSceneMetadata(std::span<const std::byte> metadata,
         const auto videoBytes = metadata.subspan(offset, videoSize);
         offset += videoSize;
         const auto springBoneBytes = metadata.subspan(offset, springBoneSize);
+        offset += springBoneSize;
+        const auto softBodyBytes = metadata.subspan(offset, softBodySize);
+        offset += softBodySize;
+        const auto destructibleBytes = metadata.subspan(offset, destructibleSize);
+        offset += destructibleSize;
+        const auto timelineBytes = metadata.subspan(offset, timelineSize);
+        offset += timelineSize;
+        const auto animationGraphBytes = metadata.subspan(offset, animationGraphSize);
+        offset += animationGraphSize;
+        const auto animatorControllerBytes = metadata.subspan(offset, animatorControllerSize);
+        offset += animatorControllerSize;
+        const auto materialPropertyBytes = metadata.subspan(offset, materialPropertySize);
         return decodePrefabSourceMetadata(prefabBytes, prefabs, error) &&
                decodeVfxEmitterMetadata(vfxBytes, emitters, error) &&
+               decodeMaterialPropertyBlockMetadata(materialPropertyBytes, materialPropertyBlocks,
+                                                   error) &&
                decodeAnimationBlendTreeMetadata(blendTreeBytes, blendTrees, error) &&
+               decodeAnimationGraphMetadata(animationGraphBytes, animationGraphs, error) &&
+               decodeAnimatorControllerMetadata(animatorControllerBytes, animatorControllers,
+                                                error) &&
                decodeAnimationIKMetadata(ikBytes, iks, error) &&
                decodeAnimationLODMetadata(lodBytes, lods, error) &&
                decodeVideoPlayerMetadata(videoBytes, videoPlayers, error) &&
-               decodeSpringBoneMetadata(springBoneBytes, springBones, error);
+               decodeSpringBoneMetadata(springBoneBytes, springBones, error) &&
+               decodeSoftBodyMetadata(softBodyBytes, softBodies, error) &&
+               decodeDestructibleMetadata(destructibleBytes, destructibles, error) &&
+               decodeTimelinePlayerConfigMetadata(timelineBytes, timelineConfigs, error);
     }
     return decodePrefabSourceMetadata(metadata, prefabs, error);
 }

@@ -118,6 +118,16 @@ struct MeshRenderer {
     Vec2 lightmapSize{};
 };
 
+struct MaterialPropertyValue {
+    std::string name;
+    std::array<float, 4> value{};
+    std::uint8_t components = 4;
+};
+
+struct MaterialPropertyBlock {
+    std::vector<MaterialPropertyValue> properties;
+};
+
 enum class SpriteDrawMode : std::uint8_t { Simple, Sliced, Tiled };
 enum class SpriteTileMode : std::uint8_t { Continuous, Adaptive };
 enum class SpriteSortPoint : std::uint8_t { Center, Pivot };
@@ -337,6 +347,12 @@ struct RigidBody {
     RigidBodyInterpolation interpolation = RigidBodyInterpolation::None;
 };
 
+struct RigidBodyImpulse {
+    Vec3 value{};
+    Vec3 worldPoint{};
+    bool atWorldPoint = false;
+    bool applied = false;
+};
 enum class ColliderShape : std::uint8_t { Box, Sphere, Capsule, Mesh, ConvexHull };
 
 struct Collider {
@@ -446,6 +462,8 @@ struct RigidBody2D {
     float angularDamping = 0.05f;
     bool fixedRotation = false;
     bool enabled = true;
+    // Box2D bullet flag; applies continuous collision for fast dynamic bodies.
+    bool continuous = false;
 };
 
 enum class Collider2DShape : std::uint8_t { Box, Circle, Capsule, Polygon, Edge, Sprite };
@@ -673,6 +691,87 @@ struct AnimationBlendTree {
     std::vector<AnimationBlendSample> samples;
 };
 
+enum class AnimationParameterType : std::uint8_t { Bool, Float, Trigger };
+
+struct AnimationParameter {
+    std::string name;
+    AnimationParameterType type = AnimationParameterType::Float;
+    float defaultValue = 0.0f;
+    bool defaultBool = false;
+};
+
+struct AnimationGraphState {
+    std::string name;
+    std::int32_t clipIndex = -1;
+    bool useBlendTree = false;
+    AnimationBlendMode blendMode = AnimationBlendMode::Linear1D;
+    std::int32_t blendParameterX = -1;
+    std::int32_t blendParameterY = -1;
+    bool synchronizePhase = true;
+    std::vector<AnimationBlendSample> samples;
+    float speed = 1.0f;
+    bool loop = true;
+};
+
+enum class AnimationConditionOp : std::uint8_t {
+    Greater,
+    Less,
+    Equals,
+    NotEquals,
+    True,
+    False,
+    Trigger,
+};
+
+struct AnimationTransitionCondition {
+    std::int32_t parameter = -1;
+    AnimationConditionOp op = AnimationConditionOp::Greater;
+    float threshold = 0.0f;
+};
+
+struct AnimationGraphTransition {
+    std::int32_t fromState = -1;
+    std::int32_t toState = 0;
+    AnimationStateTrigger trigger = AnimationStateTrigger::End;
+    std::uint64_t marker = 0;
+    bool hasExitTime = false;
+    float exitTime = 1.0f;
+    bool synchronizePhase = false;
+    float fadeDuration = 0.0f;
+    AnimationFadeMode fadeMode = AnimationFadeMode::FixedDuration;
+    std::vector<AnimationTransitionCondition> conditions;
+};
+
+struct AnimationGraphLayer {
+    std::string name;
+    bool additive = false;
+    float weight = 1.0f;
+    float targetWeight = 1.0f;
+    float fadeSpeed = 0.0f;
+    std::vector<float> boneMask;
+
+    std::vector<AnimationGraphState> states;
+    std::vector<AnimationGraphTransition> transitions;
+    std::int32_t defaultState = 0;
+
+    std::int32_t currentState = 0;
+    float time = 0.0f;
+};
+
+struct AnimationGraph {
+    bool enabled = false;
+    std::vector<AnimationParameter> parameters;
+    std::vector<AnimationGraphLayer> layers;
+
+    std::vector<float> parameterValues;
+    std::vector<std::uint8_t> parameterFlags;
+};
+
+struct AnimatorController {
+    asset::AssetGuid controller{};
+    bool enabled = true;
+};
+
 enum class AnimationIKSpace : std::uint8_t { World, Entity };
 
 enum class AnimationBoneRole : std::uint8_t {
@@ -767,6 +866,44 @@ struct SpringBone {
     std::vector<SpringBoneJointSettings> settings;
     std::vector<SpringBoneCollider> colliders;
     std::uint8_t updateStride = 1;
+};
+
+struct SoftBody {
+    asset::AssetGuid cloth{};
+    bool enabled = true;
+    float gravityFactor = 1.0f;
+    float pressure = 0.0f;
+    float friction = 0.2f;
+    float restitution = 0.0f;
+    std::uint32_t iterations = 5;
+    float vertexRadius = 0.01f;
+    bool doubleSided = true;
+    std::uint32_t layer = 0;
+    std::uint32_t mask = 0xffffffffU;
+    bool selfCollision = false;
+};
+
+enum class DestructionKind : std::uint8_t {
+    Fracture,
+    Character,
+};
+
+struct Destructible {
+    DestructionKind kind = DestructionKind::Fracture;
+    asset::AssetGuid fracture{};
+    float health = 100.0f;
+    float impactThreshold = 10.0f;
+    float debrisLifetime = 5.0f;
+    std::uint32_t maxChunks = 32;
+    std::vector<PersistentId> detachableParts;
+    bool enabled = true;
+};
+
+struct DestructibleState {
+    float health = 100.0f;
+    bool destroyed = false;
+    std::uint32_t chunkCount = 0;
+    std::uint64_t revision = 0;
 };
 
 struct MorphWeights {

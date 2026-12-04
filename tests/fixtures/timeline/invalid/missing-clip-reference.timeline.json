@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "MissingClipReference",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "Actor", "kind": "animation" }
+  ],
+  "tracks": [
+    { "index": 0, "kind": "animation", "name": "Animation", "binding": 0, "clips": [4] }
+  ],
+  "clips": [
+    { "index": 0, "track": 0, "start": 0.0, "duration": 1.0, "asset": { "type": "animationClip" } }
+  ],
+  "markers": []
+}

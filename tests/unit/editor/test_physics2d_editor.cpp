@@ -29,6 +29,7 @@ TEST_CASE("editor inspector round-trips 2d physics components") {
     body.linearDamping = 0.1F;
     body.angularDamping = 0.2F;
     body.fixedRotation = true;
+    body.continuous = true;
     body.enabled = false;
     std::string error;
     REQUIRE_MESSAGE(inspector.applyRigidBody2D(id, body, &error), error);
@@ -97,6 +98,7 @@ TEST_CASE("editor inspector round-trips 2d physics components") {
     CHECK(readBody.mass == doctest::Approx(3.0F));
     CHECK(readBody.gravityScale == doctest::Approx(0.25F));
     CHECK(readBody.fixedRotation);
+    CHECK(readBody.continuous);
     CHECK_FALSE(readBody.enabled);
 
     hbn::editor::EditorCollider2DSettings readCollider;

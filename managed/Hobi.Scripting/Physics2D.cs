@@ -150,9 +150,17 @@ public static class Physics2D
     private const uint AddForceOperation = 0;
     private const uint AddImpulseOperation = 1;
     private const uint SetLinearVelocityOperation = 2;
+    private const uint AddTorqueOperation = 3;
+    private const uint AddAngularImpulseOperation = 4;
+    private const uint SetAngularVelocityOperation = 5;
+    private const uint SetContinuousCollisionOperation = 6;
+    private const uint GetContinuousCollisionOperation = 7;
+    private const uint SetGravityOperation = 8;
     private const uint CreateJointOperation = 0;
     private const uint DestroyJointOperation = 1;
     private const uint HasJointOperation = 2;
+    private const uint SetJointMotorOperation = 3;
+    private const uint SetJointLimitsOperation = 4;
     private const uint CreateVehicleOperation = 0;
     private const uint SetVehicleMotorOperation = 1;
     private const uint HasVehicleOperation = 2;
@@ -172,6 +180,56 @@ public static class Physics2D
         return true;
     }
 
+    public static int OverlapCircle(Vector2 center, float radius, Entity[] results,
+        uint layerMask = 0xFFFFFFFFu, Entity ignore = default)
+    {
+        if (results == null || results.Length == 0 || !(radius > 0.0F))
+        {
+            return 0;
+        }
+
+        var ids = new ulong[results.Length];
+        var count = Bootstrap.Physics2DOverlap(center, radius, layerMask, ignore.Id, ids);
+        for (var index = 0; index < count; ++index)
+        {
+            results[index] = new Entity(ids[index]);
+        }
+
+        return count;
+    }
+
+    public static int RaycastAll(Vector2 origin, Vector2 direction, RaycastHit2D[] results,
+        float maxDistance = 1000.0F, uint layerMask = 0xFFFFFFFFu, Entity ignore = default)
+    {
+        if (results == null || results.Length == 0)
+        {
+            return 0;
+        }
+
+        var count = 0;
+        var currentIgnore = ignore;
+        while (count < results.Length)
+        {
+            if (!Bootstrap.Physics2DRaycast(origin, direction, maxDistance, layerMask,
+                    currentIgnore.Id, out var target, out var point, out var normal,
+                    out var distance))
+            {
+                break;
+            }
+
+            if (currentIgnore.IsValid && target == currentIgnore.Id)
+            {
+                break;
+            }
+
+            var entity = new Entity(target);
+            results[count++] = new RaycastHit2D(entity, point, normal, distance);
+            currentIgnore = entity;
+        }
+
+        return count;
+    }
+
     public static bool AddForce(Entity entity, Vector2 force)
     {
         return entity.IsValid && Bootstrap.Physics2DApply(entity.Id, AddForceOperation, force);
@@ -180,6 +238,18 @@ public static class Physics2D
     public static bool AddImpulse(Entity entity, Vector2 impulse)
     {
         return entity.IsValid && Bootstrap.Physics2DApply(entity.Id, AddImpulseOperation, impulse);
+    }
+
+    public static bool AddForceAtPosition(Entity entity, Vector2 force, Vector2 position)
+    {
+        return entity.IsValid && Bootstrap.Physics2DApply(entity.Id, AddForceOperation, force,
+            true, position);
+    }
+
+    public static bool AddImpulseAtPosition(Entity entity, Vector2 impulse, Vector2 position)
+    {
+        return entity.IsValid && Bootstrap.Physics2DApply(entity.Id, AddImpulseOperation, impulse,
+            true, position);
     }
 
     public static bool SetLinearVelocity(Entity entity, Vector2 velocity)
@@ -191,6 +261,43 @@ public static class Physics2D
     public static bool TryGetLinearVelocity(Entity entity, out Vector2 velocity)
     {
         return Bootstrap.TryGetPhysics2DVelocity(entity.Id, out velocity);
+    }
+
+    public static bool AddTorque(Entity entity, float torque)
+    {
+        return entity.IsValid &&
+               Bootstrap.Physics2DApply(entity.Id, AddTorqueOperation, new Vector2(torque, 0.0F));
+    }
+
+    public static bool AddAngularImpulse(Entity entity, float impulse)
+    {
+        return entity.IsValid && Bootstrap.Physics2DApply(entity.Id, AddAngularImpulseOperation,
+            new Vector2(impulse, 0.0F));
+    }
+
+    public static bool SetAngularVelocity(Entity entity, float velocity)
+    {
+        return entity.IsValid && Bootstrap.Physics2DApply(entity.Id, SetAngularVelocityOperation,
+            new Vector2(velocity, 0.0F));
+    }
+
+    public static bool TryGetAngularVelocity(Entity entity, out float velocity)
+    {
+        return Bootstrap.TryGetPhysics2DAngularVelocity(entity.Id, out velocity);
+    }
+
+    public static bool SetContinuousCollision(bool enabled)
+    {
+        return Bootstrap.Physics2DApply(0, SetContinuousCollisionOperation,
+            new Vector2(enabled ? 1.0F : 0.0F, 0.0F));
+    }
+
+    public static bool ContinuousCollision =>
+        Bootstrap.Physics2DApply(0, GetContinuousCollisionOperation, Vector2.Zero);
+
+    public static bool SetGravity(Vector2 gravity)
+    {
+        return Bootstrap.Physics2DApply(0, SetGravityOperation, gravity);
     }
 
     public static bool SetLayerCollision(int layerA, int layerB, bool enabled)
@@ -275,6 +382,23 @@ public static class Physics2D
         return joint.IsValid &&
                Bootstrap.Physics2DJointCall(joint.Id, 0, 0, HasJointOperation,
                    new Joint2DSettings());
+    }
+
+    public static bool SetJointMotor(Entity joint, bool enable, float motorSpeed,
+        float maxMotorForce)
+    {
+        return joint.IsValid &&
+               Bootstrap.Physics2DJointCall(joint.Id, 0, 0, SetJointMotorOperation,
+                   new Joint2DSettings(enableMotor: enable, motorSpeed: motorSpeed,
+                       maxMotorForce: maxMotorForce));
+    }
+
+    public static bool SetJointLimits(Entity joint, bool enable, float minLimit, float maxLimit)
+    {
+        return joint.IsValid &&
+               Bootstrap.Physics2DJointCall(joint.Id, 0, 0, SetJointLimitsOperation,
+                   new Joint2DSettings(enableLimit: enable, minLimit: minLimit,
+                       maxLimit: maxLimit));
     }
 
     public static int ContactCount => Bootstrap.Physics2DContactCount();

@@ -309,8 +309,10 @@ GPU 场景点选已接入；动态动画驱动的 skin/morph 权重已在 M5 接
   由 `AnimatorSystem` 按 GUID 驱动 `SkinBinding`，resolver 结果经 `EcsBridge` 绘制；
   `--scene` 读 `.hbnscene`，`--scene-asset` 读 Parcel SceneAsset。新增
   `hbn_sample_pack --humanoid` fixture 与 `hbn.integration.game_humanoid_assets`、
-  `game_humanoid_render/pixels`。实际 GLB 的 Parcel `AnimationClipAsset` → RawFile
-  `.ab` 转换与骨骼顺序重映射仍待做，render_smoke 的 `--humanoid-mesh` 仅保留为开发兜底。
+  `game_humanoid_render/pixels`。Parcel `AnimationClipAsset` 在场景激活时按
+  `SkinBinding` 顺序转为 BoneLocal Clip，实际 GLB headless 已验证 13 个
+  animator/采样和 `motion=12.7853`，D3D12 screenshot 也已验证；离线 `.ab`
+  烘焙工具仍待做。render_smoke 的 `--humanoid-mesh` 仅保留为开发兜底。
 - Animator LRU 第一批：`setClipCacheBudget` 按 decoded memory/clip 数淘汰空闲
   Clip，`AnimationPlayer.clips` 引用会 pinning 驻留，新增
   `residentClips/streamingBytes/evictedClips/decodeMs` 统计；
@@ -542,11 +544,21 @@ managed SpinScript、Parcel WAV 音频与 RmlUi HUD，并支持窗口与 GPU-fre
 - `hbn_secondary`：SpringBone（发饰/尾巴/饰品链）；Jolt SoftBody 旗帜/披风，
   固定点与骨骼跟随，保留刚体碰撞、v1 无自碰撞；`.hbncloth` sidecar。
 - `hbn_destruction`：预碎片可破坏掩体；角色 Ragdoll + 独立非蒙皮可拆卸部件；
-  `FractureProvider` 预留运行时 Voronoi；破坏不存档。
-- `hbn_render`：后端无关 `DynamicMeshSink`；ecs-graphics 与 hdrp-bgfx 各跑
-  D3D11 + Vulkan 四组 golden；session 负责软体/碎块接线。
-- Scene metadata v6 + Prefab/`instantiateDeferred`/packager；v1 不改 Parcel schema。
-- v1 不做 Editor/C#/Console 调试入口。
+  `FractureProvider` 预留运行时 Voronoi；破坏不存档。DES-010..100 已落地模块
+  skeleton、`Destructible`/`DestructibleState`、provider POD 接口、
+  `.hbnfracture` 解析/校验/缓存、`DestructionSystem` 掩体流程/碎块生成、碎块刚体/凸包回退/冲量、
+  角色 Ragdoll/可拆卸部件、Scene/Prefab/deferred/cell metadata 与 packager 校验。
+- `hbn_render`：后端无关 `DynamicMeshSink`；SEC-080/090 已落地 ECS 与
+  hdrp-bgfx dynamic pass、dynamic VBO/IBO 和两后端 D3D11/Vulkan smoke；
+  SEC-130 已加 flag/cape × 两后端 × D3D11/Vulkan 的 8 个 golden、
+  真实 Jolt SoftBody 固定点/落地碰撞的 ECS D3D11 与 HDRP D3D11/Vulkan golden，
+  以及 SpringBone 性能门禁；材质/shadow/MV 待后续。SEC-100 已接 session 的
+  SoftBodyState → DynamicMeshSink、fixedAlpha 插值与 RuntimeStats。
+- Scene metadata v6 + Prefab/`instantiateDeferred`/packager；SEC-110 已落地
+  SpringBone/SoftBody 场景与 Prefab 往返，SEC-120 已落地 `.hbncloth` 基础校验；
+  v1 不改 Parcel schema。
+- v1 不做 Editor/C#/Console 调试入口；SEC-140 已收尾文档与发布说明，
+  Editor/C# 后置到量产工具链阶段。
 
 阶段：
 
@@ -561,11 +573,34 @@ managed SpinScript、Parcel WAV 音频与 RmlUi HUD，并支持窗口与 GPU-fre
 砍线顺序：披风骨骼跟随 → HDRP 布料 → 角色可拆卸部件 → 软体/碎块规模；
 D3D11/Vulkan 双后端四组覆盖不砍。详见 `docs/45`/`docs/46` 的风险与任务表。
 
+## P2 渲染现代化（当前排期，2026-12-04 起）
+
+按 D065-D070 与 `docs/50-rendering-modernization.md` 实施；不改变已发布的
+beta 门禁，双端同批、16 周压缩排期。顺序固定为 PSO → 纹理流送/VT → HDR10 →
+超分 → 多相机/RT/分屏；VT 是关键路径。
+
+交付：
+
+- PSO：Vulkan bgfx pipeline cache 落盘；D3D11 启动预热/统计；关闭/损坏缓存安全回退。
+- 纹理流送/VT：Parcel 标准材质 `.hbnvt` + RawFile 页 blob，磁盘页 + GPU page
+  table/physical cache；关闭时回退现有全量 mip 路径；不移植 ShaderGraph。
+- HDR10：Windows D3D11/Vulkan HDR10 swapchain + SDR 回退；UI/视频/截图按 SDR
+  内容映射；SDR golden 0-diff。
+- 超分：Vulkan FSR2 2.2.1（bgfx compute 移植）；D3D11 TAAU；DLSS 仅接口，
+  默认 OFF、无 NGX 依赖。
+- 多相机：`.hbnrt` RenderTarget + `CameraOutput`（scene metadata v9）+
+  `RenderView`/`renderViews()`；游戏 RT + 2 人分屏；UI/HUD 共用、单音频 listener；
+  编辑器视口复用同一路径。
+
+门禁：G0 基线/契约、G1 PSO、G2 VT、G3 HDR、G4 超分、G5 多相机、G6 收口；
+每个门禁要求 ecs-graphics 与 hdrp-bgfx 双端 D3D11/Vulkan 通过、关闭特性 0-diff。
+任务、性能预算、patch 与砍线见 `docs/50-rendering-modernization.md`。
+
 ## P0 性能与调试工具链（规划）
 
 按 D049 与 `docs/43-debug-tools.md` 规划 Profiler 窗口、Debug Draw、运行时
 CVar/Console、RenderDoc/PIX marker 与帧调试入口；任务按 `DBG-*` 分阶段落地，
-DBG-001..004 已完成，其余未实现。
+DBG-001..016 已完成；DBG-017 代码完成，RenderDoc 手工验证待；DBG-018 已完成（定向回归：双后端 debug/smoke 与 console/profiler；全量矩阵交 CI）；DBG-019 已完成（docs/l10n/CHANGELOG/patch 同步）。
 
 ## 后 Beta：大世界（规划）
 
@@ -582,18 +617,19 @@ beta 里程碑。大世界渲染按 D031 在 ecs-graphics 与 hdrp-bgfx 双后�
 模块、数据格式、AI0-AI5 阶段、验收与待决项见 `docs/25-ai-navigation.md`。
 导航 tile 复用 `docs/23` 的 cell/slot 流式生命周期。
 
-当前进度（2026-12-03）：AI0 spike 完成（Recast/Detour、BehaviorTree.CPP、
+当前进度（2026-12-04）：AI0 spike 完成（Recast/Detour、BehaviorTree.CPP、
 Parcel 探针、CharacterController）；AI1 已落地 Parcel type 25-27、引擎
 `NavAgent`/`NavMeshVolume`/`BehaviorTreeAgent` 与 SceneLoader/SceneWriter/
 Prefab 往返；AI2/AI3 已落地 `hbn_nav` 构建/查询/多 tile、`NavMeshService`、
-`NavAgentSystem`（24 用例/4226 断言通过）、DetourCrowd/Steering、路径预算/
+`NavAgentSystem`（26 用例/4306 断言通过）、DetourCrowd/Steering、路径预算/
 取消、area mask/区域代价、off-mesh link、alwaysLoaded pin 与直接移动回退；
-独立 `hbn_nav_bake` CLI 已构建并通过 `--demo`/grid 集成。AI4 `hbn_ai` 已实现
+独立 `hbn_nav_bake` CLI 已构建并通过 `--demo`/grid 集成，支持
+`--source=render|collision|both` 与 `--report` JSON。AI4 `hbn_ai` 已实现
 BehaviorTree.CPP XML/JSON、内置节点、黑板与输出队列（8 用例/49 断言通过）。
 AI5 已生成 C# `NavAgent`/`NavMeshVolume` 组件与 `Nav` helper，编辑器支持 AI
 组件 Add/Remove、字段/资产 GUID/黑板编辑、`--navmesh` navmesh 边线/tile overlay
 与路径折线，以及 AI 页签后台 Bake/Cancel、参数/进度/结果/source hash、
-render/collision/heightfield 几何来源和缺失 tile 热力图；Door off-mesh 已接入
+render/collision/heightfield 几何来源、按 `NavMeshVolume.center/extents` 范围裁剪和缺失 tile 热力图；Door off-mesh 已接入
 `NavTraversalEvent`/动画事件。三平台 AI CI matrix、应用层感知示例与 30 分钟
 soak 手册已补充。`hbn_packager` 已校验
 `.hbnnav`/`.hbnbt` 并新增 AI 资产集成测试；C# AI 黑板、ScriptAction 自定义节点
@@ -621,27 +657,35 @@ Sprite Mask stencil interaction）；S4B 的独立 Box2D 2D 物理已落地：
 API 已接入。数据格式、跨仓库边界、验收和待决项见
 `docs/29-sprite-advanced-roadmap.md`，实现细节见 `docs/31-physics2d.md`。
 
-## 后 Beta：2D 光照（PlanarLight，规划）
+## 后 Beta：2D 光照（PlanarLight，已落地）
 
 按 D047 在 ecs-graphics 与 hdrp-bgfx 双后端实现 Sprite 2D 光照：Freeform/Sprite/
 Point/Global、4 个 blend style、Sprite/Point cookie、2D 法线贴图、投影/self/软阴影、
 体积光/体积阴影、精确 sorting layer 与 light layer，以及 Parcel/Scene/Prefab/Editor/C#
 全链路。代码使用 `PlanarLight`/`PlanarShadowCaster`/`PlanarLightStyle` 等独立命名，
-不复制参考实现源码或资源。范围、渲染 run 管线、entt 缓存、任务清单和验收见
-`docs/34-planar-light.md`。
+不复制参考实现源码或资源。渲染 run 管线、entt 缓存、数据/作者链路与测试状态见
+`docs/34-planar-light.md`；双 fork 改动记录在 `patches/0010-planar-light.md`。
+当前实现已通过 ECS D3D11/Vulkan 与 HDRP D3D11 的 planar/cookie/normal/shadow/
+volume/coexist golden，性能基线仍按 `docs/34` PL-T03 跟踪。
 
-## 后 Beta：CLI 化与 AI 开发接入（规划）
+## 后 Beta：CLI 化与 AI 开发接入（P0-P3 已落地）
 
 按 D046，新增 `hobi_cli`（JSON/JSONL、`schema --json`）、`hbn_editor::SceneDocument`/
 `EditorCommandService` 与 `hbn_session` 运行时组合层；`hobi_new_game`、编辑器 PIE、
 `hobi_cli run` 共用完整场景运行时，并接入完整 Parcel import/pack 与 `package`/
-`release` 流水线。规划、任务清单与验收见 `docs/32-cli-and-ai.md`；P0/P1 已交付
-2 周纵切（项目创建、批量场景编辑、脚本构建、运行截图与 CLI demo）；P2 的 SESSION-004
-可选运行时服务（audio/timeline/UI/VFX/nav/AI/streaming）、SESSION-005
-`hobi_new_game --scene-runtime`（源码/包内场景、场景脚本、`--report-json`）、
-SESSION-006 编辑器 PIE RuntimeSystems 迁移（复用脚本服务、2D 物理、10 次启停回归）与
-P2c 默认入口切换（普通 `--scene` 走 session，高级技术演示参数保留 legacy）已接入，
-后续补资产、打包发布和编辑器 Console。
+`release` 流水线。规划、任务清单与验收见 `docs/32-cli-and-ai.md`。
+
+P0/P1 已交付 2 周纵切（项目创建、批量场景编辑、脚本构建、运行截图与 CLI demo）；
+P2 的 SESSION-004 可选运行时服务（audio/timeline/UI/VFX/nav/AI/streaming）、SESSION-005
+`hobi_new_game --scene-runtime`（源码/包内场景、场景脚本、`--report-json`）、SESSION-006
+编辑器 PIE RuntimeSystems 迁移（复用脚本服务、2D 物理、10 次启停回归）与 P2c 默认入口
+切换（普通 `--scene` 走 session，高级技术演示参数保留 legacy）已接入。P3 的
+CLI-011 `package build/run/verify`、CLI-012 `release`、EDITOR-001 `--project`、
+EDITOR-002 Console 命令/Undo/JSONL batch 与 CLI-013 doctor/audit/toolchain 硬化已落地；
+编辑器 Console 复用 `EditorCommandService`，写命令进入 Undo。P4 的 CLI-014（组件 codec）
+已完成；CLI-015..018（确定性输入/trace、性能/规模、AI templates/recipes、CI 接入）
+已在 `docs/32` 标记完成，证据见 `hbn.cli.input.replay`、`hbn.cli.scale`、
+`hbn.cli.package` 与每日 CI 的 `-Mode cli` 步骤。
 
 ## 后 Beta：资产管线（规划）
 
@@ -649,9 +693,16 @@ P2c 默认入口切换（普通 `--scene` 走 session，高级技术演示参数
 运行时 per-asset 变体 + group、per-entity 材质参数覆盖，以及静态/蒙皮/morph 自动 LOD。
 范围包括 Parcel `.parcelmeta` v2、`ImportDB` variant、variant-aware pack、MeshAsset v3
 LOD 和双后端 material override；`hbn_asset_import` 为可选模块，不进入 `hbn_min`。
-分期、任务 ID、schema、验收与砍线顺序见 `docs/44-asset-pipeline.md`；AIP-000/010/020/030
-已完成（模块骨架、ProjectConfig 资产字段、source 扫描/meta 状态），后续按
-AIP-035..AIP-670 逐项推进。
+分期、任务 ID、schema、验收与砍线顺序见 `docs/44-asset-pipeline.md`；AIP-000/010/020/030/035/040/050/060/080/090
+已完成（模块骨架、ProjectConfig 资产字段、source 扫描/meta 状态、ImportDB 合并、导入规则、
+源码依赖图、后台 import/pack job、EditorSimulate/reloadManifest、registry reload），AIP-070 的
+`asset import/sync`、ASSET-002 的 `asset pack/verify` 与 ASSET-003 的模板 glTF
+源资产 import+pack 也已完成；AIP-100 的项目模式、
+EditorAssetImport 数据层、Import 面板与 typed controls，以及 AIP-110 watcher/debounce/
+manifest reload 与 AIP-120 的 image/material/sprite 覆盖同步已落地（UI smoke 待补）；
+AIP-300..AIP-410 的 catalog、variant registry、编辑器 UI、C# HostApi v17、打包运行时验证、材质覆盖元数据与 ECS 映射已完成；
+AIP-420 已完成：ECS `MaterialPropertyRegistry` 接线通过 `hbn_render_tests` 11/11（167 assertions），HDRP variant material + D3D11 golden 通过；
+后续按 AIP-430..AIP-670 逐项推进。
 
 ## 后 Beta：输入系统 2.0（规划）
 
@@ -668,6 +719,17 @@ Raw Input/XInput/HID；insys 本身已具备动作资产、重绑定、控制方
 写回、Box/Sphere/Capsule 碰撞、layer/mask、sensor 接触事件、射线/表面法线查询、施力/冲量/角冲量与线/角速度读写、Fixed/Hinge/Distance 原生约束；C# `Physics.Raycast`/force/impulse/velocity、joint 创建/查询/销毁与 `Character` API 已接入；Jolt `CharacterVirtual` 角色控制器已提供原生 API、C# API、ECS `CharacterController`
 自动同步、动画根运动驱动与场景/Prefab/编辑器接入；游戏 FixedUpdate 与编辑器 PIE
 已接线；约束场景/Prefab/编辑器接入完成；`Ragdoll` ECS 组件已接入场景/Prefab（type 21）、自动创建/更新/移除、骨骼引用重映射与编辑器检查器/层级生成，底层 `createRagdoll/destroyRagdoll` 仍提供原生/ECS 构建 API 与 C# API；Jolt WheeledVehicle 已提供底盘约束创建/销毁、油门/转向/刹车输入、统计与 C# API，并支持每轮最大转向角/刹车/手刹/悬挂频率/阻尼/轮胎摩擦及引擎曲线/怠速/最高 RPM、差速器分配、防倾杆调参；`WheeledVehicle` ECS 组件已接入场景/Prefab、自动同步 Jolt 约束与编辑器检查器；`Mesh` 碰撞由 SceneResolve 从 MeshRenderer 资产烘焙到 `MeshCollision`，物理侧使用 Jolt `MeshShape`（无烘焙数据时回退 Box）；`MeshCollisionSettings`（type 22）支持双面碰撞、双面射线与预留 `convex`/`walkable`，双面通过复制反向绕序三角形实现；`CompoundCollider`（type 24）支持 Box/Sphere/Capsule/ConvexHull 局部 part，物理侧生成单个 Jolt `StaticCompoundShape` 并为每个 part 使用 `RotatedTranslatedShape`，场景/Prefab/编辑器 parts 文本与增删已接入；`ColliderShape::ConvexHull` 从 `MeshCollision` 顶点构建 Jolt `ConvexHullShape`，退化输入回退 Box 并累计 `convexHullFallbacks`；离线 `hbn_convex_decomposer` 生成 `.hbnconvex` sidecar，运行时校验 source hash/settings 后写入 `CompoundCollider`，step 内不做分解。
+
+## 后 Beta：动画/过场编辑器（P1，规划）
+
+按 D061–D064 实施完整动画与过场编辑：多层动画图、bool/float/trigger 参数、每状态
+BlendTree、any-state/exit time/可打断过渡、Controller 资产热重载与 baked fallback、
+Clip 全类型（Bone TRS/Property/Morph/Humanoid）编辑、Humanoid Avatar + Bake、AvatarMask、
+原生 Timeline 全量（嵌套/Control/录制/波形/Match/插件）、C#/CLI 参数驱动与任意注册属性曲线。
+
+需求与任务清单见 `docs/47-animation-editor.md`、`docs/48-timeline-editor.md`；
+3 人并行执行计划、周计划与门禁见 `docs/49-animation-timeline-workplan.md`。
+该范围不改变 beta 里程碑；实现前按 `AE-*`/`TL-*` 任务逐项验收。
 
 ## 依赖关系
 

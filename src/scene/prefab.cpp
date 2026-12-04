@@ -203,6 +203,10 @@ void copyOverrideComponents(const entt::registry& source, entt::registry& target
     copy(MeshRenderer{});
     copy(SpriteRenderer{});
     copy(SpriteMask{});
+    copy(MaterialPropertyBlock{});
+    copy(PlanarLight{});
+    copy(PlanarShadowCaster{});
+    copy(PlanarLightSettings{});
     copy(Decal{});
     copy(ReflectionProbe{});
     copy(LocalFogVolume{});
@@ -216,13 +220,18 @@ void copyOverrideComponents(const entt::registry& source, entt::registry& target
     copy(MeshCollisionSettings{});
     copy(CompoundCollider{});
     copy(CharacterController{});
+    copy(Destructible{});
     copy(Script{});
     copy(AnimationPlayer{});
     copy(AnimationBlendTree{});
+    copy(AnimationGraph{});
+    copy(AnimatorController{});
     copy(AnimationLOD{});
     copy(AnimationRig{});
+    copy(SoftBody{});
     copy(MorphWeights{});
     copy(VideoPlayer{});
+    copy(TimelinePlayerConfig{});
     copy(vfx::VfxEmitter{});
 
     const auto remapJoint = [&](const Joint& joint) {
@@ -489,14 +498,12 @@ void copyOverrideComponents(const entt::registry& source, entt::registry& target
                     break;
                 }
             }
-            wheel.wheel = targetWheel != entt::null
-                              ? target.get<PersistentId>(targetWheel)
-                              : PersistentId::invalid();
+            wheel.wheel = targetWheel != entt::null ? target.get<PersistentId>(targetWheel)
+                                                    : PersistentId::invalid();
         }
         return result;
     };
-    if (const WheeledVehicle2D* sourceVehicle =
-            source.try_get<WheeledVehicle2D>(sourceEntity)) {
+    if (const WheeledVehicle2D* sourceVehicle = source.try_get<WheeledVehicle2D>(sourceEntity)) {
         const WheeledVehicle2D remapped = remapVehicle2D(*sourceVehicle);
         if (WheeledVehicle2D* targetVehicle = target.try_get<WheeledVehicle2D>(targetEntity)) {
             *targetVehicle = remapped;
@@ -559,6 +566,23 @@ void copyOverrideComponents(const entt::registry& source, entt::registry& target
         }
     } else if (target.try_get<Ragdoll>(targetEntity) != nullptr) {
         commands.removeComponent<Ragdoll>(targetEntity);
+        ++stats.removedComponents;
+    }
+
+    if (const Destructible* sourceDestructible = source.try_get<Destructible>(sourceEntity)) {
+        Destructible remapped = *sourceDestructible;
+        for (PersistentId& part : remapped.detachableParts) {
+            part = remapEntityReference(part);
+        }
+        if (Destructible* targetDestructible = target.try_get<Destructible>(targetEntity)) {
+            *targetDestructible = std::move(remapped);
+            ++stats.components;
+        } else {
+            commands.addComponent<Destructible>(targetEntity, std::move(remapped));
+            ++stats.addedComponents;
+        }
+    } else if (target.try_get<Destructible>(targetEntity) != nullptr) {
+        commands.removeComponent<Destructible>(targetEntity);
         ++stats.removedComponents;
     }
 }
@@ -701,6 +725,13 @@ bool Prefab::create(const SceneData& scene, PersistentId root, asset::AssetGuid 
         }
     }
     subsetDocument.setVfxEmitters(std::move(subsetVfx));
+    std::vector<SceneMaterialPropertyBlockRecord> subsetMaterialPropertyBlocks;
+    for (const SceneMaterialPropertyBlockRecord& record : scene.materialPropertyBlocks()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetMaterialPropertyBlocks.push_back(record);
+        }
+    }
+    subsetDocument.setMaterialPropertyBlocks(std::move(subsetMaterialPropertyBlocks));
     std::vector<SceneAnimationBlendTreeRecord> subsetBlendTrees;
     for (const SceneAnimationBlendTreeRecord& record : scene.animationBlendTrees()) {
         if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
@@ -708,6 +739,20 @@ bool Prefab::create(const SceneData& scene, PersistentId root, asset::AssetGuid 
         }
     }
     subsetDocument.setAnimationBlendTrees(std::move(subsetBlendTrees));
+    std::vector<SceneAnimationGraphRecord> subsetGraphs;
+    for (const SceneAnimationGraphRecord& record : scene.animationGraphs()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetGraphs.push_back(record);
+        }
+    }
+    subsetDocument.setAnimationGraphs(std::move(subsetGraphs));
+    std::vector<SceneAnimatorControllerRecord> subsetControllers;
+    for (const SceneAnimatorControllerRecord& record : scene.animatorControllers()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetControllers.push_back(record);
+        }
+    }
+    subsetDocument.setAnimatorControllers(std::move(subsetControllers));
     std::vector<SceneAnimationIKRecord> subsetIKs;
     for (const SceneAnimationIKRecord& record : scene.animationIKs()) {
         if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
@@ -722,6 +767,27 @@ bool Prefab::create(const SceneData& scene, PersistentId root, asset::AssetGuid 
         }
     }
     subsetDocument.setAnimationLODs(std::move(subsetLODs));
+    std::vector<SceneSpringBoneRecord> subsetSpringBones;
+    for (const SceneSpringBoneRecord& record : scene.springBones()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetSpringBones.push_back(record);
+        }
+    }
+    subsetDocument.setSpringBones(std::move(subsetSpringBones));
+    std::vector<SceneSoftBodyRecord> subsetSoftBodies;
+    for (const SceneSoftBodyRecord& record : scene.softBodies()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetSoftBodies.push_back(record);
+        }
+    }
+    subsetDocument.setSoftBodies(std::move(subsetSoftBodies));
+    std::vector<SceneDestructibleRecord> subsetDestructibles;
+    for (const SceneDestructibleRecord& record : scene.destructibles()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetDestructibles.push_back(record);
+        }
+    }
+    subsetDocument.setDestructibles(std::move(subsetDestructibles));
     std::vector<SceneVideoPlayerRecord> subsetVideoPlayers;
     for (const SceneVideoPlayerRecord& record : scene.videoPlayers()) {
         if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
@@ -729,6 +795,13 @@ bool Prefab::create(const SceneData& scene, PersistentId root, asset::AssetGuid 
         }
     }
     subsetDocument.setVideoPlayers(std::move(subsetVideoPlayers));
+    std::vector<SceneTimelinePlayerConfigRecord> subsetTimelineConfigs;
+    for (const SceneTimelinePlayerConfigRecord& record : scene.timelinePlayerConfigs()) {
+        if (subsetScene->FindEntity(parcel::scene::SceneEntityId{record.entity.value}) != nullptr) {
+            subsetTimelineConfigs.push_back(record);
+        }
+    }
+    subsetDocument.setTimelinePlayerConfigs(std::move(subsetTimelineConfigs));
     SceneLoader loader;
     if (!loader.instantiate(subsetDocument, *staging, error)) {
         return false;
@@ -1008,6 +1081,28 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
             }
         }
     }
+    for (const auto [entity, destructible] : source.registry().view<const Destructible>().each()) {
+        (void)entity;
+        for (const PersistentId part : destructible.detachableParts) {
+            if (part.valid() && !sourceIds.contains(part.value)) {
+                return fail(error,
+                            "prefab destructible references a detachable part outside the prefab");
+            }
+        }
+    }
+    for (const auto [entity, springBone] : source.registry().view<const SpringBone>().each()) {
+        (void)entity;
+        for (const PersistentId joint : springBone.joints) {
+            if (joint.valid() && !sourceIds.contains(joint.value)) {
+                return fail(error, "prefab spring bone references a joint outside the prefab");
+            }
+        }
+        for (const SpringBoneCollider& collider : springBone.colliders) {
+            if (collider.entity.valid() && !sourceIds.contains(collider.entity.value)) {
+                return fail(error, "prefab spring bone references a collider outside the prefab");
+            }
+        }
+    }
 
     entt::registry& destination = target.registry();
     PersistentIdIndex& index = destination.ctx().get<PersistentIdIndex>();
@@ -1059,6 +1154,14 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
                                       destinationEntity, instanceStats);
         copyComponent<SpriteMask>(source.registry(), destination, entry.entity, destinationEntity,
                                   instanceStats);
+        copyComponent<MaterialPropertyBlock>(source.registry(), destination, entry.entity,
+                                             destinationEntity, instanceStats);
+        copyComponent<PlanarLight>(source.registry(), destination, entry.entity, destinationEntity,
+                                   instanceStats);
+        copyComponent<PlanarShadowCaster>(source.registry(), destination, entry.entity,
+                                          destinationEntity, instanceStats);
+        copyComponent<PlanarLightSettings>(source.registry(), destination, entry.entity,
+                                           destinationEntity, instanceStats);
         copyComponent<Decal>(source.registry(), destination, entry.entity, destinationEntity,
                              instanceStats);
         copyComponent<ReflectionProbe>(source.registry(), destination, entry.entity,
@@ -1097,10 +1200,16 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
                                        destinationEntity, instanceStats);
         copyComponent<AnimationBlendTree>(source.registry(), destination, entry.entity,
                                           destinationEntity, instanceStats);
+        copyComponent<AnimationGraph>(source.registry(), destination, entry.entity,
+                                      destinationEntity, instanceStats);
+        copyComponent<AnimatorController>(source.registry(), destination, entry.entity,
+                                          destinationEntity, instanceStats);
         copyComponent<AnimationLOD>(source.registry(), destination, entry.entity, destinationEntity,
                                     instanceStats);
         copyComponent<AnimationRig>(source.registry(), destination, entry.entity, destinationEntity,
                                     instanceStats);
+        copyComponent<SoftBody>(source.registry(), destination, entry.entity, destinationEntity,
+                                instanceStats);
         copyComponent<MorphWeights>(source.registry(), destination, entry.entity, destinationEntity,
                                     instanceStats);
         copyComponent<VideoPlayer>(source.registry(), destination, entry.entity, destinationEntity,
@@ -1120,6 +1229,23 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
             }
             remapped.inverseBindMatrices = skin->inverseBindMatrices;
             destination.emplace<SkinBinding>(destinationEntity, std::move(remapped));
+            ++instanceStats.components;
+        }
+
+        if (const SpringBone* springBone = source.registry().try_get<SpringBone>(entry.entity)) {
+            SpringBone remapped = *springBone;
+            for (PersistentId& joint : remapped.joints) {
+                if (joint.valid()) {
+                    joint = destination.get<PersistentId>(mapping.at(joint.value));
+                }
+            }
+            for (SpringBoneCollider& collider : remapped.colliders) {
+                if (collider.entity.valid()) {
+                    collider.entity =
+                        destination.get<PersistentId>(mapping.at(collider.entity.value));
+                }
+            }
+            destination.emplace<SpringBone>(destinationEntity, std::move(remapped));
             ++instanceStats.components;
         }
 
@@ -1187,6 +1313,32 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
             }
         }
         destination.emplace<Ragdoll>(destinationEntity, remapped);
+        ++instanceStats.components;
+    }
+    for (const auto [entity, destructible] :
+         source.registry().view<const Destructible>().each()) {
+        const entt::entity destinationEntity = mapping.at(source.persistentId(entity).value);
+        Destructible remapped = destructible;
+        for (PersistentId& part : remapped.detachableParts) {
+            const auto found = mapping.find(part.value);
+            if (found != mapping.end()) {
+                part = destination.get<PersistentId>(found->second);
+            }
+        }
+        destination.emplace<Destructible>(destinationEntity, std::move(remapped));
+        ++instanceStats.components;
+    }
+    for (const auto [entity, config] :
+         source.registry().view<const TimelinePlayerConfig>().each()) {
+        const entt::entity destinationEntity = mapping.at(source.persistentId(entity).value);
+        TimelinePlayerConfig remapped = config;
+        for (PersistentId& binding : remapped.bindings) {
+            const auto found = mapping.find(binding.value);
+            if (found != mapping.end()) {
+                binding = destination.get<PersistentId>(found->second);
+            }
+        }
+        destination.emplace<TimelinePlayerConfig>(destinationEntity, std::move(remapped));
         ++instanceStats.components;
     }
 
@@ -1353,6 +1505,28 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
             }
         }
     }
+    for (const auto [entity, destructible] : source.registry().view<const Destructible>().each()) {
+        (void)entity;
+        for (const PersistentId part : destructible.detachableParts) {
+            if (part.valid() && !sourceIds.contains(part.value)) {
+                return fail(error,
+                            "prefab destructible references a detachable part outside the prefab");
+            }
+        }
+    }
+    for (const auto [entity, springBone] : source.registry().view<const SpringBone>().each()) {
+        (void)entity;
+        for (const PersistentId joint : springBone.joints) {
+            if (joint.valid() && !sourceIds.contains(joint.value)) {
+                return fail(error, "prefab spring bone references a joint outside the prefab");
+            }
+        }
+        for (const SpringBoneCollider& collider : springBone.colliders) {
+            if (collider.entity.valid() && !sourceIds.contains(collider.entity.value)) {
+                return fail(error, "prefab spring bone references a collider outside the prefab");
+            }
+        }
+    }
 
     PrefabInstanceStats instanceStats;
     instanceStats.entities = entries.size();
@@ -1387,6 +1561,18 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
         }
         if (source.registry().try_get<SpriteMask>(entry.entity) != nullptr) {
             countComponent(SpriteMask{});
+        }
+        if (source.registry().try_get<MaterialPropertyBlock>(entry.entity) != nullptr) {
+            countComponent(MaterialPropertyBlock{});
+        }
+        if (source.registry().try_get<PlanarLight>(entry.entity) != nullptr) {
+            countComponent(PlanarLight{});
+        }
+        if (source.registry().try_get<PlanarShadowCaster>(entry.entity) != nullptr) {
+            countComponent(PlanarShadowCaster{});
+        }
+        if (source.registry().try_get<PlanarLightSettings>(entry.entity) != nullptr) {
+            countComponent(PlanarLightSettings{});
         }
         if (source.registry().try_get<Decal>(entry.entity) != nullptr) {
             countComponent(Decal{});
@@ -1457,11 +1643,23 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
         if (source.registry().try_get<AnimationBlendTree>(entry.entity) != nullptr) {
             countComponent(AnimationBlendTree{});
         }
+        if (source.registry().try_get<AnimationGraph>(entry.entity) != nullptr) {
+            countComponent(AnimationGraph{});
+        }
+        if (source.registry().try_get<AnimatorController>(entry.entity) != nullptr) {
+            countComponent(AnimatorController{});
+        }
         if (source.registry().try_get<AnimationLOD>(entry.entity) != nullptr) {
             countComponent(AnimationLOD{});
         }
         if (source.registry().try_get<AnimationRig>(entry.entity) != nullptr) {
             countComponent(AnimationRig{});
+        }
+        if (source.registry().try_get<SpringBone>(entry.entity) != nullptr) {
+            countComponent(SpringBone{});
+        }
+        if (source.registry().try_get<SoftBody>(entry.entity) != nullptr) {
+            countComponent(SoftBody{});
         }
         if (source.registry().try_get<AnimationFootIK>(entry.entity) != nullptr) {
             countComponent(AnimationFootIK{});
@@ -1477,6 +1675,9 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
         }
         if (source.registry().try_get<VideoPlayer>(entry.entity) != nullptr) {
             countComponent(VideoPlayer{});
+        }
+        if (source.registry().try_get<TimelinePlayerConfig>(entry.entity) != nullptr) {
+            countComponent(TimelinePlayerConfig{});
         }
         if (source.registry().try_get<vfx::VfxEmitter>(entry.entity) != nullptr) {
             countComponent(vfx::VfxEmitter{});
@@ -1525,6 +1726,18 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
                 copy(*value);
             }
             if (const auto* value = sourceRegistry->try_get<SpriteMask>(entry.entity)) {
+                copy(*value);
+            }
+            if (const auto* value = sourceRegistry->try_get<MaterialPropertyBlock>(entry.entity)) {
+                copy(*value);
+            }
+            if (const auto* value = sourceRegistry->try_get<PlanarLight>(entry.entity)) {
+                copy(*value);
+            }
+            if (const auto* value = sourceRegistry->try_get<PlanarShadowCaster>(entry.entity)) {
+                copy(*value);
+            }
+            if (const auto* value = sourceRegistry->try_get<PlanarLightSettings>(entry.entity)) {
                 copy(*value);
             }
             if (const auto* value = sourceRegistry->try_get<Decal>(entry.entity)) {
@@ -1587,16 +1800,28 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
             if (const auto* value = sourceRegistry->try_get<AnimationBlendTree>(entry.entity)) {
                 copy(*value);
             }
+            if (const auto* value = sourceRegistry->try_get<AnimationGraph>(entry.entity)) {
+                copy(*value);
+            }
+            if (const auto* value = sourceRegistry->try_get<AnimatorController>(entry.entity)) {
+                copy(*value);
+            }
             if (const auto* value = sourceRegistry->try_get<AnimationLOD>(entry.entity)) {
                 copy(*value);
             }
             if (const auto* value = sourceRegistry->try_get<AnimationRig>(entry.entity)) {
                 copy(*value);
             }
+            if (const auto* value = sourceRegistry->try_get<SoftBody>(entry.entity)) {
+                copy(*value);
+            }
             if (const auto* value = sourceRegistry->try_get<MorphWeights>(entry.entity)) {
                 copy(*value);
             }
             if (const auto* value = sourceRegistry->try_get<VideoPlayer>(entry.entity)) {
+                copy(*value);
+            }
+            if (const auto* value = sourceRegistry->try_get<TimelinePlayerConfig>(entry.entity)) {
                 copy(*value);
             }
             if (const auto* value = sourceRegistry->try_get<vfx::VfxEmitter>(entry.entity)) {
@@ -1643,6 +1868,28 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
             }
             remapped.inverseBindMatrices = sourceSkin.inverseBindMatrices;
             target.registry().emplace<SkinBinding>(entity, std::move(remapped));
+        });
+    }
+
+    for (const SourceEntry& entry : entries) {
+        const SpringBone* springBone = sourceRegistry->try_get<SpringBone>(entry.entity);
+        if (springBone == nullptr) {
+            continue;
+        }
+        SpringBone remapped = *springBone;
+        for (PersistentId& joint : remapped.joints) {
+            if (joint.valid()) {
+                joint = targetIds.at(joint.value);
+            }
+        }
+        for (SpringBoneCollider& collider : remapped.colliders) {
+            if (collider.entity.valid()) {
+                collider.entity = targetIds.at(collider.entity.value);
+            }
+        }
+        const PersistentId targetId = targetIds.at(entry.id.value);
+        commands.withComponent(targetId, [&target, remapped](entt::entity entity) {
+            target.registry().emplace<SpringBone>(entity, remapped);
         });
     }
 
@@ -1793,18 +2040,19 @@ bool Prefab::instantiateDeferred(World& target, CommandBuffer& commands, Persist
         childrenByParent[parentTarget.value].push_back(childTarget);
     }
     for (const auto& [parentTarget, childTargets] : childrenByParent) {
-        commands.withComponent(
-            PersistentId(parentTarget), [&target, childTargets](entt::entity entity) {
-                auto& children = target.registry().get_or_emplace<Children>(entity);
-                children.value.clear();
-                children.value.reserve(childTargets.size());
-                for (const PersistentId child : childTargets) {
-                    const entt::entity childEntity = target.lookup(child);
-                    if (childEntity != entt::null) {
-                        children.value.push_back(childEntity);
-                    }
-                }
-            });
+        commands.withComponent(PersistentId(parentTarget),
+                               [&target, childTargets = childTargets](entt::entity entity) {
+                                   auto& children =
+                                       target.registry().get_or_emplace<Children>(entity);
+                                   children.value.clear();
+                                   children.value.reserve(childTargets.size());
+                                   for (const PersistentId child : childTargets) {
+                                       const entt::entity childEntity = target.lookup(child);
+                                       if (childEntity != entt::null) {
+                                           children.value.push_back(childEntity);
+                                       }
+                                   }
+                               });
     }
 
     if (parent.valid() && rootTarget.valid()) {

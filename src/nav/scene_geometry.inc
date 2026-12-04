@@ -247,6 +247,240 @@ void appendCapsule(const Mat4& transform, const Vec3& center, const Vec3& size,
     appendMesh(transform, positions, meshIndices, vertices, indices, error);
 }
 
+struct HullFace {
+    std::uint32_t a = 0;
+    std::uint32_t b = 0;
+    std::uint32_t c = 0;
+    Vec3 normal{};
+    float offset = 0.0F;
+    bool visible = false;
+};
+
+Vec3 hullSubtract(const Vec3 lhs, const Vec3 rhs) {
+    return Vec3{lhs.x - rhs.x, lhs.y - rhs.y, lhs.z - rhs.z};
+}
+
+Vec3 hullCross(const Vec3 lhs, const Vec3 rhs) {
+    return Vec3{lhs.y * rhs.z - lhs.z * rhs.y, lhs.z * rhs.x - lhs.x * rhs.z,
+                lhs.x * rhs.y - lhs.y * rhs.x};
+}
+
+float hullDot(const Vec3 lhs, const Vec3 rhs) {
+    return lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z;
+}
+
+float hullLengthSquared(const Vec3 value) { return hullDot(value, value); }
+
+bool addHullFace(const std::vector<Vec3>& points, const std::uint32_t a, std::uint32_t b,
+                 std::uint32_t c, const Vec3& interior, std::vector<HullFace>& faces) {
+    if (a == b || b == c || c == a) {
+        return false;
+    }
+    Vec3 normal = hullCross(hullSubtract(points[b], points[a]), hullSubtract(points[c], points[a]));
+    const float lengthSquared = hullLengthSquared(normal);
+    if (!(lengthSquared > 1.0e-12F)) {
+        return false;
+    }
+    normal = Vec3{normal.x / std::sqrt(lengthSquared), normal.y / std::sqrt(lengthSquared),
+                  normal.z / std::sqrt(lengthSquared)};
+    float offset = hullDot(normal, points[a]);
+    if (hullDot(normal, hullSubtract(interior, points[a])) > 0.0F) {
+        normal = Vec3{-normal.x, -normal.y, -normal.z};
+        offset = -offset;
+        std::swap(b, c);
+    }
+    faces.push_back(HullFace{a, b, c, normal, offset, false});
+    return true;
+}
+
+bool buildHullFaces(const std::vector<Vec3>& points, std::vector<HullFace>& faces) {
+    faces.clear();
+    if (points.size() < 4) {
+        return false;
+    }
+
+    std::size_t first = 0;
+    for (std::size_t index = 1; index < points.size(); ++index) {
+        if (points[index].x < points[first].x ||
+            (points[index].x == points[first].x && points[index].y < points[first].y)) {
+            first = index;
+        }
+    }
+    std::size_t second = first;
+    float bestDistance = 0.0F;
+    for (std::size_t index = 0; index < points.size(); ++index) {
+        const Vec3 delta = hullSubtract(points[index], points[first]);
+        const float distance = hullLengthSquared(delta);
+        if (distance > bestDistance) {
+            bestDistance = distance;
+            second = index;
+        }
+    }
+    if (!(bestDistance > 1.0e-10F)) {
+        return false;
+    }
+
+    const Vec3 line = hullSubtract(points[second], points[first]);
+    const float lineLengthSquared = hullLengthSquared(line);
+    std::size_t third = first;
+    bestDistance = 0.0F;
+    for (std::size_t index = 0; index < points.size(); ++index) {
+        const Vec3 relative = hullSubtract(points[index], points[first]);
+        const Vec3 perpendicular =
+            hullSubtract(relative, Vec3{line.x * hullDot(relative, line) / lineLengthSquared,
+                                        line.y * hullDot(relative, line) / lineLengthSquared,
+                                        line.z * hullDot(relative, line) / lineLengthSquared});
+        const float distance = hullLengthSquared(perpendicular);
+        if (distance > bestDistance) {
+            bestDistance = distance;
+            third = index;
+        }
+    }
+    if (!(bestDistance > 1.0e-10F)) {
+        return false;
+    }
+
+    const Vec3 planeNormal = hullCross(hullSubtract(points[second], points[first]),
+                                       hullSubtract(points[third], points[first]));
+    const float planeOffset = hullDot(planeNormal, points[first]);
+    std::size_t fourth = first;
+    bestDistance = 0.0F;
+    for (std::size_t index = 0; index < points.size(); ++index) {
+        const float distance = std::abs(hullDot(planeNormal, points[index]) - planeOffset);
+        if (distance > bestDistance) {
+            bestDistance = distance;
+            fourth = index;
+        }
+    }
+    if (!(bestDistance > 1.0e-7F)) {
+        return false;
+    }
+
+    const Vec3 interior =
+        Vec3{(points[first].x + points[second].x + points[third].x + points[fourth].x) * 0.25F,
+             (points[first].y + points[second].y + points[third].y + points[fourth].y) * 0.25F,
+             (points[first].z + points[second].z + points[third].z + points[fourth].z) * 0.25F};
+    addHullFace(points, static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(second),
+                static_cast<std::uint32_t>(third), interior, faces);
+    addHullFace(points, static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(fourth),
+                static_cast<std::uint32_t>(second), interior, faces);
+    addHullFace(points, static_cast<std::uint32_t>(second), static_cast<std::uint32_t>(fourth),
+                static_cast<std::uint32_t>(third), interior, faces);
+    addHullFace(points, static_cast<std::uint32_t>(third), static_cast<std::uint32_t>(fourth),
+                static_cast<std::uint32_t>(first), interior, faces);
+
+    for (std::size_t pointIndex = 0; pointIndex < points.size(); ++pointIndex) {
+        if (pointIndex == first || pointIndex == second || pointIndex == third ||
+            pointIndex == fourth) {
+            continue;
+        }
+        const Vec3& point = points[pointIndex];
+        bool anyVisible = false;
+        for (HullFace& face : faces) {
+            face.visible = hullDot(face.normal, point) - face.offset > 1.0e-7F;
+            anyVisible = anyVisible || face.visible;
+        }
+        if (!anyVisible) {
+            continue;
+        }
+
+        std::vector<std::array<std::uint32_t, 2>> edges;
+        for (const HullFace& face : faces) {
+            if (face.visible) {
+                edges.push_back({face.a, face.b});
+                edges.push_back({face.b, face.c});
+                edges.push_back({face.c, face.a});
+            }
+        }
+        std::unordered_set<std::uint64_t> directedEdges;
+        directedEdges.reserve(edges.size());
+        for (const std::array<std::uint32_t, 2>& edge : edges) {
+            directedEdges.insert((static_cast<std::uint64_t>(edge[0]) << 32U) |
+                                 static_cast<std::uint64_t>(edge[1]));
+        }
+        std::unordered_set<std::uint64_t> horizonKeys;
+        horizonKeys.reserve(edges.size());
+        std::vector<std::array<std::uint32_t, 2>> horizon;
+        for (const std::array<std::uint32_t, 2>& edge : edges) {
+            const std::uint64_t reverse =
+                (static_cast<std::uint64_t>(edge[1]) << 32U) | static_cast<std::uint64_t>(edge[0]);
+            const std::uint32_t minimum = std::min(edge[0], edge[1]);
+            const std::uint32_t maximum = std::max(edge[0], edge[1]);
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(minimum) << 32U) | static_cast<std::uint64_t>(maximum);
+            if (!directedEdges.contains(reverse) && horizonKeys.insert(key).second) {
+                horizon.push_back(edge);
+            }
+        }
+        faces.erase(std::remove_if(faces.begin(), faces.end(),
+                                   [](const HullFace& face) { return face.visible; }),
+                    faces.end());
+        for (const std::array<std::uint32_t, 2>& edge : horizon) {
+            addHullFace(points, edge[0], edge[1], static_cast<std::uint32_t>(pointIndex), interior,
+                        faces);
+        }
+    }
+    return !faces.empty();
+}
+
+void appendConvexHull(const Mat4& transform, const Vec3& center,
+                      const std::vector<Vec3>& sourcePoints, std::vector<float>& vertices,
+                      std::vector<std::int32_t>& indices, std::string* error) {
+    Vec3 min{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+             std::numeric_limits<float>::max()};
+    Vec3 max{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
+             std::numeric_limits<float>::lowest()};
+    std::vector<Vec3> points;
+    points.reserve(sourcePoints.size());
+    for (const Vec3& source : sourcePoints) {
+        if (!std::isfinite(source.x) || !std::isfinite(source.y) || !std::isfinite(source.z)) {
+            continue;
+        }
+        bool duplicate = false;
+        for (const Vec3& existing : points) {
+            if (hullLengthSquared(hullSubtract(existing, source)) <= 1.0e-12F) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            points.push_back(source);
+            min.x = std::min(min.x, source.x);
+            min.y = std::min(min.y, source.y);
+            min.z = std::min(min.z, source.z);
+            max.x = std::max(max.x, source.x);
+            max.y = std::max(max.y, source.y);
+            max.z = std::max(max.z, source.z);
+        }
+    }
+    if (points.size() < 4 || !(max.x > min.x) || !(max.y > min.y) || !(max.z > min.z)) {
+        if (!points.empty()) {
+            appendBoundsBox(transform, Vec3{min.x + center.x, min.y + center.y, min.z + center.z},
+                            Vec3{max.x - min.x, max.y - min.y, max.z - min.z}, vertices, indices,
+                            error);
+        }
+        return;
+    }
+
+    std::vector<HullFace> faces;
+    if (!buildHullFaces(points, faces)) {
+        appendBoundsBox(transform, Vec3{min.x + center.x, min.y + center.y, min.z + center.z},
+                        Vec3{max.x - min.x, max.y - min.y, max.z - min.z}, vertices, indices,
+                        error);
+        return;
+    }
+    for (Vec3& point : points) {
+        point = Vec3{point.x + center.x, point.y + center.y, point.z + center.z};
+    }
+    std::vector<std::uint32_t> hullIndices;
+    hullIndices.reserve(faces.size() * 3);
+    for (const HullFace& face : faces) {
+        hullIndices.push_back(face.a);
+        hullIndices.push_back(face.b);
+        hullIndices.push_back(face.c);
+    }
+    appendMesh(transform, points, hullIndices, vertices, indices, error);
+}
 void appendPart(const Mat4& entityTransform, const CompoundPart& part, std::vector<float>& vertices,
                 std::vector<std::int32_t>& indices, std::string* error) {
     const Mat4 partTransform = entityTransform * rotationMatrix(part.rotation);
@@ -261,22 +495,7 @@ void appendPart(const Mat4& entityTransform, const CompoundPart& part, std::vect
         return;
     }
     if (part.shape == CompoundPartShape::ConvexHull && !part.vertices.empty()) {
-        Vec3 min{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
-                 std::numeric_limits<float>::max()};
-        Vec3 max{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
-                 std::numeric_limits<float>::lowest()};
-        for (const Vec3& vertex : part.vertices) {
-            min.x = std::min(min.x, vertex.x);
-            min.y = std::min(min.y, vertex.y);
-            min.z = std::min(min.z, vertex.z);
-            max.x = std::max(max.x, vertex.x);
-            max.y = std::max(max.y, vertex.y);
-            max.z = std::max(max.z, vertex.z);
-        }
-        appendBoundsBox(partTransform,
-                        Vec3{min.x + part.center.x, min.y + part.center.y, min.z + part.center.z},
-                        Vec3{max.x - min.x, max.y - min.y, max.z - min.z}, vertices, indices,
-                        error);
+        appendConvexHull(partTransform, part.center, part.vertices, vertices, indices, error);
         return;
     }
     appendBox(partTransform, part.center, part.size, vertices, indices, error);
@@ -367,28 +586,126 @@ void collectCollider(World& world, const entt::entity entity, const Collider& co
         return;
     }
     if (collider.shape == ColliderShape::ConvexHull && mesh != nullptr && !mesh->vertices.empty()) {
-        Vec3 min{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
-                 std::numeric_limits<float>::max()};
-        Vec3 max{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
-                 std::numeric_limits<float>::lowest()};
-        for (const Vec3& vertex : mesh->vertices) {
-            min.x = std::min(min.x, vertex.x);
-            min.y = std::min(min.y, vertex.y);
-            min.z = std::min(min.z, vertex.z);
-            max.x = std::max(max.x, vertex.x);
-            max.y = std::max(max.y, vertex.y);
-            max.z = std::max(max.z, vertex.z);
-        }
-        appendBoundsBox(
-            transform,
-            Vec3{min.x + collider.center.x, min.y + collider.center.y, min.z + collider.center.z},
-            Vec3{max.x - min.x, max.y - min.y, max.z - min.z}, vertices, indices, error);
+        appendConvexHull(transform, collider.center, mesh->vertices, vertices, indices, error);
         return;
     }
     appendBox(transform, collider.center, collider.size, vertices, indices, error);
 }
 
 } // namespace
+
+bool clipNavGeometryToBounds(std::vector<float>& vertices, std::vector<std::int32_t>& indices,
+                             const Vec3& min, const Vec3& max, std::string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (vertices.size() % 3 != 0 || indices.size() % 3 != 0) {
+        if (error != nullptr) {
+            *error = "nav geometry must contain complete triangles";
+        }
+        return false;
+    }
+    if (!std::isfinite(min.x) || !std::isfinite(min.y) || !std::isfinite(min.z) ||
+        !std::isfinite(max.x) || !std::isfinite(max.y) || !std::isfinite(max.z) || min.x > max.x ||
+        min.y > max.y || min.z > max.z) {
+        if (error != nullptr) {
+            *error = "nav geometry bounds are invalid";
+        }
+        return false;
+    }
+
+    struct ClipVertex {
+        float x = 0.0F;
+        float y = 0.0F;
+        float z = 0.0F;
+    };
+    const auto coordinate = [](const ClipVertex& vertex, const int axis) {
+        return axis == 0 ? vertex.x : (axis == 1 ? vertex.y : vertex.z);
+    };
+    const auto interpolate = [](const ClipVertex& first, const ClipVertex& second, const float t) {
+        return ClipVertex{first.x + (second.x - first.x) * t, first.y + (second.y - first.y) * t,
+                          first.z + (second.z - first.z) * t};
+    };
+
+    std::vector<ClipVertex> polygon;
+    std::vector<ClipVertex> next;
+    std::vector<ClipVertex> output;
+    polygon.reserve(8);
+    next.reserve(8);
+    output.reserve(vertices.size() / 3);
+    for (std::size_t triangle = 0; triangle < indices.size(); triangle += 3) {
+        polygon.clear();
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+            const std::int32_t index = indices[triangle + corner];
+            if (index < 0 || static_cast<std::size_t>(index) * 3 + 2 >= vertices.size()) {
+                if (error != nullptr) {
+                    *error = "nav geometry index is out of range";
+                }
+                return false;
+            }
+            const std::size_t base = static_cast<std::size_t>(index) * 3;
+            const ClipVertex vertex{vertices[base], vertices[base + 1], vertices[base + 2]};
+            if (!std::isfinite(vertex.x) || !std::isfinite(vertex.y) || !std::isfinite(vertex.z)) {
+                if (error != nullptr) {
+                    *error = "nav geometry contains a non-finite vertex";
+                }
+                return false;
+            }
+            polygon.push_back(vertex);
+        }
+
+        for (int axis = 0; axis < 3 && polygon.size() >= 3; ++axis) {
+            for (int side = 0; side < 2 && polygon.size() >= 3; ++side) {
+                const bool lower = side == 0;
+                const float bound =
+                    axis == 0 ? (lower ? min.x : max.x)
+                              : (axis == 1 ? (lower ? min.y : max.y) : (lower ? min.z : max.z));
+                next.clear();
+                for (std::size_t index = 0; index < polygon.size(); ++index) {
+                    const ClipVertex& first = polygon[index];
+                    const ClipVertex& second = polygon[(index + 1) % polygon.size()];
+                    const float firstCoordinate = coordinate(first, axis);
+                    const float secondCoordinate = coordinate(second, axis);
+                    const bool firstInside =
+                        lower ? firstCoordinate >= bound : firstCoordinate <= bound;
+                    const bool secondInside =
+                        lower ? secondCoordinate >= bound : secondCoordinate <= bound;
+                    if (firstInside) {
+                        next.push_back(first);
+                    }
+                    if (firstInside != secondInside) {
+                        const float delta = secondCoordinate - firstCoordinate;
+                        if (std::abs(delta) > 1.0e-12F) {
+                            const float t =
+                                std::clamp((bound - firstCoordinate) / delta, 0.0F, 1.0F);
+                            next.push_back(interpolate(first, second, t));
+                        }
+                    }
+                }
+                polygon.swap(next);
+            }
+        }
+        for (std::size_t index = 1; index + 1 < polygon.size(); ++index) {
+            output.push_back(polygon[0]);
+            output.push_back(polygon[index]);
+            output.push_back(polygon[index + 1]);
+        }
+    }
+
+    vertices.clear();
+    vertices.reserve(output.size() * 3);
+    for (const ClipVertex& vertex : output) {
+        vertices.push_back(vertex.x);
+        vertices.push_back(vertex.y);
+        vertices.push_back(vertex.z);
+    }
+    indices.clear();
+    indices.reserve(output.size());
+    for (std::size_t index = 0; index < output.size(); ++index) {
+        indices.push_back(static_cast<std::int32_t>(index));
+    }
+    return true;
+}
 
 bool collectNavCollisionGeometry(World& world, const NavCollisionGeometryOptions& options,
                                  std::vector<float>& vertices, std::vector<std::int32_t>& indices,

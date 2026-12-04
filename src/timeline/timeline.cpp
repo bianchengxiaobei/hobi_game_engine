@@ -1,8 +1,11 @@
 #include <hbn/timeline/timeline.hpp>
 
 #include <hbn/camera/camera.hpp>
+#include <hbn/scene/animatable_properties.hpp>
 #include <hbn/scene/components.hpp>
+#include <hbn/scene/timeline_config.hpp>
 #include <hbn/scene/video_components.hpp>
+#include <hbn/timeline/prefab_asset_source.hpp>
 #include <hbn/world/components.hpp>
 #include <hbn/world/skin.hpp>
 #include <hbn/world/world.hpp>
@@ -11,12 +14,14 @@
 #include <anim/clip/Clip.h>
 #include <anim/clip/ClipIO.h>
 #include <anim/core/Math.h>
+#include <anim/skeleton/AvatarMask.h>
 #include <anim/skeleton/Pose.h>
 #include <anim/skeleton/RootMotion.h>
 #include <anim/skeleton/Skeleton.h>
 
 #include <timeline/Bindings.h>
 #include <timeline/ITimelineHost.h>
+#include <timeline/Json.h>
 #include <timeline/Notification.h>
 #include <timeline/TimelineAsset.h>
 #include <timeline/TimelineJsonLoader.h>
@@ -27,6 +32,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -300,6 +308,8 @@ class RuntimeHooks {
     virtual void writeLocal(PersistentId entity, const anim::Transform& transform) = 0;
     virtual const anim::Clip* clip(std::uint64_t hash) const = 0;
     virtual const ::timeline::AudioClip* audioClip(std::uint64_t hash, std::string_view path) = 0;
+    virtual const anim::AvatarMask* avatarMask(std::uint64_t hash) const = 0;
+    virtual const ::timeline::TimelineAsset* nestedTimeline(std::uint64_t hash) const = 0;
     virtual void emitSignal(const TimelineSignalEvent& event) = 0;
     virtual void emitAudio(const TimelineAudioEvent& event) = 0;
     virtual void emitActivation(const TimelineActivationEvent& event) = 0;
@@ -308,6 +318,8 @@ class RuntimeHooks {
     virtual void markDirectorControlled(PersistentId target) = 0;
     virtual void setActivation(PersistentId target, bool active) = 0;
     virtual ::timeline::IParticleTarget* particleTarget(PersistentId target) = 0;
+    virtual bool setPropertyFloat(PersistentId target, std::uint32_t hash, float value) = 0;
+    virtual bool propertyRegistryAvailable() const = 0;
     virtual std::shared_ptr<TimelinePrefabSource> prefabSource(std::string_view path) = 0;
     virtual void warn(const char* message) = 0;
 };
@@ -705,6 +717,20 @@ class ParticleTargetAdapter final : public ::timeline::IParticleTarget {
     bool active_ = true;
 };
 
+class PropertyTarget final : public ::timeline::IPropertyTarget {
+  public:
+    PropertyTarget(RuntimeHooks* hooks, const PersistentId target)
+        : hooks_(hooks), target_(target) {}
+
+    void setFloat(const std::uint32_t propertyHash, const float value) override {
+        hooks_->setPropertyFloat(target_, propertyHash, value);
+    }
+
+  private:
+    RuntimeHooks* hooks_ = nullptr;
+    PersistentId target_{};
+};
+
 struct TargetSet {
     std::unique_ptr<AnimationTarget> animation;
     std::unique_ptr<AudioTarget> audio;
@@ -712,6 +738,7 @@ struct TargetSet {
     std::unique_ptr<SignalTarget> signal;
     std::unique_ptr<TimeControlTarget> timeControl;
     std::unique_ptr<DirectorTarget> director;
+    std::unique_ptr<PropertyTarget> property;
     ::timeline::ISignalTarget* signalView = nullptr;
     ::timeline::ITimeControl* timeControlView = nullptr;
     ::timeline::IDirectorTarget* directorView = nullptr;
@@ -801,6 +828,9 @@ class Host final : public ::timeline::ITimelineHost {
                 set->timeControl = std::make_unique<TimeControlTarget>(hooks_, player_, target);
                 set->signalView = set->signal.get();
                 set->timeControlView = set->timeControl.get();
+                if (hooks_->propertyRegistryAvailable()) {
+                    set->property = std::make_unique<PropertyTarget>(hooks_, target);
+                }
                 const entt::entity entity = world.lookup(target);
                 if (target != player_ && entity != entt::null &&
                     world.registry().try_get<TimelinePlayer>(entity) != nullptr) {
@@ -825,10 +855,12 @@ class Host final : public ::timeline::ITimelineHost {
         return hooks_->audioClip(id.hash, id.path);
     }
 
-    const anim::AvatarMask* avatarMask(::timeline::AssetId) const override { return nullptr; }
+    const anim::AvatarMask* avatarMask(const ::timeline::AssetId id) const override {
+        return hooks_->avatarMask(id.hash);
+    }
 
-    const ::timeline::TimelineAsset* nestedTimeline(::timeline::AssetId) const override {
-        return nullptr;
+    const ::timeline::TimelineAsset* nestedTimeline(const ::timeline::AssetId id) const override {
+        return hooks_->nestedTimeline(id.hash);
     }
 
     ::timeline::IAnimationTarget* animationTarget(const ::timeline::BindingId id) override {
@@ -887,7 +919,10 @@ class Host final : public ::timeline::ITimelineHost {
         return set != nullptr ? set->directorView : nullptr;
     }
 
-    ::timeline::IPropertyTarget* propertyTarget(::timeline::BindingId) override { return nullptr; }
+    ::timeline::IPropertyTarget* propertyTarget(const ::timeline::BindingId id) override {
+        TargetSet* set = target(id);
+        return set != nullptr ? set->property.get() : nullptr;
+    }
 
     std::span<::timeline::ITimeControl* const>
     timeControls(const ::timeline::BindingId id) override {
@@ -1005,6 +1040,7 @@ class Host final : public ::timeline::ITimelineHost {
         for (auto iterator = prefabInstances_.begin(); iterator != prefabInstances_.end();
              ++iterator) {
             if (iterator->get() == instance) {
+                retiredPrefabInstances_.push_back(std::move(*iterator));
                 prefabInstances_.erase(iterator);
                 return;
             }
@@ -1162,11 +1198,13 @@ class Host final : public ::timeline::ITimelineHost {
     ::timeline::ISignalTarget* defaultSignalView_ = nullptr;
     std::vector<std::unique_ptr<TargetSet>> targets_;
     std::vector<std::unique_ptr<PrefabInstance>> prefabInstances_;
+    std::vector<std::unique_ptr<PrefabInstance>> retiredPrefabInstances_;
     std::shared_ptr<PrefabPools> pools_;
 };
 
 struct AssetRecord {
     ::timeline::TimelineAsset asset;
+    std::string sourcePath;
 };
 
 struct PlayerEntry {
@@ -1736,8 +1774,32 @@ class TimelineRuntime final
         return localizationReport_;
     }
     void unloadAsset(asset::AssetGuid guid);
+#if defined(HBN_HAS_TIMELINE)
+    void setAssetService(asset::AssetService* assets) noexcept { assetService_ = assets; }
+    void setSourceRoot(std::string root) { sourceRoot_ = std::move(root); }
+    void setPropertyRegistry(AnimatablePropertyRegistry* registry) noexcept {
+        propertyRegistry_ = registry;
+    }
+    void setMuteAudioScrubbing(bool mute) noexcept;
+    bool muteAudioScrubbing() const noexcept { return muteAudioScrubbing_; }
+#else
+    void setAssetService(asset::AssetService* assets) noexcept { (void)assets; }
+    void setSourceRoot(std::string root) { (void)root; }
+    void setPropertyRegistry(AnimatablePropertyRegistry* registry) noexcept { (void)registry; }
+    void setMuteAudioScrubbing(bool mute) noexcept { (void)mute; }
+    bool muteAudioScrubbing() const noexcept { return true; }
+#endif
     bool loadAnimationClip(std::string_view path, std::span<const std::byte> bytes,
                            std::string* error);
+    bool loadTrackCurves(std::string_view path, std::span<const std::byte> json,
+                         std::string* error);
+    bool loadAvatarMask(std::string_view path, std::span<const std::byte> json, std::string* error);
+    bool loadNestedTimeline(std::string_view path, std::span<const std::byte> json,
+                            std::string* error);
+    void registerAudioClip(std::string_view path, double duration);
+    bool hasAnimationClip(std::string_view path) const noexcept;
+    bool hasAvatarMask(std::string_view path) const noexcept;
+    bool hasNestedTimeline(std::string_view path) const noexcept;
     bool registerPrefabInstance(std::string_view path, PersistentId instance, std::string* error);
     bool registerPrefabSource(std::string_view path, std::shared_ptr<TimelinePrefabSource> source,
                               std::string* error);
@@ -1770,6 +1832,8 @@ class TimelineRuntime final
     void writeLocal(PersistentId entity, const anim::Transform& transform) override;
     const anim::Clip* clip(std::uint64_t hash) const override;
     const ::timeline::AudioClip* audioClip(std::uint64_t hash, std::string_view path) override;
+    const anim::AvatarMask* avatarMask(std::uint64_t hash) const;
+    const ::timeline::TimelineAsset* nestedTimeline(std::uint64_t hash) const;
     void emitSignal(const TimelineSignalEvent& event) override;
     void emitAudio(const TimelineAudioEvent& event) override;
     void emitVideo(const TimelineVideoEvent& event);
@@ -1779,6 +1843,8 @@ class TimelineRuntime final
     void markDirectorControlled(PersistentId target) override;
     void setActivation(PersistentId target, bool active) override;
     ::timeline::IParticleTarget* particleTarget(PersistentId target) override;
+    bool setPropertyFloat(PersistentId target, std::uint32_t hash, float value) override;
+    bool propertyRegistryAvailable() const override { return propertyRegistry_ != nullptr; }
     std::shared_ptr<TimelinePrefabSource> prefabSource(std::string_view path) override;
     void warn(const char* message) override;
 #endif
@@ -1792,6 +1858,9 @@ class TimelineRuntime final
     bool updatePlayer(const PersistentId id, TimelinePlayer& source, float dt);
     void capturePlayerTimes(World& world);
     void clearPlayers();
+    bool readSourceBytes(std::string_view path, std::vector<std::byte>& bytes,
+                         std::string* error) const;
+    bool autoLoadTimelineReferences(const ::timeline::TimelineAsset& asset, int depth);
 #endif
 
     World* world_ = nullptr;
@@ -1809,12 +1878,19 @@ class TimelineRuntime final
     std::unordered_map<asset::AssetGuid, ::timeline::TimelineAsset, GuidHash> baseAssets_;
     std::unordered_map<std::uint64_t, std::unique_ptr<anim::Clip>> clips_;
     std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::AudioClip>> audioClips_;
+    std::unordered_map<std::uint64_t, std::unique_ptr<anim::AvatarMask>> avatarMasks_;
+    std::unordered_map<std::uint64_t, std::unique_ptr<::timeline::TimelineAsset>> nestedTimelines_;
+    std::unordered_set<std::uint64_t> loadingNestedTimelines_;
     std::unordered_set<PersistentId, PersistentIdHash> controlledDirectors_;
     std::unordered_map<std::string, std::shared_ptr<TimelinePrefabSource>> prefabSources_;
     std::unordered_map<PersistentId, ParticleTargetEntry, PersistentIdHash> particleTargets_;
     std::vector<ParticleTargetEntry> retiredParticleTargets_;
     std::unordered_map<PersistentId, PlayerEntry, PersistentIdHash> players_;
     std::shared_ptr<PrefabPools> pools_;
+    asset::AssetService* assetService_ = nullptr;
+    std::string sourceRoot_;
+    AnimatablePropertyRegistry* propertyRegistry_ = nullptr;
+    bool muteAudioScrubbing_ = true;
 #endif
 };
 
@@ -1824,6 +1900,18 @@ TimelineRuntime::TimelineRuntime() : pools_(std::make_shared<PrefabPools>()) {}
 TimelineRuntime::TimelineRuntime() = default;
 #endif
 TimelineRuntime::~TimelineRuntime() = default;
+
+#if defined(HBN_HAS_TIMELINE)
+void TimelineRuntime::setMuteAudioScrubbing(const bool mute) noexcept {
+    muteAudioScrubbing_ = mute;
+    for (auto& [id, entry] : players_) {
+        (void)id;
+        if (entry.runtime != nullptr) {
+            entry.runtime->setMuteAudioScrubbing(mute);
+        }
+    }
+}
+#endif
 
 void TimelineRuntime::clearEvents() {
     signals_.clear();
@@ -1942,6 +2030,18 @@ void TimelineRuntime::setActivation(const PersistentId target, const bool active
 ::timeline::IParticleTarget* TimelineRuntime::particleTarget(const PersistentId target) {
     const auto found = particleTargets_.find(target);
     return found != particleTargets_.end() ? found->second.adapter.get() : nullptr;
+}
+
+bool TimelineRuntime::setPropertyFloat(const PersistentId target, const std::uint32_t hash,
+                                       const float value) {
+    if (propertyRegistry_ == nullptr || world_ == nullptr || !target.valid()) {
+        return false;
+    }
+    if (!propertyRegistry_->setFloat(*world_, target, hash, value)) {
+        ++stats_.warnings;
+        return false;
+    }
+    return true;
 }
 
 std::shared_ptr<TimelinePrefabSource> TimelineRuntime::prefabSource(const std::string_view path) {
@@ -2114,6 +2214,11 @@ bool TimelineRuntime::loadAsset(const asset::AssetGuid guid, const std::span<con
     assets_.insert_or_assign(guid, std::move(record));
     stats_.assets = assets_.size();
     localizationReport_ = {};
+    if (assetService_ != nullptr || !sourceRoot_.empty()) {
+        if (!autoLoadTimelineReferences(assets_.at(guid)->asset, 0)) {
+            ++stats_.warnings;
+        }
+    }
     return true;
 #else
     (void)guid;
@@ -2161,9 +2266,17 @@ bool TimelineRuntime::loadAsset(asset::AssetService& assets, const asset::AssetG
 
     auto record = std::make_unique<AssetRecord>();
     record->asset = std::move(parsed);
+    if (const auto info = assets.findByGuid(guid)) {
+        record->sourcePath = info->path;
+    }
     assets_.insert_or_assign(guid, std::move(record));
     stats_.assets = assets_.size();
     stats_.warnings += localizationReport_.warnings.size();
+    if (assetService_ != nullptr || !sourceRoot_.empty()) {
+        if (!autoLoadTimelineReferences(assets_.at(guid)->asset, 0)) {
+            ++stats_.warnings;
+        }
+    }
     return true;
 #else
     (void)assets;
@@ -2279,7 +2392,429 @@ bool TimelineRuntime::loadAnimationClip(const std::string_view path,
 #endif
 }
 
+bool TimelineRuntime::loadTrackCurves(const std::string_view path,
+                                      const std::span<const std::byte> json, std::string* error) {
 #if defined(HBN_HAS_TIMELINE)
+    if (error != nullptr) {
+        error->clear();
+    }
+    constexpr std::size_t kMaxCurvesBytes = 4U * 1024U * 1024U;
+    constexpr std::size_t kMaxCurveChannels = 64U;
+    constexpr std::size_t kMaxCurveKeys = 4096U;
+    constexpr double kCurveTimeEpsilon = 1.0e-9;
+    if (path.empty()) {
+        return fail(error, "track curves path is empty");
+    }
+    if (json.empty()) {
+        return fail(error, "track curves sidecar is empty");
+    }
+    if (json.size() > kMaxCurvesBytes) {
+        return fail(error, "track curves sidecar exceeds 4 MiB");
+    }
+
+    ::timeline::JsonValue root;
+    ::timeline::JsonParseError parseError;
+    const std::string_view text(reinterpret_cast<const char*>(json.data()), json.size());
+    if (!::timeline::JsonParser::parse(text, root, parseError)) {
+        return fail(error, "invalid track curves JSON at " + std::to_string(parseError.line) + ":" +
+                               std::to_string(parseError.column) + ": " + parseError.message);
+    }
+    if (!root.isObject()) {
+        return fail(error, "track curves sidecar must be a JSON object");
+    }
+    if (const auto* version = root.find("version"); version != nullptr) {
+        if (!version->isNumber() || version->asNumber() != 1.0) {
+            return fail(error, "track curves version must be 1");
+        }
+    }
+
+    double duration = 0.0;
+    if (const auto* value = root.find("duration"); value != nullptr && !value->isNull()) {
+        if (!value->isNumber() || !std::isfinite(value->asNumber()) || value->asNumber() < 0.0) {
+            return fail(error, "track curves duration must be >= 0");
+        }
+        duration = value->asNumber();
+    }
+
+    const auto* curves = root.find("curves");
+    if (curves == nullptr || !curves->isArray()) {
+        return fail(error, "track curves must contain a curves array");
+    }
+    if (curves->size() > kMaxCurveChannels) {
+        return fail(error, "track curves contains more than 64 channels");
+    }
+
+    auto clip = std::make_unique<anim::Clip>();
+    clip->type = anim::ClipType::BoneLocal;
+    clip->length = static_cast<float>(duration);
+    for (std::size_t channelIndex = 0; channelIndex < curves->size(); ++channelIndex) {
+        const auto* item = curves->at(channelIndex);
+        if (item == nullptr || !item->isObject()) {
+            return fail(error,
+                        "track curves[" + std::to_string(channelIndex) + "] must be an object");
+        }
+        const auto* propertyPath = item->find("path");
+        const auto* attribute = item->find("attribute");
+        const auto* keys = item->find("keys");
+        if (propertyPath == nullptr || !propertyPath->isString() ||
+            propertyPath->asString().empty()) {
+            return fail(error, "track curves[" + std::to_string(channelIndex) +
+                                   "].path must be a non-empty string");
+        }
+        if (attribute == nullptr || !attribute->isString() || attribute->asString().empty()) {
+            return fail(error, "track curves[" + std::to_string(channelIndex) +
+                                   "].attribute must be a non-empty string");
+        }
+        if (keys == nullptr || !keys->isArray()) {
+            return fail(error,
+                        "track curves[" + std::to_string(channelIndex) + "].keys must be an array");
+        }
+        if (keys->size() > kMaxCurveKeys) {
+            return fail(error, "track curves[" + std::to_string(channelIndex) +
+                                   "].keys exceeds 4096 keys");
+        }
+
+        anim::PropertyChannel property;
+        property.path = anim::hashString(propertyPath->asString());
+        property.attribute = anim::hashString(attribute->asString());
+        double previousTime = -std::numeric_limits<double>::infinity();
+        for (std::size_t keyIndex = 0; keyIndex < keys->size(); ++keyIndex) {
+            const auto* key = keys->at(keyIndex);
+            if (key == nullptr || !key->isArray() || (key->size() != 2 && key->size() != 4)) {
+                return fail(error, "track curves[" + std::to_string(channelIndex) + "].keys[" +
+                                       std::to_string(keyIndex) +
+                                       "] must be [t,v] or [t,v,inTangent,outTangent]");
+            }
+            double values[4] = {0.0, 0.0, 0.0, 0.0};
+            for (std::size_t valueIndex = 0; valueIndex < key->size(); ++valueIndex) {
+                const auto* value = key->at(valueIndex);
+                if (value == nullptr || !value->isNumber() || !std::isfinite(value->asNumber())) {
+                    return fail(error, "track curve keys must contain finite numbers");
+                }
+                values[valueIndex] = value->asNumber();
+            }
+            if (keyIndex > 0 && values[0] < previousTime - kCurveTimeEpsilon) {
+                return fail(error, "track curve keys must be sorted by time");
+            }
+            previousTime = values[0];
+            anim::Keyframe frame;
+            frame.time = static_cast<float>(values[0]);
+            frame.value = static_cast<float>(values[1]);
+            if (key->size() == 4) {
+                frame.inSlope = static_cast<float>(values[2]);
+                frame.outSlope = static_cast<float>(values[3]);
+            }
+            property.curve.keys.push_back(frame);
+            clip->length = std::max(clip->length, frame.time);
+        }
+        clip->properties.push_back(std::move(property));
+    }
+
+    const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+    clips_.insert_or_assign(hash, std::move(clip));
+    return true;
+#else
+    (void)path;
+    (void)json;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+}
+
+bool TimelineRuntime::loadAvatarMask(const std::string_view path,
+                                     const std::span<const std::byte> json, std::string* error) {
+#if defined(HBN_HAS_TIMELINE)
+    if (error != nullptr) {
+        error->clear();
+    }
+    ::timeline::JsonValue root;
+    ::timeline::JsonParseError parseError;
+    const std::string text(reinterpret_cast<const char*>(json.data()), json.size());
+    if (!::timeline::JsonParser::parse(text, root, parseError)) {
+        return fail(error, "avatar mask JSON parse failed: " + parseError.toString());
+    }
+    auto mask = std::make_unique<anim::AvatarMask>();
+    const ::timeline::JsonValue* weights = root.getArray("boneWeights");
+    if (weights != nullptr) {
+        mask->boneWeights.reserve(weights->items().size());
+        for (const ::timeline::JsonValue& item : weights->items()) {
+            if (!item.isNumber()) {
+                return fail(error, "avatar mask boneWeights must be numeric");
+            }
+            mask->boneWeights.push_back(static_cast<float>(item.asNumber()));
+        }
+    } else if (const ::timeline::JsonValue* bones = root.getArray("bones")) {
+        mask->boneWeights.reserve(bones->items().size());
+        for (const ::timeline::JsonValue& item : bones->items()) {
+            if (!item.isObject()) {
+                return fail(error, "avatar mask bones must be objects");
+            }
+            mask->boneWeights.push_back(static_cast<float>(item.getNumber("weight", 0.0)));
+        }
+    } else {
+        return fail(error, "avatar mask has no boneWeights or bones");
+    }
+    const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+    avatarMasks_.insert_or_assign(hash, std::move(mask));
+    return true;
+#else
+    (void)path;
+    (void)json;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+}
+
+bool TimelineRuntime::loadNestedTimeline(const std::string_view path,
+                                         const std::span<const std::byte> json,
+                                         std::string* error) {
+#if defined(HBN_HAS_TIMELINE)
+    if (error != nullptr) {
+        error->clear();
+    }
+    const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+    if (loadingNestedTimelines_.contains(hash)) {
+        return fail(error, "nested timeline cycle: " + std::string(path));
+    }
+    if (loadingNestedTimelines_.size() >= 8) {
+        return fail(error, "nested timeline depth exceeds 8");
+    }
+    ::timeline::TimelineAsset nested;
+    if (!parseTimelineAsset(json, nested, error)) {
+        return false;
+    }
+    auto record = std::make_unique<::timeline::TimelineAsset>(std::move(nested));
+    const ::timeline::TimelineAsset& stored = *record;
+    nestedTimelines_.insert_or_assign(hash, std::move(record));
+    loadingNestedTimelines_.insert(hash);
+    autoLoadTimelineReferences(stored, 1);
+    loadingNestedTimelines_.erase(hash);
+    return true;
+#else
+    (void)path;
+    (void)json;
+    if (error != nullptr) {
+        *error = "TimelineCpp is unavailable";
+    }
+    return false;
+#endif
+}
+
+void TimelineRuntime::registerAudioClip(const std::string_view path, const double duration) {
+#if defined(HBN_HAS_TIMELINE)
+    const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+    auto clip = std::make_unique<::timeline::AudioClip>();
+    clip->path = std::string(path);
+    clip->duration = duration > 0.0 ? duration : 1.0;
+    audioClips_.insert_or_assign(hash, std::move(clip));
+#else
+    (void)path;
+    (void)duration;
+#endif
+}
+
+bool TimelineRuntime::hasAnimationClip(const std::string_view path) const noexcept {
+#if defined(HBN_HAS_TIMELINE)
+    return clips_.contains(::timeline::AssetId::fromPath(path).hash);
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+bool TimelineRuntime::hasAvatarMask(const std::string_view path) const noexcept {
+#if defined(HBN_HAS_TIMELINE)
+    return avatarMasks_.contains(::timeline::AssetId::fromPath(path).hash);
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+bool TimelineRuntime::hasNestedTimeline(const std::string_view path) const noexcept {
+#if defined(HBN_HAS_TIMELINE)
+    const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+    return nestedTimelines_.contains(hash) || nestedTimeline(hash) != nullptr;
+#else
+    (void)path;
+    return false;
+#endif
+}
+
+#if defined(HBN_HAS_TIMELINE)
+
+bool TimelineRuntime::readSourceBytes(const std::string_view path, std::vector<std::byte>& bytes,
+                                      std::string* error) const {
+    if (!sourceRoot_.empty()) {
+        std::error_code fsError;
+        const auto toPath = [](const std::string_view value) {
+            return std::filesystem::path(
+                std::u8string(reinterpret_cast<const char8_t*>(value.data()), value.size()));
+        };
+        const std::filesystem::path relative = toPath(path);
+        const std::filesystem::path full =
+            relative.is_absolute() ? relative : toPath(sourceRoot_) / relative;
+        if (std::filesystem::exists(full, fsError)) {
+            std::ifstream file(full, std::ios::binary);
+            if (!file) {
+                return fail(error, "could not open source asset: " + full.string());
+            }
+            file.seekg(0, std::ios::end);
+            const std::streamoff size = file.tellg();
+            if (size < 0) {
+                return fail(error, "could not size source asset: " + full.string());
+            }
+            file.seekg(0, std::ios::beg);
+            bytes.resize(static_cast<std::size_t>(size));
+            if (!bytes.empty()) {
+                file.read(reinterpret_cast<char*>(bytes.data()), size);
+            }
+            if (!file) {
+                return fail(error, "could not read source asset: " + full.string());
+            }
+            return true;
+        }
+    }
+    if (assetService_ != nullptr) {
+        auto reader = assetService_->openRaw(path, error);
+        if (!reader || !reader->valid()) {
+            if (error != nullptr && error->empty()) {
+                *error = "could not open asset: " + std::string(path);
+            }
+            return false;
+        }
+        bytes.resize(static_cast<std::size_t>(reader->size()));
+        if (!bytes.empty() &&
+            !reader->read(0, std::span<std::byte>(bytes.data(), bytes.size()), error)) {
+            return false;
+        }
+        return true;
+    }
+    return fail(error, "no source root or asset service for: " + std::string(path));
+}
+
+const anim::AvatarMask* TimelineRuntime::avatarMask(const std::uint64_t hash) const {
+    const auto found = avatarMasks_.find(hash);
+    return found != avatarMasks_.end() ? found->second.get() : nullptr;
+}
+
+const ::timeline::TimelineAsset* TimelineRuntime::nestedTimeline(const std::uint64_t hash) const {
+    const auto found = nestedTimelines_.find(hash);
+    if (found != nestedTimelines_.end()) {
+        return found->second.get();
+    }
+    for (const auto& [guid, record] : assets_) {
+        (void)guid;
+        if (!record->sourcePath.empty() &&
+            ::timeline::AssetId::fromPath(record->sourcePath).hash == hash) {
+            return &record->asset;
+        }
+    }
+    return nullptr;
+}
+
+bool TimelineRuntime::autoLoadTimelineReferences(const ::timeline::TimelineAsset& asset,
+                                                 const int depth) {
+    if (depth > 8) {
+        warn("timeline auto-load depth exceeds 8");
+        return false;
+    }
+    bool ok = true;
+    const auto loadClip = [this, &ok](const std::string& path) {
+        if (path.empty() || clips_.contains(::timeline::AssetId::fromPath(path).hash)) {
+            return;
+        }
+        std::vector<std::byte> bytes;
+        std::string error;
+        if (!readSourceBytes(path, bytes, &error)) {
+            warn(("timeline clip load failed: " + error).c_str());
+            ok = false;
+            return;
+        }
+        if (!loadAnimationClip(path, bytes, &error)) {
+            warn(("timeline clip decode failed: " + error).c_str());
+            ok = false;
+        }
+    };
+    for (const ::timeline::ClipDesc& clip : asset.clips) {
+        if (clip.asset.type == ::timeline::ClipAssetType::AnimationClip) {
+            loadClip(clip.asset.animation.clip.path);
+        } else if (clip.asset.type == ::timeline::ClipAssetType::Control) {
+            const std::string& path = clip.asset.control.prefab.path;
+            if (path.empty() || assetService_ == nullptr || prefabSources_.contains(path)) {
+                continue;
+            }
+            auto source = std::make_shared<PrefabAssetSource>(*assetService_, path);
+            std::string error;
+            if (!source->load(&error)) {
+                warn(("timeline control prefab load failed: " + error).c_str());
+                continue;
+            }
+            registerPrefabSource(path, std::move(source), &error);
+        }
+    }
+    for (const ::timeline::TrackDesc& track : asset.tracks) {
+        const std::string& curvePath = track.curves.path;
+        if ((curvePath.ends_with(".ab") || curvePath.ends_with(".abh"))) {
+            loadClip(curvePath);
+        } else if (curvePath.ends_with(".curves.json")) {
+            const std::uint64_t hash = ::timeline::AssetId::fromPath(curvePath).hash;
+            if (!clips_.contains(hash)) {
+                std::vector<std::byte> bytes;
+                std::string error;
+                if (!readSourceBytes(curvePath, bytes, &error)) {
+                    warn(("timeline track curves load failed: " + error).c_str());
+                    ok = false;
+                } else if (!loadTrackCurves(curvePath, bytes, &error)) {
+                    warn(("timeline track curves decode failed: " + error).c_str());
+                    ok = false;
+                }
+            }
+        }
+        if (!track.animation.avatarMask.path.empty()) {
+            const std::string& path = track.animation.avatarMask.path;
+            const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+            if (!avatarMasks_.contains(hash)) {
+                std::vector<std::byte> bytes;
+                std::string error;
+                if (!readSourceBytes(path, bytes, &error)) {
+                    warn(("timeline avatar mask load failed: " + error).c_str());
+                    ok = false;
+                } else if (!loadAvatarMask(path, bytes, &error)) {
+                    warn(("timeline avatar mask decode failed: " + error).c_str());
+                    ok = false;
+                }
+            }
+        }
+        for (const auto& [key, value] : track.params) {
+            if ((key != "nestedTimeline" && key != "timeline") ||
+                value.type != ::timeline::ParamValue::Type::String || value.text.empty()) {
+                continue;
+            }
+            const std::string& path = value.text;
+            const std::uint64_t hash = ::timeline::AssetId::fromPath(path).hash;
+            if (nestedTimelines_.contains(hash) || loadingNestedTimelines_.contains(hash)) {
+                continue;
+            }
+            std::vector<std::byte> bytes;
+            std::string error;
+            if (!readSourceBytes(path, bytes, &error)) {
+                warn(("nested timeline load failed: " + error).c_str());
+                ok = false;
+                continue;
+            }
+            if (!loadNestedTimeline(path, bytes, &error)) {
+                warn(("nested timeline decode failed: " + error).c_str());
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
 
 void TimelineRuntime::capturePlayerTimes(World& world) {
     const auto view = world.registry().view<TimelinePlayer>();
@@ -2333,6 +2868,7 @@ bool TimelineRuntime::rebuildPlayer(const PersistentId id, const TimelinePlayer&
 
     entry.runtime = std::make_unique<::timeline::TimelinePlayer>();
     entry.runtime->initialize(*entry.host);
+    entry.runtime->setMuteAudioScrubbing(muteAudioScrubbing_);
     entry.runtime->trackTypes().registerFactory(::timeline::typeIdOf(kTimelineCameraTrackType),
                                                 std::make_unique<CameraTrackStubFactory>());
     entry.runtime->trackTypes().registerFactory(::timeline::typeIdOf(kTimelineVideoTrackType),
@@ -2411,6 +2947,50 @@ bool TimelineRuntime::updatePlayer(const PersistentId id, TimelinePlayer& source
 
 #endif
 
+void TimelineRuntime::syncPlayers() {
+#if defined(HBN_HAS_TIMELINE)
+    if (world_ == nullptr) {
+        return;
+    }
+    entt::registry& registry = world_->registry();
+    const auto configs = registry.view<TimelinePlayerConfig>();
+    for (const entt::entity entity : configs) {
+        const TimelinePlayerConfig& config = configs.get<TimelinePlayerConfig>(entity);
+        if (!config.asset.valid()) {
+            continue;
+        }
+        if (!assets_.contains(config.asset) && assetService_ != nullptr) {
+            std::string loadError;
+            if (!loadAsset(*assetService_, config.asset, TimelineLocalizationOptions{},
+                           &loadError)) {
+                const std::string message = "timeline config asset load failed: " +
+                                            (loadError.empty() ? config.asset.toHex() : loadError);
+                warn(message.c_str());
+            }
+        }
+        TimelinePlayer* player = registry.try_get<TimelinePlayer>(entity);
+        if (player == nullptr) {
+            TimelinePlayer created;
+            created.asset = config.asset;
+            created.loop = config.loop;
+            created.speed = config.speed;
+            created.bindings = config.bindings;
+            created.time = std::max(0.0, config.startTime);
+            world_->commands().addComponent<TimelinePlayer>(entity, std::move(created));
+            continue;
+        }
+        if (player->asset != config.asset) {
+            player->asset = config.asset;
+            player->time = std::max(0.0, config.startTime);
+            player->state = TimelinePlaybackState::Stopped;
+        }
+        player->loop = config.loop;
+        player->speed = config.speed;
+        player->bindings = config.bindings;
+    }
+#endif
+}
+
 bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
     if (error != nullptr) {
         error->clear();
@@ -2428,6 +3008,7 @@ bool TimelineRuntime::update(World& world, const float dt, std::string* error) {
 
 #if defined(HBN_HAS_TIMELINE)
     controlledDirectors_.clear();
+    syncPlayers();
     const float delta = std::isfinite(dt) && dt > 0.0f ? dt : 0.0f;
     entt::registry& registry = world.registry();
     const auto view = registry.view<TimelinePlayer>();
@@ -2592,10 +3173,17 @@ void TimelineRuntime::reset() noexcept {
     baseAssets_.clear();
     clips_.clear();
     audioClips_.clear();
+    avatarMasks_.clear();
+    nestedTimelines_.clear();
+    loadingNestedTimelines_.clear();
     prefabSources_.clear();
     particleTargets_.clear();
     retiredParticleTargets_.clear();
     pools_->instances.clear();
+    assetService_ = nullptr;
+    sourceRoot_.clear();
+    propertyRegistry_ = nullptr;
+    muteAudioScrubbing_ = true;
 #endif
     world_ = nullptr;
     stats_ = {};
@@ -2622,6 +3210,32 @@ bool TimelineService::loadAsset(asset::AssetService& assets, const asset::AssetG
 
 void TimelineService::unloadAsset(const asset::AssetGuid guid) { impl_->unloadAsset(guid); }
 
+#if defined(HBN_HAS_TIMELINE)
+void TimelineService::setAssetService(asset::AssetService* assets) noexcept {
+    impl_->setAssetService(assets);
+}
+
+void TimelineService::setSourceRoot(std::string root) { impl_->setSourceRoot(std::move(root)); }
+
+void TimelineService::setPropertyRegistry(AnimatablePropertyRegistry* registry) noexcept {
+    impl_->setPropertyRegistry(registry);
+}
+#else
+void TimelineService::setAssetService(asset::AssetService* assets) noexcept { (void)assets; }
+
+void TimelineService::setSourceRoot(std::string root) { (void)root; }
+
+void TimelineService::setPropertyRegistry(AnimatablePropertyRegistry* registry) noexcept {
+    (void)registry;
+}
+#endif
+
+void TimelineService::setMuteAudioScrubbing(const bool mute) noexcept {
+    impl_->setMuteAudioScrubbing(mute);
+}
+
+bool TimelineService::muteAudioScrubbing() const noexcept { return impl_->muteAudioScrubbing(); }
+
 bool TimelineService::reloadLocalizedAssets(World& world, asset::AssetService& assets,
                                             const TimelineLocalizationOptions& options,
                                             std::string* error) {
@@ -2642,6 +3256,38 @@ bool TimelineService::loadAnimationClip(const std::string_view path,
                                         const std::span<const std::byte> bytes,
                                         std::string* error) {
     return impl_->loadAnimationClip(path, bytes, error);
+}
+
+bool TimelineService::loadTrackCurves(const std::string_view path,
+                                      const std::span<const std::byte> json, std::string* error) {
+    return impl_->loadTrackCurves(path, json, error);
+}
+
+bool TimelineService::loadAvatarMask(const std::string_view path,
+                                     const std::span<const std::byte> json, std::string* error) {
+    return impl_->loadAvatarMask(path, json, error);
+}
+
+bool TimelineService::loadNestedTimeline(const std::string_view path,
+                                         const std::span<const std::byte> json,
+                                         std::string* error) {
+    return impl_->loadNestedTimeline(path, json, error);
+}
+
+void TimelineService::registerAudioClip(const std::string_view path, const double duration) {
+    impl_->registerAudioClip(path, duration);
+}
+
+bool TimelineService::hasAnimationClip(const std::string_view path) const noexcept {
+    return impl_->hasAnimationClip(path);
+}
+
+bool TimelineService::hasAvatarMask(const std::string_view path) const noexcept {
+    return impl_->hasAvatarMask(path);
+}
+
+bool TimelineService::hasNestedTimeline(const std::string_view path) const noexcept {
+    return impl_->hasNestedTimeline(path);
 }
 
 bool TimelineService::registerPrefabInstance(const std::string_view path,

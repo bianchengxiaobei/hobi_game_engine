@@ -143,6 +143,10 @@ struct AudioService {
 - 后置：向 Parcel 增加 `AudioClipAsset` 与导入器（WAV/OGG/Opus 元数据、压缩设置）。
 - 路径：`AssetService::openRaw` -> WAV package range / OGG 物化 -> 解码 ->
   `StreamDecoder`；`loadWav` 仍可全量解码后按名称缓存。
+- 语言包：`AudioSource` 的基础 GUID 经 `AssetService::findByGuid` 优先 active
+  language pack，缺失回退基础包；语言包只替换同 address/GUID 的 raw 音频。
+  切换时 `AudioSystem::handleLocaleChanged` 停止 voice、清 clip 缓存，已有 slot
+  不因 `playOnAwake` 自动重启，下一次播放使用新语言（见 `docs/33`）。
 
 ## 5. UI（RmlUi）
 
@@ -187,8 +191,9 @@ struct UiService {
 
 - `hbn_ui` 模块：`UiService` 生命周期、文件/内存 RML 文档、可见性、尺寸/DPI、更新与卸载。
   有 GPU 时先 `attachRenderDevice` 再加载文档，字体 atlas 才会生成到纹理。
-- `UiService::latestDocument()` 返回最近加载且仍存活的文档；C# 旧
-  `Ui.SetText/SetVisible` 通过它保留按 element id 的语义，无文档时返回 `false`。
+- `UiService::latestDocument()` 返回最近加载且仍存活的文档；`documentCount()`/`documentAt()`
+  暴露加载顺序，`elementExists()` 查询元素。C# 旧 `Ui.SetText/SetVisible` 通过两者保留
+  按 element id 的语义，无文档时返回 `false`。
 - 引擎侧 `Rml::RenderInterface` 适配：编译/提交几何、RGBA8 字体纹理、scissor、
   premultiplied→straight alpha；`hbn_render::UiRenderer` 将 base/layer 渲染到离屏
   RGBA8 target，按预乘 alpha 合成，最后在 view 4095 提交 UI pass。
@@ -199,9 +204,13 @@ struct UiService {
 - 本地化：平铺 JSON 字符串表、`data-l10n` 属性应用、缺 key 原文回退并只告警一次。
 - 语言切换 UI：`reloadDocuments` 保留文档 handle，释放 RmlUi texture/geometry
   与样式/模板缓存后重载路径/内存文档，重新应用本地化并触发 `onLocaleChanged`。
+- 语言包 UI：RML、图片和字体经 `AssetService::openRaw` 从 active pack 读取；同
+  address 覆盖，缺失回退基础包。安装/下载/切换编排由 `hbn_asset`/`hbn_app` 负责，
+  UI 不解析 `files.json`。
 - `AssetService` 绑定：相对 UI 文件先经 `openRaw` 读取，失败回退 `UiConfig.root`。
 - 数据绑定：`bindData` 声明 `hbn` 数据模型变量（文档用 `data-model="hbn"`），
-  `setData` 更新并 `DirtyVariable`；当前支持字符串值，复杂类型/事件绑定后置。
+  必须在文档加载前声明；`setData` 更新已有变量并 `DirtyVariable`。文档加载后新增变量
+  返回 false。当前支持字符串值，复杂类型后置。
 - 输入：`UiInputEvent`（指针/滚轮/键盘/文本）直接路由；`InputService::uiFrame` 汇总
   insys 鼠标/键盘/文本与手柄虚拟导航键（方向/Enter/Escape），`UiService::pollInput`
   消费并暴露 `pointerOverUi` / `textInputFocused` / `capturesPointer|Keyboard|Text`。
@@ -209,8 +218,8 @@ struct UiService {
   指针捕获时屏蔽 Fire；无 insys 时 `InputService` 用 stub，UI 仍可手动
   `dispatchInputFrame`。
 - File/System interface 在 `hbn_ui` 内实现，不暴露 insys；标准构建可使用 stub。
-- 交互：`onClick`/`onClickDelegated` 处理静态与动态行点击，表单控件支持
-  `value`/`setValue`，供编辑器检查器读写变换字段。
+- 交互：`onClick`/`onClickDelegated`/`onValueChanged` 处理静态点击、动态行点击与
+  表单值变化；表单控件支持 `value`/`setValue`，供编辑器检查器读写变换字段。
 - 测试：`hbn.ui.*` 13 个单测 + `hbn.ui.render_d3d11`（10 文档）与
   `hbn.ui.render_effects_d3d11`（color matrix/blur/drop-shadow/clip mask/mask-image/box-shadow）
   GPU smoke；两次默认按单通道 <=2、差异像素 <=0.1% 的容差比较 golden。
@@ -234,3 +243,5 @@ struct UiService {
 3. 鼠标/键盘/手柄导航与焦点切换正确，输入可被 UI 捕获。
 4. 10 个文档同时显示（1080p），UI pass GPU 中位 < 0.8ms；p95 仅作诊断。
 5. 音频：3D 定位左右声像正确；总线增益与静音生效；连续播放 1 小时无泄漏。
+6. 语言包：UI 文本/图片/字体与音频从 active pack 生效，缺失资源回退基础包；
+   切换后旧 voice 停止且不自动重启。

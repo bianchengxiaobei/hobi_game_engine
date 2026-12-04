@@ -5,7 +5,7 @@ endif()
 find_package(doctest CONFIG REQUIRED)
 include("${doctest_DIR}/doctest.cmake")
 
-add_executable(hbn_scene_tests test_scene.cpp test_spring_bone.cpp test_physics2d_scene.cpp test_planar_light.cpp test_planar_light_geometry.cpp test_planar_light_resolve.cpp)
+add_executable(hbn_scene_tests test_scene.cpp test_spring_bone.cpp test_soft_body_scene.cpp test_physics2d_scene.cpp test_planar_light.cpp test_planar_light_geometry.cpp test_planar_light_resolve.cpp test_material_property_resolve.cpp)
 target_link_libraries(hbn_scene_tests PRIVATE hbn_scene parcel_scene doctest::doctest)
 if(TARGET ecs_core)
     target_compile_definitions(hbn_scene_tests PRIVATE HBN_HAS_HBG=1)

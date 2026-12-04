@@ -97,6 +97,15 @@
       }
     },
     {
+      "name": "agent-world",
+      "displayName": "Windows agent world lane (no renderer, streaming)",
+      "inherits": "agent-cpu",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/world",
+      "cacheVariables": {
+        "HBN_ENABLE_STREAMING": "ON"
+      }
+    },
+    {
       "name": "agent-ai",
       "displayName": "Windows agent AI/nav lane (no renderer)",
       "inherits": "agent-base",
@@ -181,6 +190,15 @@
       "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ninja-cpu",
       "cacheVariables": {
         "HBN_HDRP_AUTO": "OFF"
+      }
+    },
+    {
+      "name": "agent-ninja-world",
+      "displayName": "Windows agent world lane (Ninja + compiler cache, no renderer)",
+      "inherits": "agent-ninja-cpu",
+      "binaryDir": "${sourceDir}/build/agents/$env{HBN_AGENT}/ninja-world",
+      "cacheVariables": {
+        "HBN_ENABLE_STREAMING": "ON"
       }
     },
     {

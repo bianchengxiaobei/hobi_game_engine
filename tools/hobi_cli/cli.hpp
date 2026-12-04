@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hobi::cli {
@@ -30,8 +31,10 @@ struct Options {
     std::vector<std::string> positionals;
     std::map<std::string, std::string> values;
     std::set<std::string> flags;
+    std::vector<std::pair<std::string, std::string>> repeated;
 
     bool has(std::string_view key) const;
+    std::vector<std::string> repeatedValues(std::string_view key) const;
     bool flag(std::string_view key) const;
     std::string value(std::string_view key, std::string fallback = {}) const;
     std::optional<std::string> optionalValue(std::string_view key) const;

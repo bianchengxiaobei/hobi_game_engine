@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "DuplicateIndexTimeline",
+  "duration": 1.0,
+  "bindings": [
+    { "index": 0, "name": "A", "kind": "gameObject" },
+    { "index": 0, "name": "B", "kind": "gameObject" }
+  ],
+  "tracks": [
+    { "index": 0, "kind": "animation", "name": "Animation", "binding": 0, "clips": [] }
+  ],
+  "clips": [],
+  "markers": []
+}

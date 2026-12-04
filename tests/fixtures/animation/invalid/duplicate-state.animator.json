@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "DuplicateStateController",
+  "clips": [
+    { "id": "idle", "asset": "guid:0123456789abcdef0123456789abcdef" }
+  ],
+  "parameters": [],
+  "layers": [
+    {
+      "name": "Base",
+      "states": [
+        { "name": "idle", "clip": "idle" },
+        { "name": "idle", "clip": "idle" }
+      ],
+      "transitions": [],
+      "defaultState": "idle"
+    }
+  ]
+}

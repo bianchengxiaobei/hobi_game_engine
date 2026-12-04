@@ -4,16 +4,21 @@
 
 #include <string>
 
+namespace hbn::render {
+class RenderDevice;
+}
+
 namespace hbn::editor {
 
 class ProfilerWindow {
   public:
-    void draw(EditorProfilerModel& model, bool* open);
+    void draw(EditorProfilerModel& model, bool* open,
+              hbn::render::RenderDevice* renderDevice = nullptr,
+              std::string* captureStatus = nullptr);
 
   private:
     float frameBudgetMs_ = 16.6F;
     bool sortBySelf_ = false;
-    std::string captureStatus_;
 };
 
 } // namespace hbn::editor

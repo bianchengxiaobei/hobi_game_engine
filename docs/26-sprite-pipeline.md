@@ -25,20 +25,20 @@ RenderScene::sprites -> ECS / HDRP Sprite pass
 
 - 编辑器在 `hobi_editor` 中打开源纹理或 `.spritesheet`，修改后写回源 JSON；
   Parcel 再 cook 为运行时资产。
-- `.spritesheet` v7 `bones` + `skin` 由 Parcel importer v5 cook 为 SpriteAsset
-  v5；v6 `atlas.mode` 仍由同一 importer 消费：`none` 保持原 sheet，
+- `.spritesheet` v8 `bones` + `skin` + `physicsShapes` 由 Parcel importer v6
+  cook 为 SpriteAsset v6；v6 `atlas.mode` 仍由同一 importer 消费：`none` 保持原 sheet，
   `single`/`multi` 生成 page `TextureAsset` 并把 SpriteAsset 的
   `texture`/`rect` 改为 page 纹理和 page rect。
 - 运行时仍逐个加载 `SpriteAsset`，同一 sheet 的子 Sprite 可独立挂到
   `SpriteRenderer`；`source_texture`/`source_rect` 只用于调试和后续骨骼/物理。
 
-## 2. `.spritesheet` v7
+## 2. `.spritesheet` v8
 
 ### 2.1 示例
 
 ```json
 {
-  "version": 7,
+  "version": 8,
   "texture": "hero.png",
   "pixelsPerUnit": 100,
   "atlas": {"mode": "multi", "maxSize": 2048, "padding": 2},
@@ -55,6 +55,10 @@ RenderScene::sprites -> ECS / HDRP Sprite pass
       "border": [4, 4, 4, 4],
       "outline": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
       "physicsShape": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+      "physicsShapes": [
+        [[0.1, 0.1], [0.45, 0.1], [0.45, 0.45]],
+        [[0.55, 0.55], [0.9, 0.55], [0.9, 0.9]]
+      ],
       "bones": [
         {"id": "root", "name": "Root", "position": [16, 16], "rotation": -90, "length": 12},
         {"id": "tip", "name": "Tip", "parent": "root", "position": [12, 0], "rotation": 20, "length": 8}
@@ -78,7 +82,7 @@ RenderScene::sprites -> ECS / HDRP Sprite pass
 
 | 字段 | 类型 | 默认 | 约束 |
 |---|---|---|---|
-| `version` | integer | 1（无字段时） | 1-7；保存总是写 7 |
+| `version` | integer | 1（无字段时） | 1-8；保存总是写 8 |
 | `texture` | string | 必填 | 项目内纹理路径，必须是非空字符串 |
 | `pixelsPerUnit` | number | 100 | 必须大于 0 |
 | `atlas` | object | `{mode: "none", maxSize: 2048, padding: 2}` | 见下表 |
@@ -116,6 +120,7 @@ RenderScene::sprites -> ECS / HDRP Sprite pass
 | `border` | `[l,b,r,t]` | `[0,0,0,0]` | 像素；非负，左右/上下之和不超过 rect |
 | `outline` | `[[x,y],...]` | 空 | 归一化 sprite-local 点，`[0,1]`，左上原点；最多 4096 点 |
 | `physicsShape` | `[[x,y],...]` | 空 | 同上；为空时平面碰撞回退到整张 rect |
+| `physicsShapes` | `[[[x,y],...],...]` | 空 | 最多 64 条断开轮廓；存在时覆盖 `physicsShape`，每条至少 3 点 |
 | `bones` | array | 空 | 最多 256 根；见下节；rest pose 同时作为 skin bind pose |
 | `skin` | object | 空 | CPU 控制网格；见 2.5；无 skin 保持静态 |
 
@@ -179,11 +184,12 @@ RenderScene::sprites -> ECS / HDRP Sprite pass
 | v5 | `atlas` 设置（仅 authoring） |
 | v6 | `atlas.mode`，Parcel 开始 cook atlas page |
 | v7 | per-sprite `bones` + `skin`，Parcel cook CPU 蒙皮数据 |
+| v8 | per-sprite `physicsShapes` 多碰撞轮廓，Parcel cook 到 SpriteAsset v6 |
 
-读取 v1-v7；保存总是 v7；未知字段被忽略。v5 没有 `mode` 时按 `none`，保持旧
-行为。Parcel `SpriteAsset` serializer 为 v5，继续可读 v1-v4 payload；v4 追加
-`source_texture`、`source_rect` 和 `atlas_page`，v5 追加 `bones` + `skin`。
-无 v5 字段时使用静态 sprite。atlas cook 后的 `texture` 是
+读取 v1-v8；保存总是 v8；未知字段被忽略。v5 没有 `mode` 时按 `none`，保持旧
+行为。Parcel `SpriteAsset` serializer 为 v6，继续可读 v1-v5 payload；v4 追加
+`source_texture`、`source_rect` 和 `atlas_page`，v5 追加 `bones` + `skin`，
+v6 追加 `physics_shapes`。无 v5/v6 字段时使用静态 sprite/旧单轮廓。atlas cook 后的 `texture` 是
 page texture，`rect` 是 page-pixel rect；原 sheet 坐标保存在 `source_rect`，
 且不作为运行时依赖收集。
 
@@ -197,6 +203,19 @@ page texture，`rect` 是 page-pixel rect；原 sheet 坐标保存在 `source_re
 - ECS/HDRP sprite pass 绑定 `s_secondary0..7`，`hbg::render::Sprite` 携带
   `secondaryImageIndices[8]` 与 `secondaryMask`；无 secondary 的 sprite 走原
   路径，输出与旧 golden 一致。
+
+### 2.8 Planar lit sprite
+
+- `SpriteRenderer` 增加 `lit`（默认 true）与 `normalMapStrength`（默认 1.0）；
+  Parcel `SpriteRendererComponent` extension v3 追加这两个字段，继续读 v1/v2。
+- `SpriteResolveSystem` 写 `Sprite.lit/lightLayerMask/normalMapStrength`，按名称
+  精确匹配 `_NormalMap` secondary 并填 `normalImageIndex`；`_normalMap` 大小写不匹配
+  或失效 secondary 保持 `-1`。sprite mask source 固定 `lit=false`。
+- 渲染器只在存在命中 2D 光与 lit sprite 时创建 planar normal/style/shadow texture；
+  `_NormalMap` 参与 normal pass，`_AlphaTex` 仍只做 alpha/mask 通道。无 2D 光时
+  继续走原 unlit sprite pass，旧 golden 0-diff。
+- PlanarLight 数据、run/排序/layer 规则和双后端 golden 见
+  `docs/34-planar-light.md`；normal 资产收集由 Parcel sprite serializer 负责。
 
 ## 3. Sprite Editor 操作
 
@@ -232,7 +251,7 @@ page texture，`rect` 是 page-pixel rect；原 sheet 坐标保存在 `source_re
   列出控制点与影响数。Atlas 面板设置 mode/maxSize/padding、Pack，并显示分页
   rect 预览；`mode` 只影响 Parcel cook，不影响编辑器布局预览。
 - Apply 固化当前编辑，Revert 回到最近应用/打开状态，Undo/Redo 覆盖编辑历史，
-  Save 写 `.spritesheet` v7。
+  Save 写 `.spritesheet` v8。
 - 切片、轮廓、骨骼、skin、Atlas 等操作均作为 Undo 步骤；失败通过状态栏/错误
   文本显示。
 
@@ -285,10 +304,10 @@ Sliced/Tiled 使用 `border`，但 border 全 0 时退化为一个 quad。
 
 ## 5. 当前限制
 
-- Parcel importer 为 v5：接受 v1-v7 源；`atlas.mode=none` 保持原行为，
+- Parcel importer 为 v6：接受 v1-v8 源；`atlas.mode=none` 保持原行为，
   `single`/`multi` 生成 RGBA8 page TextureAsset、把 SpriteAsset 的 texture/rect
   重映射到 page，并写 `source_texture/source_rect/atlas_page`；`bones`/`skin`
-  写入 SpriteAsset v5。
+  写入 SpriteAsset v6。
 - Atlas cook 要求 sprite rect 为整数像素；不支持旋转、多源纹理、重复帧、裁边或
   trim。page 宽度为 `maxSize`，高度为实际 shelf 内容高度；第一版不压缩。
 - CPU 蒙皮复用 `SkinBinding.joints`：joint entity 的 `Name` 优先按 bone name
@@ -298,9 +317,11 @@ Sliced/Tiled 使用 `border`，但 border 全 0 时退化为一个 quad。
   动画后物理和 GPU skin 尚未实现；权重热图/笔刷已在 Sprite Editor 接入。
   `source_rect` 为后续物理/调试保留原始坐标。
 - 内置 unlit sprite shader 已接入 `_AlphaTex`：其 R 通道在 alpha clip 前乘到
-  主纹理 alpha；其余 secondary 名称保留给自定义 material，不改变内置光照。
-- `outline` 目前是作者数据，运行时渲染/物理不使用；物理使用 `physicsShape`。
-- S4B 独立 2D 物理已实现；`Collider2DShape::Sprite` 使用同一 `physicsShape`
+  主纹理 alpha；其余 secondary 名称保留给自定义 material。PlanarLight 的 lit
+  sprite 路径单独读取 `_NormalMap`，不影响 unlit/无 2D 光场景。
+- `outline` 目前是作者数据，运行时渲染/物理不使用；物理优先使用
+  `physicsShapes`，缺失时回退 `physicsShape`。
+- S4B 独立 2D 物理已实现；`Collider2DShape::Sprite` 使用同一物理轮廓
   烘焙 MeshCollision 并转换为 Box2D polygon，Jolt 平面 MeshShape 仅作为未启用
   2D 模块时的兼容路径。
 - 同尺寸 sprite 按 width 再按 id 决定顺序；padding 不进入 sprite rect。

@@ -7,7 +7,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 实现中（PL-R01–R11、PL-H01–H03、PL-E01–E06 已完成；ECS D3D11/Vulkan 与 HDRP D3D11 planar golden 通过；数据/编辑器链路待办；2026-12-03） |
+| 状态 | 实现中（PL-R01–R11、PL-H01–H03、PL-E01–E06、PL-D01–D05 已完成；ECS D3D11/Vulkan 与 HDRP D3D11 planar golden 通过；2026-12-04） |
 | 目标 | 为 Sprite 管线提供完整的 2D 光照：点光、Freeform、Sprite cookie、全局光、4 个 blend style、法线贴图、点光 cookie、2D 阴影、体积光、精确 sorting layer/light layer |
 | 后端 | `ecs-graphics` 与 `hdrp-bgfx` 双后端一等公民 |
 | 数据链路 | ECS 组件 → Parcel 场景/Prefab → Scene 读写 → 编辑器 Inspector → C# |
@@ -679,9 +679,10 @@ struct PlanarLightRuntime {
 
 新增：
 
-- `PlanarLightComponent`：type 32；
-- `PlanarShadowCasterComponent`：type 33；
-- `PlanarLightSettingsComponent`：type 34。
+- `PlanarLightComponent`：type 33；
+- `PlanarShadowCasterComponent`：type 34；
+- `PlanarLightSettingsComponent`：type 35。
+- type 32 已被 `WheeledVehicle2DComponent` 占用，不能复用。
 
 字段上限：
 
@@ -692,6 +693,7 @@ struct PlanarLightRuntime {
 
 `SpriteRendererComponent` 升 v3，尾部追加：
 
+- `lit`（默认 true）；
 - `normal_map_strength`（默认 1.0）。
 
 需要修改：
@@ -699,24 +701,27 @@ struct PlanarLightRuntime {
 - `parcel/scene/components.hpp`
 - `component_codec.hpp/.cpp`
 - `StandardComponentRegistry`
-- `parcel.scene.schema.json`
 - `CollectReferences`：`PlanarLight.cookie`、`PlanarShadowCaster.sprite`
 - Parcel codec 单测与旧版本兼容测试。
+- 这三个类型是二进制组件，不进入 `.parcel.json` sidecar schema；schema 由
+  `ComponentRegistry` 的 type/schema_version 验证。
 
 ### 7.2 Hobi 场景/Prefab
 
-- `scene_writer.cpp` / `scene_loader.cpp`
-- `prefab.cpp`
-- `world_bake.cpp`
-- `SceneDocument`
+- `scene_writer.cpp` / `scene_loader.cpp`：Planar 组件与 Parcel binary chunk 双向转换；
+  字段语义参考 Unity `Light2D` 的序列化字段和 `ShadowCaster2D` 的
+  alpha/sorting layer 行为，使用本项目 DTO 和命名。
+- `prefab.cpp`：create/instantiate/override/deferred 路径复制 Planar 组件。
+- `world_bake.cpp`：cell 复制与 `SceneWriter::writeCell` staging 均保留 Planar。
+- `SceneDocument`：经现有 SceneWriter/SceneLoader 自动覆盖。
 - `EditorCommandService`
 - `EditorInspector`
-- Scene/Prefab 往返测试
+- Scene/Prefab/WorldBake 往返测试
 
 约束：
 
 - `PlanarLightSettings` 单例；保存时保留。
-- shapePath/targetSortingLayers 超过上限时拒绝写入并报错。
+- shapePath 超过 256 或 targetSortingLayerCount 超过 16 时拒绝写入并报错。
 - cookie/sprite 引用进入依赖收集，打包时不会丢失。
 
 ### 7.3 资源与资产
@@ -742,6 +747,10 @@ struct PlanarLightRuntime {
 - Gizmo：光源范围、扇形、Freeform 轮廓、ShadowCaster 轮廓。
 - Undo/Redo 走现有快照；组件增删/Apply/Revert 与 SpriteRenderer 同规则。
 - `PlanarLightSettings` 单例面板：4 个 style 的 mode/channel mask/enabled。
+- 字段分组和场景绘制参考 Unity `Light2DEditor` / `ShadowCaster2DEditor`，但使用
+  本项目控件、字段名和 DebugDraw，不复制编辑器代码。
+- Gizmo 使用 `DebugDraw`：Point 内外半径和角度扇形、Freeform 轮廓、
+  Sprite/Cookie 尺寸或路径、ShadowCaster 轮廓。
 
 ### 8.2 C#
 
@@ -797,17 +806,17 @@ struct PlanarLightRuntime {
 
 | ID | 任务 | 验收 | 状态 |
 |---|---|---|---|
-| PL-D01 | Parcel 组件 32/33/34 + SpriteRenderer v3 | codec/schema 测试 | 待开始 |
-| PL-D02 | Scene/Prefab/WorldBake 往返 | roundtrip 测试 | 待开始 |
-| PL-D03 | EditorCommandService + Inspector + Gizmo | 编辑器 smoke | 待开始 |
-| PL-D04 | C# manifest + 生成 + 组件读写 | C# smoke | 待开始 |
-| PL-D05 | 打包依赖收集 | 包内 cookie/normal 可用 | 待开始 |
+| PL-D01 | Parcel 组件 33/34/35 + SpriteRenderer v3 | codec/schema 测试 | 完成（`PlanarLight`/`PlanarShadowCaster`/`PlanarLightSettings` type 33/34/35；type 32 保留给 WheeledVehicle2D；shape path 256、target sorting layers 16、枚举与尾部字节校验；cookie/sprite 引用收集；SpriteRenderer extension v3 追加 lit/normalMapStrength 并兼容 v1/v2；Parcel focused 测试 109 assertions 通过） |
+| PL-D02 | Scene/Prefab/WorldBake 往返 | roundtrip 测试 | 完成（SceneWriter/SceneLoader 映射 type 33/34/35；PlanarLight/ShadowCaster/Settings 全字段与 target sorting layers 往返；Prefab create/instantiate/override/deferred 复制；WorldBake cell copy 与 writeCell staging 保留；超 256 点/16 layer 写入拒绝；focused scene 3 cases / 78 assertions、world bake 1 case / 50 assertions 通过） |
+| PL-D03 | EditorCommandService + Inspector + Gizmo | 编辑器 smoke | 完成（组件 schema/add/set/get/remove 覆盖 type 33/34/35；shapePath/target layers/枚举/limit 校验；Inspector read/apply/remove 与组件菜单；快照 Undo；Point 半径/角度、Freeform、Sprite/Cookie、ShadowCaster DebugDraw gizmo；focused command service + inspector 2 cases / 60 assertions 通过；hobi editor main 对象编译通过） |
+| PL-D04 | C# manifest + 生成 + 组件读写 | C# smoke | 完成（`scripting_components.json` 增加 `PlanarLight`/`PlanarShadowCaster`/`PlanarLightSettings` 与 shape/blend/mask/overlap 枚举；生成 33/34/35 bridge；shapePath 256 点、target sorting layers 16 项的固定数组与 count 映射；Get/TryGet/Set/Has；`managed entity APIs read and write planar light components` 1 case / 93 assertions 通过，含 Collider2D/WheeledVehicle2D bridge 回归的 focused 3 cases / 252 assertions 通过） |
+| PL-D05 | 打包依赖收集 | 包内 cookie/normal 可用 | 完成（Parcel `RunPack` 沿 SceneAsset 的 PlanarLight.cookie/ShadowCaster.sprite 和 SpriteAsset `_NormalMap` secondary 依赖收集；`pack includes planar cookie shadow caster and normal dependencies` 1 case / 46 assertions 通过，验证 cookie/caster/normal 均进入 bundle） |
 
 ### 9.5 验收与文档
 
 | ID | 任务 | 验收 | 状态 |
 |---|---|---|---|
-| PL-T01 | 单元测试：几何/缓存/layer/序列化 | ctest 通过 | 待开始 |
+| PL-T01 | 单元测试：几何/缓存/layer/序列化 | ctest 通过 | 完成（focused ctest 18 项全部通过：scene 默认值/几何/falloff/上限、resolve style 与 cache 命中/失效/destroy、shadow caster polygon、sprite lighting normal、scene/prefab roundtrip、scene writer limits、runtime planar resolve；未运行 GPU smoke） |
 | PL-T02 | ECS/HDRP GPU golden 矩阵 | 截图通过 | 完成（ECS 16 个 D3D11/Vulkan + HDRP 5 个 D3D11 planar golden 通过） |
 | PL-T03 | 性能基线：1000 lit sprite + 8 光 | 记录并达标 | 待开始 |
 | PL-DOC01 | 更新 docs/05/13/16/17/26/29/README | 链接有效 | 待开始 |
@@ -850,12 +859,32 @@ struct PlanarLightRuntime {
   - `RuntimeSystems` 在 render scene 中解析 Global PlanarLight；
   - `RuntimeStats` 暴露 planar light/shadow caster/sprite 统计；
   - detach 后 planar cache 通过 `reset()` 清理。
-- Parcel：
-  - 组件 codec/默认值/引用收集/旧版本兼容。
-- Scene/Prefab：
-  - PlanarLight/ShadowCaster/Settings 往返。
-- Editor/C#：
-  - 组件增删、字段编辑、Undo、C# Get/Set/Has。
+- Parcel（`cpp/tests/unit/test_scene.cpp`、`cpp/tests/unit/test_pack.cpp`）：
+  - PlanarLight/ShadowCaster/Settings codec 往返、枚举和上限校验；
+  - cookie/sprite GUID 引用收集与 scene 编解码；
+  - `pack includes planar cookie shadow caster and normal dependencies`：打包后
+    cookie、caster 和 `_NormalMap` texture 均进入 bundle；
+  - SpriteRenderer extension v3 lit/normalMapStrength 往返和 v2 兼容。
+- Scene/Prefab（`tests/unit/scene/test_scene.cpp`）：
+  - `scene round-trips planar light components`：全字段、shape path、target sorting
+    layers、cookie/sprite、settings 往返；
+  - `prefab round-trips planar light components`：Prefab encode/decode/instantiate；
+  - `scene writer rejects planar component limits`：shape path 和 sorting layer 上限拒绝。
+- WorldBake（`tests/unit/streaming/test_streaming.cpp`）：
+  - `world bake partitions roots and remaps references` 同时验证 Planar 组件进入 cell
+    以及跨 cell settings 的写入/加载。
+- Editor（`tests/unit/editor/`）：
+  - `editor command service edits planar light components`：schema/add/set/get、
+    shapePath/target sorting layers、styles 与 limit 拒绝；
+  - `editor inspector edits planar light settings`：Inspector read/apply/remove
+    覆盖 light/caster/styles。
+- C#（`managed/Hobi.Scripting.TestScripts/TestScripts.cs`、`tests/unit/script/test_script.cpp`）：
+  - `managed entity APIs read and write planar light components`：PlanarLight/
+    PlanarShadowCaster/PlanarLightSettings 的 Get/TryGet/Has/Set、shapePath、
+    target sorting layers、cookie、枚举和 style 字段往返；
+  - Collider2D/WheeledVehicle2D bridge 与 SpriteRenderer 回归的 focused
+    `managed entity APIs read/write transforms and queue destruction`、
+    `managed entity APIs read and write sprite renderers` 通过。
 
 ### 10.2 GPU 截图
 

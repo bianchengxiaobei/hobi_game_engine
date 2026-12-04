@@ -181,6 +181,24 @@ bool readSpecies(const Json& object, std::size_t index, VegetationSpecies& out,
             return fail(error, itemPath + ".gameplay collider values are invalid");
         }
     }
+    if (const Json* wind = member(object, "wind")) {
+        if (!wind->IsObject()) {
+            return fail(error, itemPath + ".wind must be an object");
+        }
+        if (const Json* strength = member(*wind, "strength")) {
+            if (!readFloat(*strength, out.wind.strength, itemPath + ".wind.strength", error)) {
+                return false;
+            }
+        }
+        if (const Json* speed = member(*wind, "speed")) {
+            if (!readFloat(*speed, out.wind.speed, itemPath + ".wind.speed", error)) {
+                return false;
+            }
+        }
+        if (!(out.wind.strength >= 0.0f) || !(out.wind.speed >= 0.0f)) {
+            return fail(error, itemPath + ".wind values must be non-negative");
+        }
+    }
     if (const Json* lods = member(object, "lodDistances")) {
         if (!lods->IsArray() || lods->array_value.empty() ||
             lods->array_value.size() > kVegetationMaxLodDistances) {
@@ -434,6 +452,13 @@ std::string serializeVegetationAsset(const VegetationAsset& asset) {
                 appendFloat(out, species.lodDistances[distanceIndex]);
             }
             out += "]";
+            if (species.wind.strength != 1.0f || species.wind.speed != 1.0f) {
+                out += ", \"wind\": { \"strength\": ";
+                appendFloat(out, species.wind.strength);
+                out += ", \"speed\": ";
+                appendFloat(out, species.wind.speed);
+                out += " }";
+            }
             if (species.gameplay.enabled) {
                 out += ", \"gameplay\": { \"enabled\": true, \"colliderRadius\": ";
                 appendFloat(out, species.gameplay.colliderRadius);

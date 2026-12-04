@@ -1,4 +1,5 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,11 +14,13 @@
 #include <hbn/core/ids.hpp>
 #include <hbn/core/jobs.hpp>
 #include <hbn/platform/platform.hpp>
+#include <hbn/scene/avatar_asset.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/scene/occlusion_query.hpp>
 #include <hbn/scene/prefab.hpp>
 #include <hbn/scene/scene_loader.hpp>
 #include <hbn/scene/scene_writer.hpp>
+#include <hbn/scene/sprite_collision.hpp>
 #include <hbn/scene/sprite_geometry.hpp>
 #include <hbn/scene/sprite_mask.hpp>
 #include <hbn/scene/sprite_skin.hpp>
@@ -1040,6 +1043,21 @@ TEST_CASE("scene writer saves one cell with local ids") {
     hbn::BehaviorTreeAgent cellBehavior;
     cellBehavior.asset.bytes[0] = 0x77;
     world.registry().emplace<hbn::BehaviorTreeAgent>(child, cellBehavior);
+    hbn::AnimationGraph cellGraph;
+    cellGraph.enabled = true;
+    cellGraph.parameters = {{"speed", hbn::AnimationParameterType::Float, 2.0F, false}};
+    hbn::AnimationGraphLayer cellLayer;
+    cellLayer.name = "CellBase";
+    hbn::AnimationGraphState cellState;
+    cellState.name = "idle";
+    cellState.clipIndex = 2;
+    cellLayer.states.push_back(cellState);
+    cellGraph.layers.push_back(cellLayer);
+    world.registry().emplace<hbn::AnimationGraph>(child, std::move(cellGraph));
+    hbn::AnimatorController cellController;
+    cellController.controller.bytes[0] = 0x78;
+    cellController.enabled = false;
+    world.registry().emplace<hbn::AnimatorController>(child, cellController);
 
     hbn::scene::SceneData saved;
     hbn::scene::SceneSaveStats saveStats;
@@ -1077,6 +1095,14 @@ TEST_CASE("scene writer saves one cell with local ids") {
     CHECK(target.registry().get<hbn::NavAgent>(targetChild).speed == cellAgent.speed);
     REQUIRE(target.registry().all_of<hbn::BehaviorTreeAgent>(targetChild));
     CHECK(target.registry().get<hbn::BehaviorTreeAgent>(targetChild).asset == cellBehavior.asset);
+    REQUIRE(target.registry().all_of<hbn::AnimationGraph>(targetChild));
+    const hbn::AnimationGraph& targetGraph =
+        target.registry().get<hbn::AnimationGraph>(targetChild);
+    REQUIRE(targetGraph.layers.size() == 1);
+    CHECK(targetGraph.layers[0].name == "CellBase");
+    CHECK(targetGraph.layers[0].states[0].clipIndex == 2);
+    REQUIRE(target.registry().all_of<hbn::AnimatorController>(targetChild));
+    CHECK_FALSE(target.registry().get<hbn::AnimatorController>(targetChild).enabled);
 
     const auto files = hbn::platform::createFileSystem();
     REQUIRE(files != nullptr);
@@ -1218,6 +1244,107 @@ TEST_CASE("sprite skin deforms control lattice with two and four bones") {
     std::string error;
     CHECK_FALSE(hbn::scene::buildSpriteSkinGeometry(staticView, geometry, hbn::Mat4::identity(),
                                                     false, false, fourBind, unused, &error));
+    CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("sprite skin collision follows the deformed pose") {
+    hbn::asset::SpriteView view;
+    view.rect = hbn::Vec4{0.0F, 0.0F, 16.0F, 16.0F};
+    view.pivot = hbn::Vec2{0.5F, 0.5F};
+    view.pixelsPerUnit = 16.0F;
+    view.textureWidth = 16;
+    view.textureHeight = 16;
+    view.valid = true;
+    view.bones = {{"left", "Left", "", {0.0F, 8.0F}, 0.0F, 1.0F},
+                  {"right", "Right", "", {16.0F, 8.0F}, 0.0F, 1.0F}};
+    view.skin.columns = 1;
+    view.skin.rows = 1;
+    view.skin.vertices.resize(4);
+    for (std::size_t index = 0; index < view.skin.vertices.size(); ++index) {
+        view.skin.vertices[index].count = 1;
+        view.skin.vertices[index].influences[0] =
+            hbn::asset::SpriteSkinWeightView{static_cast<std::uint16_t>(index % 2U), 1.0F};
+    }
+    hbn::SpriteRenderer renderer;
+    renderer.size = hbn::Vec2{1.0F, 1.0F};
+    const hbn::scene::SpriteGeometry geometry = hbn::scene::buildSpriteGeometry(view, renderer);
+
+    hbn::MeshCollision restCollision;
+    REQUIRE(hbn::scene::buildSpriteCollisionMesh(view, renderer, 7, restCollision));
+    REQUIRE(restCollision.vertices.size() == 4);
+
+    std::vector<hbn::Mat4> bind;
+    REQUIRE(hbn::scene::buildSpriteBoneBindMatrices(view, hbn::Mat4::identity(),
+                                                    geometry.targetSize, bind));
+    hbn::MeshCollision restPoseCollision;
+    REQUIRE(hbn::scene::buildSpriteSkinnedCollisionMesh(view, geometry, hbn::Mat4::identity(),
+                                                        false, false, bind, restCollision,
+                                                        restPoseCollision));
+    CHECK(restPoseCollision.indices == restCollision.indices);
+    REQUIRE(restPoseCollision.vertices.size() == restCollision.vertices.size());
+
+    hbn::Mat4 translatedWorld = hbn::Mat4::identity();
+    translatedWorld.values[12] = 4.0F;
+    translatedWorld.values[13] = -3.0F;
+    std::vector<hbn::Mat4> translatedBind;
+    REQUIRE(hbn::scene::buildSpriteBoneBindMatrices(view, translatedWorld, geometry.targetSize,
+                                                    translatedBind));
+    hbn::MeshCollision translatedCollision;
+    REQUIRE(hbn::scene::buildSpriteSkinnedCollisionMesh(view, geometry, translatedWorld, false,
+                                                        false, translatedBind, restCollision,
+                                                        translatedCollision));
+    REQUIRE(translatedCollision.vertices.size() == restPoseCollision.vertices.size());
+    for (std::size_t index = 0; index < translatedCollision.vertices.size(); ++index) {
+        CHECK(translatedCollision.vertices[index].x ==
+              doctest::Approx(restPoseCollision.vertices[index].x));
+        CHECK(translatedCollision.vertices[index].y ==
+              doctest::Approx(restPoseCollision.vertices[index].y));
+    }
+
+    hbn::SpriteRenderer flippedRenderer = renderer;
+    flippedRenderer.flipX = true;
+    const hbn::scene::SpriteGeometry flippedGeometry =
+        hbn::scene::buildSpriteGeometry(view, flippedRenderer);
+    hbn::MeshCollision flippedRest;
+    REQUIRE(hbn::scene::buildSpriteCollisionMesh(view, flippedRenderer, 7, flippedRest));
+    std::vector<hbn::Mat4> flippedBind;
+    REQUIRE(hbn::scene::buildSpriteBoneBindMatrices(view, hbn::Mat4::identity(),
+                                                    flippedGeometry.targetSize, flippedBind,
+                                                    nullptr, true, false));
+    hbn::MeshCollision flippedCollision;
+    REQUIRE(hbn::scene::buildSpriteSkinnedCollisionMesh(
+        view, flippedGeometry, hbn::Mat4::identity(), true, false, flippedBind, flippedRest,
+        flippedCollision));
+    REQUIRE(flippedCollision.vertices.size() == flippedRest.vertices.size());
+    for (std::size_t index = 0; index < flippedCollision.vertices.size(); ++index) {
+        CHECK(flippedCollision.vertices[index].x == doctest::Approx(flippedRest.vertices[index].x));
+        CHECK(flippedCollision.vertices[index].y == doctest::Approx(flippedRest.vertices[index].y));
+    }
+
+    std::vector<hbn::Mat4> posed = bind;
+    posed[1].values[12] += 0.25F;
+    hbn::MeshCollision skinnedCollision;
+    REQUIRE(hbn::scene::buildSpriteSkinnedCollisionMesh(view, geometry, hbn::Mat4::identity(),
+                                                        false, false, posed, restCollision,
+                                                        skinnedCollision));
+    float minimumX = 1.0e9F;
+    float maximumX = -1.0e9F;
+    for (const hbn::Vec3& vertex : skinnedCollision.vertices) {
+        minimumX = std::min(minimumX, vertex.x);
+        maximumX = std::max(maximumX, vertex.x);
+        CHECK(vertex.z == doctest::Approx(0.0F));
+    }
+    CHECK(minimumX == doctest::Approx(-0.5F));
+    CHECK(maximumX == doctest::Approx(0.75F));
+    CHECK(skinnedCollision.revision != restPoseCollision.revision);
+
+    hbn::asset::SpriteView staticView = view;
+    staticView.skin = {};
+    hbn::MeshCollision unused;
+    std::string error;
+    CHECK_FALSE(hbn::scene::buildSpriteSkinnedCollisionMesh(staticView, geometry,
+                                                            hbn::Mat4::identity(), false, false,
+                                                            posed, restCollision, unused, &error));
     CHECK_FALSE(error.empty());
 }
 
@@ -1521,6 +1648,245 @@ TEST_CASE("prefab round-trips sprite renderers") {
     CHECK(savedMask.frontRange == 4);
     CHECK(savedMask.backRange == 3);
     CHECK(savedMask.enabled);
+}
+
+TEST_CASE("scene round-trips planar light components") {
+    hbn::World world;
+    hbn::PlanarLight light;
+    light.shape = hbn::PlanarLightShape::Freeform;
+    light.color = hbn::Vec4{0.2f, 0.4f, 0.6f, 0.8f};
+    light.intensity = 2.5f;
+    light.falloffIntensity = 0.25f;
+    light.falloffDistance = 1.75f;
+    light.pointInnerRadius = 0.5f;
+    light.pointOuterRadius = 3.5f;
+    light.pointInnerAngle = 30.0f;
+    light.pointOuterAngle = 120.0f;
+    light.shapePath = {{-1.0f, 0.0f}, {0.0f, 2.0f}, {3.0f, 1.0f}};
+    light.cookie.bytes[0] = 0x44;
+    light.cookie.bytes[15] = 0xaa;
+    light.blendStyle = 2;
+    light.lightOrder = -4;
+    light.overlapOperation = hbn::PlanarLightOverlapOperation::AlphaBlend;
+    light.useNormalMap = true;
+    light.normalMapDistance = 4.5f;
+    light.shadowsEnabled = false;
+    light.shadowIntensity = 0.4f;
+    light.shadowSoftness = 0.2f;
+    light.shadowSoftnessFalloff = 0.6f;
+    light.volumetricEnabled = true;
+    light.volumeIntensity = 1.5f;
+    light.volumetricShadows = true;
+    light.shadowVolumeIntensity = 0.9f;
+    light.targetSortingLayers[0] = 7;
+    light.targetSortingLayers[1] = -3;
+    light.targetSortingLayerCount = 2;
+    light.lightLayerMask = 0x00ffU;
+    light.enabled = false;
+
+    hbn::PlanarShadowCaster caster;
+    caster.sprite.bytes[0] = 0x55;
+    caster.sprite.bytes[15] = 0xbb;
+    caster.shapePath = {{0.0f, 0.0f}, {2.0f, 0.0f}};
+    caster.alphaCutoff = 0.25f;
+    caster.castsShadows = false;
+    caster.selfShadows = true;
+    caster.targetSortingLayers[0] = 2;
+    caster.targetSortingLayers[1] = 9;
+    caster.targetSortingLayers[2] = 4;
+    caster.targetSortingLayerCount = 3;
+    caster.lightLayerMask = 0x0f0fU;
+    caster.enabled = false;
+
+    hbn::PlanarLightSettings settings;
+    settings.styles[0].enabled = false;
+    settings.styles[1].blendMode = hbn::PlanarLightBlendMode::Subtractive;
+    settings.styles[2].maskChannel = hbn::PlanarLightMaskChannel::G;
+    settings.styles[3].blendMode = hbn::PlanarLightBlendMode::Multiply;
+    settings.styles[3].maskChannel = hbn::PlanarLightMaskChannel::OneMinusA;
+
+    const auto createEntity = [&world](const char* name, const auto& component) {
+        return world.commands().create({}, [&world, name, &component](const entt::entity entity) {
+            world.registry().emplace<hbn::Name>(entity, hbn::Name{name});
+            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            world.registry().emplace<std::decay_t<decltype(component)>>(entity, component);
+        });
+    };
+    const hbn::PersistentId lightId = createEntity("Light", light);
+    const hbn::PersistentId casterId = createEntity("Caster", caster);
+    const hbn::PersistentId settingsId = createEntity("Settings", settings);
+    world.endFrame();
+
+    hbn::scene::SceneData saved;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(world, {}, saved, &error), error);
+    std::vector<std::byte> bytes;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(saved, bytes, &error), error);
+
+    hbn::scene::SceneData decoded;
+    REQUIRE_MESSAGE(hbn::scene::SceneLoader::decode(bytes, decoded, &error), error);
+    hbn::World target;
+    hbn::scene::SceneLoader loader;
+    REQUIRE_MESSAGE(loader.instantiate(decoded, target, &error), error);
+
+    const entt::entity loadedLight = target.lookup(lightId);
+    const entt::entity loadedCaster = target.lookup(casterId);
+    const entt::entity loadedSettings = target.lookup(settingsId);
+    REQUIRE_FALSE(isNull(loadedLight));
+    REQUIRE_FALSE(isNull(loadedCaster));
+    REQUIRE_FALSE(isNull(loadedSettings));
+    REQUIRE(target.registry().all_of<hbn::PlanarLight>(loadedLight));
+    REQUIRE(target.registry().all_of<hbn::PlanarShadowCaster>(loadedCaster));
+    REQUIRE(target.registry().all_of<hbn::PlanarLightSettings>(loadedSettings));
+
+    const hbn::PlanarLight& savedLight = target.registry().get<hbn::PlanarLight>(loadedLight);
+    CHECK(savedLight.shape == hbn::PlanarLightShape::Freeform);
+    CHECK(savedLight.color == light.color);
+    CHECK(savedLight.intensity == doctest::Approx(2.5f));
+    CHECK(savedLight.falloffIntensity == doctest::Approx(0.25f));
+    CHECK(savedLight.falloffDistance == doctest::Approx(1.75f));
+    CHECK(savedLight.pointInnerRadius == doctest::Approx(0.5f));
+    CHECK(savedLight.pointOuterRadius == doctest::Approx(3.5f));
+    CHECK(savedLight.pointInnerAngle == doctest::Approx(30.0f));
+    CHECK(savedLight.pointOuterAngle == doctest::Approx(120.0f));
+    REQUIRE(savedLight.shapePath.size() == 3);
+    CHECK(savedLight.shapePath[1] == (hbn::Vec2{0.0f, 2.0f}));
+    CHECK(savedLight.cookie.bytes[0] == 0x44);
+    CHECK(savedLight.cookie.bytes[15] == 0xaa);
+    CHECK(savedLight.blendStyle == 2);
+    CHECK(savedLight.lightOrder == -4);
+    CHECK(savedLight.overlapOperation == hbn::PlanarLightOverlapOperation::AlphaBlend);
+    CHECK(savedLight.useNormalMap);
+    CHECK(savedLight.normalMapDistance == doctest::Approx(4.5f));
+    CHECK_FALSE(savedLight.shadowsEnabled);
+    CHECK(savedLight.shadowIntensity == doctest::Approx(0.4f));
+    CHECK(savedLight.shadowSoftness == doctest::Approx(0.2f));
+    CHECK(savedLight.shadowSoftnessFalloff == doctest::Approx(0.6f));
+    CHECK(savedLight.volumetricEnabled);
+    CHECK(savedLight.volumeIntensity == doctest::Approx(1.5f));
+    CHECK(savedLight.volumetricShadows);
+    CHECK(savedLight.shadowVolumeIntensity == doctest::Approx(0.9f));
+    CHECK(savedLight.targetSortingLayerCount == 2);
+    CHECK(savedLight.targetSortingLayers[0] == 7);
+    CHECK(savedLight.targetSortingLayers[1] == -3);
+    CHECK(savedLight.lightLayerMask == 0x00ffU);
+    CHECK_FALSE(savedLight.enabled);
+
+    const hbn::PlanarShadowCaster& savedCaster =
+        target.registry().get<hbn::PlanarShadowCaster>(loadedCaster);
+    CHECK(savedCaster.sprite.bytes[0] == 0x55);
+    CHECK(savedCaster.sprite.bytes[15] == 0xbb);
+    REQUIRE(savedCaster.shapePath.size() == 2);
+    CHECK(savedCaster.shapePath[1] == (hbn::Vec2{2.0f, 0.0f}));
+    CHECK(savedCaster.alphaCutoff == doctest::Approx(0.25f));
+    CHECK_FALSE(savedCaster.castsShadows);
+    CHECK(savedCaster.selfShadows);
+    CHECK(savedCaster.targetSortingLayerCount == 3);
+    CHECK(savedCaster.targetSortingLayers[2] == 4);
+    CHECK(savedCaster.lightLayerMask == 0x0f0fU);
+    CHECK_FALSE(savedCaster.enabled);
+
+    const hbn::PlanarLightSettings& savedSettings =
+        target.registry().get<hbn::PlanarLightSettings>(loadedSettings);
+    CHECK_FALSE(savedSettings.styles[0].enabled);
+    CHECK(savedSettings.styles[1].blendMode == hbn::PlanarLightBlendMode::Subtractive);
+    CHECK(savedSettings.styles[2].maskChannel == hbn::PlanarLightMaskChannel::G);
+    CHECK(savedSettings.styles[3].blendMode == hbn::PlanarLightBlendMode::Multiply);
+    CHECK(savedSettings.styles[3].maskChannel == hbn::PlanarLightMaskChannel::OneMinusA);
+}
+
+TEST_CASE("prefab round-trips planar light components") {
+    hbn::World source;
+    hbn::PlanarLight light;
+    light.shape = hbn::PlanarLightShape::Freeform;
+    light.intensity = 3.0f;
+    light.shapePath = {{-1.0f, 0.0f}, {0.0f, 1.0f}};
+    light.cookie.bytes[0] = 0x44;
+    light.targetSortingLayers[0] = 5;
+    light.targetSortingLayerCount = 1;
+    hbn::PlanarShadowCaster caster;
+    caster.shapePath = {{0.0f, 0.0f}};
+    caster.alphaCutoff = 0.3f;
+    caster.targetSortingLayerCount = 1;
+    hbn::PlanarLightSettings settings;
+    settings.styles[1].enabled = false;
+    const hbn::PersistentId id = source.commands().create({}, [&](const entt::entity entity) {
+        source.registry().emplace<hbn::Name>(entity, hbn::Name{"PlanarRoot"});
+        source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        source.registry().emplace<hbn::PlanarLight>(entity, light);
+        source.registry().emplace<hbn::PlanarShadowCaster>(entity, caster);
+        source.registry().emplace<hbn::PlanarLightSettings>(entity, settings);
+    });
+    source.endFrame();
+
+    hbn::scene::SceneData document;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(source, {}, document, &error), error);
+    hbn::asset::AssetGuid guid;
+    guid.bytes[0] = 0x66;
+    hbn::scene::Prefab prefab;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::create(document, id, guid, prefab, &error), error);
+    std::vector<std::byte> bytes;
+    REQUIRE_MESSAGE(prefab.encode(bytes, &error), error);
+
+    hbn::scene::Prefab loaded;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::decode(bytes, loaded, &error), error);
+    hbn::World target;
+    REQUIRE_MESSAGE(loaded.instantiate(target, {}, {}, &error), error);
+
+    const auto lights = target.registry().view<const hbn::PlanarLight>();
+    REQUIRE(lights.size() == 1);
+    const hbn::PlanarLight& savedLight = target.registry().get<hbn::PlanarLight>(lights.front());
+    CHECK(savedLight.shape == hbn::PlanarLightShape::Freeform);
+    CHECK(savedLight.intensity == doctest::Approx(3.0f));
+    REQUIRE(savedLight.shapePath.size() == 2);
+    CHECK(savedLight.cookie.bytes[0] == 0x44);
+    CHECK(savedLight.targetSortingLayerCount == 1);
+    CHECK(savedLight.targetSortingLayers[0] == 5);
+
+    const auto casters = target.registry().view<const hbn::PlanarShadowCaster>();
+    REQUIRE(casters.size() == 1);
+    const hbn::PlanarShadowCaster& savedCaster =
+        target.registry().get<hbn::PlanarShadowCaster>(casters.front());
+    REQUIRE(savedCaster.shapePath.size() == 1);
+    CHECK(savedCaster.alphaCutoff == doctest::Approx(0.3f));
+
+    const auto savedSettings = target.registry().view<const hbn::PlanarLightSettings>();
+    REQUIRE(savedSettings.size() == 1);
+    CHECK_FALSE(
+        target.registry().get<hbn::PlanarLightSettings>(savedSettings.front()).styles[1].enabled);
+}
+
+TEST_CASE("scene writer rejects planar component limits") {
+    {
+        hbn::World world;
+        world.commands().create({}, [&world](const entt::entity entity) {
+            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            hbn::PlanarLight light;
+            light.shapePath.assign(hbn::kMaxPlanarShapePoints + 1, hbn::Vec2{});
+            world.registry().emplace<hbn::PlanarLight>(entity, light);
+        });
+        world.endFrame();
+        hbn::scene::SceneData saved;
+        std::string error;
+        CHECK_FALSE(hbn::scene::SceneWriter::write(world, {}, saved, &error));
+        CHECK(error.find("shape path") != std::string::npos);
+    }
+    {
+        hbn::World world;
+        world.commands().create({}, [&world](const entt::entity entity) {
+            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            hbn::PlanarShadowCaster caster;
+            caster.targetSortingLayerCount =
+                static_cast<std::uint8_t>(hbn::kMaxPlanarTargetSortingLayers + 1);
+            world.registry().emplace<hbn::PlanarShadowCaster>(entity, caster);
+        });
+        world.endFrame();
+        hbn::scene::SceneData saved;
+        std::string error;
+        CHECK_FALSE(hbn::scene::SceneWriter::write(world, {}, saved, &error));
+        CHECK(error.find("target sorting layer") != std::string::npos);
+    }
 }
 
 TEST_CASE("scene save preserves prefab sources") {
@@ -2263,6 +2629,382 @@ TEST_CASE("scene and prefab round-trip animation blend trees") {
     REQUIRE(deferredLODs.size() == 1);
 }
 
+TEST_CASE("scene and prefab round-trip material property blocks") {
+    hbn::World source;
+    const hbn::PersistentId root =
+        source.commands().create({}, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Root"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    const hbn::PersistentId character =
+        source.commands().create(root, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Character"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            hbn::MaterialPropertyBlock block;
+            block.properties.push_back(
+                hbn::MaterialPropertyValue{"_BaseColor", {0.8F, 0.2F, 0.1F, 1.0F}, 4});
+            block.properties.push_back(
+                hbn::MaterialPropertyValue{"_EmissiveColor", {2.0F, 0.5F, 0.25F, 0.0F}, 3});
+            block.properties.push_back(
+                hbn::MaterialPropertyValue{"_Metallic", {0.75F, 0.0F, 0.0F, 0.0F}, 1});
+            block.properties.push_back(
+                hbn::MaterialPropertyValue{"_Smoothness", {0.35F, 0.0F, 0.0F, 0.0F}, 1});
+            source.registry().emplace<hbn::MaterialPropertyBlock>(entity, std::move(block));
+        });
+    source.endFrame();
+
+    hbn::scene::SceneData document;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(source, {}, document, &error), error);
+    REQUIRE(document.materialPropertyBlocks().size() == 1);
+    const hbn::scene::SceneMaterialPropertyBlockRecord& saved =
+        document.materialPropertyBlocks().front();
+    CHECK(saved.entity == character);
+    REQUIRE(saved.block.properties.size() == 4);
+    CHECK(saved.block.properties[0].name == "_BaseColor");
+    CHECK(saved.block.properties[0].components == 4);
+    CHECK(saved.block.properties[0].value[3] == doctest::Approx(1.0F));
+    CHECK(saved.block.properties[1].name == "_EmissiveColor");
+    CHECK(saved.block.properties[1].components == 3);
+    CHECK(saved.block.properties[1].value[0] == doctest::Approx(2.0F));
+    CHECK(saved.block.properties[2].name == "_Metallic");
+    CHECK(saved.block.properties[2].components == 1);
+    CHECK(saved.block.properties[2].value[0] == doctest::Approx(0.75F));
+    CHECK(saved.block.properties[3].name == "_Smoothness");
+    CHECK(saved.block.properties[3].value[0] == doctest::Approx(0.35F));
+
+    std::vector<std::byte> bytes;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(document, bytes, &error), error);
+    hbn::scene::SceneData decoded;
+    REQUIRE_MESSAGE(hbn::scene::SceneLoader::decode(bytes, decoded, &error), error);
+    REQUIRE(decoded.materialPropertyBlocks().size() == 1);
+    const hbn::scene::SceneMaterialPropertyBlockRecord& decodedBlock =
+        decoded.materialPropertyBlocks().front();
+    CHECK(decodedBlock.entity == character);
+    REQUIRE(decodedBlock.block.properties.size() == 4);
+    CHECK(decodedBlock.block.properties[0].name == "_BaseColor");
+    CHECK(decodedBlock.block.properties[0].components == 4);
+    CHECK(decodedBlock.block.properties[0].value[0] == doctest::Approx(0.8F));
+    CHECK(decodedBlock.block.properties[1].name == "_EmissiveColor");
+    CHECK(decodedBlock.block.properties[1].value[1] == doctest::Approx(0.5F));
+    CHECK(decodedBlock.block.properties[2].name == "_Metallic");
+    CHECK(decodedBlock.block.properties[2].value[0] == doctest::Approx(0.75F));
+    CHECK(decodedBlock.block.properties[3].name == "_Smoothness");
+    CHECK(decodedBlock.block.properties[3].value[0] == doctest::Approx(0.35F));
+
+    hbn::World target;
+    hbn::scene::SceneLoader loader;
+    REQUIRE_MESSAGE(loader.instantiate(decoded, target, &error), error);
+    const entt::entity targetCharacter = target.lookup(character);
+    REQUIRE_FALSE(isNull(targetCharacter));
+    const auto* loadedBlock =
+        target.registry().try_get<hbn::MaterialPropertyBlock>(targetCharacter);
+    REQUIRE(loadedBlock != nullptr);
+    REQUIRE(loadedBlock->properties.size() == 4);
+    CHECK(loadedBlock->properties[0].name == "_BaseColor");
+    CHECK(loadedBlock->properties[1].value[0] == doctest::Approx(2.0F));
+    CHECK(loadedBlock->properties[2].value[0] == doctest::Approx(0.75F));
+    CHECK(loadedBlock->properties[3].value[0] == doctest::Approx(0.35F));
+
+    hbn::World deferredTarget;
+    REQUIRE_MESSAGE(
+        loader.instantiateDeferred(decoded, deferredTarget, deferredTarget.commands(), &error),
+        error);
+    deferredTarget.endFrame();
+    const entt::entity deferredCharacter = deferredTarget.lookup(character);
+    REQUIRE_FALSE(isNull(deferredCharacter));
+    const auto* deferredBlock =
+        deferredTarget.registry().try_get<hbn::MaterialPropertyBlock>(deferredCharacter);
+    REQUIRE(deferredBlock != nullptr);
+    REQUIRE(deferredBlock->properties.size() == 4);
+    CHECK(deferredBlock->properties[1].components == 3);
+    CHECK(deferredBlock->properties[2].value[0] == doctest::Approx(0.75F));
+
+    hbn::scene::Prefab prefab;
+    hbn::asset::AssetGuid prefabGuid;
+    prefabGuid.bytes[0] = 0x44;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::create(document, root, prefabGuid, prefab, &error), error);
+    std::vector<std::byte> prefabBytes;
+    REQUIRE_MESSAGE(prefab.encode(prefabBytes, &error), error);
+    hbn::scene::Prefab loadedPrefab;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::decode(prefabBytes, loadedPrefab, &error), error);
+    REQUIRE(loadedPrefab.world() != nullptr);
+    const entt::entity prefabCharacter = loadedPrefab.world()->lookup(character);
+    REQUIRE_FALSE(isNull(prefabCharacter));
+    const auto* prefabBlock =
+        loadedPrefab.world()->registry().try_get<hbn::MaterialPropertyBlock>(prefabCharacter);
+    REQUIRE(prefabBlock != nullptr);
+    REQUIRE(prefabBlock->properties.size() == 4);
+    CHECK(prefabBlock->properties[0].value[2] == doctest::Approx(0.1F));
+    CHECK(prefabBlock->properties[3].value[0] == doctest::Approx(0.35F));
+
+    hbn::World prefabInstance;
+    REQUIRE_MESSAGE(loadedPrefab.instantiate(prefabInstance, {}, {}, &error), error);
+    prefabInstance.endFrame();
+    const auto prefabBlocks = prefabInstance.registry().view<const hbn::MaterialPropertyBlock>();
+    REQUIRE(prefabBlocks.size() == 1);
+    const hbn::MaterialPropertyBlock& instanceBlock =
+        prefabInstance.registry().get<hbn::MaterialPropertyBlock>(prefabBlocks.front());
+    REQUIRE(instanceBlock.properties.size() == 4);
+    CHECK(instanceBlock.properties[0].name == "_BaseColor");
+    CHECK(instanceBlock.properties[2].value[0] == doctest::Approx(0.75F));
+
+    hbn::World deferredInstance;
+    REQUIRE_MESSAGE(loadedPrefab.instantiateDeferred(deferredInstance, deferredInstance.commands(),
+                                                     {}, {}, &error),
+                    error);
+    deferredInstance.endFrame();
+    const auto deferredBlocks =
+        deferredInstance.registry().view<const hbn::MaterialPropertyBlock>();
+    REQUIRE(deferredBlocks.size() == 1);
+    const hbn::MaterialPropertyBlock& deferredInstanceBlock =
+        deferredInstance.registry().get<hbn::MaterialPropertyBlock>(deferredBlocks.front());
+    REQUIRE(deferredInstanceBlock.properties.size() == 4);
+    CHECK(deferredInstanceBlock.properties[1].value[0] == doctest::Approx(2.0F));
+}
+TEST_CASE("scene and prefab round-trip animation graphs and controllers") {
+    hbn::World source;
+    const hbn::PersistentId root =
+        source.commands().create({}, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Root"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    const hbn::PersistentId animated =
+        source.commands().create(root, [&source, root](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Animated"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            graph.parameters = {
+                hbn::AnimationParameter{"speed", hbn::AnimationParameterType::Float, 1.5F, false},
+                hbn::AnimationParameter{"grounded", hbn::AnimationParameterType::Bool, 0.0F, true},
+                hbn::AnimationParameter{"jump", hbn::AnimationParameterType::Trigger, 0.0F, false},
+            };
+            hbn::AnimationGraphLayer base;
+            base.name = "Base";
+            base.weight = 0.75F;
+            base.targetWeight = 1.0F;
+            base.fadeSpeed = 2.0F;
+            base.boneMask = {1.0F, 0.25F};
+            hbn::AnimationGraphState locomotion;
+            locomotion.name = "locomotion";
+            locomotion.useBlendTree = true;
+            locomotion.blendMode = hbn::AnimationBlendMode::Directional2D;
+            locomotion.blendParameterX = 0;
+            locomotion.blendParameterY = 1;
+            locomotion.synchronizePhase = false;
+            locomotion.samples = {{0, 0.0F, 0.0F}, {1, 1.0F, 0.5F}};
+            locomotion.speed = 1.25F;
+            locomotion.loop = false;
+            base.states.push_back(locomotion);
+            hbn::AnimationGraphTransition transition;
+            transition.fromState = 0;
+            transition.toState = -1;
+            transition.trigger = hbn::AnimationStateTrigger::Marker;
+            transition.marker = 0x1234;
+            transition.hasExitTime = true;
+            transition.exitTime = 0.5F;
+            transition.synchronizePhase = true;
+            transition.fadeDuration = 0.3F;
+            transition.fadeMode = hbn::AnimationFadeMode::NormalizedDuration;
+            transition.conditions = {
+                hbn::AnimationTransitionCondition{0, hbn::AnimationConditionOp::Greater, 2.0F},
+                hbn::AnimationTransitionCondition{2, hbn::AnimationConditionOp::Trigger, 0.0F},
+            };
+            base.transitions.push_back(transition);
+            base.defaultState = 0;
+            base.currentState = 7;
+            base.time = 3.5F;
+            graph.layers.push_back(std::move(base));
+
+            hbn::AnimationGraphLayer upper;
+            upper.name = "Upper";
+            upper.additive = true;
+            upper.weight = 0.5F;
+            hbn::AnimationGraphState wave;
+            wave.name = "wave";
+            wave.clipIndex = 3;
+            wave.loop = false;
+            upper.states.push_back(std::move(wave));
+            upper.defaultState = 0;
+            graph.layers.push_back(std::move(upper));
+            graph.parameterValues = {9.0F, 1.0F, 0.0F};
+            graph.parameterFlags = {1, 1, 1};
+            source.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+
+            hbn::AnimatorController controller;
+            controller.controller.bytes[0] = 0x51;
+            controller.controller.bytes[15] = 0xa7;
+            controller.enabled = false;
+            source.registry().emplace<hbn::AnimatorController>(entity, controller);
+
+            hbn::TimelinePlayerConfig timeline;
+            timeline.asset.bytes[0] = 0x61;
+            timeline.loop = true;
+            timeline.speed = 0.5F;
+            timeline.startTime = 1.25;
+            timeline.bindings = {root};
+            source.registry().emplace<hbn::TimelinePlayerConfig>(entity, timeline);
+        });
+    source.endFrame();
+
+    hbn::scene::SceneData document;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(source, {}, document, &error), error);
+    REQUIRE(document.animationGraphs().size() == 1);
+    CHECK(document.animationGraphs().front().entity == animated);
+    REQUIRE(document.animatorControllers().size() == 1);
+    CHECK(document.animatorControllers().front().entity == animated);
+    REQUIRE(document.timelinePlayerConfigs().size() == 1);
+    CHECK(document.timelinePlayerConfigs().front().entity == animated);
+
+    std::vector<std::byte> metadata;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::encodeMetadata(document, metadata, &error), error);
+    hbn::scene::SceneData metadataOnly;
+    REQUIRE_MESSAGE(hbn::scene::SceneLoader::applyMetadata(metadata, metadataOnly, &error), error);
+    REQUIRE(metadataOnly.animationGraphs().size() == 1);
+
+    std::vector<std::byte> bytes;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(document, bytes, &error), error);
+    hbn::scene::SceneData decoded;
+    REQUIRE_MESSAGE(hbn::scene::SceneLoader::decode(bytes, decoded, &error), error);
+    REQUIRE(decoded.animationGraphs().size() == 1);
+    const hbn::AnimationGraph& decodedGraph = decoded.animationGraphs().front().graph;
+    CHECK(decoded.animationGraphs().front().entity == animated);
+    CHECK(decodedGraph.enabled);
+    CHECK(decodedGraph.parameterValues.empty());
+    CHECK(decodedGraph.parameterFlags.empty());
+    REQUIRE(decodedGraph.parameters.size() == 3);
+    CHECK(decodedGraph.parameters[0].name == "speed");
+    CHECK(decodedGraph.parameters[0].type == hbn::AnimationParameterType::Float);
+    CHECK(decodedGraph.parameters[0].defaultValue == doctest::Approx(1.5F));
+    CHECK(decodedGraph.parameters[1].type == hbn::AnimationParameterType::Bool);
+    CHECK(decodedGraph.parameters[1].defaultBool);
+    CHECK(decodedGraph.parameters[2].type == hbn::AnimationParameterType::Trigger);
+    REQUIRE(decodedGraph.layers.size() == 2);
+    const hbn::AnimationGraphLayer& decodedBase = decodedGraph.layers[0];
+    CHECK(decodedBase.name == "Base");
+    CHECK_FALSE(decodedBase.additive);
+    CHECK(decodedBase.weight == doctest::Approx(0.75F));
+    CHECK(decodedBase.targetWeight == doctest::Approx(1.0F));
+    CHECK(decodedBase.fadeSpeed == doctest::Approx(2.0F));
+    REQUIRE(decodedBase.boneMask.size() == 2);
+    CHECK(decodedBase.boneMask[0] == doctest::Approx(1.0F));
+    CHECK(decodedBase.boneMask[1] == doctest::Approx(0.25F));
+    REQUIRE(decodedBase.states.size() == 1);
+    const hbn::AnimationGraphState& decodedState = decodedBase.states[0];
+    CHECK(decodedState.name == "locomotion");
+    CHECK(decodedState.useBlendTree);
+    CHECK(decodedState.blendMode == hbn::AnimationBlendMode::Directional2D);
+    CHECK(decodedState.blendParameterX == 0);
+    CHECK(decodedState.blendParameterY == 1);
+    CHECK_FALSE(decodedState.synchronizePhase);
+    CHECK(decodedState.speed == doctest::Approx(1.25F));
+    CHECK_FALSE(decodedState.loop);
+    REQUIRE(decodedState.samples.size() == 2);
+    CHECK(decodedState.samples[1].clipIndex == 1);
+    CHECK(decodedState.samples[1].x == doctest::Approx(1.0F));
+    CHECK(decodedState.samples[1].y == doctest::Approx(0.5F));
+    REQUIRE(decodedBase.transitions.size() == 1);
+    const hbn::AnimationGraphTransition& decodedTransition = decodedBase.transitions[0];
+    CHECK(decodedTransition.fromState == 0);
+    CHECK(decodedTransition.toState == -1);
+    CHECK(decodedTransition.trigger == hbn::AnimationStateTrigger::Marker);
+    CHECK(decodedTransition.marker == 0x1234);
+    CHECK(decodedTransition.hasExitTime);
+    CHECK(decodedTransition.exitTime == doctest::Approx(0.5F));
+    CHECK(decodedTransition.synchronizePhase);
+    CHECK(decodedTransition.fadeDuration == doctest::Approx(0.3F));
+    CHECK(decodedTransition.fadeMode == hbn::AnimationFadeMode::NormalizedDuration);
+    REQUIRE(decodedTransition.conditions.size() == 2);
+    CHECK(decodedTransition.conditions[0].parameter == 0);
+    CHECK(decodedTransition.conditions[0].op == hbn::AnimationConditionOp::Greater);
+    CHECK(decodedTransition.conditions[0].threshold == doctest::Approx(2.0F));
+    CHECK(decodedTransition.conditions[1].op == hbn::AnimationConditionOp::Trigger);
+    CHECK(decodedBase.defaultState == 0);
+    CHECK(decodedBase.currentState == 0);
+    CHECK(decodedBase.time == 0.0F);
+    const hbn::AnimationGraphLayer& decodedUpper = decodedGraph.layers[1];
+    CHECK(decodedUpper.name == "Upper");
+    CHECK(decodedUpper.additive);
+    CHECK(decodedUpper.weight == doctest::Approx(0.5F));
+    REQUIRE(decodedUpper.states.size() == 1);
+    CHECK(decodedUpper.states[0].clipIndex == 3);
+
+    REQUIRE(decoded.animatorControllers().size() == 1);
+    const hbn::AnimatorController& decodedController =
+        decoded.animatorControllers().front().controller;
+    CHECK(decodedController.controller ==
+          document.animatorControllers().front().controller.controller);
+    CHECK_FALSE(decodedController.enabled);
+    REQUIRE(decoded.timelinePlayerConfigs().size() == 1);
+    const hbn::TimelinePlayerConfig& decodedTimeline =
+        decoded.timelinePlayerConfigs().front().config;
+    CHECK(decodedTimeline.asset == document.timelinePlayerConfigs().front().config.asset);
+    CHECK(decodedTimeline.loop);
+    CHECK(decodedTimeline.speed == doctest::Approx(0.5F));
+    CHECK(decodedTimeline.startTime == doctest::Approx(1.25));
+    REQUIRE(decodedTimeline.bindings.size() == 1);
+    CHECK(decodedTimeline.bindings[0] == root);
+
+    hbn::World target;
+    hbn::scene::SceneLoader loader;
+    REQUIRE_MESSAGE(loader.instantiate(decoded, target, &error), error);
+    const entt::entity targetAnimated = target.lookup(animated);
+    REQUIRE_FALSE(isNull(targetAnimated));
+    const auto* loadedGraph = target.registry().try_get<hbn::AnimationGraph>(targetAnimated);
+    REQUIRE(loadedGraph != nullptr);
+    CHECK(loadedGraph->layers.size() == 2);
+    CHECK(loadedGraph->layers[1].states[0].clipIndex == 3);
+    const auto* loadedController =
+        target.registry().try_get<hbn::AnimatorController>(targetAnimated);
+    REQUIRE(loadedController != nullptr);
+    CHECK_FALSE(loadedController->enabled);
+    const auto* loadedTimeline =
+        target.registry().try_get<hbn::TimelinePlayerConfig>(targetAnimated);
+    REQUIRE(loadedTimeline != nullptr);
+    CHECK(loadedTimeline->loop);
+    CHECK(loadedTimeline->bindings.size() == 1);
+
+    hbn::World deferredTarget;
+    REQUIRE_MESSAGE(
+        loader.instantiateDeferred(decoded, deferredTarget, deferredTarget.commands(), &error),
+        error);
+    deferredTarget.endFrame();
+    const entt::entity deferredAnimated = deferredTarget.lookup(animated);
+    REQUIRE_FALSE(isNull(deferredAnimated));
+    REQUIRE(deferredTarget.registry().try_get<hbn::AnimationGraph>(deferredAnimated) != nullptr);
+    REQUIRE(deferredTarget.registry().try_get<hbn::AnimatorController>(deferredAnimated) !=
+            nullptr);
+    REQUIRE(deferredTarget.registry().try_get<hbn::TimelinePlayerConfig>(deferredAnimated) !=
+            nullptr);
+
+    hbn::scene::Prefab prefab;
+    hbn::asset::AssetGuid prefabGuid;
+    prefabGuid.bytes[0] = 0x52;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::create(document, root, prefabGuid, prefab, &error), error);
+    std::vector<std::byte> prefabBytes;
+    REQUIRE_MESSAGE(prefab.encode(prefabBytes, &error), error);
+    hbn::scene::Prefab loadedPrefab;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::decode(prefabBytes, loadedPrefab, &error), error);
+    REQUIRE(loadedPrefab.world() != nullptr);
+    const entt::entity prefabAnimated = loadedPrefab.world()->lookup(animated);
+    REQUIRE_FALSE(isNull(prefabAnimated));
+    const auto* prefabGraph =
+        loadedPrefab.world()->registry().try_get<hbn::AnimationGraph>(prefabAnimated);
+    REQUIRE(prefabGraph != nullptr);
+    CHECK(prefabGraph->layers[1].name == "Upper");
+    CHECK(prefabGraph->layers[0].transitions.size() == 1);
+    REQUIRE(loadedPrefab.world()->registry().try_get<hbn::AnimatorController>(prefabAnimated) !=
+            nullptr);
+    const auto* prefabTimeline =
+        loadedPrefab.world()->registry().try_get<hbn::TimelinePlayerConfig>(prefabAnimated);
+    REQUIRE(prefabTimeline != nullptr);
+    CHECK(prefabTimeline->loop);
+    CHECK(prefabTimeline->bindings.size() == 1);
+}
+
 TEST_CASE("scene and prefab round-trip video players") {
     hbn::World source;
     const hbn::PersistentId root =
@@ -2381,6 +3123,98 @@ TEST_CASE("scene and prefab round-trip video players") {
     REQUIRE(instancePlayer != nullptr);
     CHECK(instancePlayer->assetPath == "video/intro.webm");
     CHECK(instancePlayer->playbackSpeed == doctest::Approx(1.25F));
+}
+
+TEST_CASE("scene and prefab round-trip timeline player configs") {
+    hbn::World source;
+    const hbn::PersistentId root =
+        source.commands().create({}, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Root"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    const hbn::PersistentId target =
+        source.commands().create(root, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Target"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    const hbn::PersistentId player =
+        source.commands().create(root, [&source, target](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Timeline"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            hbn::TimelinePlayerConfig config;
+            config.asset.bytes[0] = 0x11;
+            config.asset.bytes[15] = 0x22;
+            config.loop = true;
+            config.speed = 0.5F;
+            config.startTime = 1.25;
+            config.bindings = {target, hbn::PersistentId::invalid()};
+            source.registry().emplace<hbn::TimelinePlayerConfig>(entity, std::move(config));
+        });
+    source.endFrame();
+
+    hbn::scene::SceneData document;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(source, {}, document, &error), error);
+    REQUIRE(document.timelinePlayerConfigs().size() == 1);
+    CHECK(document.timelinePlayerConfigs().front().entity == player);
+
+    std::vector<std::byte> bytes;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(document, bytes, &error), error);
+    hbn::scene::SceneData decoded;
+    REQUIRE_MESSAGE(hbn::scene::SceneLoader::decode(bytes, decoded, &error), error);
+    REQUIRE(decoded.timelinePlayerConfigs().size() == 1);
+    const hbn::TimelinePlayerConfig& decodedConfig = decoded.timelinePlayerConfigs().front().config;
+    CHECK(decodedConfig.asset.bytes[0] == 0x11);
+    CHECK(decodedConfig.asset.bytes[15] == 0x22);
+    CHECK(decodedConfig.loop);
+    CHECK(decodedConfig.speed == doctest::Approx(0.5F));
+    CHECK(decodedConfig.startTime == doctest::Approx(1.25));
+    REQUIRE(decodedConfig.bindings.size() == 2);
+    CHECK(decodedConfig.bindings[0] == target);
+    CHECK_FALSE(decodedConfig.bindings[1].valid());
+
+    hbn::World loaded;
+    hbn::scene::SceneLoader loader;
+    REQUIRE_MESSAGE(loader.instantiate(decoded, loaded, &error), error);
+    const entt::entity loadedPlayer = loaded.lookup(player);
+    REQUIRE_FALSE(isNull(loadedPlayer));
+    const auto* loadedConfig = loaded.registry().try_get<hbn::TimelinePlayerConfig>(loadedPlayer);
+    REQUIRE(loadedConfig != nullptr);
+    CHECK(loadedConfig->bindings == decodedConfig.bindings);
+
+    hbn::World deferred;
+    REQUIRE_MESSAGE(loader.instantiateDeferred(decoded, deferred, deferred.commands(), &error),
+                    error);
+    deferred.endFrame();
+    const entt::entity deferredPlayer = deferred.lookup(player);
+    REQUIRE_FALSE(isNull(deferredPlayer));
+    const auto* deferredConfig =
+        deferred.registry().try_get<hbn::TimelinePlayerConfig>(deferredPlayer);
+    REQUIRE(deferredConfig != nullptr);
+    CHECK(deferredConfig->speed == doctest::Approx(0.5F));
+
+    hbn::scene::Prefab prefab;
+    hbn::asset::AssetGuid prefabGuid;
+    prefabGuid.bytes[0] = 0x33;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::create(document, root, prefabGuid, prefab, &error), error);
+    std::vector<std::byte> prefabBytes;
+    REQUIRE_MESSAGE(prefab.encode(prefabBytes, &error), error);
+    hbn::scene::Prefab loadedPrefab;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::decode(prefabBytes, loadedPrefab, &error), error);
+    hbn::World instance;
+    hbn::PersistentId instanceRoot;
+    REQUIRE_MESSAGE(loadedPrefab.instantiate(instance, {}, {}, &error, nullptr, &instanceRoot),
+                    error);
+    const entt::entity instancePlayer = instance.lookup(player);
+    REQUIRE_FALSE(isNull(instancePlayer));
+    const auto* instanceConfig =
+        instance.registry().try_get<hbn::TimelinePlayerConfig>(instancePlayer);
+    REQUIRE(instanceConfig != nullptr);
+    REQUIRE(instanceConfig->bindings.size() == 2);
+    const entt::entity instanceTarget = instance.lookup(target);
+    REQUIRE_FALSE(isNull(instanceTarget));
+    CHECK(instanceConfig->bindings[0] == instance.persistentId(instanceTarget));
+    CHECK_FALSE(instanceConfig->bindings[1].valid());
 }
 
 TEST_CASE("scene and prefab round-trip vfx emitters") {
@@ -2671,4 +3505,153 @@ TEST_CASE("vfx particle integration matches serial execution with jobs") {
     if (previousInitialized) {
         REQUIRE(hbn::jobs::initialize(hbn::jobs::Config{previousWorkers}, &error));
     }
+}
+
+TEST_CASE("humanoid avatar asset parses mappings and rejects malformed documents") {
+    hbn::animation::HumanoidAvatarDesc avatar;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::parseHumanoidAvatar(
+                        R"({
+                            "version": 1,
+                            "skeleton": "guid:00112233445566778899aabbccddeeff",
+                            "hipsHeight": 1.25,
+                            "bones": [
+                                {"role": "Hips", "bone": "Hips"},
+                                {"role": "Spine", "bone": "Spine"}
+                            ]
+                        })",
+                        avatar, &error),
+                    error);
+    CHECK(avatar.version == 1);
+    CHECK(avatar.skeleton == "guid:00112233445566778899aabbccddeeff");
+    CHECK(avatar.hipsHeight == doctest::Approx(1.25f));
+    REQUIRE(avatar.bones.size() == 2);
+    CHECK(avatar.bones[0].role == "Hips");
+    CHECK(avatar.bones[1].bone == "Spine");
+
+    CHECK_FALSE(hbn::scene::parseHumanoidAvatar(R"({"version": 2})", avatar, &error));
+    CHECK(error.find("version") != std::string::npos);
+    CHECK_FALSE(hbn::scene::parseHumanoidAvatar(R"({"version": 1, "bones": [{"role": "Hips"}]})",
+                                                avatar, &error));
+    CHECK(error.find("bone") != std::string::npos);
+}
+
+TEST_CASE("scene and prefab round-trip destructibles") {
+    hbn::World source;
+    const hbn::PersistentId root =
+        source.commands().create({}, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Root"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    const hbn::PersistentId character =
+        source.commands().create(root, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Character"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    const hbn::PersistentId partA =
+        source.commands().create(character, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Sword"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    const hbn::PersistentId partB =
+        source.commands().create(character, [&source](const entt::entity entity) {
+            source.registry().emplace<hbn::Name>(entity, hbn::Name{"Shield"});
+            source.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        });
+    source.endFrame();
+
+    hbn::Destructible destructible;
+    destructible.kind = hbn::DestructionKind::Character;
+    destructible.fracture.bytes[0] = 0x42;
+    destructible.health = 25.0F;
+    destructible.impactThreshold = 3.0F;
+    destructible.debrisLifetime = 2.0F;
+    destructible.maxChunks = 8;
+    destructible.detachableParts = {partA, partB};
+    destructible.enabled = false;
+    source.registry().emplace<hbn::Destructible>(source.lookup(character), destructible);
+
+    hbn::scene::SceneData document;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::write(source, {}, document, &error), error);
+    REQUIRE(document.destructibles().size() == 1);
+    const hbn::scene::SceneDestructibleRecord& saved = document.destructibles().front();
+    CHECK(saved.entity == character);
+    CHECK(saved.destructible.kind == hbn::DestructionKind::Character);
+    CHECK(saved.destructible.fracture == destructible.fracture);
+    CHECK(saved.destructible.health == doctest::Approx(25.0F));
+    CHECK(saved.destructible.impactThreshold == doctest::Approx(3.0F));
+    CHECK(saved.destructible.debrisLifetime == doctest::Approx(2.0F));
+    CHECK(saved.destructible.maxChunks == 8U);
+    REQUIRE(saved.destructible.detachableParts.size() == 2);
+    CHECK(saved.destructible.detachableParts[0] == partA);
+    CHECK(saved.destructible.detachableParts[1] == partB);
+    CHECK_FALSE(saved.destructible.enabled);
+
+    std::vector<std::byte> metadata;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::encodeMetadata(document, metadata, &error), error);
+    hbn::scene::SceneData metadataOnly;
+    REQUIRE_MESSAGE(hbn::scene::SceneLoader::applyMetadata(metadata, metadataOnly, &error), error);
+    REQUIRE(metadataOnly.destructibles().size() == 1);
+    CHECK(metadataOnly.destructibles().front().destructible.maxChunks == 8U);
+
+    std::vector<std::byte> bytes;
+    REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(document, bytes, &error), error);
+    hbn::scene::SceneData decoded;
+    REQUIRE_MESSAGE(hbn::scene::SceneLoader::decode(bytes, decoded, &error), error);
+    REQUIRE(decoded.destructibles().size() == 1);
+    const hbn::Destructible& decodedDestructible = decoded.destructibles().front().destructible;
+    CHECK(decodedDestructible.kind == hbn::DestructionKind::Character);
+    CHECK(decodedDestructible.health == doctest::Approx(25.0F));
+    CHECK(decodedDestructible.maxChunks == 8U);
+    CHECK(decodedDestructible.detachableParts.size() == 2);
+    CHECK_FALSE(decodedDestructible.enabled);
+
+    hbn::World target;
+    hbn::scene::SceneLoader loader;
+    REQUIRE_MESSAGE(loader.instantiate(decoded, target, &error), error);
+    const entt::entity targetCharacter = target.lookup(character);
+    REQUIRE_FALSE(isNull(targetCharacter));
+    const auto* loaded = target.registry().try_get<hbn::Destructible>(targetCharacter);
+    REQUIRE(loaded != nullptr);
+    REQUIRE(loaded->detachableParts.size() == 2);
+    CHECK_FALSE(isNull(target.lookup(loaded->detachableParts[0])));
+    CHECK_FALSE(isNull(target.lookup(loaded->detachableParts[1])));
+    CHECK_FALSE(target.registry().any_of<hbn::DestructibleState>(targetCharacter));
+
+    hbn::World deferredTarget;
+    REQUIRE_MESSAGE(
+        loader.instantiateDeferred(decoded, deferredTarget, deferredTarget.commands(), &error),
+        error);
+    deferredTarget.endFrame();
+    const entt::entity deferredCharacter = deferredTarget.lookup(character);
+    REQUIRE_FALSE(isNull(deferredCharacter));
+    const auto* deferred = deferredTarget.registry().try_get<hbn::Destructible>(deferredCharacter);
+    REQUIRE(deferred != nullptr);
+    REQUIRE(deferred->detachableParts.size() == 2);
+    CHECK_FALSE(isNull(deferredTarget.lookup(deferred->detachableParts[0])));
+
+    hbn::scene::Prefab prefab;
+    hbn::asset::AssetGuid prefabGuid;
+    prefabGuid.bytes[0] = 0x53;
+    REQUIRE_MESSAGE(hbn::scene::Prefab::create(document, root, prefabGuid, prefab, &error), error);
+    REQUIRE(prefab.world() != nullptr);
+    const entt::entity prefabCharacter = prefab.world()->lookup(character);
+    REQUIRE_FALSE(isNull(prefabCharacter));
+    const auto* prefabDestructible =
+        prefab.world()->registry().try_get<hbn::Destructible>(prefabCharacter);
+    REQUIRE(prefabDestructible != nullptr);
+    REQUIRE(prefabDestructible->detachableParts.size() == 2);
+    CHECK_FALSE(isNull(prefab.world()->lookup(prefabDestructible->detachableParts[0])));
+
+    hbn::World instance;
+    REQUIRE_MESSAGE(prefab.instantiate(instance, {}, {}, &error), error);
+    instance.endFrame();
+    const auto instances = instance.registry().view<const hbn::Destructible>();
+    REQUIRE(instances.size() == 1);
+    const hbn::Destructible& instanceDestructible =
+        instances.get<const hbn::Destructible>(instances.front());
+    REQUIRE(instanceDestructible.detachableParts.size() == 2);
+    CHECK_FALSE(isNull(instance.lookup(instanceDestructible.detachableParts[0])));
+    CHECK_FALSE(isNull(instance.lookup(instanceDestructible.detachableParts[1])));
 }

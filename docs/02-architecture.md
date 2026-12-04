@@ -22,6 +22,11 @@
 
 依赖只允许自上而下；同层模块之间只通过服务接口，不允许包含对方私有头。
 
+`tools/hobi_cli` 是外部 CLI/AI 入口，链接 `hbn_editor`/`hbn_session` 公共库，不进入模块契约；
+`tools/hobi.ps1` 只负责发现工具链并透传参数/退出码。CLI 通过 `--audit-log` 追加 JSONL
+审计记录，通过 `project doctor` 检查 toolchain、packager 与 renderer；CLI 工具层不维护额外
+World，`run` 由 `hbn_session` 组合单个运行时 World。
+
 ## 2. World
 
 ```cpp
@@ -124,7 +129,7 @@ hobi_new/
     app/
   include/hbn/<module>/     各模块公共头
   game/                     示例游戏
-  tools/                    new_module / packager / gen_meta
+  tools/                    hobi_cli / hobi.ps1 / new_module / packager / gen_meta
   plugins/hello/            动态插件示例
   tests/                    契约/集成测试
   third_party/              vendored（kcp、vfx 快照等）

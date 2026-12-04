@@ -430,6 +430,29 @@ bool parseCatalog(std::string_view json, Catalog& out, std::string* error) {
     return true;
 }
 
+bool parsePackageDefaultLocale(std::string_view json, std::string& out, std::string* error) {
+    detail::JsonValue root;
+    if (!detail::parseJson(json, root, error)) {
+        return false;
+    }
+    if (root.type != detail::JsonValue::Type::Object) {
+        return setError(error, "package manifest root must be an object");
+    }
+
+    const detail::JsonValue* locale = root.find("locale");
+    if (locale == nullptr || locale->type != detail::JsonValue::Type::Object) {
+        return setError(error, "package manifest field 'locale' must be an object");
+    }
+    const detail::JsonValue* defaultLocale = locale->find("default");
+    if (defaultLocale == nullptr || defaultLocale->type != detail::JsonValue::Type::String ||
+        !isValidLocaleTag(defaultLocale->string)) {
+        return setError(error, "package manifest field 'locale.default' is missing or invalid");
+    }
+
+    out = defaultLocale->string;
+    return true;
+}
+
 bool parseLocaleManifest(std::string_view json, LocaleManifest& out, std::string* error) {
     detail::JsonValue root;
     if (!detail::parseJson(json, root, error)) {

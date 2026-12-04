@@ -91,6 +91,51 @@ hdrp-bgfx 适配当前是**降级路径**（2026-11-30 落地）：
 需要 lighting/shadow 的 effect 仍应使用 HDRP。改动记录到
 `patches/0003-ecs-gpu-vfx.md`。
 
+### 1.2 动态网格（D054）
+
+`hbn_render` 提供后端无关的 `DynamicMeshSink`/`DynamicMeshDesc`，以及
+`RenderDevice::dynamicMeshSink()` 和 `makeDynamicMeshSink()`。两个 GPU 后端都使用
+独立 `External Dynamic Mesh` pass 与 dynamic vertex/index buffer 提交软体/布料/
+运行时碎块，不复用整帧 `frame.cpuSkinning` 全局开关。`DynamicMeshDesc` 使用 world-space
+positions、可选 normals/previousPositions、triangle indices、bounds 与材质 GUID；
+`create/update` 在返回前复制输入。
+
+ECS 与 hdrp-bgfx 都已有独立的 `External Dynamic Mesh` pass，共享同一 sink 实现、
+动态 VBO/IBO 生命周期、双面状态和 D3D11/Vulkan smoke。PBR 材质绑定、
+shadow/motion-vector 提交与 golden 留 SEC-130。渲染器改动记录到
+`patches/0013-ecs-dynamic-mesh-pass.md` 与
+`patches/0014-hdrp-dynamic-mesh-pass.md`。
+
+地形 Tier 2 通过同构的 `External Terrain Splat` pass 实现：`TerrainSplatSink`
+提交四层 tiled albedo/normal + RGBA8 权重贴图，pass 使用场景 color/depth 覆盖 Tier 1
+atlas 颜色；嵌入 DXBC/SPIR-V shader，D3D11/Vulkan 使用
+`tests/golden/hbn_terrain_splat_d3d11.png`。渲染器改动记录到
+`patches/0015-ecs-terrain-splat-pass.md` 与
+`patches/0016-hdrp-terrain-splat-pass.md`。当前 shader 使用固定方向光近似并
+混合四层法线贴图，场景光接入仍是后续 Tier 2 精细化项。
+
+### 1.3 2D 光照（D047）
+
+ecs-graphics 与 hdrp-bgfx 的 `RenderScene` 共用 PlanarLight 数据：Point/Freeform/
+Sprite/Global 光、4 个 `PlanarLightStyle`、`_NormalMap`、cookie、投影/self/软阴影与
+体积光/体积阴影。渲染器按排序后的 sprite 计算 lighting run；每个 run 依次执行
+`PlanarNormal -> PlanarShadow -> PlanarLight(styles) -> SpritePlanarLit ->
+PlanarShadowVolume -> PlanarLightVolume`，无 2D 光或无 lit sprite 时保持原 unlit
+sprite pass。`PlanarLightSettings` 单例、shape path 256 点、target sorting layers 16
+项、每 run 最多 64 个 run 与 8 盏 shadow light 是首版上限。
+
+引擎侧 `SpriteResolveSystem` 写入 `lit`/`lightLayerMask`/`normalMapStrength` 和
+`_NormalMap` 的 `normalImageIndex`；`PlanarLightResolveSystem` 在 sprite resolve 后
+把 entt 组件烘焙到 `RenderScene::planar*`，以 `PersistentId + 组件 hash + 世界矩阵
+hash` 缓存几何，并在实体销毁或 `reset()` 时清缓存。2D 光只调制 lit sprite，3D 光只
+影响 3D 材质，同一相机可在 `planar_coexist` 场景共存。
+
+任务、字段/limits、pass 细节、测试与性能目标见
+`docs/34-planar-light.md`；双 fork 改动记录到 `patches/0010-planar-light.md`。
+Parcel/Scene/Prefab/Editor/C#/打包链路见 `docs/34` 第 7-9 节；相关 golden 为
+`hbn.render.planar_*`（ECS D3D11/Vulkan）与 `hbn.render.hdrp_planar_*`（HDRP
+D3D11）。
+
 ### 1.1 大世界双后端（D031）
 
 大世界渲染特性（地形/水/植被/HLOD）按 D031 在 ecs-graphics 与 hdrp-bgfx 双后端
@@ -112,16 +157,43 @@ hdrp-bgfx 适配当前是**降级路径**（2026-11-30 落地）：
   D032 轻量 mip 驻留由 `hbn_asset::TextureResidencyService` 选择目标 mip，
   `RenderAssetRegistry` 将其写入 `ImageAsset` 并递增 revision；ECS/HDRP 都通过
   原有 image update 路径在主线程重建纹理，地形 atlas 按 chunk 距离与 cell 预算降 mip。
-- **Tier 2（双端增强）**：地形分层 splat shader、水面平面反射/折射/水下、
+- **Tier 2（双端增强）**：地形四层 splat external pass 已完成（albedo/权重，
+  固定方向光近似；场景光待补）、水面平面反射/折射/水下、
   植被风与 GPU instancing、HLOD impostor；必须两套后端同时实现并各跑 golden，
   缺失时按 `docs/23-large-world.md` §3.6 的能力矩阵降级（`RenderDevice::worldCapabilities()`
-  为规划接口）。
+  为规划接口）。植被 Tier 2 已接 opt-in 逐实例 ECS 路径（`instancing`，按
+  species `lodDistances` 逐实例距离选 LOD）与 `RenderLodFade`→`unity_LODFade`
+  LOD dither；ECS D3D11/Vulkan instanced smoke 通过。
+  `RenderLodFade` 由 `EcsBridge` 镜像为后端组件；HDRP 无对应组件时保持合并 chunk。
+  instanced 风 v1 为确定性 CPU 变换摆动，并按 species `wind.strength`/`wind.speed`
+  缩放；shader 风变体仍待双端自定义 shader 接口。
 
 `EcsDrawSource` 仍不向 hdrp 移植；大世界基线用合并 chunk/代理控制对象数，
 使两套后端在相同资产下可比。按 D032，大世界 LW1 提前自动 cell 分区
 （`hbn_world_bake --partition`），LW3 提前轻量纹理驻留（mip 级上传 + 显存预算）；
-完整 per-mip IO/虚拟纹理仍属 `docs/16` 第 12 项。为大世界特性修改 ecs-graphics fork 时，
-补丁记录到 `patches/` 并同步本文与 `docs/23-large-world.md` 的能力矩阵。
+完整 per-mip IO/虚拟纹理与 PSO/HDR/超分/多相机按 `docs/50-rendering-modernization.md`
+实施（D065-D070）。为大世界特性修改 ecs-graphics fork 时，补丁记录到 `patches/`
+并同步本文与 `docs/23-large-world.md` 的能力矩阵。
+
+### 1.4 渲染现代化（P2，docs/50）
+
+当前两套 bgfx 渲染器（ecs-graphics / hdrp-bgfx）只渲染 `scene.cameras.front()`，
+ecs 的 offscreen target 只有编辑器单视口，`final.fs.sc` 固定 linear->sRGB；
+bgfx Vulkan pipeline cache 回调和落盘已接通（RM-100/110），hdrp 已有 Shader Graph VT
+与 TAA upscale，ecs 没有标准材质 VT/TAAU。P2 按 `docs/50-rendering-modernization.md`
+分七阶段：
+
+- PSO：Vulkan pipeline cache 落盘（`PsoCacheConfig`/`BgfxCallback` + 40 字节头/
+  checksum/原子替换）；D3D11 预热/统计（D066）。引擎提供 `psoCacheStats()`/
+  `clearPsoCache()`/`setPsoCacheEnabled()` 和 `r.pso.cache`/`r.pso.warmup`。
+- 纹理流送/VT：`.hbnvt` + RawFile 页 blob，标准材质 page table/physical cache，
+  磁盘 range 读取；不移植 ShaderGraph（D067）。
+- HDR10：`RGB10A2` + `BGFX_SWAP_CHAIN_HDR10`，SDR 回退；UI/视频按 SDR 内容映射（D068）。
+- 超分：Vulkan FSR2 2.2.1（bgfx compute）+ D3D11 TAAU；DLSS 仅接口（D069）。
+- 多相机：`.hbnrt` + `CameraOutput`（metadata v9）+ `RenderView`/`renderViews()`；
+  游戏 RT + 2 人分屏（D070）。
+- 每个阶段要求双端 D3D11/Vulkan、关闭特性 0-diff；renderer patch 记录到
+  `patches/0015..0019`，`deps.lock.json` 锁定两个外部仓库新 commit。
 
 已有目标：`hbg_core`、`hbg_gfx`、`hbg_shader`、`hbg_imgui`、`hbg_asset`、`hbg_app`。
 引擎只链接这些库，不复制渲染器源码。
@@ -215,8 +287,10 @@ draw source 并 `EcsBridge::shutdown`，再 `RenderDevice::shutdown` 释放
 | Light cookie/IES | `RenderAssetRegistry::lightCookie/lightIes` + `LightSyncSystem::setAssetRegistry` | `hbn::Light.cookie/ies` -> baked `hbg::render::Light` samples |
 | Decal / Probe / LocalFog | `SceneResolveSystem`（两个后端）+ `RenderAssetRegistry::imageIndex` | `hbn::Decal/ReflectionProbe/LocalFogVolume` -> `scene.{decals,probes,localFogVolumes}` |
 | Sprite | 两个后端 `RenderScene::sprites` + 专用 `Sprites` pass（opaque 后、transparent 前）；共享 9-slice/tiled quad builder；每 sprite 最多 8 个 secondary image slot，`_AlphaTex` 固定 slot 0；可选 CPU 蒙皮四角 world-space 顶点；S4A mask source/stencil interaction | `SpriteResolveSystem` / 编辑器 preview -> `buildSpriteGeometry` + `sprite_skin` -> `hbg::render::Sprite` |
+| 2D PlanarLight | 两个后端 `RenderScene::planarLights/planarLightStyles/planarLightVertices/planarLightIndices` + lighting-run pass；Point/Freeform/Sprite/Global、cookie、normal、shadow、volume | `PlanarLightResolveSystem` -> `hbn::PlanarLight`/`PlanarShadowCaster`/`PlanarLightSettings`；`SpriteResolveSystem` 填 lit/normal |
 | Camera layer culling | ecs: `CameraSyncSystem::activeCamera` + `RenderSubmitSystem::setCameraCullingMask`；hdrp: `Camera::cullingMask` + `RenderObject::layer` | `EcsBridge` filters `RenderFilterSettings.layer`; hdrp `DrawList::build` filters by layer |
 | ECS 绘制源 | ecs-graphics: `hbg::ecs_render::EcsBatchBuilder` / `EcsDrawSource`；hdrp: 不移植，直接提交 `scene.objects` | `hbn::render::EcsBridge` |
+| 动态网格 | ecs-graphics/hdrp-bgfx: `External Dynamic Mesh` pass + dynamic VBO/IBO | `hbn::render::DynamicMeshSink` / `RenderDevice::dynamicMeshSink()` |
 | 调试 UI | `hbg::DebugUI`（ImGui） | 编辑器/调试面板 |
 | 截图/回读 | `bgfx::requestScreenShot`/`bgfx::readTexture` | `RenderDevice::requestScreenshot` |
 | Shader | `hbg::shader::ShaderLibrary` + manifest | `hbn::render::ShaderPacks` |
@@ -244,6 +318,10 @@ SceneAsset -> 组件桥 -> registry
   后续再按 `PersistentId` 脏标记做增量更新。
 - 材质与纹理通过 `hbg_asset` 注册，`SceneResolveSystem` 按 GUID 查询索引后写入
   `MaterialMeshInfo`；未注册资产跳过并等待后续帧重试。
+- `MaterialPropertyBlock` 在 ECS 路径写 `HDRPMaterialProperty*` 并经
+  `MaterialPropertyRegistry` 打包；HDRP 路径生成有界 variant material，由
+  `RenderObject::materialIndices` 在 forward/prepass/shadow/motion-vector 共用。
+  无 override 时既有 golden 0-diff。
 
 ## 4. Capability 层
 
@@ -384,6 +462,9 @@ GPU 实例；ECS 后端走便携 sprite。PIE 启停会重置 VFX runtime，避�
 ## 9. 调试与验证
 
 - 内置 DebugUI 视图：light cluster、shadow atlas、GBuffer、depth、motion vectors、Hi-Z、pick。
+- GPU 调试：`RenderDevice` 动态加载 `renderdoc.dll` 提供单帧/多帧 capture；`gpu.markers`
+  控制引擎 `DebugDraw`/`UI`/`Present` marker，RenderGraph pass 名由两个 renderer 后端输出。
+  无 RenderDoc 时 capture 明确不可用；marker 视觉检查需支持 debug annotation 的捕获构建。
 - 截图：`--backend=d3d11|vulkan --screenshot=<path> --frames N`；`RenderDevice` 在
   最后一帧提交前调用 `bgfx::requestScreenShot`，冒烟校验 PNG 签名、尺寸与非空输出。
 - 冒烟 golden：D3D11/Vulkan 输出与 checked-in `tests/golden/hbn_render_smoke.png`

@@ -1,19 +1,29 @@
 #include "asset_scene.hpp"
+#include "game_console.hpp"
 #if defined(HBN_GAME_HAS_SCENE_RUNTIME)
 #include "scene_runtime.hpp"
+#include <hbn/session/script_runtime_bindings.hpp>
+#endif
+
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+#include "app/debug_ui.h"
+#include "app/window.h"
 #endif
 
 #include <hbn/app/frame_loop.hpp>
 #include <hbn/audio/audio.hpp>
 #include <hbn/core/jobs.hpp>
 #include <hbn/core/log.hpp>
+#include <hbn/diagnostics/debug_cvars.hpp>
 #include <hbn/physics/physics.hpp>
 #if defined(HBN_HAS_PHYSICS2D)
 #include <hbn/physics2d/physics2d.hpp>
 #endif
+#include <hbn/platform/paths.hpp>
 #include <hbn/plugin/plugin_library_cache.hpp>
 #include <hbn/plugin/plugin_manager.hpp>
 #include <hbn/plugin/sandbox_plugin_runtime.hpp>
+#include <hbn/render/debug_draw.hpp>
 #include <hbn/render/ecs_bridge.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/render_submit.hpp>
@@ -35,6 +45,13 @@
 #endif
 #if defined(HBN_GAME_HAS_VEGETATION)
 #include <hbn/vegetation/vegetation_runtime.hpp>
+#endif
+#if defined(HBN_GAME_HAS_TERRAIN)
+#include <hbn/terrain/terrain_height_sampler.hpp>
+#include <hbn/terrain/terrain_loader.hpp>
+#endif
+#if defined(HBN_GAME_HAS_WATER)
+#include <hbn/water/water_runtime.hpp>
 #endif
 
 #if defined(HBN_LINK_SIBLING_MODULES)
@@ -61,14 +78,19 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace hbn::vegetation {
 class VegetationRuntime;
-} // namespace hbn::vegetation
+}
+namespace hbn::water {
+class WaterRuntime;
+} // namespace hbn::water
 
 namespace {
 
@@ -156,6 +178,11 @@ int main(int argc, char** argv) {
     bool sceneRuntime = false;
     bool expectScene = false;
     bool enableAudio = true;
+    bool consoleEnabled = false;
+    bool consoleRequested = false;
+#if !defined(NDEBUG)
+    consoleEnabled = true;
+#endif
     int frames = 3;
     double assetBudgetMs = 2.0;
     bool assetBudgetSpecified = false;
@@ -170,6 +197,7 @@ int main(int argc, char** argv) {
     bool render = false;
     int expectSceneObjects = -1;
     int expectAnimationSamples = -1;
+    double expectAnimationMotion = -1.0;
     std::string screenshotPath;
     std::string reportJsonPath;
     std::string scriptAssemblyPath;
@@ -181,9 +209,20 @@ int main(int argc, char** argv) {
     int scriptExpectInstances = -1;
     bool scriptCompile = false;
     bool scriptWatch = false;
+    std::string inputAsset;
+    std::string inputOverrides;
+    std::string inputPlan;
+    std::string inputReport;
+    std::string inputTrace;
+    bool strictPlan = false;
+    std::string language;
+    std::string languageSettings;
+    std::string languagesRoot;
+    std::string defaultLocale;
     std::string worldFile;
     hbn::Vec3 worldPosition{0.0f, 0.0f, 0.0f};
     int expectWorldCells = -1;
+    std::vector<std::string> consoleExecCommands;
     std::vector<std::string> pluginPaths;
     std::string pluginManifest;
     bool pluginsEnabled = true;
@@ -218,6 +257,26 @@ int main(int argc, char** argv) {
             scenePath = argv[index] + 8;
         } else if (std::strncmp(argv[index], "--scene-asset=", 14) == 0) {
             sceneAssetAddress = argv[index] + 14;
+        } else if (std::strncmp(argv[index], "--input-asset=", 14) == 0) {
+            inputAsset = argv[index] + 14;
+        } else if (std::strncmp(argv[index], "--input-overrides=", 18) == 0) {
+            inputOverrides = argv[index] + 18;
+        } else if (std::strncmp(argv[index], "--input-plan=", 13) == 0) {
+            inputPlan = argv[index] + 13;
+        } else if (std::strncmp(argv[index], "--input-report=", 15) == 0) {
+            inputReport = argv[index] + 15;
+        } else if (std::strncmp(argv[index], "--input-trace=", 14) == 0) {
+            inputTrace = argv[index] + 14;
+        } else if (std::strcmp(argv[index], "--strict-plan") == 0) {
+            strictPlan = true;
+        } else if (std::strncmp(argv[index], "--language=", 11) == 0) {
+            language = argv[index] + 11;
+        } else if (std::strncmp(argv[index], "--language-settings=", 20) == 0) {
+            languageSettings = argv[index] + 20;
+        } else if (std::strncmp(argv[index], "--languages-root=", 17) == 0) {
+            languagesRoot = argv[index] + 17;
+        } else if (std::strncmp(argv[index], "--default-locale=", 17) == 0) {
+            defaultLocale = argv[index] + 17;
         } else if (std::strncmp(argv[index], "--vfx-expect-particles=", 23) == 0) {
             vfxExpectParticles = std::atoi(argv[index] + 23);
         } else if (std::strncmp(argv[index], "--vfx-expect-gpu=", 17) == 0) {
@@ -228,6 +287,8 @@ int main(int argc, char** argv) {
             expectSceneObjects = std::atoi(argv[index] + 23);
         } else if (std::strncmp(argv[index], "--expect-animation-samples=", 27) == 0) {
             expectAnimationSamples = std::atoi(argv[index] + 27);
+        } else if (std::strncmp(argv[index], "--expect-animation-motion=", 26) == 0) {
+            expectAnimationMotion = std::atof(argv[index] + 26);
         } else if (std::strncmp(argv[index], "--screenshot=", 13) == 0) {
             screenshotPath = argv[index] + 13;
         } else if (std::strncmp(argv[index], "--report-json=", 14) == 0) {
@@ -272,6 +333,11 @@ int main(int argc, char** argv) {
             }
         } else if (std::strncmp(argv[index], "--expect-world-cells=", 21) == 0) {
             expectWorldCells = std::atoi(argv[index] + 21);
+        } else if (std::strcmp(argv[index], "--console") == 0) {
+            consoleEnabled = true;
+            consoleRequested = true;
+        } else if (std::strncmp(argv[index], "--console-exec=", 15) == 0) {
+            consoleExecCommands.emplace_back(argv[index] + 15);
         } else if (std::strncmp(argv[index], "--plugin=", 9) == 0) {
             pluginPaths.emplace_back(argv[index] + 9);
         } else if (std::strncmp(argv[index], "--plugin-manifest=", 18) == 0) {
@@ -321,6 +387,8 @@ int main(int argc, char** argv) {
         legacySceneOption = "--expect-scene";
     } else if (expectAnimationSamples >= 0) {
         legacySceneOption = "--expect-animation-samples";
+    } else if (expectAnimationMotion >= 0.0) {
+        legacySceneOption = "--expect-animation-motion";
     } else if (expectWorldCells >= 0) {
         legacySceneOption = "--expect-world-cells";
     } else if (vfxExpectParticles > 0) {
@@ -352,6 +420,14 @@ int main(int argc, char** argv) {
         sceneRuntimeAvailable &&
         (sceneRuntime || (!scenePath.empty() && legacySceneOption == nullptr));
 
+    if (!inputPlan.empty() && !useSceneRuntime) {
+        std::fprintf(stderr, "--input-plan requires --scene-runtime or --scene\n");
+        return 2;
+    }
+    if (inputPlan.empty() && (!inputReport.empty() || !inputTrace.empty() || strictPlan)) {
+        std::fprintf(stderr, "--input-report/--input-trace/--strict-plan require --input-plan\n");
+        return 2;
+    }
     if (expectScene && assetRoot.empty()) {
         std::fprintf(stderr, "--expect-scene requires --assets-root\n");
         return 2;
@@ -411,6 +487,14 @@ int main(int argc, char** argv) {
     }
     if (expectAnimationSamples >= 0 && scenePath.empty() && sceneAssetAddress.empty()) {
         std::fprintf(stderr, "--expect-animation-samples requires --scene or --scene-asset\n");
+        return 2;
+    }
+    if (!std::isfinite(expectAnimationMotion) || expectAnimationMotion < -1.0) {
+        std::fprintf(stderr, "--expect-animation-motion must be non-negative\n");
+        return 2;
+    }
+    if (expectAnimationMotion >= 0.0 && scenePath.empty() && sceneAssetAddress.empty()) {
+        std::fprintf(stderr, "--expect-animation-motion requires --scene or --scene-asset\n");
         return 2;
     }
     if (render && headless) {
@@ -483,6 +567,16 @@ int main(int argc, char** argv) {
         options.scriptBootstrap = scriptBootstrapPath;
         options.screenshot = screenshotPath;
         options.reportJson = reportJsonPath;
+        options.inputAsset = inputAsset;
+        options.inputOverrides = inputOverrides;
+        options.inputPlan = inputPlan;
+        options.inputReport = inputReport;
+        options.inputTrace = inputTrace;
+        options.strictPlan = strictPlan;
+        options.language = language;
+        options.languageSettings = languageSettings;
+        options.languagesRoot = languagesRoot;
+        options.defaultLocale = defaultLocale;
         options.headless = headless;
         options.realtime = realtime;
         options.audio = enableAudio;
@@ -534,6 +628,7 @@ int main(int argc, char** argv) {
 #endif
 
     hbn::World world;
+    hbn::render::installDebugDraw(world);
     hbn::plugin::PluginManager pluginManager(world);
     std::vector<std::unique_ptr<hbn::plugin::sandbox::SandboxPluginRuntime>> sandboxPlugins;
     hbn::app::FrameLoop loop(world);
@@ -544,11 +639,32 @@ int main(int argc, char** argv) {
     config.window.width = 640;
     config.window.height = 360;
     config.window.title = "hobi_new";
+    config.input.actionAssetPath = inputAsset;
+    config.input.bindingOverridesPath = inputOverrides;
+    config.input.enableInHeadless = headless;
+    config.requireInput = !headless;
 
     std::string error;
     if (!loop.initialize(config, &error)) {
         std::fprintf(stderr, "game loop initialization failed: %s\n", error.c_str());
         return 1;
+    }
+
+    hbn::diagnostics::CvarRegistry cvarRegistry;
+    hbn::diagnostics::ConsoleService consoleService;
+    hbn::game::GameConsole gameConsole(consoleService);
+    hbn::diagnostics::FirstBatchCvarDefaults cvarDefaults;
+    cvarDefaults.consoleEnabled = consoleEnabled;
+    std::string cvarError;
+    if (!hbn::diagnostics::registerFirstBatchCvars(cvarRegistry, cvarDefaults, &cvarError)) {
+        HBN_LOG_WARN("game") << "cvar registration failed: " << cvarError;
+    }
+    if (!hbn::diagnostics::registerCvarConsoleCommands(consoleService, cvarRegistry)) {
+        HBN_LOG_WARN("game") << "cvar console commands unavailable";
+    }
+    gameConsole.registerRuntimeCommands();
+    if (consoleRequested) {
+        gameConsole.setOpen(true);
     }
 
     if (pluginsEnabled) {
@@ -576,8 +692,6 @@ int main(int argc, char** argv) {
             }
             HBN_LOG_INFO("game") << "plugin loaded: " << pluginPath;
         }
-        loop.setPreFrameCallback([&pluginManager]() { pluginManager.beginFrame(); });
-        loop.setPostFrameCallback([&pluginManager]() { pluginManager.endFrame(); });
     }
 
     hbn::physics::PhysicsWorld physicsWorld;
@@ -663,6 +777,24 @@ int main(int argc, char** argv) {
             return 9;
         }
 
+        scriptService->setDebugDrawCallback(
+            [&world](const hbn::script::ScriptDebugDrawRequest& request) {
+                hbn::render::DebugDraw* draw = hbn::render::debugDraw(world);
+                if (draw == nullptr) {
+                    return false;
+                }
+                if (request.shape == hbn::script::ScriptDebugDrawShape::Line) {
+                    draw->line(request.from, request.to, request.color, request.duration,
+                               request.depthTest);
+                } else {
+                    const int segments = request.segments > 0 ? request.segments : 16;
+                    draw->sphere(request.center, request.radius, request.color,
+                                 static_cast<std::uint32_t>(segments), request.duration,
+                                 request.depthTest);
+                }
+                return true;
+            });
+
         scriptService->setPhysicsRaycastCallback(
             [&physicsWorld](const hbn::Vec3 origin, const hbn::Vec3 direction,
                             const float maxDistance, const std::uint32_t layerMask,
@@ -714,6 +846,14 @@ int main(int argc, char** argv) {
             });
 
 #if defined(HBN_HAS_PHYSICS2D)
+        scriptService->setPhysics2DOverlapCallback(
+            [&physics2DWorld](const hbn::Vec2 center, const float radius,
+                              const std::uint32_t layerMask, const hbn::PersistentId ignore,
+                              std::vector<hbn::PersistentId>& targets,
+                              const std::size_t maxResults) {
+                return physics2DWorld.overlapCircle(center, radius, layerMask, ignore, targets,
+                                                    maxResults);
+            });
         scriptService->setPhysics2DRaycastCallback(
             [&physics2DWorld](const hbn::Vec2 origin, const hbn::Vec2 direction,
                               const float maxDistance, const std::uint32_t layerMask,
@@ -741,12 +881,50 @@ int main(int argc, char** argv) {
                     return physics2DWorld.applyLinearImpulse(target, value);
                 case hbn::script::ScriptPhysics2DOperation::SetLinearVelocity:
                     return physics2DWorld.setLinearVelocity(target, value);
+                case hbn::script::ScriptPhysics2DOperation::AddTorque:
+                    return physics2DWorld.addTorque(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::AddAngularImpulse:
+                    return physics2DWorld.addAngularImpulse(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::SetAngularVelocity:
+                    return physics2DWorld.setAngularVelocity(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::SetContinuousCollision:
+                    return physics2DWorld.setContinuousCollision(value.x != 0.0F);
+                case hbn::script::ScriptPhysics2DOperation::GetContinuousCollision:
+                    return physics2DWorld.continuousCollision();
+                case hbn::script::ScriptPhysics2DOperation::SetGravity:
+                    return physics2DWorld.setGravity(value);
+                }
+                return false;
+            });
+        scriptService->setPhysics2DApplyV2Callback(
+            [&physics2DWorld](const hbn::PersistentId target,
+                              const hbn::script::ScriptPhysics2DOperation operation,
+                              const hbn::Vec2 value, const bool hasPoint, const hbn::Vec2 point) {
+                switch (operation) {
+                case hbn::script::ScriptPhysics2DOperation::AddForce:
+                    return hasPoint ? physics2DWorld.applyForce(target, value, point)
+                                    : physics2DWorld.applyForce(target, value);
+                case hbn::script::ScriptPhysics2DOperation::AddImpulse:
+                    return hasPoint ? physics2DWorld.applyLinearImpulse(target, value, point)
+                                    : physics2DWorld.applyLinearImpulse(target, value);
+                case hbn::script::ScriptPhysics2DOperation::SetLinearVelocity:
+                    return physics2DWorld.setLinearVelocity(target, value);
+                case hbn::script::ScriptPhysics2DOperation::AddTorque:
+                    return physics2DWorld.addTorque(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::AddAngularImpulse:
+                    return physics2DWorld.addAngularImpulse(target, value.x);
+                case hbn::script::ScriptPhysics2DOperation::SetAngularVelocity:
+                    return physics2DWorld.setAngularVelocity(target, value.x);
                 }
                 return false;
             });
         scriptService->setPhysics2DVelocityCallback(
             [&physics2DWorld](const hbn::PersistentId target, hbn::Vec2& velocity) {
                 return physics2DWorld.linearVelocity(target, velocity);
+            });
+        scriptService->setPhysics2DAngularVelocityCallback(
+            [&physics2DWorld](const hbn::PersistentId target, float& velocity) {
+                return physics2DWorld.tryAngularVelocity(target, velocity);
             });
         scriptService->setPhysics2DLayerCollisionCallback(
             [&physics2DWorld](const std::uint32_t layerA, const std::uint32_t layerB,
@@ -838,6 +1016,12 @@ int main(int argc, char** argv) {
                     return physics2DWorld.destroyJoint(joint);
                 case hbn::script::ScriptPhysics2DJointOperation::Has:
                     return physics2DWorld.hasJoint(joint);
+                case hbn::script::ScriptPhysics2DJointOperation::SetMotor:
+                    return physics2DWorld.setJointMotor(
+                        joint, settings.enableMotor, settings.motorSpeed, settings.maxMotorForce);
+                case hbn::script::ScriptPhysics2DJointOperation::SetLimits:
+                    return physics2DWorld.setJointLimits(joint, settings.enableLimit,
+                                                         settings.minLimit, settings.maxLimit);
                 }
                 return false;
             });
@@ -1083,6 +1267,10 @@ int main(int argc, char** argv) {
         });
         scriptSystem = std::make_unique<hbn::script::ScriptUpdateSystem>(*scriptService);
         scriptHandles = hbn::script::attachScriptSystems(world, *scriptSystem);
+#if defined(HBN_GAME_HAS_SCENE_RUNTIME)
+        scriptService->setInputQueryCallback(
+            hbn::session::makeScriptInputQueryCallback(loop.input(), nullptr));
+#endif
         HBN_LOG_INFO("game") << "script runtime ready: class=" << scriptClass
                              << " types=" << scriptService->typeCount();
 
@@ -1208,6 +1396,22 @@ int main(int argc, char** argv) {
             renderConfig.height = renderHeight;
             renderConfig.backend = hbn::render::RenderBackend::Auto;
             renderConfig.vsync = false;
+            if (const hbn::Result<std::string> data =
+                    hbn::platform::userDataDirectory("hobi_new");
+                data.hasValue()) {
+                renderConfig.psoCacheDirectory =
+                    (std::filesystem::path(data.value()) / "cache" / "pso").string();
+            }
+            if (const std::optional<hbn::diagnostics::CvarInfo> psoCache =
+                    cvarRegistry.find("r.pso.cache");
+                psoCache.has_value()) {
+                renderConfig.psoCacheEnabled = psoCache->value == "true";
+            }
+            if (const std::optional<hbn::diagnostics::CvarInfo> psoWarmup =
+                    cvarRegistry.find("r.pso.warmup");
+                psoWarmup.has_value()) {
+                renderConfig.psoWarmupEnabled = psoWarmup->value == "true";
+            }
             renderDevice = std::make_unique<hbn::render::RenderDevice>();
             if (!renderDevice->initialize(renderConfig, *assetScene->renderScene(), &error)) {
                 const bool deviceUnavailable =
@@ -1251,6 +1455,7 @@ int main(int argc, char** argv) {
             }
 #endif
             assetScene->setRenderDevice(renderDevice.get());
+            renderDevice->setDebugDraw(hbn::render::debugDraw(world));
             int renderedFrames = 0;
             loop.setPresentCallback([&]() {
                 std::string renderError;
@@ -1392,8 +1597,15 @@ int main(int argc, char** argv) {
     std::unique_ptr<hbn::streaming::WorldRuntime> worldRuntime;
     std::unique_ptr<hbn::streaming::HlodProxySystem> hlodProxies;
     hbn::vegetation::VegetationRuntime* vegetationRuntime = nullptr;
+    hbn::water::WaterRuntime* waterRuntime = nullptr;
+#if defined(HBN_GAME_HAS_TERRAIN)
+    hbn::terrain::TerrainHeightSampler terrainHeight;
+#endif
 #if defined(HBN_GAME_HAS_VEGETATION)
     std::unique_ptr<hbn::vegetation::VegetationRuntime> vegetationOwner;
+#endif
+#if defined(HBN_GAME_HAS_WATER)
+    std::unique_ptr<hbn::water::WaterRuntime> waterOwner;
 #endif
     std::unique_ptr<hbn::scene::SceneResolveSystem> worldResolve;
     std::uint64_t worldSystem = 0;
@@ -1407,6 +1619,27 @@ int main(int argc, char** argv) {
             loop.shutdown();
             return 12;
         }
+#if defined(HBN_GAME_HAS_TERRAIN)
+        terrainHeight.clear();
+        {
+            const auto& partition = worldRuntime->service().partition();
+            for (const hbn::streaming::WorldCellDesc& cell : worldRuntime->manifest().cells) {
+                if (cell.terrain.empty()) {
+                    continue;
+                }
+                const auto coord = partition.coordForSlot(cell.slot);
+                if (!coord.has_value()) {
+                    continue;
+                }
+                std::string terrainError;
+                if (!hbn::terrain::loadTerrainHeightChunk(
+                        worldAssets, worldRuntime->packaged(), worldRuntime->root(), cell.terrain,
+                        partition.cellMin(*coord), terrainHeight, &terrainError)) {
+                    HBN_LOG_WARN("game") << "terrain height chunk failed: " << terrainError;
+                }
+            }
+        }
+#endif
         if (assetScene != nullptr && !worldRuntime->hlodAssets().empty()) {
             hlodProxies = std::make_unique<hbn::streaming::HlodProxySystem>();
             if (!hlodProxies->initialize(assetScene->renderAssets(), assetScene->assets(),
@@ -1446,11 +1679,24 @@ int main(int argc, char** argv) {
             vegetationConfig.densityWidth = 1024;
             vegetationConfig.densityHeight = 1024;
             vegetationConfig.render.maxVisibleInstances = 100'000;
+#if defined(HBN_HAS_HBG)
+            vegetationConfig.render.instancing = true;
+            vegetationConfig.render.lodFadeSeconds = 0.25f;
+            vegetationConfig.render.wind = true;
+#endif
             std::string vegetationError;
-            if (!vegetationRuntime->initialize(
-                    world, assetScene->assets(), assetScene->renderAssets(),
-                    worldRuntime->service(), [](float, float) { return 0.0f; }, vegetationConfig,
-                    &vegetationError)) {
+#if defined(HBN_GAME_HAS_TERRAIN)
+            hbn::vegetation::VegetationHeightSampler heightSampler = [&terrainHeight](float x,
+                                                                                      float z) {
+                return terrainHeight.sampleHeightWorld(hbn::Vec3{x, 0.0f, z});
+            };
+#else
+            hbn::vegetation::VegetationHeightSampler heightSampler;
+#endif
+            if (!vegetationRuntime->initialize(world, assetScene->assets(),
+                                               assetScene->renderAssets(), worldRuntime->service(),
+                                               std::move(heightSampler), vegetationConfig,
+                                               &vegetationError)) {
                 HBN_LOG_WARN("game")
                     << "vegetation runtime initialization failed: " << vegetationError;
                 vegetationOwner.reset();
@@ -1458,10 +1704,38 @@ int main(int argc, char** argv) {
             }
         }
 #endif
+#if defined(HBN_GAME_HAS_WATER)
+        if (assetScene != nullptr) {
+            waterOwner = std::make_unique<hbn::water::WaterRuntime>();
+            waterRuntime = waterOwner.get();
+            hbn::water::WaterRuntimeConfig waterConfig;
+            waterConfig.root = worldRuntime->root();
+            waterConfig.packaged = worldRuntime->packaged();
+            waterConfig.settingsAddress = worldRuntime->manifest().settings.water;
+            waterConfig.system.surface.resolution = 16;
+            waterConfig.system.surface.textureResolution = 64;
+#if defined(HBN_GAME_HAS_TERRAIN)
+            hbn::water::WaterHeightSampler waterHeight = [&terrainHeight](hbn::Vec3 position) {
+                return terrainHeight.sampleHeightWorld(position);
+            };
+#else
+            hbn::water::WaterHeightSampler waterHeight;
+#endif
+            std::string waterError;
+            if (!waterOwner->initialize(world, &assetScene->assets(), assetScene->renderAssets(),
+                                        worldRuntime->service(), std::move(waterHeight),
+                                        std::move(waterConfig), &waterError)) {
+                HBN_LOG_WARN("game") << "water runtime initialization failed: " << waterError;
+                waterOwner.reset();
+                waterRuntime = nullptr;
+            }
+        }
+#endif
         worldSystem = world.scheduler().add(
             hbn::FramePhase::Update, "game.world_runtime", {}, 0,
-            [&worldRuntime, &hlodProxies, &vegetationRuntime, &worldRuntimeErrorReported,
-             worldPosition](hbn::World& target, float) {
+            [&worldRuntime, &hlodProxies, &vegetationRuntime, waterRuntime,
+             &worldRuntimeErrorReported, worldPosition](hbn::World& target, float deltaSeconds) {
+                (void)deltaSeconds;
                 std::string worldError;
                 if (!worldRuntime->update(target, worldPosition, &worldError) &&
                     !worldError.empty() && !worldRuntimeErrorReported) {
@@ -1471,9 +1745,20 @@ int main(int argc, char** argv) {
 #if defined(HBN_GAME_HAS_VEGETATION)
                 if (vegetationRuntime != nullptr) {
                     std::string vegetationError;
-                    if (!vegetationRuntime->update(target, worldPosition, &vegetationError) &&
+                    if (!vegetationRuntime->update(target, worldPosition, deltaSeconds,
+                                                   &vegetationError) &&
                         !vegetationError.empty() && !worldRuntimeErrorReported) {
                         HBN_LOG_WARN("game") << "vegetation update failed: " << vegetationError;
+                        worldRuntimeErrorReported = true;
+                    }
+                }
+#endif
+#if defined(HBN_GAME_HAS_WATER)
+                if (waterRuntime != nullptr) {
+                    std::string waterError;
+                    if (!waterRuntime->update(target, worldPosition, &waterError) &&
+                        !waterError.empty() && !worldRuntimeErrorReported) {
+                        HBN_LOG_WARN("game") << "water update failed: " << waterError;
                         worldRuntimeErrorReported = true;
                     }
                 }
@@ -1524,6 +1809,26 @@ int main(int argc, char** argv) {
                                          ? hbn::platform::ChildProcessSecurity::AppContainer
                                          : hbn::platform::ChildProcessSecurity::RestrictedToken;
             runtimeConfig.networkCapabilities = sandboxNetworkCapabilities;
+            runtimeConfig.logSink = [](const hbn::plugin::sandbox::SandboxLogEvent& event) {
+                switch (event.level) {
+                case hbn::plugin::sandbox::SandboxLogLevel::Trace:
+                    HBN_LOG_TRACE("sandbox") << event.category << ": " << event.message;
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Debug:
+                    HBN_LOG_DEBUG("sandbox") << event.category << ": " << event.message;
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Warn:
+                    HBN_LOG_WARN("sandbox") << event.category << ": " << event.message;
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Error:
+                case hbn::plugin::sandbox::SandboxLogLevel::Fatal:
+                    HBN_LOG_ERROR("sandbox") << event.category << ": " << event.message;
+                    break;
+                case hbn::plugin::sandbox::SandboxLogLevel::Info:
+                    HBN_LOG_INFO("sandbox") << event.category << ": " << event.message;
+                    break;
+                }
+            };
             runtimeConfig.assetBridge.allowedRoots = allowedAssetRoots;
             if (sandboxAssets != nullptr) {
                 runtimeConfig.assetBridge.backend.load =
@@ -1577,23 +1882,6 @@ int main(int argc, char** argv) {
                                  << " pid=" << runtime->processId();
             sandboxPlugins.push_back(std::move(runtime));
         }
-
-        loop.setPreFrameCallback([&]() {
-            pluginManager.beginFrame();
-            const float dt = static_cast<float>(loop.time().deltaTime());
-            for (const auto& runtime : sandboxPlugins) {
-                if (!runtime->ready()) {
-                    continue;
-                }
-                const auto ticked = runtime->beginFrame(dt);
-                if (!ticked) {
-                    HBN_LOG_ERROR("game") << "sandbox plugin tick failed: " << runtime->pluginName()
-                                          << ": " << ticked.error();
-                    runtime->terminate();
-                }
-            }
-        });
-        loop.setPostFrameCallback([&]() { pluginManager.endFrame(); });
     }
 
     const bool gpuVfx = assetScene && assetScene->usesGpuVfx();
@@ -1607,6 +1895,200 @@ int main(int argc, char** argv) {
         (assetScene && assetScene->ready() && assetScene->meshCount() == 1 &&
          assetScene->materialCount() == 1 && assetScene->imageCount() == expectedImages &&
          assetScene->pendingCount() == 0 && sceneObjectsGood);
+
+    cvarRegistry.addListener("r.shadows", [&renderDevice](const hbn::diagnostics::CvarInfo& info) {
+        if (renderDevice) {
+            renderDevice->setShadowsEnabled(info.value == "true");
+        }
+    });
+    cvarRegistry.addListener("r.gpu_deformation",
+                             [&renderDevice](const hbn::diagnostics::CvarInfo& info) {
+                                 if (renderDevice) {
+                                     renderDevice->setGpuDeformationEnabled(info.value == "true");
+                                 }
+                             });
+    cvarRegistry.addListener("r.debug_view",
+                             [&renderDevice](const hbn::diagnostics::CvarInfo& info) {
+                                 if (renderDevice) {
+                                     std::string viewError;
+                                     if (!renderDevice->setDebugView(info.value, &viewError)) {
+                                         HBN_LOG_WARN("game") << "debug view: " << viewError;
+                                     }
+                                 }
+                             });
+    cvarRegistry.addListener("time.scale", [&loop](const hbn::diagnostics::CvarInfo& info) {
+        loop.time().setTimeScale(std::atof(info.value.c_str()));
+    });
+    cvarRegistry.addListener("time.paused", [&loop](const hbn::diagnostics::CvarInfo& info) {
+        loop.time().setPaused(info.value == "true");
+    });
+    cvarRegistry.addListener("profile.enabled", [&loop](const hbn::diagnostics::CvarInfo& info) {
+        loop.profiler().setEnabled(info.value == "true");
+    });
+    cvarRegistry.addListener("debugdraw.enabled",
+                             [&renderDevice](const hbn::diagnostics::CvarInfo& info) {
+                                 if (renderDevice) {
+                                     renderDevice->setDebugDrawEnabled(info.value == "true");
+                                 }
+                             });
+    cvarRegistry.addListener("debugdraw.depth_test",
+                             [&world](const hbn::diagnostics::CvarInfo& info) {
+                                 if (hbn::render::DebugDraw* draw = hbn::render::debugDraw(world)) {
+                                     draw->setDepthTestEnabled(info.value == "true");
+                                 }
+                             });
+    cvarRegistry.addListener("gpu.markers",
+                             [&renderDevice](const hbn::diagnostics::CvarInfo& info) {
+                                 if (renderDevice) {
+                                     renderDevice->setGpuMarkersEnabled(info.value == "true");
+                                 }
+                             });
+    cvarRegistry.addListener("r.pso.cache",
+                             [&renderDevice](const hbn::diagnostics::CvarInfo& info) {
+                                 if (renderDevice) {
+                                     std::string psoError;
+                                     if (!renderDevice->setPsoCacheEnabled(info.value == "true",
+                                                                           &psoError)) {
+                                         HBN_LOG_WARN("game") << "pso cache: " << psoError;
+                                     }
+                                 }
+                             });
+    cvarRegistry.addListener(
+        "console.enabled", [&consoleEnabled, &gameConsole](const hbn::diagnostics::CvarInfo& info) {
+            consoleEnabled = info.value == "true";
+            if (!consoleEnabled) {
+                gameConsole.setOpen(false);
+            }
+        });
+
+    consoleService.registerCommand(
+        hbn::diagnostics::ConsoleCommandDesc{
+            "gpu.capture", "", "Request a RenderDoc capture of the next frame", "gpu", false},
+        [&renderDevice](const std::span<const std::string_view> args) {
+            if (!args.empty()) {
+                return hbn::diagnostics::ConsoleResult{false, {}, "usage: gpu.capture"};
+            }
+            if (renderDevice == nullptr) {
+                return hbn::diagnostics::ConsoleResult{
+                    false, {}, "render device is not initialized"};
+            }
+            std::string captureError;
+            if (!renderDevice->requestGpuCapture(&captureError)) {
+                return hbn::diagnostics::ConsoleResult{false, {}, std::move(captureError)};
+            }
+            return hbn::diagnostics::ConsoleResult{true, "GPU capture requested", {}};
+        });
+
+    bool consoleGood = true;
+    for (const std::string& command : consoleExecCommands) {
+        const hbn::diagnostics::ConsoleResult result = gameConsole.execute(command);
+        if (result.ok) {
+            if (result.text.empty()) {
+                std::printf("console: %s -> ok\n", command.c_str());
+            } else {
+                std::printf("console: %s\n%s\n", command.c_str(), result.text.c_str());
+            }
+        } else {
+            std::fprintf(stderr, "console: %s failed: %s\n", command.c_str(), result.error.c_str());
+            consoleGood = false;
+        }
+    }
+
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    std::unique_ptr<hbg::DebugUI> debugUi;
+    if (renderDevice != nullptr) {
+        debugUi = std::make_unique<hbg::DebugUI>();
+        if (!debugUi->init(*renderDevice->resources(), *renderDevice->shaderLibrary())) {
+            HBN_LOG_WARN("game") << "console UI initialization failed";
+            debugUi.reset();
+        } else {
+            debugUi->setVisible(false);
+            debugUi->setEditorPanel([&gameConsole]() { gameConsole.draw(); });
+            renderDevice->setOverlayCallback(
+                [&consoleEnabled, &gameConsole, &debugUi, &loop](const std::uint16_t width,
+                                                                 const std::uint16_t height) {
+                    if (!debugUi || !consoleEnabled || !gameConsole.open()) {
+                        return;
+                    }
+                    const hbn::InputUiFrame uiFrame = loop.input().uiFrame();
+                    gameConsole.feedInput(uiFrame);
+                    hbg::WindowInput input;
+                    input.mouseX = uiFrame.pointerX;
+                    input.mouseY = uiFrame.pointerY;
+                    input.mouseDown[0] = (uiFrame.buttons & hbn::kUiPointerLeft) != 0;
+                    input.mouseDown[1] = (uiFrame.buttons & hbn::kUiPointerRight) != 0;
+                    input.mouseDown[2] = (uiFrame.buttons & hbn::kUiPointerMiddle) != 0;
+                    input.scrollX = uiFrame.wheelX;
+                    input.scrollY = uiFrame.wheelY;
+                    input.keyShift = uiFrame.keys[0x10];
+                    input.keyCtrl = uiFrame.keys[0x11];
+                    input.keyAlt = uiFrame.keys[0x12];
+                    debugUi->beginFrame(input, width, height, loop.time().deltaTime());
+                    debugUi->endFrame(width, height);
+                });
+        }
+    }
+#else
+    (void)consoleEnabled;
+#endif
+
+    loop.setPreFrameCallback([&]() {
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+        if (debugUi) {
+            if (consoleEnabled) {
+                if (loop.input().keyPressed(hbn::InputKey::Grave)) {
+                    gameConsole.toggle();
+                }
+                if (gameConsole.open() && loop.input().keyPressed(hbn::InputKey::Escape)) {
+                    gameConsole.setOpen(false);
+                }
+            } else {
+                gameConsole.setOpen(false);
+            }
+            const bool capture = consoleEnabled && gameConsole.open();
+            loop.input().setUiCapture(capture, capture, capture);
+        }
+#endif
+        if (hbn::render::DebugDraw* debug = hbn::render::debugDraw(world)) {
+            debug->beginFrame(hbn::render::DebugDraw::Clock::now());
+        }
+        if (pluginsEnabled) {
+            pluginManager.beginFrame();
+        }
+        const float dt = static_cast<float>(loop.time().deltaTime());
+        for (const auto& runtime : sandboxPlugins) {
+            if (!runtime->ready()) {
+                continue;
+            }
+            const auto ticked = runtime->beginFrame(dt);
+            if (!ticked) {
+                HBN_LOG_ERROR("game") << "sandbox plugin tick failed: " << runtime->pluginName()
+                                      << ": " << ticked.error();
+                runtime->terminate();
+            }
+        }
+        if (scriptService != nullptr) {
+            const hbn::InputSnapshot snapshot = loop.inputSnapshot();
+            hbn::script::ScriptInputState input;
+            input.available = snapshot.available;
+            input.moveX = snapshot.move.x;
+            input.moveY = snapshot.move.y;
+            input.jumpPressed = snapshot.jumpPressed;
+            input.jumpHeld = snapshot.jumpHeld;
+            input.jumpReleased = snapshot.jumpReleased;
+            input.firePressed = snapshot.firePressed;
+            input.fireHeld = snapshot.fireHeld;
+            input.fireReleased = snapshot.fireReleased;
+            input.frame = snapshot.frame;
+            scriptService->setInputState(input);
+        }
+    });
+    loop.setPostFrameCallback([&]() {
+        if (pluginsEnabled) {
+            pluginManager.endFrame();
+        }
+    });
+
     const int loopResult = loop.run();
     for (const auto& runtime : sandboxPlugins) {
         if (runtime->ready()) {
@@ -1636,18 +2118,25 @@ int main(int argc, char** argv) {
                              << " gpu_instances: " << vfxGpuInstances;
     }
     bool animationGood = true;
-    if (assetScene && expectAnimationSamples >= 0) {
+    if (assetScene && (expectAnimationSamples >= 0 || expectAnimationMotion >= 0.0)) {
         const std::size_t samples = assetScene->animationSamples();
+        const float poseDelta = assetScene->animationPoseDelta();
         HBN_LOG_INFO("game") << "animation samples: " << samples
                              << " animators: " << assetScene->animationAnimators()
                              << " missing=" << assetScene->animationMissingClips()
                              << " pending=" << assetScene->animationPendingClips()
                              << " failed=" << assetScene->animationFailures()
+                             << " motion=" << poseDelta
                              << " asset_updates=" << assetScene->assets().updateStats().updateCount
                              << " resolved=" << assetScene->sceneResolvedObjects();
         if (samples < static_cast<std::size_t>(expectAnimationSamples)) {
             std::fprintf(stderr, "animation sample count too low: expected>=%d actual=%zu\n",
                          expectAnimationSamples, samples);
+            animationGood = false;
+        }
+        if (expectAnimationMotion >= 0.0 && poseDelta < static_cast<float>(expectAnimationMotion)) {
+            std::fprintf(stderr, "animation motion too low: expected>=%f actual=%f\n",
+                         expectAnimationMotion, poseDelta);
             animationGood = false;
         }
     }
@@ -1712,6 +2201,17 @@ int main(int argc, char** argv) {
     if (assetScene) {
         assetScene->shutdownVfx();
     }
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    if (renderDevice) {
+        renderDevice->setOverlayCallback({});
+    }
+    if (debugUi) {
+        if (renderDevice) {
+            debugUi->shutdown(*renderDevice->resources());
+        }
+        debugUi.reset();
+    }
+#endif
     if (renderDevice) {
         loop.setPresentCallback({});
         renderDevice->shutdown();
@@ -1742,6 +2242,16 @@ int main(int argc, char** argv) {
         vegetationOwner.reset();
         vegetationRuntime = nullptr;
     }
+#endif
+#if defined(HBN_GAME_HAS_WATER)
+    if (waterOwner && worldRuntime) {
+        waterOwner->shutdown(world);
+        waterOwner.reset();
+        waterRuntime = nullptr;
+    }
+#endif
+#if defined(HBN_GAME_HAS_TERRAIN)
+    terrainHeight.clear();
 #endif
     worldResolve.reset();
     if (worldRuntime) {
@@ -1807,6 +2317,9 @@ int main(int argc, char** argv) {
     if (!sceneGood) {
         std::fprintf(stderr, "asset scene counts do not match the sample package\n");
         return 6;
+    }
+    if (!consoleGood) {
+        return 15;
     }
     return 0;
 }

@@ -53,6 +53,27 @@ TEST_CASE("sprite physics shape reports convex parts and point limits") {
     CHECK(error.find("normalized") != std::string::npos);
 }
 
+TEST_CASE("sprite physics shape simplification removes redundant points") {
+    const std::vector<hbn::Vec2> points = {
+        {0.0F, 0.0F}, {0.5F, 0.0F}, {1.0F, 0.0F}, {1.0F, 0.5F},
+        {1.0F, 1.0F}, {0.5F, 1.0F}, {0.0F, 1.0F}, {0.0F, 0.5F},
+    };
+    std::vector<hbn::Vec2> simplified;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::simplifySpritePhysicsShape(points, 0.0F, 256, simplified, &error),
+                    error);
+    CHECK(simplified.size() == 4U);
+    hbn::scene::SpritePhysicsShapeInfo info;
+    REQUIRE(hbn::scene::inspectSpritePhysicsShape(simplified, info, &error));
+    CHECK(info.convex);
+    CHECK(info.triangleCount == 2U);
+
+    CHECK_FALSE(hbn::scene::simplifySpritePhysicsShape(points, -1.0F, 256, simplified, &error));
+    CHECK(error.find("non-negative") != std::string::npos);
+    CHECK_FALSE(hbn::scene::simplifySpritePhysicsShape(points, 0.0F, 2, simplified, &error));
+    CHECK(error.find("between 3") != std::string::npos);
+}
+
 TEST_CASE("sprite physics shape ignores duplicate contour points") {
     hbn::scene::SpritePhysicsShapeInfo info;
     std::string error;
@@ -78,6 +99,41 @@ TEST_CASE("sprite physics shape ignores duplicate contour points") {
                     error);
     CHECK(collision.vertices.size() == 4);
     CHECK(collision.indices.size() == 6);
+}
+
+TEST_CASE("sprite collision mesh builds disconnected physics contours") {
+    hbn::asset::SpriteView view;
+    view.valid = true;
+    view.rect = {0.0F, 0.0F, 16.0F, 16.0F};
+    view.pivot = {0.5F, 0.5F};
+    view.pixelsPerUnit = 8.0F;
+    view.physicsShape = {{0.0F, 0.0F}, {1.0F, 0.0F}, {1.0F, 1.0F}, {0.0F, 1.0F}};
+    view.physicsShapes = {
+        {{0.05F, 0.05F}, {0.45F, 0.05F}, {0.45F, 0.45F}, {0.05F, 0.45F}},
+        {{0.55F, 0.55F}, {0.95F, 0.55F}, {0.95F, 0.95F}, {0.55F, 0.95F}},
+    };
+    hbn::SpriteRenderer renderer;
+    renderer.size = {2.0F, 2.0F};
+    hbn::MeshCollision collision;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::buildSpriteCollisionMesh(view, renderer, 7, collision, &error),
+                    error);
+    CHECK(collision.revision == 7U);
+    CHECK(collision.settings.doubleSided);
+    CHECK(collision.vertices.size() == 8U);
+    CHECK(collision.indices.size() == 12U);
+    for (std::size_t index = 0; index < collision.indices.size(); index += 3U) {
+        const std::uint32_t a = collision.indices[index];
+        const std::uint32_t b = collision.indices[index + 1U];
+        const std::uint32_t c = collision.indices[index + 2U];
+        const bool firstPart = a < 4U && b < 4U && c < 4U;
+        const bool secondPart = a >= 4U && b >= 4U && c >= 4U;
+        CHECK((firstPart || secondPart));
+    }
+
+    view.physicsShapes[1].resize(2U);
+    CHECK_FALSE(hbn::scene::buildSpriteCollisionMesh(view, renderer, 8, collision, &error));
+    CHECK(error.find("requires at least three points") != std::string::npos);
 }
 
 TEST_CASE("sprite alpha contour extracts the largest component") {
@@ -235,6 +291,7 @@ TEST_CASE("scene round-trips 2d physics components") {
         rigid.mass = 2.0F;
         rigid.gravityScale = 0.5F;
         rigid.fixedRotation = true;
+        rigid.continuous = true;
         world.registry().emplace<hbn::RigidBody2D>(entity, rigid);
         hbn::Collider2D collider;
         collider.shape = hbn::Collider2DShape::Polygon;
@@ -291,6 +348,7 @@ TEST_CASE("scene round-trips 2d physics components") {
     CHECK(rigid.mass == doctest::Approx(2.0F));
     CHECK(rigid.gravityScale == doctest::Approx(0.5F));
     CHECK(rigid.fixedRotation);
+    CHECK(rigid.continuous);
     const hbn::Collider2D& collider = target.registry().get<hbn::Collider2D>(loadedBody);
     CHECK(collider.shape == hbn::Collider2DShape::Polygon);
     REQUIRE(collider.points.size() == 3U);

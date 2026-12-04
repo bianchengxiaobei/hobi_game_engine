@@ -3,6 +3,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace hbn {
 
@@ -36,6 +37,12 @@ struct CommandResult {
     std::string error;
 };
 
+struct EditorCommandInfo {
+    std::string name;
+    std::string summary;
+    bool writes = false;
+};
+
 // Executes scene editing commands on the main thread. Structural changes are
 // queued through the world command buffer and flushed before execute returns,
 // so callers can immediately look up ids created by the command. The service
@@ -45,6 +52,7 @@ class EditorCommandService {
   public:
     CommandResult execute(std::string_view command, std::string_view argsJson,
                           const CommandContext& context);
+    std::vector<EditorCommandInfo> commands() const;
     std::string schemaJson() const;
 };
 

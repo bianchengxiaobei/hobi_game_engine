@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace hbn::script::detail {
 namespace {
@@ -35,9 +36,29 @@ HMODULE g_hostfxr = nullptr;
 hbn::World* g_world = nullptr;
 hbn::script::PropertyBag g_stateBag;
 hbn::script::ScriptInputState g_input;
+hbn::script::ScriptInputQueryCallback g_inputQuery;
 std::function<bool(std::string_view, std::string*)> g_sceneLoader;
+hbn::script::ScriptSceneRequestCallback g_sceneRequest;
+hbn::script::ScriptSceneStatusCallback g_sceneStatus;
+hbn::script::ScriptAnimatorParameterCallback g_animatorParameter;
+hbn::script::ScriptAnimatorLayerStateCallback g_animatorLayerState;
+hbn::script::ScriptAnimatorGetStateCallback g_animatorGetState;
+hbn::script::ScriptAnimatorOpCallback g_animatorOp;
+hbn::script::ScriptAnimatorClipCountCallback g_animatorClipCount;
+hbn::script::ScriptAnimatorGetClipCallback g_animatorGetClip;
+hbn::script::ScriptAnimatorClipDurationCallback g_animatorClipDuration;
+hbn::script::ScriptAnimatorMorphCallback g_animatorMorph;
+hbn::script::ScriptAnimatorIKCallback g_animatorIK;
 std::function<bool(std::string_view)> g_assetExists;
+hbn::script::ScriptAssetVariantCallbacks g_assetVariants;
 std::function<bool(std::string_view, bool)> g_audioPlay;
+hbn::script::ScriptAudioPlayExCallback g_audioPlayEx;
+hbn::script::ScriptAudioVoiceOpCallback g_audioVoiceOp;
+hbn::script::ScriptAudioBusGainCallback g_audioBusGain;
+hbn::script::ScriptAudioListenerCallback g_audioListener;
+hbn::script::ScriptAssetOpCallback g_assetOp;
+hbn::script::ScriptL10nCallback g_l10n;
+std::function<bool(std::string_view)> g_sceneSave;
 ScriptEntityCreateCallback g_entityCreate;
 ScriptComponentAddCallback g_componentAdd;
 ScriptComponentRemoveCallback g_componentRemove;
@@ -56,12 +77,16 @@ ScriptPrefabInstantiateCallback g_prefabInstantiate;
 hbn::script::ScriptVideoStatusCallback g_videoStatus;
 std::function<bool(std::string_view, std::string_view)> g_uiSetText;
 std::function<bool(std::string_view, bool)> g_uiSetVisible;
+hbn::script::ScriptUiDocumentCallbacks g_uiDocuments;
 hbn::script::ScriptPhysicsRaycastCallback g_physicsRaycast;
 hbn::script::ScriptPhysicsApplyCallback g_physicsApply;
 hbn::script::ScriptPhysicsVelocityCallback g_physicsVelocity;
 hbn::script::ScriptPhysics2DRaycastCallback g_physics2DRaycast;
 hbn::script::ScriptPhysics2DApplyCallback g_physics2DApply;
+hbn::script::ScriptPhysics2DApplyV2Callback g_physics2DApplyV2;
+hbn::script::ScriptPhysics2DOverlapCallback g_physics2DOverlap;
 hbn::script::ScriptPhysics2DVelocityCallback g_physics2DVelocity;
+hbn::script::ScriptPhysics2DAngularVelocityCallback g_physics2DAngularVelocity;
 hbn::script::ScriptPhysics2DLayerCollisionCallback g_physics2DLayerCollision;
 hbn::script::ScriptPhysics2DLayerCollisionQueryCallback g_physics2DLayerCollisionQuery;
 hbn::script::ScriptPhysics2DVehicleCallback g_physics2DVehicle;
@@ -77,6 +102,7 @@ hbn::script::ScriptRagdollCallback g_ragdoll;
 hbn::script::ScriptVehicleCallback g_vehicle;
 hbn::script::ScriptBehaviorTreeCallbacks g_behaviorTree;
 hbn::script::ScriptNavCallbacks g_nav;
+hbn::script::ScriptDebugDrawCallback g_debugDraw;
 std::uint64_t g_stateEntity = 0;
 
 int getTransformBridge(const std::uint64_t entity, float* position, float* rotation, float* scale) {
@@ -558,6 +584,84 @@ int getChildrenBridge(const std::uint64_t entity, std::uint64_t* outChildren, co
         ++total;
     }
     return total;
+}
+
+int attachScriptBridge(const std::uint64_t entity, const std::uint8_t* className,
+                       const int length) {
+    if (g_world == nullptr || !hbn::PersistentId(entity).valid() || length <= 0 ||
+        className == nullptr) {
+        return 0;
+    }
+    const std::string classValue(reinterpret_cast<const char*>(className),
+                                 static_cast<std::size_t>(length));
+    hbn::World* world = g_world;
+    world->commands().withComponent(
+        hbn::PersistentId(entity),
+        [classValue = std::move(classValue)](entt::registry& registry, const entt::entity target) {
+            if (!registry.valid(target)) {
+                return;
+            }
+            auto& script = registry.get_or_emplace<hbn::Script>(target);
+            script.language = hbn::ScriptLanguage::CSharp;
+            script.className = classValue;
+            script.enabled = true;
+        });
+    return 1;
+}
+
+int detachScriptBridge(const std::uint64_t entity) {
+    if (g_world == nullptr || !hbn::PersistentId(entity).valid()) {
+        return 0;
+    }
+    g_world->commands().withComponent(hbn::PersistentId(entity),
+                                      [](entt::registry& registry, const entt::entity target) {
+                                          if (registry.valid(target)) {
+                                              registry.remove<hbn::Script>(target);
+                                          }
+                                      });
+    return 1;
+}
+
+int hasScriptBridge(const std::uint64_t entity) {
+    if (g_world == nullptr || !hbn::PersistentId(entity).valid()) {
+        return 0;
+    }
+    const entt::entity handle = g_world->lookup(hbn::PersistentId(entity));
+    return handle != entt::null && g_world->registry().try_get<hbn::Script>(handle) != nullptr ? 1
+                                                                                               : 0;
+}
+
+int prefabExistsBridge(const std::uint8_t* address, const int length) {
+    if (length <= 0 || address == nullptr || !g_prefabExists) {
+        return 0;
+    }
+    return g_prefabExists(std::string_view(reinterpret_cast<const char*>(address),
+                                           static_cast<std::size_t>(length)))
+               ? 1
+               : 0;
+}
+
+int prefabInstantiateBridge(const std::uint8_t* address, const int length,
+                            const std::uint64_t parent, const float* position,
+                            const float* rotation, const float* scale, std::uint64_t* outRoot) {
+    if (length <= 0 || address == nullptr || position == nullptr || rotation == nullptr ||
+        scale == nullptr || outRoot == nullptr || !g_prefabInstantiate) {
+        return 0;
+    }
+    hbn::LocalTransform transform;
+    transform.position = hbn::Vec3{position[0], position[1], position[2]};
+    transform.rotation = hbn::Quat{rotation[0], rotation[1], rotation[2], rotation[3]};
+    transform.scale = hbn::Vec3{scale[0], scale[1], scale[2]};
+    hbn::PersistentId root;
+    if (!g_prefabInstantiate(std::string_view(reinterpret_cast<const char*>(address),
+                                              static_cast<std::size_t>(length)),
+                             hbn::PersistentId(parent), transform.position, transform.rotation,
+                             transform.scale, root) ||
+        !root.valid()) {
+        return 0;
+    }
+    *outRoot = root.value;
+    return 1;
 }
 
 hbn::BehaviorTreeAgent* findBehaviorTreeAgent(const std::uint64_t entity) {
@@ -1165,6 +1269,90 @@ void getInputBridge(int* available, float* moveX, float* moveY, int* jumpPressed
         *frame = g_input.frame;
     }
 }
+int inputQueryBridge(const std::uint32_t operation, const std::uint8_t* name, const int nameLength,
+                     const std::uint32_t index, int* flags, float* values) {
+    if (!g_inputQuery) {
+        return 0;
+    }
+    const auto query = static_cast<hbn::script::ScriptInputQueryOperation>(operation);
+    std::string_view actionName;
+    if (name != nullptr && nameLength > 0) {
+        actionName = std::string_view(reinterpret_cast<const char*>(name),
+                                      static_cast<std::size_t>(nameLength));
+    }
+    if (flags != nullptr) {
+        for (int slot = 0; slot < 5; ++slot) {
+            flags[slot] = 0;
+        }
+    }
+    if (values != nullptr) {
+        for (int slot = 0; slot < 8; ++slot) {
+            values[slot] = 0.0F;
+        }
+    }
+    hbn::script::ScriptInputQueryResult result;
+    if (!g_inputQuery(query, actionName, index, result)) {
+        return 0;
+    }
+    switch (query) {
+    case hbn::script::ScriptInputQueryOperation::Action:
+        if (flags != nullptr) {
+            flags[0] = result.available ? 1 : 0;
+            flags[1] = result.held ? 1 : 0;
+            flags[2] = result.pressed ? 1 : 0;
+            flags[3] = result.released ? 1 : 0;
+        }
+        if (values != nullptr) {
+            values[0] = result.value;
+            values[1] = result.axis.x;
+            values[2] = result.axis.y;
+        }
+        break;
+    case hbn::script::ScriptInputQueryOperation::Mouse:
+        if (flags != nullptr) {
+            flags[0] = result.available ? 1 : 0;
+        }
+        if (values != nullptr) {
+            values[0] = result.position.x;
+            values[1] = result.position.y;
+            values[2] = result.delta.x;
+            values[3] = result.delta.y;
+            values[4] = result.wheel;
+        }
+        break;
+    case hbn::script::ScriptInputQueryOperation::MouseButton:
+    case hbn::script::ScriptInputQueryOperation::Key:
+    case hbn::script::ScriptInputQueryOperation::GamepadButton:
+        if (flags != nullptr) {
+            flags[0] = result.available ? 1 : 0;
+            flags[1] = result.held ? 1 : 0;
+            flags[2] = result.pressed ? 1 : 0;
+            flags[3] = result.released ? 1 : 0;
+        }
+        break;
+    case hbn::script::ScriptInputQueryOperation::GamepadAxis:
+        if (flags != nullptr) {
+            flags[0] = result.available ? 1 : 0;
+        }
+        if (values != nullptr) {
+            values[0] = result.value;
+        }
+        break;
+    case hbn::script::ScriptInputQueryOperation::UiCapture:
+        if (flags != nullptr) {
+            flags[0] = result.uiCapturesPointer ? 1 : 0;
+            flags[1] = result.uiCapturesKeyboard ? 1 : 0;
+            flags[2] = result.uiCapturesText ? 1 : 0;
+            flags[3] = result.focused ? 1 : 0;
+            flags[4] = result.pointerOverUi ? 1 : 0;
+        }
+        break;
+    default:
+        return 0;
+    }
+    return 1;
+}
+
 int loadSceneBridge(const std::uint8_t* path, const int length) {
     if (!g_sceneLoader || path == nullptr || length <= 0) {
         return 0;
@@ -1173,6 +1361,208 @@ int loadSceneBridge(const std::uint8_t* path, const int length) {
     std::string error;
     return g_sceneLoader(value, &error) ? 1 : 0;
 }
+
+int sceneRequestBridge(const std::uint32_t operation, const std::uint8_t* path, const int length) {
+    if (!g_sceneRequest) {
+        return 0;
+    }
+    if (operation > static_cast<std::uint32_t>(hbn::script::ScriptSceneOperation::Unload)) {
+        return -1;
+    }
+    const std::string_view value = path != nullptr && length > 0
+                                       ? std::string_view(reinterpret_cast<const char*>(path),
+                                                          static_cast<std::size_t>(length))
+                                       : std::string_view{};
+    std::string error;
+    return g_sceneRequest(static_cast<hbn::script::ScriptSceneOperation>(operation), value, &error)
+               ? 1
+               : -1;
+}
+
+void copyStringToBuffer(const std::string_view value, std::uint8_t* buffer, const int capacity) {
+    if (buffer == nullptr || capacity <= 0) {
+        return;
+    }
+    const std::size_t capacitySize = static_cast<std::size_t>(capacity - 1);
+    const std::size_t count = value.size() < capacitySize ? value.size() : capacitySize;
+    if (count > 0) {
+        std::memcpy(buffer, value.data(), count);
+    }
+    buffer[count] = 0;
+}
+
+int sceneStatusBridge(int* loaded, int* loading, std::uint8_t* path, const int pathCapacity,
+                      std::uint8_t* error, const int errorCapacity) {
+    if (!g_sceneStatus) {
+        return 0;
+    }
+    const hbn::script::ScriptSceneStatus status = g_sceneStatus();
+    if (loaded != nullptr) {
+        *loaded = status.loaded ? 1 : 0;
+    }
+    if (loading != nullptr) {
+        *loading = status.loading ? 1 : 0;
+    }
+    copyStringToBuffer(status.currentPath, path, pathCapacity);
+    copyStringToBuffer(status.lastError, error, errorCapacity);
+    return 1;
+}
+
+int animatorGetStateBridge(const std::uint64_t entity, HbnAnimatorStateV1* state) {
+    if (!g_animatorGetState || state == nullptr) {
+        return 0;
+    }
+    hbn::script::ScriptAnimatorState value;
+    if (!g_animatorGetState(static_cast<hbn::PersistentId>(entity), value)) {
+        return 0;
+    }
+    state->clipIndex = value.clipIndex;
+    state->time = value.time;
+    state->normalizedTime = value.normalizedTime;
+    state->speed = value.speed;
+    state->playing = value.playing ? 1 : 0;
+    state->applyRootMotion = value.applyRootMotion ? 1 : 0;
+    state->layerCount = value.layerCount;
+    state->stateMachineState = value.stateMachineState;
+    state->stateMachineEnabled = value.stateMachineEnabled ? 1 : 0;
+    state->blendTreeEnabled = value.blendTreeEnabled ? 1 : 0;
+    state->blendTreeX = value.blendTreeX;
+    state->blendTreeY = value.blendTreeY;
+    state->rootMotionTranslation[0] = value.rootMotionTranslation.x;
+    state->rootMotionTranslation[1] = value.rootMotionTranslation.y;
+    state->rootMotionTranslation[2] = value.rootMotionTranslation.z;
+    state->rootMotionRotation[0] = value.rootMotionRotation.x;
+    state->rootMotionRotation[1] = value.rootMotionRotation.y;
+    state->rootMotionRotation[2] = value.rootMotionRotation.z;
+    state->rootMotionRotation[3] = value.rootMotionRotation.w;
+    state->rootMotionValid = value.rootMotionValid ? 1 : 0;
+    state->lastIKIssue = static_cast<std::uint8_t>(value.lastIKIssue);
+    return 1;
+}
+
+int animatorOpBridge(const std::uint64_t entity, const std::uint32_t operation, const float a,
+                     const float b, const std::uint64_t c, const std::uint8_t* text,
+                     const int textLength) {
+    (void)c;
+    if (!g_animatorOp) {
+        return 0;
+    }
+    if (operation > static_cast<std::uint32_t>(hbn::script::ScriptAnimatorOperation::SetBlendTreeEnabled)) {
+        return 0;
+    }
+    const std::string_view value = text != nullptr && textLength > 0
+                                       ? std::string_view(reinterpret_cast<const char*>(text),
+                                                          static_cast<std::size_t>(textLength))
+                                       : std::string_view{};
+    return g_animatorOp(static_cast<hbn::PersistentId>(entity),
+                        static_cast<hbn::script::ScriptAnimatorOperation>(operation), a, b, value)
+               ? 1
+               : 0;
+}
+
+int animatorClipCountBridge(const std::uint64_t entity) {
+    return g_animatorClipCount
+               ? static_cast<int>(g_animatorClipCount(static_cast<hbn::PersistentId>(entity)))
+               : 0;
+}
+
+int animatorGetClipBridge(const std::uint64_t entity, const int index, std::uint8_t* outGuid) {
+    if (!g_animatorGetClip || outGuid == nullptr) {
+        return 0;
+    }
+    hbn::script::ScriptAnimatorClipGuid clip;
+    if (!g_animatorGetClip(static_cast<hbn::PersistentId>(entity), index, clip)) {
+        return 0;
+    }
+    std::memcpy(outGuid, clip.bytes, sizeof(clip.bytes));
+    return 1;
+}
+
+int animatorClipDurationBridge(const std::uint64_t entity, const int index, float* outSeconds) {
+    if (!g_animatorClipDuration || outSeconds == nullptr) {
+        return 0;
+    }
+    return g_animatorClipDuration(static_cast<hbn::PersistentId>(entity), index, *outSeconds) ? 1
+                                                                                              : 0;
+}
+
+int animatorMorphBridge(const std::uint64_t entity, const std::uint32_t operation, const int index,
+                        const float value, float* result) {
+    if (!g_animatorMorph || result == nullptr) {
+        return 0;
+    }
+    float output = 0.0F;
+    if (!g_animatorMorph(static_cast<hbn::PersistentId>(entity),
+                         static_cast<hbn::script::ScriptAnimatorMorphOperation>(operation), index,
+                         value, output)) {
+        return 0;
+    }
+    *result = output;
+    return 1;
+}
+
+int animatorIKBridge(const std::uint64_t entity, const HbnAnimatorIKV1* target) {
+    if (!g_animatorIK || target == nullptr) {
+        return 0;
+    }
+    hbn::script::ScriptAnimatorIK value;
+    value.kind = target->kind;
+    value.side = target->side;
+    value.space = target->space;
+    value.target = static_cast<hbn::PersistentId>(target->target);
+    value.position = hbn::Vec3{target->position[0], target->position[1], target->position[2]};
+    value.rotation = hbn::Quat{target->rotation[0], target->rotation[1], target->rotation[2],
+                               target->rotation[3]};
+    value.positionWeight = target->positionWeight;
+    value.rotationWeight = target->rotationWeight;
+    value.weight = target->weight;
+    value.enabled = target->enabled != 0;
+    return g_animatorIK(static_cast<hbn::PersistentId>(entity), value) ? 1 : 0;
+}
+
+int animatorParameterBridge(const std::uint64_t entity, const std::uint32_t operation,
+                            const std::uint8_t* name, const int nameLength, const float value,
+                            float* result) {
+    if (!g_animatorParameter ||
+        operation >
+            static_cast<std::uint32_t>(hbn::script::ScriptAnimatorParameterOperation::GetBool)) {
+        return 0;
+    }
+    const std::string_view parameterName =
+        name != nullptr && nameLength > 0 ? std::string_view(reinterpret_cast<const char*>(name),
+                                                             static_cast<std::size_t>(nameLength))
+                                          : std::string_view{};
+    float output = 0.0F;
+    if (!g_animatorParameter(static_cast<hbn::PersistentId>(entity),
+                             static_cast<hbn::script::ScriptAnimatorParameterOperation>(operation),
+                             parameterName, value, output)) {
+        return 0;
+    }
+    if (result != nullptr) {
+        *result = output;
+    }
+    return 1;
+}
+
+int animatorLayerStateBridge(const std::uint64_t entity, const int layer,
+                             hbn::script::detail::HbnAnimatorLayerStateV1* state) {
+    if (!g_animatorLayerState || state == nullptr) {
+        return 0;
+    }
+    hbn::script::ScriptAnimatorLayerState value;
+    if (!g_animatorLayerState(static_cast<hbn::PersistentId>(entity), layer, value)) {
+        return 0;
+    }
+    state->clipIndex = value.clipIndex;
+    state->time = value.time;
+    state->speed = value.speed;
+    state->weight = value.weight;
+    state->targetWeight = value.targetWeight;
+    state->additive = value.additive ? 1 : 0;
+    state->valid = 1;
+    return 1;
+}
+
 int assetExistsBridge(const std::uint8_t* address, const int length) {
     if (!g_assetExists || address == nullptr || length <= 0) {
         return 0;
@@ -1181,6 +1571,81 @@ int assetExistsBridge(const std::uint8_t* address, const int length) {
                                  static_cast<std::size_t>(length));
     return g_assetExists(value) ? 1 : 0;
 }
+
+int assetVariantSetBridge(const std::uint8_t* logicalGuid, const int guidLength,
+                          const std::uint8_t* variant, const int variantLength) {
+    if (!g_assetVariants.setVariant || logicalGuid == nullptr || guidLength <= 0) {
+        return 0;
+    }
+    const std::string_view guid(reinterpret_cast<const char*>(logicalGuid),
+                                static_cast<std::size_t>(guidLength));
+    const std::string_view value = variant != nullptr && variantLength > 0
+                                       ? std::string_view(reinterpret_cast<const char*>(variant),
+                                                          static_cast<std::size_t>(variantLength))
+                                       : std::string_view{};
+    std::string error;
+    return g_assetVariants.setVariant(guid, value, &error) ? 1 : 0;
+}
+
+int assetVariantSetGroupBridge(const std::uint8_t* group, const int groupLength,
+                               const std::uint8_t* variant, const int variantLength) {
+    if (!g_assetVariants.setGroupVariant || group == nullptr || groupLength <= 0) {
+        return 0;
+    }
+    const std::string_view groupName(reinterpret_cast<const char*>(group),
+                                     static_cast<std::size_t>(groupLength));
+    const std::string_view value = variant != nullptr && variantLength > 0
+                                       ? std::string_view(reinterpret_cast<const char*>(variant),
+                                                          static_cast<std::size_t>(variantLength))
+                                       : std::string_view{};
+    std::string error;
+    return g_assetVariants.setGroupVariant(groupName, value, &error) ? 1 : 0;
+}
+
+int assetVariantActiveBridge(const std::uint8_t* logicalGuid, const int guidLength,
+                             std::uint8_t* buffer, const int capacity) {
+    if (!g_assetVariants.activeVariant || logicalGuid == nullptr || guidLength <= 0) {
+        return 0;
+    }
+    const std::string_view guid(reinterpret_cast<const char*>(logicalGuid),
+                                static_cast<std::size_t>(guidLength));
+    std::string variant;
+    if (!g_assetVariants.activeVariant(guid, variant)) {
+        return 0;
+    }
+    const int needed = static_cast<int>(variant.size());
+    if (buffer == nullptr) {
+        return needed;
+    }
+    if (capacity < needed) {
+        return 0;
+    }
+    if (needed > 0) {
+        std::memcpy(buffer, variant.data(), static_cast<std::size_t>(needed));
+    }
+    return needed;
+}
+
+int assetVariantStatusBridge(const std::uint8_t* logicalGuid, const int guidLength,
+                             std::uint8_t* variant, const int variantCapacity, int* state,
+                             std::uint8_t* error, const int errorCapacity) {
+    if (!g_assetVariants.status || logicalGuid == nullptr || guidLength <= 0) {
+        return 0;
+    }
+    const std::string_view guid(reinterpret_cast<const char*>(logicalGuid),
+                                static_cast<std::size_t>(guidLength));
+    hbn::script::ScriptAssetVariantStatus value;
+    if (!g_assetVariants.status(guid, value)) {
+        return 0;
+    }
+    copyStringToBuffer(value.variant, variant, variantCapacity);
+    copyStringToBuffer(value.error, error, errorCapacity);
+    if (state != nullptr) {
+        *state = static_cast<int>(value.state);
+    }
+    return 1;
+}
+
 int audioPlayBridge(const std::uint8_t* clip, const int length, const int loop) {
     if (!g_audioPlay || clip == nullptr || length <= 0) {
         return 0;
@@ -1188,6 +1653,95 @@ int audioPlayBridge(const std::uint8_t* clip, const int length, const int loop) 
     const std::string_view value(reinterpret_cast<const char*>(clip),
                                  static_cast<std::size_t>(length));
     return g_audioPlay(value, loop != 0) ? 1 : 0;
+}
+
+std::uint32_t audioPlayExBridge(const std::uint8_t* clip, const int length, const int loop,
+                                const int spatial, const float volume, const float x, const float y,
+                                const float z) {
+    if (!g_audioPlayEx || clip == nullptr || length <= 0) {
+        return 0;
+    }
+    hbn::script::ScriptAudioPlayExRequest request;
+    request.clip = std::string_view(reinterpret_cast<const char*>(clip),
+                                    static_cast<std::size_t>(length));
+    request.loop = loop != 0;
+    request.spatial = spatial != 0;
+    request.volume = volume;
+    request.position = hbn::Vec3{x, y, z};
+    return g_audioPlayEx(request);
+}
+
+int audioVoiceOpBridge(const std::uint32_t voice, const std::uint32_t operation, const float a,
+                       const float b, const float c) {
+    return g_audioVoiceOp && g_audioVoiceOp(voice, operation, a, b, c) ? 1 : 0;
+}
+
+int audioBusGainBridge(const std::uint32_t bus, const float gain) {
+    return g_audioBusGain && g_audioBusGain(bus, gain) ? 1 : 0;
+}
+
+int audioListenerBridge(const float px, const float py, const float pz, const float qx,
+                        const float qy, const float qz, const float qw) {
+    if (!g_audioListener) {
+        return 0;
+    }
+    g_audioListener(hbn::Vec3{px, py, pz}, hbn::Quat{qx, qy, qz, qw});
+    return 1;
+}
+
+int assetOpBridge(const std::uint32_t operation, const std::uint8_t* address, const int length,
+                  std::uint8_t* outGuid, int* outState) {
+    if (!g_assetOp || address == nullptr || length <= 0) {
+        return 0;
+    }
+    hbn::asset::AssetGuid guid;
+    int state = 0;
+    if (!g_assetOp(static_cast<hbn::script::ScriptAssetOperation>(operation),
+                   std::string_view(reinterpret_cast<const char*>(address),
+                                    static_cast<std::size_t>(length)),
+                   guid, state)) {
+        return 0;
+    }
+    if (outGuid != nullptr) {
+        std::memcpy(outGuid, guid.bytes.data(), guid.bytes.size());
+    }
+    if (outState != nullptr) {
+        *outState = state;
+    }
+    return 1;
+}
+
+int l10nOpBridge(const std::uint32_t operation, const std::uint8_t* text, const int length,
+                 std::uint8_t* out, const int capacity) {
+    if (!g_l10n) {
+        return 0;
+    }
+    const std::string_view input =
+        text != nullptr && length > 0
+            ? std::string_view(reinterpret_cast<const char*>(text), static_cast<std::size_t>(length))
+            : std::string_view{};
+    std::string output;
+    if (!g_l10n(static_cast<hbn::script::ScriptL10nOperation>(operation), input, output)) {
+        return 0;
+    }
+    if (out == nullptr || capacity <= 0) {
+        return static_cast<int>(output.size());
+    }
+    const int copied = static_cast<int>(std::min<std::size_t>(output.size(), capacity - 1));
+    std::memcpy(out, output.data(), static_cast<std::size_t>(copied));
+    out[copied] = 0;
+    return copied;
+}
+
+int sceneSaveBridge(const std::uint8_t* path, const int length) {
+    if (!g_sceneSave) {
+        return 0;
+    }
+    const std::string_view value =
+        path != nullptr && length > 0
+            ? std::string_view(reinterpret_cast<const char*>(path), static_cast<std::size_t>(length))
+            : std::string_view{};
+    return g_sceneSave(value) ? 1 : 0;
 }
 int uiSetTextBridge(const std::uint8_t* id, const int idLength, const std::uint8_t* text,
                     const int textLength) {
@@ -1211,6 +1765,229 @@ int uiSetVisibleBridge(const std::uint8_t* id, const int idLength, const int vis
                                    static_cast<std::size_t>(idLength));
     return g_uiSetVisible(element, visible != 0) ? 1 : 0;
 }
+
+namespace {
+
+int copyUiString(const std::string& value, std::uint8_t* buffer, const int capacity) {
+    const int needed = static_cast<int>(value.size());
+    if (buffer == nullptr) {
+        return needed;
+    }
+    if (capacity < needed) {
+        return 0;
+    }
+    if (needed > 0) {
+        std::memcpy(buffer, value.data(), static_cast<std::size_t>(needed));
+    }
+    return needed;
+}
+
+std::string_view uiString(const std::uint8_t* data, const int length) {
+    return data != nullptr && length > 0 ? std::string_view(reinterpret_cast<const char*>(data),
+                                                            static_cast<std::size_t>(length))
+                                         : std::string_view{};
+}
+
+int uiLoadDocumentBridge(const std::uint8_t* path, const int length, const int show,
+                         std::uint32_t* outDocument) {
+    if (!g_uiDocuments.loadDocument || outDocument == nullptr || path == nullptr || length <= 0) {
+        return 0;
+    }
+    std::uint32_t document = 0;
+    if (!g_uiDocuments.loadDocument(uiString(path, length), show != 0, document)) {
+        return 0;
+    }
+    *outDocument = document;
+    return 1;
+}
+
+int uiLoadDocumentFromMemoryBridge(const std::uint8_t* rml, const int rmlLength,
+                                   const std::uint8_t* source, const int sourceLength,
+                                   const int show, std::uint32_t* outDocument) {
+    if (!g_uiDocuments.loadDocumentFromMemory || outDocument == nullptr || rml == nullptr) {
+        return 0;
+    }
+    std::uint32_t document = 0;
+    if (!g_uiDocuments.loadDocumentFromMemory(
+            uiString(rml, rmlLength), uiString(source, sourceLength), show != 0, document)) {
+        return 0;
+    }
+    *outDocument = document;
+    return 1;
+}
+
+void uiUnloadDocumentBridge(const std::uint32_t document) {
+    if (g_uiDocuments.unloadDocument) {
+        g_uiDocuments.unloadDocument(document);
+    }
+}
+
+int uiFindDocumentBridge(const std::uint8_t* path, const int length, std::uint32_t* outDocument) {
+    if (!g_uiDocuments.findDocument || outDocument == nullptr || path == nullptr || length <= 0) {
+        return 0;
+    }
+    std::uint32_t document = 0;
+    if (!g_uiDocuments.findDocument(uiString(path, length), document)) {
+        return 0;
+    }
+    *outDocument = document;
+    return 1;
+}
+
+int uiDocumentCountBridge() {
+    return g_uiDocuments.documentCount ? static_cast<int>(g_uiDocuments.documentCount()) : 0;
+}
+
+int uiDocumentAtBridge(const int index, std::uint32_t* outDocument) {
+    if (!g_uiDocuments.documentAt || outDocument == nullptr || index < 0) {
+        return 0;
+    }
+    std::uint32_t document = 0;
+    if (!g_uiDocuments.documentAt(static_cast<std::size_t>(index), document)) {
+        return 0;
+    }
+    *outDocument = document;
+    return 1;
+}
+
+int uiElementExistsBridge(const std::uint32_t document, const std::uint8_t* id, const int length) {
+    return g_uiDocuments.elementExists && id != nullptr && length > 0 &&
+                   g_uiDocuments.elementExists(document, uiString(id, length))
+               ? 1
+               : 0;
+}
+
+int uiGetTextBridge(const std::uint32_t document, const std::uint8_t* id, const int idLength,
+                    std::uint8_t* buffer, const int capacity) {
+    if (!g_uiDocuments.getText || id == nullptr || idLength <= 0) {
+        return 0;
+    }
+    std::string text;
+    if (!g_uiDocuments.getText(document, uiString(id, idLength), text)) {
+        return 0;
+    }
+    return copyUiString(text, buffer, capacity);
+}
+
+int uiSetValueBridge(const std::uint32_t document, const std::uint8_t* id, const int idLength,
+                     const std::uint8_t* value, const int valueLength) {
+    return g_uiDocuments.setValue && id != nullptr && idLength > 0 &&
+                   g_uiDocuments.setValue(document, uiString(id, idLength),
+                                          uiString(value, valueLength))
+               ? 1
+               : 0;
+}
+
+int uiGetValueBridge(const std::uint32_t document, const std::uint8_t* id, const int idLength,
+                     std::uint8_t* buffer, const int capacity) {
+    if (!g_uiDocuments.getValue || id == nullptr || idLength <= 0) {
+        return 0;
+    }
+    std::string value;
+    if (!g_uiDocuments.getValue(document, uiString(id, idLength), value)) {
+        return 0;
+    }
+    return copyUiString(value, buffer, capacity);
+}
+
+int uiSetStyleBridge(const std::uint32_t document, const std::uint8_t* id, const int idLength,
+                     const std::uint8_t* property, const int propertyLength,
+                     const std::uint8_t* value, const int valueLength) {
+    return g_uiDocuments.setStyle && id != nullptr && idLength > 0 && property != nullptr &&
+                   propertyLength > 0 &&
+                   g_uiDocuments.setStyle(document, uiString(id, idLength),
+                                          uiString(property, propertyLength),
+                                          uiString(value, valueLength))
+               ? 1
+               : 0;
+}
+
+int uiBindDataBridge(const std::uint8_t* name, const int nameLength, const std::uint8_t* value,
+                     const int valueLength) {
+    return g_uiDocuments.bindData && name != nullptr && nameLength > 0 &&
+                   g_uiDocuments.bindData(uiString(name, nameLength), uiString(value, valueLength))
+               ? 1
+               : 0;
+}
+
+int uiSetDataBridge(const std::uint8_t* name, const int nameLength, const std::uint8_t* value,
+                    const int valueLength) {
+    return g_uiDocuments.setData && name != nullptr && nameLength > 0 &&
+                   g_uiDocuments.setData(uiString(name, nameLength), uiString(value, valueLength))
+               ? 1
+               : 0;
+}
+
+int uiGetDataBridge(const std::uint8_t* name, const int nameLength, std::uint8_t* buffer,
+                    const int capacity) {
+    if (!g_uiDocuments.getData || name == nullptr || nameLength <= 0) {
+        return 0;
+    }
+    std::string value;
+    if (!g_uiDocuments.getData(uiString(name, nameLength), value)) {
+        return 0;
+    }
+    return copyUiString(value, buffer, capacity);
+}
+
+int uiSubscribeBridge(const std::uint32_t document, const std::uint8_t* elementId,
+                      const int elementIdLength, const int kind, const int subscriptionId) {
+    return g_uiDocuments.subscribe && elementId != nullptr && elementIdLength > 0 &&
+                   g_uiDocuments.subscribe(document, uiString(elementId, elementIdLength), kind,
+                                           subscriptionId)
+               ? 1
+               : 0;
+}
+
+int uiUnsubscribeBridge(const std::uint32_t document, const int subscriptionId) {
+    return g_uiDocuments.unsubscribe && g_uiDocuments.unsubscribe(document, subscriptionId) ? 1 : 0;
+}
+
+int uiCaptureStateBridge(const int query, int* value) {
+    if (!g_uiDocuments.captureState || value == nullptr) {
+        return 0;
+    }
+    int current = 0;
+    if (!g_uiDocuments.captureState(query, current)) {
+        return 0;
+    }
+    *value = current;
+    return 1;
+}
+
+int uiDocumentValidBridge(const std::uint32_t document) {
+    return g_uiDocuments.documentValid && g_uiDocuments.documentValid(document) ? 1 : 0;
+}
+
+int uiDocumentVisibleBridge(const std::uint32_t document, int* visible) {
+    if (!g_uiDocuments.documentVisible || visible == nullptr) {
+        return 0;
+    }
+    bool current = false;
+    if (!g_uiDocuments.documentVisible(document, current)) {
+        return 0;
+    }
+    *visible = current ? 1 : 0;
+    return 1;
+}
+
+int uiDocumentSetTextBridge(const std::uint32_t document, const std::uint8_t* id,
+                            const int idLength, const std::uint8_t* text, const int textLength) {
+    return g_uiDocuments.documentSetText && id != nullptr && idLength > 0 &&
+                   g_uiDocuments.documentSetText(document, uiString(id, idLength),
+                                                 uiString(text, textLength))
+               ? 1
+               : 0;
+}
+
+int uiDocumentSetVisibleBridge(const std::uint32_t document, const int visible) {
+    return g_uiDocuments.documentSetVisible &&
+                   g_uiDocuments.documentSetVisible(document, visible != 0)
+               ? 1
+               : 0;
+}
+
+} // namespace
 
 int physicsRaycastBridge(const float originX, const float originY, const float originZ,
                          const float directionX, const float directionY, const float directionZ,
@@ -1360,6 +2137,78 @@ int physics2DVelocityBridge(const std::uint64_t entity, float* values) {
     values[0] = velocity.x;
     values[1] = velocity.y;
     return 1;
+}
+
+int physics2DApplyV2Bridge(const std::uint64_t entity, const std::uint32_t operation, const float x,
+                           const float y, const int hasPoint, const float pointX,
+                           const float pointY) {
+    if (!g_physics2DApplyV2) {
+        return 0;
+    }
+    return g_physics2DApplyV2(hbn::PersistentId(entity),
+                              static_cast<hbn::script::ScriptPhysics2DOperation>(operation),
+                              hbn::Vec2{x, y}, hasPoint != 0, hbn::Vec2{pointX, pointY})
+               ? 1
+               : 0;
+}
+
+int physics2DOverlapBridge(const float centerX, const float centerY, const float radius,
+                           const std::uint32_t layerMask, const std::uint64_t ignore,
+                           std::uint64_t* results, const int capacity) {
+    if (!g_physics2DOverlap || results == nullptr || capacity <= 0) {
+        return 0;
+    }
+    std::vector<hbn::PersistentId> targets;
+    if (!g_physics2DOverlap(hbn::Vec2{centerX, centerY}, radius, layerMask,
+                            hbn::PersistentId(ignore), targets,
+                            static_cast<std::size_t>(capacity))) {
+        return 0;
+    }
+    const int count = (std::min)(static_cast<int>(targets.size()), capacity);
+    for (int index = 0; index < count; ++index) {
+        results[index] = targets[static_cast<std::size_t>(index)].value;
+    }
+    return count;
+}
+
+int physics2DAngularVelocityBridge(const std::uint64_t entity, float* value) {
+    if (!g_physics2DAngularVelocity || value == nullptr) {
+        return 0;
+    }
+    return g_physics2DAngularVelocity(hbn::PersistentId(entity), *value) ? 1 : 0;
+}
+
+int debugLineBridge(const float ax, const float ay, const float az, const float bx, const float by,
+                    const float bz, const float r, const float g, const float b, const float a,
+                    const int depthTest, const float duration) {
+    if (!g_debugDraw) {
+        return 0;
+    }
+    hbn::script::ScriptDebugDrawRequest request;
+    request.shape = hbn::script::ScriptDebugDrawShape::Line;
+    request.from = hbn::Vec3{ax, ay, az};
+    request.to = hbn::Vec3{bx, by, bz};
+    request.color = hbn::Vec4{r, g, b, a};
+    request.depthTest = depthTest != 0;
+    request.duration = duration;
+    return g_debugDraw(request) ? 1 : 0;
+}
+
+int debugSphereBridge(const float cx, const float cy, const float cz, const float radius,
+                      const float r, const float g, const float b, const float a,
+                      const int depthTest, const int segments, const float duration) {
+    if (!g_debugDraw) {
+        return 0;
+    }
+    hbn::script::ScriptDebugDrawRequest request;
+    request.shape = hbn::script::ScriptDebugDrawShape::Sphere;
+    request.center = hbn::Vec3{cx, cy, cz};
+    request.radius = radius;
+    request.color = hbn::Vec4{r, g, b, a};
+    request.depthTest = depthTest != 0;
+    request.segments = segments;
+    request.duration = duration;
+    return g_debugDraw(request) ? 1 : 0;
 }
 
 int physics2DJointBridge(const std::uint64_t joint, const std::uint64_t first,
@@ -2039,7 +2888,10 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
         !acquire(L"GetLastError", reinterpret_cast<void**>(&functions.getLastError)) ||
         !acquire(L"Shutdown", reinterpret_cast<void**>(&functions.shutdownHost)) ||
         !acquire(L"RunBehaviorTreeNode",
-                 reinterpret_cast<void**>(&functions.runBehaviorTreeNode))) {
+                 reinterpret_cast<void**>(&functions.runBehaviorTreeNode)) ||
+        !acquire(L"DispatchUiEvent", reinterpret_cast<void**>(&functions.dispatchUiEvent)) ||
+        !acquire(L"DispatchAnimationEvent",
+                 reinterpret_cast<void**>(&functions.dispatchAnimationEvent))) {
         return fail("managed bootstrap entry points are incomplete", error);
     }
     if (!isManagedScriptHostAbiCompatible(functions)) {
@@ -2085,12 +2937,39 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
     api.getParent = &getParentBridge;
     api.setParent = &setParentBridge;
     api.getChildren = &getChildrenBridge;
+    api.attachScript = &attachScriptBridge;
+    api.detachScript = &detachScriptBridge;
     api.getInput = &getInputBridge;
     api.loadScene = &loadSceneBridge;
     api.assetExists = &assetExistsBridge;
+    api.assetVariantSet = &assetVariantSetBridge;
+    api.assetVariantSetGroup = &assetVariantSetGroupBridge;
+    api.assetVariantActive = &assetVariantActiveBridge;
+    api.assetVariantStatus = &assetVariantStatusBridge;
     api.audioPlay = &audioPlayBridge;
     api.uiSetText = &uiSetTextBridge;
     api.uiSetVisible = &uiSetVisibleBridge;
+    api.uiLoadDocument = &uiLoadDocumentBridge;
+    api.uiLoadDocumentFromMemory = &uiLoadDocumentFromMemoryBridge;
+    api.uiUnloadDocument = &uiUnloadDocumentBridge;
+    api.uiFindDocument = &uiFindDocumentBridge;
+    api.uiDocumentCount = &uiDocumentCountBridge;
+    api.uiDocumentAt = &uiDocumentAtBridge;
+    api.uiElementExists = &uiElementExistsBridge;
+    api.uiGetText = &uiGetTextBridge;
+    api.uiSetValue = &uiSetValueBridge;
+    api.uiGetValue = &uiGetValueBridge;
+    api.uiSetStyle = &uiSetStyleBridge;
+    api.uiBindData = &uiBindDataBridge;
+    api.uiSetData = &uiSetDataBridge;
+    api.uiGetData = &uiGetDataBridge;
+    api.uiSubscribe = &uiSubscribeBridge;
+    api.uiUnsubscribe = &uiUnsubscribeBridge;
+    api.uiCaptureState = &uiCaptureStateBridge;
+    api.uiDocumentValid = &uiDocumentValidBridge;
+    api.uiDocumentVisible = &uiDocumentVisibleBridge;
+    api.uiDocumentSetText = &uiDocumentSetTextBridge;
+    api.uiDocumentSetVisible = &uiDocumentSetVisibleBridge;
     api.physicsRaycast = &physicsRaycastBridge;
     api.physicsApply = &physicsApplyBridge;
     api.physicsVelocity = &physicsVelocityBridge;
@@ -2131,6 +3010,33 @@ bool initializeManagedHost(const ScriptServiceConfig& config, ManagedFunctions& 
     api.videoRemove = &videoRemoveBridge;
     api.videoOp = &videoOpBridge;
     api.videoStatus = &videoStatusBridge;
+    api.hasScript = &hasScriptBridge;
+    api.prefabExists = &prefabExistsBridge;
+    api.prefabInstantiate = &prefabInstantiateBridge;
+    api.physics2DAngularVelocity = &physics2DAngularVelocityBridge;
+    api.physics2DApplyV2 = &physics2DApplyV2Bridge;
+    api.physics2DOverlap = &physics2DOverlapBridge;
+    api.inputQuery = &inputQueryBridge;
+    api.sceneRequest = &sceneRequestBridge;
+    api.sceneStatus = &sceneStatusBridge;
+    api.animatorParameter = &animatorParameterBridge;
+    api.animatorLayerState = &animatorLayerStateBridge;
+    api.animatorGetState = &animatorGetStateBridge;
+    api.animatorOp = &animatorOpBridge;
+    api.animatorClipCount = &animatorClipCountBridge;
+    api.animatorGetClip = &animatorGetClipBridge;
+    api.animatorClipDuration = &animatorClipDurationBridge;
+    api.animatorMorph = &animatorMorphBridge;
+    api.animatorIK = &animatorIKBridge;
+    api.audioPlayEx = &audioPlayExBridge;
+    api.audioVoiceOp = &audioVoiceOpBridge;
+    api.audioBusGain = &audioBusGainBridge;
+    api.audioListener = &audioListenerBridge;
+    api.assetOp = &assetOpBridge;
+    api.l10nOp = &l10nOpBridge;
+    api.sceneSave = &sceneSaveBridge;
+    api.debugLine = &debugLineBridge;
+    api.debugSphere = &debugSphereBridge;
     const int result = functions.initialize(&api);
     if (result != 0) {
         return fail("managed script bootstrap initialization failed: " + std::to_string(result),
@@ -2143,7 +3049,15 @@ void shutdownManagedHost() {
     g_world = nullptr;
     g_sceneLoader = {};
     g_assetExists = {};
+    g_assetVariants = {};
     g_audioPlay = {};
+    g_audioPlayEx = {};
+    g_audioVoiceOp = {};
+    g_audioBusGain = {};
+    g_audioListener = {};
+    g_assetOp = {};
+    g_l10n = {};
+    g_sceneSave = {};
     g_entityCreate = {};
     g_componentAdd = {};
     g_componentRemove = {};
@@ -2162,15 +3076,19 @@ void shutdownManagedHost() {
     g_videoStatus = {};
     g_uiSetText = {};
     g_uiSetVisible = {};
+    g_uiDocuments = {};
     g_physicsRaycast = {};
     g_physicsApply = {};
     g_physicsVelocity = {};
     g_physics2DRaycast = {};
     g_physics2DApply = {};
+    g_physics2DApplyV2 = {};
+    g_physics2DOverlap = {};
     g_physics2DVelocity = {};
     g_physics2DLayerCollision = {};
     g_physics2DLayerCollisionQuery = {};
     g_physics2DVehicle = {};
+    g_physics2DAngularVelocity = {};
     g_physics2DJoint = {};
     g_physics2DContactCount = {};
     g_physics2DContact = {};
@@ -2182,11 +3100,93 @@ void shutdownManagedHost() {
     g_ragdoll = {};
     g_vehicle = {};
     g_behaviorTree = {};
+    g_nav = {};
+    g_debugDraw = {};
+    g_inputQuery = {};
+    g_sceneRequest = {};
+    g_sceneStatus = {};
+    g_animatorParameter = {};
+    g_animatorLayerState = {};
+    g_animatorGetState = {};
+    g_animatorOp = {};
+    g_animatorClipCount = {};
+    g_animatorGetClip = {};
+    g_animatorClipDuration = {};
 }
 
 void setManagedWorld(hbn::World* world) { g_world = world; }
 
+void setManagedDebugDraw(ScriptDebugDrawCallback handler) { g_debugDraw = std::move(handler); }
+
 void setManagedInput(const ScriptInputState& input) { g_input = input; }
+
+void setManagedInputQuery(ScriptInputQueryCallback callback) { g_inputQuery = std::move(callback); }
+
+void setManagedSceneRequest(ScriptSceneRequestCallback callback) {
+    g_sceneRequest = std::move(callback);
+}
+
+void setManagedSceneStatus(ScriptSceneStatusCallback callback) {
+    g_sceneStatus = std::move(callback);
+}
+
+void setManagedAnimatorParameter(ScriptAnimatorParameterCallback callback) {
+    g_animatorParameter = std::move(callback);
+}
+
+void setManagedAnimatorLayerState(ScriptAnimatorLayerStateCallback callback) {
+    g_animatorLayerState = std::move(callback);
+}
+
+void setManagedAnimatorGetState(ScriptAnimatorGetStateCallback callback) {
+    g_animatorGetState = std::move(callback);
+}
+
+void setManagedAnimatorOp(ScriptAnimatorOpCallback callback) { g_animatorOp = std::move(callback); }
+
+void setManagedAnimatorClipCount(ScriptAnimatorClipCountCallback callback) {
+    g_animatorClipCount = std::move(callback);
+}
+
+void setManagedAnimatorGetClip(ScriptAnimatorGetClipCallback callback) {
+    g_animatorGetClip = std::move(callback);
+}
+
+void setManagedAnimatorClipDuration(ScriptAnimatorClipDurationCallback callback) {
+    g_animatorClipDuration = std::move(callback);
+}
+
+void setManagedAnimatorMorph(ScriptAnimatorMorphCallback callback) {
+    g_animatorMorph = std::move(callback);
+}
+
+void setManagedAnimatorIK(ScriptAnimatorIKCallback callback) {
+    g_animatorIK = std::move(callback);
+}
+
+void setManagedAudioPlayEx(ScriptAudioPlayExCallback callback) {
+    g_audioPlayEx = std::move(callback);
+}
+
+void setManagedAudioVoiceOp(ScriptAudioVoiceOpCallback callback) {
+    g_audioVoiceOp = std::move(callback);
+}
+
+void setManagedAudioBusGain(ScriptAudioBusGainCallback callback) {
+    g_audioBusGain = std::move(callback);
+}
+
+void setManagedAudioListener(ScriptAudioListenerCallback callback) {
+    g_audioListener = std::move(callback);
+}
+
+void setManagedAssetOp(ScriptAssetOpCallback callback) { g_assetOp = std::move(callback); }
+
+void setManagedL10n(ScriptL10nCallback callback) { g_l10n = std::move(callback); }
+
+void setManagedSceneSave(std::function<bool(std::string_view)> handler) {
+    g_sceneSave = std::move(handler);
+}
 
 void setManagedSceneLoader(std::function<bool(std::string_view, std::string*)> handler) {
     g_sceneLoader = std::move(handler);
@@ -2194,6 +3194,10 @@ void setManagedSceneLoader(std::function<bool(std::string_view, std::string*)> h
 
 void setManagedAssetExists(std::function<bool(std::string_view)> handler) {
     g_assetExists = std::move(handler);
+}
+
+void setManagedAssetVariantCallbacks(hbn::script::ScriptAssetVariantCallbacks callbacks) {
+    g_assetVariants = std::move(callbacks);
 }
 
 void setManagedAudioPlay(std::function<bool(std::string_view, bool)> handler) {
@@ -2268,6 +3272,10 @@ void setManagedUiSetVisible(std::function<bool(std::string_view, bool)> handler)
     g_uiSetVisible = std::move(handler);
 }
 
+void setManagedUiDocumentCallbacks(ScriptUiDocumentCallbacks callbacks) {
+    g_uiDocuments = std::move(callbacks);
+}
+
 void setManagedPhysicsRaycast(ScriptPhysicsRaycastCallback handler) {
     g_physicsRaycast = std::move(handler);
 }
@@ -2290,8 +3298,20 @@ void setManagedPhysics2DApply(ScriptPhysics2DApplyCallback handler) {
     g_physics2DApply = std::move(handler);
 }
 
+void setManagedPhysics2DApplyV2(ScriptPhysics2DApplyV2Callback handler) {
+    g_physics2DApplyV2 = std::move(handler);
+}
+
+void setManagedPhysics2DOverlap(ScriptPhysics2DOverlapCallback handler) {
+    g_physics2DOverlap = std::move(handler);
+}
+
 void setManagedPhysics2DVelocity(ScriptPhysics2DVelocityCallback handler) {
     g_physics2DVelocity = std::move(handler);
+}
+
+void setManagedPhysics2DAngularVelocity(ScriptPhysics2DAngularVelocityCallback handler) {
+    g_physics2DAngularVelocity = std::move(handler);
 }
 
 void setManagedPhysics2DLayerCollision(ScriptPhysics2DLayerCollisionCallback handler) {

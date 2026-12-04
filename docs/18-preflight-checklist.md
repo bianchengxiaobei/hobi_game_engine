@@ -35,9 +35,10 @@
 | 模块可执行目标 | 6 个模块已审计；可用选项 + `EXCLUDE_FROM_ALL` 排除 | 见第 6 节 |
 | 引擎仓库 | 已初始化；初始提交 `13b3b15`；LFS 已启用；vendored imgui 与文档入库 | `.gitattributes`、`git lfs ls-files` |
 | Scene streaming | `SceneStreamer` 支持同步/异步 chunk、manifest、refcount、失败回滚；释放/析构销毁实体 | `src/ecs_asset/scene_streaming.h` |
-| 资产管线（2026-12-03） | Parcel 有 `.parcelmeta`/ImportDB/`RunPack`/`EditorSimulate`/`ReloadManifest`；显式源 `RunImport` 会覆盖其他 ImportDB 记录；`EditorSimulate` reload 不重扫目录；Hobi AIP-030 已提供 source 扫描/状态/原始 meta 读写 | `docs/44-asset-pipeline.md` §1；`Parcel/cpp/src/import/pipeline.cpp`、`resource_package.hpp` |
-| asset 热重载基础 | `hbn_asset` 无 EditorSimulate/reload API；`updateProceduralImage` 提供了可复用的 revision 替换模式 | `include/hbn/asset/asset.hpp`、`src/asset/render_assets.cpp:1893` |
-| 变体/材质/LOD 缺口 | Parcel 无 per-asset variants/材质源；HDRP `RenderObject` 无 per-object override；meshoptimizer 未编译 simplifier | `docs/44-asset-pipeline.md` §1；`hdrp-bgfx/src/render/scene/render_object.h`、`Parcel/third_party/CMakeLists.txt:99` |
+| 资产管线（2026-12-04） | Parcel 有 `.parcelmeta`/ImportDB/`RunPack`/`EditorSimulate`/`ReloadManifest`；AIP-035 后显式源 `RunImport` 合并旧 DB、失败保留旧记录；AIP-080 `RescanSimulateAssets` 支持新增 GUID；Hobi AIP-030 已提供 source 扫描/状态/原始 meta 读写，AIP-040 提供导入规则 glob/合并，AIP-050 提供源码依赖图/反向闭包/环检测，AIP-060 提供后台 import/pack job/.hbn_import.lock/进度，AIP-100 提供 `--project` + Import 面板/数据层/typed controls，AIP-110 提供 watcher/debounce/manifest reload，AIP-120 提供 EditorPreviewAssets image/material 覆盖，AIP-200 提供 `.hbnmaterial` importer，AIP-210 提供材质文档/Undo/保存重开模型，AIP-220 提供 Material tab/材质编辑窗口，AIP-230 提供 parent GUID 依赖与子材质重导传播，AIP-240 提供 DCC 提取与事务式全局替换，AIP-250 完成材质 Phase 2 全流程测试/文档，AIP-300 生成并复制 asset_catalog，AIP-310 提供 meta v2/variant 地址与 report，AIP-320 提供 catalog/variant 选择服务，AIP-330 接入 registry logical alias，AIP-340 接入真实 load/register/release 与 remove API，AIP-350 提供编辑器 variant draft/group/catalog 预览，AIP-360 提供 C# HostApi v17 variant set/group/status，AIP-370 用真实 Parcel package 验证 texture/material/sprite/group/fallback/句柄，AIP-400 提供 scene metadata v9 `MaterialPropertyBlock` 场景/Prefab/deferred 往返，AIP-410 在 SceneResolve 写入/清理 ECS `HDRPMaterialProperty*`，AIP-420 已完成 ECS `MaterialPropertyRegistry` 实例属性打包与 HDRP variant material + D3D11 golden | `docs/44-asset-pipeline.md` §1；`Parcel/cpp/src/import/pipeline.cpp`、`resource_package.hpp`、`include/hbn/editor/editor_asset_import.hpp` |
+| asset 热重载基础 | `hbn_asset` 已提供 EditorSimulate (`AssetConfig.playMode/simulateRoot/simulateManifest`)、`reloadManifest()` 与 `RenderAssetRegistry::reloadTexture/Material/Sprite`；Parcel `RescanSimulateAssets` 支持新增 GUID；reload 保持 index/id 并递增 revision | `include/hbn/asset/asset.hpp`、`src/asset/asset.cpp`、`include/hbn/asset/render_assets.hpp`、`src/asset/render_assets.cpp`、`Parcel/cpp/src/runtime/resource_package.cpp` |
+| 变体/材质/LOD 缺口 | Parcel 无 per-asset import override；HDRP `RenderObject` 已提供 per-object variant；meshoptimizer 未编译 simplifier | `docs/44-asset-pipeline.md` §1；`hdrp-bgfx/src/render/scene/render_object.h`、`Parcel/third_party/CMakeLists.txt:99` |
+| 渲染现代化基线（2026-12-04） | ecs-graphics `3d689b2` 与 hdrp-bgfx `d7cdbb1` 已本地冻结并记录 `deps.lock.json`；主 hdrp 工作树冻结后仍有其他会话改动，P2 使用 `*-modernization` worktree；origin 推送待做；两套渲染器都是 bgfx D3D11/Vulkan；`ForwardRenderer` 只取首相机，ecs offscreen 仅编辑器单视口；final pass 固定 linear->sRGB；RM-100/110 已实现 `PsoCacheConfig`/`BgfxCallback` cache 落盘、引擎 `psoCacheStats()`/`clearPsoCache()`/`setPsoCacheEnabled()` 和 `r.pso.*`；hdrp VT 仅在 `GraphMaterialSystem`；Parcel `TextureAsset` 有 mip 数组但无页目录；`AssetService::openRaw` 支持 archive range；FSR/DLSS 未接入；本机有 HDR 显示器与 CI GPU，无 RTX/NGX | `docs/50-rendering-modernization.md` §2/§6.2/§7.1；`src/render/render_device.cpp`；`E:/Learn/ecs-graphics-modernization/renderer/src/gfx/bgfx_callback.cpp`；`E:/Learn/hdrp-bgfx-modernization/src/gfx/bgfx_callback.cpp` |
 
 ## 2. 关键决策项（P0）
 
@@ -114,7 +115,7 @@ Debug 构建通过；`parcel_hbg` 已关闭。
 | Metal | 渲染器 `RendererType` 分支清单、shader profile、能力降级 | M9/M15 |
 | Parcel 导入器 | FBX/glTF 导入设置、材质映射与 hbg 材质差异 | M2 |
 | Prefab 资产 | Parcel 是否有 Prefab 资产类型；无则用场景子集方案 | M3 |
-| 本地化 | `hbn_l10n` 的 catalog/平铺表/fallback/占位符与跨语言校验已实现；`UiService` 已接 attach/自动 `data-l10n`/refresh/setLocalizedText，`attachAssetService` + `UiFileInterface` 已支持 `AssetService::openRaw` 内存流并回退文件根；编辑器已有 `tr()`/`editor/l10n/zh-Hans.json`、系统语言/`editor-settings.ini`/CJK 字体回退、可见文案接入、Localization Strings 面板与 `tools/check_l10n_coverage.py` 文案覆盖检查；`AssetService` 已支持基础包 + 语言包挂载与覆盖回退，并可通过 `scanLanguagePacks` 扫描/校验 package 与 userdata 下的已安装语言包；UI 已支持 `reloadDocuments`（保留 handle、释放 texture/geometry 缓存、重应用本地化、触发 `onLocaleChanged`）与 `UiConfig::fonts`/`loadFonts` 字体列表；`hbn_lang_pack` 已能按基础包 address/GUID 构建语言包 assets（Raw/Text/Texture parity），并生成 `locale.json`/`l10n.json`/`files.json`/`languages.json`（catalog/language table 输入、SHA-256、baseUrl/size）；`hbn.ui.ui raw image follows the active language pack` 覆盖语言包构建 + UI raw 图片双 Package 切换；`AudioSystem::handleLocaleChanged` 覆盖 active WAV 切换与 clip 缓存清理；`TimelineService::reloadLocalizedAssets` 覆盖 active Timeline、player 时间恢复、事件/时长校验与 strict 拒绝；`LocalizationRuntime` 覆盖 input/audio/Timeline pause → pack/locale 切换 → UI/Timeline reload → resume 与失败回滚，AUDIO-001/TIMELINE-001/RUNTIME-001 资产级测试共同覆盖 P2 验收；语言包安装/下载仍待 INSTALL-001/002；见 `docs/33-localization.md` | M7（部分） |
+| 本地化 | `hbn_l10n` 的 catalog/平铺表/fallback/占位符与跨语言校验已实现；`UiService` 已接 attach/自动 `data-l10n`/refresh/setLocalizedText，`attachAssetService` + `UiFileInterface` 已支持 `AssetService::openRaw` 内存流并回退文件根；编辑器已有 `tr()`/`editor/l10n/zh-Hans.json`、系统语言/`editor-settings.ini`/CJK 字体回退、可见文案接入、Localization Strings 面板与 `tools/check_l10n_coverage.py` 文案覆盖检查；`AssetService` 已支持基础包 + 语言包挂载与覆盖回退，并可通过 `scanLanguagePacks` 扫描/校验 package 与 userdata 下的已安装语言包；UI 已支持 `reloadDocuments`（保留 handle、释放 texture/geometry 缓存、重应用本地化、触发 `onLocaleChanged`）与 `UiConfig::fonts`/`loadFonts` 字体列表；`hbn_lang_pack` 已能按基础包 address/GUID 构建语言包 assets（Raw/Text/Texture parity），并生成 `locale.json`/`l10n.json`/`files.json`/`languages.json`（catalog/language table 输入、SHA-256、baseUrl/size）；`hbn.ui.ui raw image follows the active language pack` 覆盖语言包构建 + UI raw 图片双 Package 切换；`AudioSystem::handleLocaleChanged` 覆盖 active WAV 切换与 clip 缓存清理；`TimelineService::reloadLocalizedAssets` 覆盖 active Timeline、player 时间恢复、事件/时长校验与 strict 拒绝；`LocalizationRuntime` 覆盖 input/audio/Timeline pause → pack/locale 切换 → UI/Timeline reload → resume 与失败回滚，AUDIO-001/TIMELINE-001/RUNTIME-001 资产级测试共同覆盖 P2 验收；语言包安装已由 `asset::installLanguagePack*` 覆盖（本地/HTTP、SHA-256、原子替换、重试/取消），`LocalizationRuntime::setLanguagePackInstallSource` 已覆盖未安装语言自动下载/安装并切换，并会自动挂载已安装包、加载 `l10n.json` 翻译表；PKG-001 已让 `hbn_packager` 校验/复制语言包与可选基础 `l10n.json`、重建 `languages.json` 并写 `package.json` locale 元数据，`release.ps1` 支持 `-BaseL10n`/`-LanguagesDir`/`-LocalizationDir`；`RuntimeSession`/`hobi_new_game --scene` 已挂载本地化服务、支持 `--language`/`--language-settings`/`--languages-root`/`--default-locale` 并持久化 locale，packager 生成的 `run.bat` 已传入包内默认 locale/语言包/设置路径，未显式配置时 `RuntimeSession` 会读取 `package.json` 的 `locale.default`；TEST-004 已补回环 HTTP URL 下载、packager 语言包 smoke 与编辑器本地化面板测试；见 `docs/33-localization.md` | M7（部分） |
 
 ## 4. 许可证缺口（开源前必须补）
 
@@ -214,12 +215,15 @@ set(TIMELINE_BUILD_TESTS OFF)
 
 ## 7. 当前缺口（按优先级）
 
-1. hdrp-bgfx 仍有 90 个未提交文件；仅作上游参考/VFX 来源，公开前处理。
+1. hdrp-bgfx 主工作树在本地冻结后仍有其他会话改动；P2 patch/验证使用
+   `E:/Learn/hdrp-bgfx-modernization`，origin 推送待做。
 2. 模块 LICENSE/公告文件、hdrp-bgfx 处理与剩余模块库化加固；引擎仓库已初始化。
 3. Parcel→hbg 适配层（Materializer/SettingsMapper/ShaderPackBuilder）按 fork API 实现（M2）。
 4. C# 宿主、Metal、每实例 Skin 性能（第 3 节）；RmlUi 截图容差 runner（layer、
    opacity/color-matrix/blur/drop-shadow、clip mask、mask-image、box-shadow 与
    1080p UI 预算）已完成。
+5. 2026-12-04 15:27 并行 terrain splat 改动依赖 ecs 主工作树未提交的
+   `ExternalTerrainSplatPassContext`；RM-100 前需提交/冻结该 API 或合入现代化基线。
 
 ## 8. P2 次级运动/布料/软体/破坏 preflight（2026-12-03）
 

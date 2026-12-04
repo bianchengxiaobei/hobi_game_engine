@@ -1,7 +1,8 @@
 # 21 C# 脚本 API
 
 面向玩法脚本作者。实现细节和生成器约束见 `docs/09-scripting.md`；本文件只列
-beta 可用接口与最小工作流。
+beta 可用接口与最小工作流。实体/组件/Prefab 的 host 回调、`EndFrame` 语义和
+缺失服务降级见 `docs/37-csharp-entity-prefab-api.md`。
 
 ## 1. 脚本项目
 
@@ -93,12 +94,16 @@ _ = Entity.Set(transform);
 可用：
 
 - `Entity.IsValid`、`Entity.Exists()`、`Entity.Destroy()`。
+- `Entities.Find(id)`：只返回已 flush 且存活的实体；无效/未知 id 返回 `Entity(0)`。
+  默认句柄（`Id == 0`）的读写、Destroy、Transform、父子、组件和脚本操作直接返回
+  默认值/`false`，不进入原生 registry。
 - `Entities.Create(name?, parent, position, rotation, scale?)`：入队创建
   `PersistentId + Name(可选) + LocalTransform`；返回句柄在 `EndFrame` flush 前
   `Exists()` 为 false。`Entities.Destroy(entity)` 与 `Entity.Destroy()` 等价。
 - `Entity.Add<T>(value)` / `Entity.Remove<T>()`：仅支持生成清单中的 POD 组件；
   同帧调用在 `EndFrame` flush 后可见，`Collider2D`/`WheeledVehicle2D` 等 bridge
-  组件返回 `false`。
+  组件返回 `false` 并每个类型记录一次 warning；未注册类型抛
+  `NotSupportedException`。
 - `Entities.Count<T>()`、`Entities.FindAll<T>(Entity[])`：按组件查询已 flush 的实体；
   `FindAll` 只填调用方缓冲区并返回总数，容量不足时需按返回值扩容。
 - `Entities.TryFindByName(name, out Entity)`：按 `Name` 精确查找，找不到返回 `false`。
@@ -106,6 +111,12 @@ _ = Entity.Set(transform);
 - `Entity.Parent`、`SetParent(parent, keepWorld = false)`、`GetChildren(Entity[])`：
   `SetParent` 经 `CommandBuffer` 维护父子两侧，拒绝自引用/环；`GetChildren` 返回总数，
   容量不足时只填前 N 个。
+- `Scripts.Attach(entity, className)`、`Detach(entity)`、`Has(entity)`：经
+  `CommandBuffer` 增删 `Script` 组件；同帧 Attach/Detach 在 `EndFrame` 后生效，
+  `Has` 只读当前 flush 状态。
+- `Prefab.Exists(address)`、`Prefab.Instantiate(address[, parent, position, rotation,
+  scale])`：运行时组合层需注入 `AssetService`；实例化经 `CommandBuffer`，返回根
+  `Entity`，同帧 `Exists()` 仍为 false。
 - `TryGetTransform`、`SetTransform`、`Position`、`Rotation`、`Scale`。
 - `Get<T>()`、`TryGet<T>()`、`Set<T>()`、`Has<T>()`。
 - 当前生成组件：`LocalTransform`、`Layer`、`Camera`、`SpriteRenderer`、`NavAgent`、
@@ -136,34 +147,68 @@ if (Entities.TryFindByName("Marker", out var markerByName))
 
 | API | 说明 |
 |---|---|
-| `Time.DeltaTime` / `Time.Elapsed` / `Time.Frame` | 帧时间与帧号 |
-| `Input.Move` / `JumpPressed` / `FireHeld` / `Input.Frame` | 原生输入快照 |
-| `Scene.Load(path)` | 请求宿主加载场景，返回是否接受 |
+| `Time.DeltaTime` / `Time.UnscaledDeltaTime` / `Time.Elapsed` / `Time.Frame` | 帧时间与帧号 |
+| `Time.TimeScale` / `Time.Paused` | 脚本可见时间缩放/暂停；`DeltaTime` 缩放，`UnscaledDeltaTime` 不受影响 |
+| `Input.Move` / `JumpPressed` / `FireHeld` / `Input.Frame` | 原生输入快照；`TryGetAction`/原始设备/捕获 API 见下 |
+| `Input.TryGetAction` / `GetAxis*` / `GetButton*` | 任意动作状态（未知动作返回 false/0） |
+| `Input.MousePosition` / `MouseDelta` / `MouseWheel` / `GetMouseButton*` | 鼠标原始状态；无设备返回 0/false |
+| `Input.GetKey*` / `GetGamepadAxis` / `GetGamepadButton*` | 键盘/手柄原始状态；设备缺失安全降级 |
+| `Input.UiCaptures*` / `PointerOverUi` / `Focused` | 当前 UI 捕获、指针悬停与窗口焦点 |
+| `Scene.Load/Reload/Unload` | 请求宿主加载/重载/卸载场景，返回是否接受 |
+| `Scene.CurrentPath` / `IsLoaded` / `IsLoading` / `LastError` | 读取宿主场景状态与失败原因 |
 | `Assets.Exists(address)` | 查询 Parcel 资产地址 |
+| `Assets.SetVariant(logicalGuid, variant)` / `SetVariant(Guid128, variant)` | 切换单个逻辑资产变体；GUID 为 32 位 hex，异步加载 |
+| `Assets.SetGroupVariant(group, variant)` | 按 catalog group 顺序批量切换成员变体 |
+| `Assets.ActiveVariant(logicalGuid)` / `TryGetVariantStatus` | 读取当前变体或加载状态（Idle/Loading/Ready/Failed） |
 | `Audio.Play(clip, loop)` | 播放宿主注册的音频 clip |
 | `Video.Add/Remove/Has/TryGet/Set` | 增删/读取/写入 `VideoPlayer`（路径、字幕、渲染模式、音量/速度、sorting） |
 | `Video.Play/Pause/Stop/Restart/Seek` | 控制视频播放；Seek 以秒为单位 |
 | `Video.TryGetStatus` / `Video.Time` / `Video.Duration` | 读取运行时 time/duration/playing/paused/ended |
-| `Ui.SetText(id, text)` / `Ui.SetVisible(id, visible)` | 委托宿主 UI 文档（仅 `hbn_session` 已接） |
+| `Ui.SetText(id, text)` / `Ui.SetVisible(id, visible)` | 旧接口，作用于最近存活的 UI 文档 |
+| `Ui.LoadDocument/LoadDocumentFromMemory/FindDocument/UnloadDocument` | 返回 `UiDocument` 句柄；文档按加载顺序枚举 |
+| `Ui.DocumentCount` / `Ui.GetDocument(index)` | 枚举存活文档；句柄在卸载前稳定 |
+| `UiDocument.IsValid/IsVisible/SetVisible/Exists` | 文档状态与元素存在性 |
+| `UiDocument.SetText/GetText/SetValue/GetValue/SetStyle` | 按文档+元素 id 读写文本、表单值和内联样式 |
+| `UiDocument.OnClick/OnClickDelegated/OnValueChanged` | 订阅点击、动态行点击、表单值变化；实例销毁自动退订 |
+| `Ui.RebindAll()` | UI 文档 reload 后重新注册事件订阅 |
+| `Ui.BindData/SetData/GetData` / `Ui.Captures*` / `Ui.PointerOverUi` | 字符串数据模型与 UI 捕获状态；`BindData` 必须在文档加载前 |
+| `Animator.Has/TryGetState` | 读取 `AnimationPlayer` 状态、层数、状态机/混合树快照 |
+| `Animator.GetClipCount/TryGetClip/TryGetClipIndex` | 枚举已有 Clip GUID 与索引 |
+| `Animator.Play/CrossFade/Stop/Pause/Resume/SetTime/SetSpeed/SetPlaying` | 控制已有 Clip 的播放/过渡/时间/速度 |
+| `Animator.SetApplyRootMotion` | 切换 AnimatorSystem 根运动应用 |
+| `Animator.GetLayerCount/TryGetLayer/SetLayer*` | 层状态与权重/速度/Clip/时间；层 0 为基层 |
+| `ScriptBehaviour.OnAnimationEvent(AnimationEvent)` | marker/end 事件在 `OnUpdate` 前派发 |
+| `Animator.HashName(name)` | 与 Animator 相同的 UTF-8 FNV-1a 名称哈希 |
 | `Physics.Raycast(...)` | 查询宿主物理 World，返回 `Entity`/point/normal/distance |
 | `Physics.AddForce/AddImpulse/SetLinearVelocity` | 对动态 body 施力/冲量或设置速度 |
-| `Physics2D.Raycast(...)` | 查询 Box2D World，返回 2D `Entity`/point/normal/distance |
+| `Physics2D.Raycast(...)` / `RaycastAll(...)` | 查询 Box2D World，返回最近或按距离排序的 2D `Entity`/point/normal/distance |
+| `Physics2D.OverlapCircle(...)` | 查询圆形范围内的 2D body，写入调用方数组 |
 | `Physics2D.AddForce/AddImpulse/SetLinearVelocity` | 对 2D 动态 body 施加 XY 力/冲量；`SetLinearVelocity` 也支持 Kinematic 平台 |
-| `Physics2D.TryGetLinearVelocity(...)` | 读取 2D 线速度 |
+| `Physics2D.AddForceAtPosition/AddImpulseAtPosition` | 在 world point 施加偏心 2D 力/冲量 |
+| `Physics2D.AddTorque/AddAngularImpulse/SetAngularVelocity` | 对 2D 动态 body 施加角力矩/角冲量或设置角速度 |
+| `Physics2D.TryGetLinearVelocity(...)` / `TryGetAngularVelocity(...)` | 读取 2D 线速度/角速度 |
 | `Physics2D.SetLayerCollision/GetLayerCollision` | 读写 2D 32×32 层碰撞矩阵 |
+| `Physics2D.SetContinuousCollision/ContinuousCollision` | 读写 Box2D 全局连续碰撞开关 |
+| `Physics2D.SetGravity(Vector2)` | 运行时设置 Box2D 全局重力 |
 | `Physics2D.CreateVehicle/SetVehicleMotor/HasVehicle/DestroyVehicle` | 用 chassis + wheel 列表装配/驱动/销毁 2D 车辆 |
 | `Physics2D.CreateJoint/DestroyJoint/HasJoint` | 创建/销毁/查询运行时 Distance/Revolute/Prismatic/Weld/Wheel 2D 约束 |
+| `Physics2D.SetJointMotor/SetJointLimits` | 运行时设置 2D joint 的 motor 和 limit |
 | `Physics2D.ContactCount` / `Physics2D.TryGetContact(...)` | 读取当前持续 2D 接触 |
 | `Physics.CreateJoint/DestroyJoint/HasJoint` | 创建/销毁/查询 Fixed/Hinge/Distance 约束；joint `Entity` 作为稳定句柄 |
 | `Physics.CreateRagdoll/DestroyRagdoll` | 在既有骨骼实体上创建/清理 Dynamic 胶囊与 Distance 约束；场景 `Ragdoll` 组件由引擎自动同步 |
 | `Physics.CreateVehicle/DestroyVehicle/HasVehicle/SetVehicleInput` | 在 Dynamic 底盘实体上创建/控制 Jolt WheeledVehicle；`CreateVehicle` 支持每轮转向/刹车/悬挂/轮胎与引擎曲线、差速器分配、防倾杆 |
 | `Character.Create/Move/TryGetState/Teleport/Destroy` | 创建并驱动 Jolt CharacterVirtual；`Entity` 作为稳定句柄 |
 | `Debug.Log(...)` | 写入引擎日志 |
+| `Debug.Line(from, to, color, duration = 0, depthTest = true)` | 向当前 World 的 DebugDraw 队列写入世界空间线段 |
+| `Debug.Sphere(center, radius, color, segments = 16, duration = 0, depthTest = true)` | 向当前 World 的 DebugDraw 队列写入世界空间线框球 |
 
-`Ui.SetText/SetVisible` 目前只在 `hbn_session` 路径绑定真实 `UiService`；普通
-`hobi_new_game --scene`、`--scene-runtime` 和 `hobi_cli run` 已接入。编辑器 PIE 仍使用
-编辑器自己的 UI 服务/回调，默认 game 的 legacy 技术演示路径尚未创建 UI 服务，调用返回
-`false`。
+`Debug.Line/Sphere` 写入脚本运行 World 的 `DebugDraw`；game 与 editor PIE 已接入，
+没有活动渲染或未安装 `DebugDraw` 时调用安全但不会显示。`depthTest=false` 的线段绘制在
+场景之上，`duration=0` 只保留当前帧。
+
+`Ui` 文档 API 与旧 `Ui.SetText/SetVisible` 在 `hbn_session`、普通 `hobi_new_game --scene`、
+`--scene-runtime`、`hobi_cli run` 和编辑器 PIE 已接真实 `UiService`。默认 game 的 legacy
+技术演示路径尚未创建 UI 服务，调用返回 `false`。
 
 `Video` 的 status 回调已由 game runtime 与 editor PIE 接到各自的 `VideoSystem`；
 实体无 `VideoPlayer` 或 PIE 未运行时 `TryGetStatus` 返回 `false`。
@@ -263,6 +308,19 @@ Physics.SetVehicleInput(vehicle, 0.5F, 0.2F, 0.0F);
 `AntiRollBarStiffness` 按轮对自动生成防倾杆（0 禁用）。服务未接线时返回 false，
 不会跨过宿主边界直接访问内部对象。
 
+`Time.TimeScale` 影响 `DeltaTime`，不影响 `UnscaledDeltaTime`/`Elapsed`/`Frame`；
+范围 `[0, 100]`，非法值 clamp 并记录一次 warning。`Time.Paused` 时脚本仍收到
+`OnUpdate`，但 `DeltaTime` 为 0；脚本可见暂停不自动暂停物理/动画。
+
+`Input` 的通用查询基于当前帧快照：动作名大小写敏感，未知动作返回 `false`/`0`；
+鼠标/键盘/手柄不存在或输入服务未接线时返回 `0`/`false`，不抛异常。`KeyCode` 数值
+与原生 `InputKey` 一致，新增枚举值只能追加。UI 捕获时原生 gameplay 动作已清零，
+脚本仍可读取 `UiCaptures*`/`PointerOverUi` 决定是否处理输入。
+
+`Scene.Load/Reload/Unload` 返回 `true` 只表示请求已接受；实际替换/卸载在脚本帧后
+由运行时执行。`IsLoading` 为 true 期间不应继续访问即将销毁的实体；失败时旧场景保留，
+原因通过 `LastError` 读取。
+
 ## 6. 场景中的脚本组件
 
 原生侧使用 `hbn::Script`：
@@ -289,7 +347,10 @@ world.registry().emplace<hbn::Script>(entity, script);
 
 - 仅支持 C#（net8.0）；Lua/Python 仍是空后端。
 - 脚本在主线程同步执行，不应阻塞。
-- `Entity.Add/Remove<T>` 只支持 POD 生成组件；bridge 组件和未知类型返回 `false`。
+- `Entity.Add/Remove<T>` 只支持 POD 生成组件；bridge 组件返回 `false` 并记录一次
+  warning，未注册类型抛 `NotSupportedException`。
+- 无 World 或无 Prefab/Asset callback 时，实体创建、组件操作与 Prefab 实例化返回
+  `0`/`false`，不崩溃。
   `Entities.Create` 可创建带 Name/LocalTransform 的实体，`Entity.Destroy()`/
   `Entities.Destroy()` 经 `CommandBuffer` 延迟销毁。查询/父子读取只反映已 flush 状态；
   `FindAll`/`GetChildren` 容量不足时只填前 N 个，返回值仍为总数；`SetParent` 的
@@ -305,12 +366,16 @@ world.registry().emplace<hbn::Script>(entity, script);
 
 - `Physics2D.Raycast(origin, direction, out hit, maxDistance, layerMask, ignore)`
   返回 2D 命中点/法线/距离和稳定 `Entity`；方向按 Box2D 语义归一化。
+  `RaycastAll` 重复以最近命中为 ignore，直到填满结果数组或没有命中。
 - `AddForce`/`AddImpulse` 只作用于 XY 平面且只对 Dynamic body 有效；
-  `SetLinearVelocity` 支持 Dynamic 和 Kinematic body，`TryGetLinearVelocity`
-  返回 XY。运动平台可用 Kinematic body + `SetLinearVelocity` 驱动，角色会通过
-  `GroundVelocity` 跟随。
+  `AddForceAtPosition`/`AddImpulseAtPosition` 额外接收 world point，用于产生
+  扭矩；`SetLinearVelocity` 支持 Dynamic 和 Kinematic body，
+  `TryGetLinearVelocity` 返回 XY。`AddTorque`/`AddAngularImpulse` 使用标量，
+  `SetAngularVelocity`/`TryGetAngularVelocity` 读写绕 Z 轴角速度；运动平台可用
+  Kinematic body + `SetLinearVelocity` 驱动，角色会通过 `GroundVelocity` 跟随。
 - `CreateJoint`/`DestroyJoint`/`HasJoint` 使用独立 joint `Entity` 作为运行时
-  句柄；body 必须先由 `Physics2DWorld::step` 同步。运行时 joint 不写入场景，
+  句柄；`SetJointMotor`/`SetJointLimits` 原地更新 motor/limit 并唤醒两端 body。
+  body 必须先由 `Physics2DWorld::step` 同步。运行时 joint 不写入场景，
   场景/Prefab 仍使用 `Joint2D` 组件。
 - `ContactCount`/`TryGetContact` 读取当前持续接触；`ContactEventCount`/
   `TryGetContactEvent` 读取最近一次 step 的 Begin/Stay/End 事件。
@@ -324,19 +389,25 @@ world.registry().emplace<hbn::Script>(entity, script);
   `Contact2D.Sensor` 标识 sensor 接触。
 - `Physics2D.SetLayerCollision(layerA, layerB, enabled)` 和
   `GetLayerCollision` 读写运行时层碰撞矩阵；layer 范围为 0..31，矩阵对称，
-  最终与 `Collider2D.Mask` 叠加。
+  最终与 `Collider2D.Mask` 叠加。`SetContinuousCollision(enabled)` 和
+  `ContinuousCollision` 通过现有 apply 回调切换/查询 Box2D 全局连续求解；
+  `SetGravity` 设置全局重力并更新现有 Box2D world。
 - `Physics2D.CreateVehicle(vehicle, chassis, wheels, motorSpeed)` 把最多 64 个
   `Vehicle2DWheelSettings` 装配为 Wheel joints；`SetVehicleMotor` 控制驱动轮，
   `HasVehicle`/`DestroyVehicle` 管理运行时句柄。
 - `Entity.Get/TryGet/Set/Has` 已支持 `RigidBody2D`、`Collider2D`、`Joint2D`、
-  `WheeledVehicle2D`；`Collider2D` 用 `PointCount` + `GetPoint/SetPoint` 访问
+  `WheeledVehicle2D`；`RigidBody2D.Continuous` 开启 Box2D bullet 连续碰撞；
+  `Collider2D` 用 `PointCount` + `GetPoint/SetPoint` 访问
   最多 256 个 polygon 点，`OneWay=1` 开启单向平台；`WheeledVehicle2D` 用
   `WheelCount` + `GetWheel/SetWheel` 访问最多 32 个 wheel，字段为
   `WheeledVehicle2DWheel`；
   `Joint2D.Connected` 是 `PersistentId`，可用 `new Entity(connected)` 转成句柄。
-- host ABI 当前为 v8，native 与 `Hobi.Scripting` 必须同版本；2D/车辆字段位于
-  `abiVersion` 之后，实体/Prefab 回调为后续 ENT API 预留在 v8 结构尾部，也随结构
-  大小一起校验。旧 C# 程序集（v7 及以下）会被拒绝，不能只替换 DLL；版本策略见
+- host ABI 当前为 v19，native 与 `Hobi.Scripting` 必须同版本；2D/车辆字段位于
+  `abiVersion` 之后，实体/Prefab/脚本/输入/场景/Animator/UI 回调位于结构尾部（v8 加入实体/Prefab，
+  v9 加入 `hasScript` 与 2D apply/角速度，v10 加入调试线/球，v11 加入 2D overlap，v12
+  加入 `inputQuery`，v13 加入 `sceneRequest`/`sceneStatus`，v14/v15 加入 Animator 参数/层状态，
+  v16 加入 UI 文档/元素/数据绑定/订阅/捕获，v17 加入资产变体并接入 UI 事件派发，v18 加入 Animator 状态/操作/Clip 列表，v19 接入动画事件），
+  也随结构大小一起校验。旧 C# 程序集（v18 及以下）会被拒绝，不能只替换 DLL；版本策略见
   `docs/09-scripting.md` §3.1。
 
 ## 8. AI 与导航
@@ -344,7 +415,7 @@ world.registry().emplace<hbn::Script>(entity, script);
 - `NavAgent`/`NavMeshVolume`：C# 组件，`Entity.Get/TryGet/Set/Has`。
 - `Nav.SetDestination/Stop/TryGetDestination`：通过组件 runtime 目的地驱动
   `NavAgentSystem`。
-- `Nav.SamplePosition/IsPathPending/Warp`：host ABI v7 引入、v8 保留的回调；`Warp` 在无导航
+- `Nav.SamplePosition/IsPathPending/Warp`：host ABI v7 引入、v9 保留的回调；`Warp` 在无导航
   服务时只改 `LocalTransform`。
 - `BehaviorTree`：`Set/Get` Bool/Int/Float/String/Vec3 黑板，
   `Restart/Halt/SetEnabled/IsEnabled/GetStatus`。

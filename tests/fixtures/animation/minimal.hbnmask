@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "UpperBody",
+  "boneWeights": [1.0, 1.0, 0.0],
+  "bones": [
+    { "name": "Hips", "weight": 1.0 },
+    { "name": "Spine", "weight": 1.0 },
+    { "name": "LeftArm", "weight": 0.0 }
+  ]
+}

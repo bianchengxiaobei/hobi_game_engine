@@ -321,6 +321,9 @@ TEST_CASE("asset service loads a packaged raw asset") {
     }
     CHECK(service.handleCount() == 0);
     CHECK(service.leaks());
+    error.clear();
+    CHECK(service.reloadManifest(&error));
+    CHECK(error.empty());
 
     service.shutdown();
     CHECK(service.leaks());
@@ -349,6 +352,311 @@ TEST_CASE("asset service loads a packaged raw asset") {
     corruptService.release(corruptHandle);
     corruptService.shutdown();
     CHECK(corruptService.leaks());
+    std::filesystem::remove_all(root, fsError);
+#endif
+}
+
+TEST_CASE("asset service editor simulate reloads added guid") {
+#if !defined(HBN_HAS_PARCEL)
+    MESSAGE("Parcel runtime is unavailable");
+#else
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_asset_test_simulate";
+    std::filesystem::remove_all(root, fsError);
+    std::filesystem::create_directories(root);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+
+    parcel::assets::RawFileAsset first;
+    first.name = "first";
+    first.data = {std::byte{1}, std::byte{2}};
+    const parcel::core::AssetGuid firstGuid = GuidFrom("simulate-first");
+    const auto firstBytes = parcel::assets::EncodeAssetBytes(first, registry);
+    REQUIRE(firstBytes);
+    const std::string firstAddress = "raw/" + firstGuid.ToHex() + ".prca";
+    WriteFile(root / (firstGuid.ToHex() + ".prca"), firstBytes.Value());
+
+    parcel::serialize::ManifestDesc manifest;
+    manifest.package_name = "hbn_editor_simulate";
+    manifest.package_version = "1.0.0";
+    auto makeAssetDesc = [](const parcel::core::AssetGuid& guid, const std::string& address) {
+        parcel::serialize::ManifestAssetDesc desc;
+        desc.asset_guid = guid;
+        desc.address = address;
+        desc.asset_path = address;
+        desc.type_name = "RawFileAsset";
+        desc.bundle_id = 0;
+        desc.local_object_id = 0;
+        return desc;
+    };
+    parcel::serialize::ManifestBundleDesc bundle;
+    bundle.bundle_guid = GuidFrom("simulate-bundle");
+    bundle.bundle_name = "main";
+    bundle.file_name = "simulate.bundle";
+    bundle.file_sha256 = parcel::core::Sha256("simulate-bundle");
+    manifest.bundles.push_back(bundle);
+    manifest.assets.push_back(makeAssetDesc(firstGuid, firstAddress));
+    auto written =
+        parcel::serialize::WriteManifestFile((root / "manifest.bytes").string(), manifest);
+    if (!written) {
+        MESSAGE("manifest write failed: " << written.GetError().ToString());
+    }
+    REQUIRE(written);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = manifest.package_name;
+    config.playMode = hbn::asset::AssetPlayMode::EditorSimulate;
+    config.simulateRoot = root.string();
+    config.simulateManifest = (root / "manifest.bytes").string();
+    config.workerThreads = 1;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+    CHECK(service.playMode() == hbn::asset::AssetPlayMode::EditorSimulate);
+
+    hbn::asset::AssetHandle firstHandle = service.load(firstAddress);
+    REQUIRE(firstHandle.valid());
+    for (int frame = 0; frame < 2000 && !service.ready(firstHandle); ++frame) {
+        service.update(1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(service.ready(firstHandle));
+    REQUIRE(service.bytes(firstHandle).size() == first.data.size());
+    CHECK(service.bytes(firstHandle)[0] == std::byte{1});
+    service.release(firstHandle);
+
+    parcel::assets::RawFileAsset second;
+    second.name = "second";
+    second.data = {std::byte{3}, std::byte{4}, std::byte{5}};
+    const parcel::core::AssetGuid secondGuid = GuidFrom("simulate-second");
+    const auto secondBytes = parcel::assets::EncodeAssetBytes(second, registry);
+    REQUIRE(secondBytes);
+    const std::string secondAddress = "raw/" + secondGuid.ToHex() + ".prca";
+    WriteFile(root / (secondGuid.ToHex() + ".prca"), secondBytes.Value());
+    manifest.assets.push_back(makeAssetDesc(secondGuid, secondAddress));
+    REQUIRE(parcel::serialize::WriteManifestFile((root / "manifest.bytes").string(), manifest));
+
+    error.clear();
+    REQUIRE(service.reloadManifest(&error));
+    CHECK(service.find(secondAddress).has_value());
+    hbn::asset::AssetHandle secondHandle = service.load(secondAddress);
+    REQUIRE(secondHandle.valid());
+    for (int frame = 0; frame < 2000 && !service.ready(secondHandle); ++frame) {
+        service.update(1.0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(service.ready(secondHandle));
+    REQUIRE(service.bytes(secondHandle).size() == second.data.size());
+    CHECK(service.bytes(secondHandle)[0] == std::byte{3});
+    service.release(secondHandle);
+
+    service.shutdown();
+    CHECK(service.leaks());
+    std::filesystem::remove_all(root, fsError);
+#endif
+}
+
+TEST_CASE("render asset registry reloads texture material and sprite") {
+#if !defined(HBN_HAS_PARCEL) || !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
+    MESSAGE("Parcel runtime or hbg renderer is unavailable");
+#else
+    std::error_code fsError;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "hbn_asset_registry_reload";
+    std::filesystem::remove_all(root, fsError);
+    std::filesystem::create_directories(root);
+
+    parcel::assets::TypeRegistry registry;
+    REQUIRE(parcel::assets::RegisterStandardAssetSerializers(registry));
+
+    const parcel::core::AssetGuid textureGuid = GuidFrom("reload-texture");
+    const std::string textureAddress = "textures/" + textureGuid.ToHex() + ".prca";
+    parcel::assets::TextureAsset texture;
+    texture.format = parcel::assets::TextureFormat::RGBA8;
+    texture.sRGB = true;
+    texture.mip_count = 1;
+    parcel::assets::TextureMip textureMip;
+    textureMip.width = 2;
+    textureMip.height = 2;
+    textureMip.row_pitch = 8;
+    textureMip.data.assign(16, std::byte{0x10});
+    texture.mips.push_back(std::move(textureMip));
+    const auto textureBytes = parcel::assets::EncodeAssetBytes(texture, registry);
+    REQUIRE(textureBytes);
+    WriteFile(root / textureAddress, textureBytes.Value());
+
+    const parcel::core::AssetGuid materialGuid = GuidFrom("reload-material");
+    const std::string materialAddress = "materials/" + materialGuid.ToHex() + ".prca";
+    parcel::assets::MaterialAsset material;
+    material.name = "reload-material-v1";
+    material.base_color_texture.texture = textureGuid;
+    material.base_color_factor = {1.0f, 0.5f, 0.25f, 1.0f};
+    const auto materialBytes = parcel::assets::EncodeAssetBytes(material, registry);
+    REQUIRE(materialBytes);
+    WriteFile(root / materialAddress, materialBytes.Value());
+
+    const parcel::core::AssetGuid spriteGuid = GuidFrom("reload-sprite");
+    const std::string spriteAddress = "sprites/" + spriteGuid.ToHex() + ".prca";
+    parcel::assets::SpriteAsset sprite;
+    sprite.name = "reload-sprite-v1";
+    sprite.texture = textureGuid;
+    sprite.rect = {0.0f, 0.0f, 2.0f, 2.0f};
+    sprite.pivot = {0.25f, 0.75f};
+    const auto spriteBytes = parcel::assets::EncodeAssetBytes(sprite, registry);
+    REQUIRE(spriteBytes);
+    WriteFile(root / spriteAddress, spriteBytes.Value());
+
+    parcel::serialize::ManifestDesc manifest;
+    manifest.package_name = "hbn_registry_reload";
+    manifest.package_version = "1.0.0";
+    const auto addAsset = [&](const parcel::core::AssetGuid& guid, const std::string& address,
+                              const char* type) {
+        parcel::serialize::ManifestAssetDesc desc;
+        desc.asset_guid = guid;
+        desc.address = address;
+        desc.asset_path = address;
+        desc.type_name = type;
+        desc.bundle_id = 0;
+        desc.local_object_id = 0;
+        manifest.assets.push_back(std::move(desc));
+    };
+    addAsset(textureGuid, textureAddress, "TextureAsset");
+    addAsset(materialGuid, materialAddress, "MaterialAsset");
+    addAsset(spriteGuid, spriteAddress, "SpriteAsset");
+    parcel::serialize::ManifestBundleDesc bundle;
+    bundle.bundle_guid = GuidFrom("reload-bundle");
+    bundle.bundle_name = "main";
+    bundle.file_name = "reload.bundle";
+    bundle.file_sha256 = parcel::core::Sha256("reload-bundle");
+    manifest.bundles.push_back(bundle);
+    REQUIRE(parcel::serialize::WriteManifestFile((root / "manifest.bytes").string(), manifest));
+
+    hbn::asset::AssetConfig config;
+    config.packageName = manifest.package_name;
+    config.playMode = hbn::asset::AssetPlayMode::EditorSimulate;
+    config.simulateRoot = root.string();
+    config.simulateManifest = (root / "manifest.bytes").string();
+    config.workerThreads = 1;
+    hbn::asset::AssetService service;
+    std::string error;
+    REQUIRE(service.initialize(config, &error));
+
+    const auto waitFor = [&](const hbn::asset::AssetHandle handle) {
+        for (int frame = 0; frame < 2000 && !service.ready(handle); ++frame) {
+            service.update(1.0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return service.ready(handle);
+    };
+
+    hbn::asset::AssetHandle textureHandle =
+        service.load(textureAddress, hbn::asset::AssetKind::Texture);
+    hbn::asset::AssetHandle materialHandle =
+        service.load(materialAddress, hbn::asset::AssetKind::Material);
+    hbn::asset::AssetHandle spriteHandle =
+        service.load(spriteAddress, hbn::asset::AssetKind::Sprite);
+    REQUIRE(textureHandle.valid());
+    REQUIRE(materialHandle.valid());
+    REQUIRE(spriteHandle.valid());
+    REQUIRE(waitFor(textureHandle));
+    REQUIRE(waitFor(materialHandle));
+    REQUIRE(waitFor(spriteHandle));
+
+    hbn::asset::RenderAssetRegistry renderAssets;
+    REQUIRE(renderAssets.addTexture(service, textureHandle, &error));
+    REQUIRE(renderAssets.addMaterial(service, materialHandle, &error));
+    REQUIRE(renderAssets.addSpriteAsync(service, spriteHandle, 0, &error));
+    const auto* scene = renderAssets.scene();
+    REQUIRE(scene != nullptr);
+    const auto initialTextureIndex = renderAssets.imageIndex(textureHandle.guid);
+    const auto initialMaterialIndex = renderAssets.materialIndex(materialHandle.guid);
+    REQUIRE(initialTextureIndex);
+    REQUIRE(initialMaterialIndex);
+    const std::uint64_t initialImageId = renderAssets.imageId(textureHandle.guid);
+    const std::uint64_t initialMaterialId = renderAssets.materialId(materialHandle.guid);
+    const std::uint64_t initialImageRevision = scene->imageRevisions[*initialTextureIndex];
+    const std::uint64_t initialRevision = renderAssets.revision();
+    REQUIRE(renderAssets.sprite(spriteHandle.guid) != nullptr);
+    CHECK(renderAssets.sprite(spriteHandle.guid)->pivot == (hbn::Vec2{0.25f, 0.75f}));
+    service.release(textureHandle);
+    service.release(materialHandle);
+    service.release(spriteHandle);
+
+    texture.mips.front().width = 4;
+    texture.mips.front().height = 4;
+    texture.mips.front().row_pitch = 16;
+    texture.mips.front().data.assign(64, std::byte{0x20});
+    const auto textureBytes2 = parcel::assets::EncodeAssetBytes(texture, registry);
+    REQUIRE(textureBytes2);
+    WriteFile(root / textureAddress, textureBytes2.Value());
+
+    material.name = "reload-material-v2";
+    material.base_color_factor = {0.1f, 0.2f, 0.3f, 0.4f};
+    const auto materialBytes2 = parcel::assets::EncodeAssetBytes(material, registry);
+    REQUIRE(materialBytes2);
+    WriteFile(root / materialAddress, materialBytes2.Value());
+
+    sprite.name = "reload-sprite-v2";
+    sprite.rect = {0.0f, 0.0f, 4.0f, 4.0f};
+    sprite.pivot = {0.75f, 0.25f};
+    const auto spriteBytes2 = parcel::assets::EncodeAssetBytes(sprite, registry);
+    REQUIRE(spriteBytes2);
+    WriteFile(root / spriteAddress, spriteBytes2.Value());
+
+    error.clear();
+    REQUIRE(service.reloadManifest(&error));
+    textureHandle = service.load(textureAddress, hbn::asset::AssetKind::Texture);
+    materialHandle = service.load(materialAddress, hbn::asset::AssetKind::Material);
+    spriteHandle = service.load(spriteAddress, hbn::asset::AssetKind::Sprite);
+    REQUIRE(textureHandle.valid());
+    REQUIRE(materialHandle.valid());
+    REQUIRE(spriteHandle.valid());
+    REQUIRE(waitFor(textureHandle));
+    REQUIRE(waitFor(materialHandle));
+    REQUIRE(waitFor(spriteHandle));
+
+    REQUIRE(renderAssets.reloadTexture(service, textureHandle, &error));
+    REQUIRE(renderAssets.reloadMaterial(service, materialHandle, &error));
+    REQUIRE(renderAssets.reloadSprite(service, spriteHandle, &error));
+
+    CHECK(renderAssets.imageIndex(textureHandle.guid) == initialTextureIndex);
+    CHECK(renderAssets.materialIndex(materialHandle.guid) == initialMaterialIndex);
+    CHECK(renderAssets.imageId(textureHandle.guid) == initialImageId);
+    CHECK(renderAssets.materialId(materialHandle.guid) == initialMaterialId);
+    CHECK(renderAssets.imageCount() == 1);
+    CHECK(renderAssets.materialCount() == 1);
+    CHECK(scene->images[*initialTextureIndex].width == 4);
+    CHECK(scene->images[*initialTextureIndex].height == 4);
+    CHECK(scene->images[*initialTextureIndex].pixels[0] == 0x20);
+    CHECK(scene->imageRevisions[*initialTextureIndex] > initialImageRevision);
+    REQUIRE(scene->materials.size() == 1);
+    CHECK(scene->materials[*initialMaterialIndex].name == "reload-material-v2");
+    CHECK(scene->materials[*initialMaterialIndex].baseColorFactor.x == doctest::Approx(0.1f));
+    CHECK(scene->materials[*initialMaterialIndex].baseColorFactor.y == doctest::Approx(0.2f));
+    CHECK(scene->materials[*initialMaterialIndex].baseColorTexture.imageIndex ==
+          static_cast<int>(*initialTextureIndex));
+    const hbn::asset::SpriteView* reloadedSprite = renderAssets.sprite(spriteHandle.guid);
+    REQUIRE(reloadedSprite != nullptr);
+    CHECK(reloadedSprite->texture == textureHandle.guid);
+    CHECK(reloadedSprite->textureWidth == 4);
+    CHECK(reloadedSprite->textureHeight == 4);
+    CHECK(reloadedSprite->rect == (hbn::Vec4{0.0f, 0.0f, 4.0f, 4.0f}));
+    CHECK(reloadedSprite->pivot == (hbn::Vec2{0.75f, 0.25f}));
+    CHECK(renderAssets.revision() > initialRevision);
+
+    const std::string materialName = scene->materials[*initialMaterialIndex].name;
+    error.clear();
+    CHECK_FALSE(renderAssets.reloadMaterial(service, textureHandle, &error));
+    CHECK_FALSE(error.empty());
+    CHECK(scene->materials[*initialMaterialIndex].name == materialName);
+
+    service.release(textureHandle);
+    service.release(materialHandle);
+    service.release(spriteHandle);
+    service.shutdown();
+    CHECK(service.leaks());
     std::filesystem::remove_all(root, fsError);
 #endif
 }
@@ -1363,6 +1671,8 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     spriteAsset.border = {1.0f, 0.0f, 0.0f, 0.0f};
     spriteAsset.outline = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
     spriteAsset.physics_shape = {{0.25f, 0.25f}, {0.75f, 0.25f}, {0.5f, 0.75f}};
+    spriteAsset.physics_shapes = {{{0.05f, 0.05f}, {0.45f, 0.05f}, {0.45f, 0.45f}},
+                                  {{0.55f, 0.55f}, {0.95f, 0.55f}, {0.95f, 0.95f}}};
     spriteAsset.secondary_textures = {{"_NormalMap", textureGuid}, {"_AlphaTex", alphaTextureGuid}};
     spriteAsset.bones = {{"root", "Root", "", {0.5f, 1.0f}, 0.0f, 1.0f},
                          {"tip", "Tip", "root", {0.5f, 0.0f}, 45.0f, 1.0f}};
@@ -1527,6 +1837,8 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     CHECK(spriteView->border == (hbn::Vec4{1.0f, 0.0f, 0.0f, 0.0f}));
     CHECK(spriteView->outline.size() == 4);
     CHECK(spriteView->physicsShape.size() == 3);
+    REQUIRE(spriteView->physicsShapes.size() == 2U);
+    CHECK(spriteView->physicsShapes[1][2] == (hbn::Vec2{0.95f, 0.95f}));
     REQUIRE(spriteView->secondaryTextures.size() == 2);
     CHECK(spriteView->secondaryTextures[0].name == "_AlphaTex");
     CHECK(spriteView->secondaryTextures[0].slot == 0);
@@ -1579,8 +1891,8 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     REQUIRE(bakedSpriteCollision != nullptr);
     CHECK(bakedSpriteCollision->mesh == spriteHandle.guid);
     CHECK(bakedSpriteCollision->settings.doubleSided);
-    REQUIRE(bakedSpriteCollision->vertices.size() == 3);
-    REQUIRE(bakedSpriteCollision->indices.size() == 3);
+    REQUIRE(bakedSpriteCollision->vertices.size() == 6);
+    REQUIRE(bakedSpriteCollision->indices.size() == 6);
 
     spriteRegistry.remove<hbn::Collider>(spriteEntity);
     hbn::RigidBody2D spriteBody2D;
@@ -1590,8 +1902,8 @@ TEST_CASE("render asset registry materializes a packaged scene") {
     spriteWorld.endFrame();
     const auto* autoSpriteCollision = spriteRegistry.try_get<hbn::MeshCollision>(spriteEntity);
     REQUIRE(autoSpriteCollision != nullptr);
-    REQUIRE(autoSpriteCollision->vertices.size() == 3U);
-    REQUIRE(autoSpriteCollision->indices.size() == 3U);
+    REQUIRE(autoSpriteCollision->vertices.size() == 6U);
+    REQUIRE(autoSpriteCollision->indices.size() == 6U);
 
     auto* resolvedSpriteScene = renderAssets.scene();
     REQUIRE(resolvedSpriteScene != nullptr);

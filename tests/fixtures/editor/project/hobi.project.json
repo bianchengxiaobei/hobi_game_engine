@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "EditorProject",
+  "version": "0.2.0",
+  "scene": "scenes/main.hbnscene",
+  "assets": {
+    "source": "Assets",
+    "cooked": "cooked",
+    "database": "import.db",
+    "package": "EditorProject",
+    "version": "0.2.0",
+    "packConfig": "pack.json"
+  },
+  "scripts": {
+    "project": "scripts/Game.Scripts.csproj",
+    "output": "build/scripts",
+    "assembly": "build/scripts/Game.Scripts.dll"
+  },
+  "package": {
+    "output": "build/package"
+  },
+  "parcel": {
+    "import": {
+      "target": "windows",
+      "jobs": 1
+    },
+    "pack": {
+      "config": "pack.json"
+    }
+  }
+}

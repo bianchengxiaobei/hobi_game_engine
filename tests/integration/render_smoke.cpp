@@ -4,6 +4,8 @@
 
 #include <hbn/components/render.hpp>
 #include <hbn/render/ecs_bridge.hpp>
+#include <hbn/render/debug_draw.hpp>
+#include <hbn/render/dynamic_mesh_sink.hpp>
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/render_submit.hpp>
 #include <hbn/render/transform.hpp>
@@ -43,6 +45,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -55,9 +58,82 @@ constexpr int kDeviceUnavailable = 77;
 constexpr std::array<float, 3> kReferencePositions{-1.5f, 0.0f, 1.5f};
 constexpr std::size_t kAnimatedSparseBoneCount = 8;
 
+struct ClothGeometry {
+    std::vector<hbn::Vec3> positions;
+    std::vector<hbn::Vec3> normals;
+    std::vector<std::uint32_t> indices;
+    hbn::Bounds bounds;
+};
+
+ClothGeometry makeClothGeometry(const bool cape) {
+    constexpr std::uint32_t columns = 16;
+    constexpr std::uint32_t rows = 12;
+    const float halfWidth = cape ? 0.62F : 1.0F;
+    const float halfHeight = cape ? 0.86F : 0.55F;
+
+    ClothGeometry geometry;
+    geometry.positions.reserve((columns + 1U) * (rows + 1U));
+    geometry.normals.reserve((columns + 1U) * (rows + 1U));
+    geometry.indices.reserve(columns * rows * 6U);
+    geometry.bounds.min =
+        hbn::Vec3{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                  std::numeric_limits<float>::max()};
+    geometry.bounds.max =
+        hbn::Vec3{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
+                  std::numeric_limits<float>::lowest()};
+    for (std::uint32_t row = 0; row <= rows; ++row) {
+        const float v = static_cast<float>(row) / static_cast<float>(rows);
+        const float y = (v * 2.0F - 1.0F) * halfHeight;
+        for (std::uint32_t column = 0; column <= columns; ++column) {
+            const float u = static_cast<float>(column) / static_cast<float>(columns);
+            const float x = (u * 2.0F - 1.0F) * halfWidth;
+            const float normalizedY = y / halfHeight;
+            const float phase = cape ? 0.0F : 1.2F;
+            const float wave =
+                std::sin(u * 5.0F + phase) * 0.22F + std::cos(normalizedY * 2.4F) * 0.06F;
+            const float depth = cape ? 0.18F - normalizedY * normalizedY * 0.16F + wave : wave;
+            const float slopeX = std::cos(u * 5.0F + phase) * 0.22F * 5.0F / (2.0F * halfWidth);
+            const float slopeY = -std::sin(normalizedY * 2.4F) * 0.06F * 2.4F / halfHeight +
+                                 (cape ? -normalizedY * 0.32F / halfHeight : 0.0F);
+            const float normalLength = std::sqrt(slopeX * slopeX + slopeY * slopeY + 1.0F);
+            const hbn::Vec3 position{x, y, depth};
+            geometry.positions.push_back(position);
+            geometry.normals.push_back(
+                hbn::Vec3{-slopeX / normalLength, -slopeY / normalLength, 1.0F / normalLength});
+            geometry.bounds.min.x = std::min(geometry.bounds.min.x, position.x);
+            geometry.bounds.min.y = std::min(geometry.bounds.min.y, position.y);
+            geometry.bounds.min.z = std::min(geometry.bounds.min.z, position.z);
+            geometry.bounds.max.x = std::max(geometry.bounds.max.x, position.x);
+            geometry.bounds.max.y = std::max(geometry.bounds.max.y, position.y);
+            geometry.bounds.max.z = std::max(geometry.bounds.max.z, position.z);
+        }
+    }
+    for (std::uint32_t row = 0; row < rows; ++row) {
+        for (std::uint32_t column = 0; column < columns; ++column) {
+            const std::uint32_t topLeft = row * (columns + 1U) + column;
+            const std::uint32_t bottomLeft = topLeft + columns + 1U;
+            geometry.indices.push_back(topLeft);
+            geometry.indices.push_back(bottomLeft);
+            geometry.indices.push_back(topLeft + 1U);
+            geometry.indices.push_back(topLeft + 1U);
+            geometry.indices.push_back(bottomLeft);
+            geometry.indices.push_back(bottomLeft + 1U);
+        }
+    }
+    return geometry;
+}
+
 constexpr float animatedSparseBoneY(const std::size_t index) {
     return -1.5f +
            3.0f * static_cast<float>(index) / static_cast<float>(kAnimatedSparseBoneCount - 1);
+}
+
+void appendDebugDrawSmokeScene(hbn::render::DebugDraw& debugDraw) {
+    debugDraw.line({-1.4f, -0.9f, 0.2f}, {1.4f, 0.9f, 0.2f}, {1.0f, 0.2f, 0.2f, 1.0f}, 0.0f, true);
+    debugDraw.line({-1.4f, 0.9f, 0.5f}, {1.4f, -0.9f, 0.5f}, {0.2f, 1.0f, 0.2f, 1.0f}, 0.0f, false);
+    debugDraw.sphere({0.0f, 0.0f, 0.0f}, 0.85f, {0.2f, 0.5f, 1.0f, 1.0f}, 24, 0.0f, false);
+    debugDraw.box(hbg::Mat4::identity(), {0.65f, 0.65f, 0.65f}, {1.0f, 0.7f, 0.2f, 1.0f}, 0.0f,
+                  true);
 }
 
 struct Options {
@@ -86,6 +162,10 @@ struct Options {
     bool planarCookieScene = false;
     bool planarNormalScene = false;
     bool planarCoexistScene = false;
+    bool debugDrawScene = false;
+    bool dynamicMeshScene = false;
+    bool flagScene = false;
+    bool capeScene = false;
     std::string humanoidClipPath;
     std::string humanoidSkeletonPath;
     std::string humanoidMeshPath;
@@ -158,6 +238,11 @@ bool parseOptions(int argc, char** argv, Options& options) {
             options.planarCookieScene = sceneName == "planar_cookie";
             options.planarNormalScene = sceneName == "planar_normal";
             options.planarCoexistScene = sceneName == "planar_coexist";
+            options.debugDrawScene = sceneName == "debug_draw";
+            options.flagScene = sceneName == "flag";
+            options.capeScene = sceneName == "cape";
+            options.dynamicMeshScene =
+                sceneName == "dynamic_mesh" || options.flagScene || options.capeScene;
             if (sceneName != "smoke" && !options.referenceScene && !options.skinScene &&
                 !options.animatedScene && !options.animatedMorphScene &&
                 !options.animatedSparseScene && !options.humanoidScene && !options.morphScene &&
@@ -166,7 +251,8 @@ bool parseOptions(int argc, char** argv, Options& options) {
                 !options.spriteMaskScene && !options.planarShadowScene && !options.planarVolumeScene &&
                 !options.planarLightScene && !options.planarStylesScene && !options.planarLayersScene &&
                 !options.planarCookieScene && !options.planarNormalScene &&
-                !options.planarCoexistScene) {
+                !options.planarCoexistScene && !options.debugDrawScene &&
+                !options.dynamicMeshScene) {
                 std::fprintf(stderr, "unknown scene: %s\n", argv[i] + 8);
                 return false;
             }
@@ -1374,18 +1460,20 @@ int main(int argc, char** argv) {
     }
 
     hbn::World world;
+    hbn::render::installDebugDraw(world);
     std::string error;
 
     const bool planarScene = options.planarShadowScene || options.planarVolumeScene ||
                              options.planarLightScene || options.planarStylesScene ||
                              options.planarLayersScene || options.planarCookieScene ||
                              options.planarNormalScene;
-    const std::size_t renderableCount = planarScene ? 0
+    const bool secondaryScene = options.flagScene || options.capeScene;
+    const std::size_t renderableCount = planarScene || secondaryScene ? 0
                                         : options.referenceScene ? kReferencePositions.size()
                                         : (options.cullingScene || options.layerScene) ? 2
                                                                                        : 1;
     const std::size_t visibleCount =
-        planarScene ? 0
+        planarScene || secondaryScene ? 0
         : (options.cullingScene || options.layerScene) ? 1
                                                        : renderableCount;
     const bool hasAnimation = options.animatedScene || options.animatedMorphScene ||
@@ -1996,6 +2084,56 @@ int main(int argc, char** argv) {
                 capabilities.occlusionQueries ? 1 : 0, capabilities.texture3D ? 1 : 0,
                 capabilities.readback ? 1 : 0);
 
+    hbn::render::DynamicMeshSink* dynamicSink = nullptr;
+    if (options.dynamicMeshScene) {
+        dynamicSink = hbn::render::dynamicMeshSink(device);
+        if (dynamicSink == nullptr) {
+            std::fprintf(stderr, "dynamic mesh sink is unavailable\n");
+            device.shutdown();
+            window.shutdown();
+            hbg::log::shutdown();
+            return 1;
+        }
+
+        const std::array<hbn::Vec3, 3> trianglePositions{
+            hbn::Vec3{-1.0f, -1.0f, 0.0f},
+            hbn::Vec3{0.0f, 1.0f, 0.0f},
+            hbn::Vec3{1.0f, -1.0f, 0.0f},
+        };
+        const std::array<hbn::Vec3, 3> triangleNormals{
+            hbn::Vec3{0.0f, 0.0f, 1.0f},
+            hbn::Vec3{0.0f, 0.0f, 1.0f},
+            hbn::Vec3{0.0f, 0.0f, 1.0f},
+        };
+        const std::array<std::uint32_t, 3> triangleIndices{0, 1, 2};
+        const ClothGeometry cloth = makeClothGeometry(options.capeScene);
+        hbn::render::DynamicMeshDesc dynamicDesc;
+        if (options.flagScene || options.capeScene) {
+            dynamicDesc.positions = cloth.positions;
+            dynamicDesc.normals = cloth.normals;
+            dynamicDesc.previousPositions = cloth.positions;
+            dynamicDesc.indices = cloth.indices;
+            dynamicDesc.bounds = cloth.bounds;
+        } else {
+            dynamicDesc.positions = trianglePositions;
+            dynamicDesc.normals = triangleNormals;
+            dynamicDesc.previousPositions = trianglePositions;
+            dynamicDesc.indices = triangleIndices;
+            dynamicDesc.bounds =
+                hbn::Bounds{hbn::Vec3{-1.0f, -1.0f, 0.0f}, hbn::Vec3{1.0f, 1.0f, 0.0f}};
+        }
+        dynamicDesc.doubleSided = true;
+        dynamicDesc.castShadows = options.flagScene || options.capeScene;
+        dynamicDesc.receiveShadows = options.flagScene || options.capeScene;
+        if (!dynamicSink->create(1, dynamicDesc, &error)) {
+            std::fprintf(stderr, "dynamic mesh create failed: %s\n", error.c_str());
+            device.shutdown();
+            window.shutdown();
+            hbg::log::shutdown();
+            return 1;
+        }
+    }
+
     hbn::render::EcsBridgeConfig bridgeConfig;
     bridgeConfig.maxEntitiesPerBatch = 64;
     bridgeConfig.allocatorBytes = 1u << 20;
@@ -2010,6 +2148,15 @@ int main(int argc, char** argv) {
 
     hbn::render::RenderSubmitSystem submit(device, bridge);
     submit.setCameraCullingMask(cameraPipeline.sync().activeCamera()->cullingMask);
+
+    hbn::render::DebugDraw* debugDrawState =
+        options.debugDrawScene ? hbn::render::debugDraw(world) : nullptr;
+    if (options.debugDrawScene) {
+        if (debugDrawState == nullptr) {
+            return shutdownFailure(device, bridge, window, "debug draw was not installed");
+        }
+        device.setDebugDraw(debugDrawState);
+    }
 
     if (!options.screenshotPath.empty()) {
         std::error_code removeError;
@@ -2034,6 +2181,10 @@ int main(int argc, char** argv) {
             if (!device.requestScreenshot(options.screenshotPath, &error)) {
                 return shutdownFailure(device, bridge, window, error.c_str());
             }
+        }
+        if (debugDrawState != nullptr) {
+            debugDrawState->beginFrame(hbn::render::DebugDraw::Clock::now());
+            appendDebugDrawSmokeScene(*debugDrawState);
         }
         if (!submit.submit(world, scene, width, height, static_cast<float>(frame) / 60.0f,
                            &error)) {
@@ -2102,6 +2253,10 @@ int main(int argc, char** argv) {
                 : options.planarCookieScene   ? "planar_cookie"
                 : options.planarNormalScene   ? "planar_normal"
                 : options.planarCoexistScene  ? "planar_coexist"
+                : options.debugDrawScene      ? "debug_draw"
+                : options.flagScene           ? "flag"
+                : options.capeScene           ? "cape"
+                : options.dynamicMeshScene    ? "dynamic_mesh"
                                               : "smoke",
                 device.backendName(), static_cast<unsigned long long>(stats.frameIndex),
                 static_cast<unsigned long long>(stats.opaqueInstances), stats.ecsDrawSource ? 1 : 0,
@@ -2113,7 +2268,9 @@ int main(int argc, char** argv) {
         ((skinnedScene || options.morphScene || options.animatedMorphScene) &&
          (!stats.gpuDeformation || stats.deformationDispatches == 0)) ||
         (options.cullingScene &&
-         (stats.ecsDrawCommands == 0 || stats.ecsCompactedInstances == 0))) {
+         (stats.ecsDrawCommands == 0 || stats.ecsCompactedInstances == 0)) ||
+        (options.debugDrawScene &&
+         (stats.debugLineCount == 0 || stats.debugDrawCalls == 0))) {
         return shutdownFailure(device, bridge, window,
                                "forward render did not submit ECS geometry");
     }
@@ -2144,6 +2301,23 @@ int main(int argc, char** argv) {
                         compareResult.maxChannelDelta, options.goldenOptions.maxChannelDelta,
                         options.goldenOptions.maxDiffPercent);
         }
+    }
+
+    if (options.dynamicMeshScene) {
+        const hbn::render::DynamicMeshStats dynamicStats = dynamicSink->stats();
+        std::printf("dynamic mesh stats: live=%u created=%llu updated=%llu drawCalls=%llu "
+                    "vertices=%u indices=%u\n",
+                    dynamicStats.liveMeshes,
+                    static_cast<unsigned long long>(dynamicStats.created),
+                    static_cast<unsigned long long>(dynamicStats.updated),
+                    static_cast<unsigned long long>(dynamicStats.drawCalls),
+                    dynamicStats.lastVertexCount, dynamicStats.lastIndexCount);
+        if (dynamicStats.liveMeshes != 1 || dynamicStats.created != 1 ||
+            dynamicStats.drawCalls == 0) {
+            return shutdownFailure(device, bridge, window,
+                                   "dynamic mesh was not submitted to the renderer");
+        }
+        dynamicSink->destroy(1);
     }
 
     device.setDrawSource(nullptr);

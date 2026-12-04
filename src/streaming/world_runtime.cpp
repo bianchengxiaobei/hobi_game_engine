@@ -38,23 +38,6 @@ bool readBytes(const fs::path& path, std::vector<std::byte>& bytes, std::string*
     return true;
 }
 
-bool readPackagedAsset(asset::AssetService& assets, std::string_view address,
-                       std::vector<std::byte>& bytes, std::string* error) {
-    auto reader = assets.openRaw(address, error);
-    if (!reader || !reader->valid()) {
-        if (error != nullptr && error->empty()) {
-            *error = "could not open packaged asset: " + std::string(address);
-        }
-        return false;
-    }
-    bytes.resize(static_cast<std::size_t>(reader->size()));
-    if (!bytes.empty() &&
-        !reader->read(0, std::span<std::byte>(bytes.data(), bytes.size()), error)) {
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 WorldRuntime::WorldRuntime() = default;
@@ -106,28 +89,6 @@ bool WorldRuntime::initialize(const fs::path& manifestPath, asset::AssetService*
         source = std::make_unique<LocalCellSceneSource>(root);
     }
 
-    std::unordered_map<std::uint16_t, HlodAsset> hlodAssets;
-    for (const WorldCellDesc& cell : manifest.cells) {
-        if (cell.hlod.empty()) {
-            continue;
-        }
-        std::vector<std::byte> hlodBytes;
-        if (packaged) {
-            if (!readPackagedAsset(*assets, cell.hlod, hlodBytes, error)) {
-                return false;
-            }
-        } else if (!readBytes(fs::path(root) / fs::path(cell.hlod), hlodBytes, error)) {
-            return false;
-        }
-        HlodAsset hlod;
-        std::string hlodError;
-        if (!parseHlodAsset(hlodBytes, hlod, &hlodError)) {
-            return fail(error, "cell slot " + std::to_string(cell.slot) +
-                                   " HLOD parse failed: " + hlodError);
-        }
-        hlodAssets.emplace(cell.slot, std::move(hlod));
-    }
-
     StreamingServiceConfig config;
     const auto& settings = manifest.streaming;
     const int loadCells = std::max(0, settings.loadRadius);
@@ -147,11 +108,19 @@ bool WorldRuntime::initialize(const fs::path& manifestPath, asset::AssetService*
         return false;
     }
 
+    HlodProviderConfig hlodConfig;
+    hlodConfig.root = root;
+    hlodConfig.packaged = packaged;
+    hlodConfig.eager = true;
+    hlodConfig.maxLoadsPerUpdate = std::max(1U, settings.maxRequestsPerFrame);
+    if (!hlodProvider_.initialize(manifest, assets, std::move(hlodConfig), error)) {
+        return false;
+    }
+
     manifest_ = std::move(manifest);
     service_ = std::move(service);
     source_ = std::move(source);
     loader_ = std::make_unique<scene::SceneLoader>();
-    hlodAssets_ = std::move(hlodAssets);
     hlodProxies_.clear();
     manifestPath_ = manifestPath.string();
     root_ = root;
@@ -173,8 +142,12 @@ bool WorldRuntime::update(World& world, Vec3 position, std::string* error) {
     }
     const float hlodRadius =
         static_cast<float>(std::max(0, manifest_.streaming.hlodRadius)) * manifest_.cellSize;
+    if (!hlodProvider_.update(service_.partition(), position, hlodRadius, error)) {
+        hlodProxies_.clear();
+        return false;
+    }
     hlodProxies_ = selectHlodProxies(
-        service_.partition(), hlodAssets_, position, hlodRadius,
+        service_.partition(), hlodProvider_.assets(), position, hlodRadius,
         [this](const std::uint16_t slot) { return service_.state(slot) == CellState::Active; });
     return true;
 }
@@ -190,7 +163,7 @@ bool WorldRuntime::shutdown(World& world, std::string* error) {
     source_.reset();
     loader_.reset();
     service_.reset();
-    hlodAssets_.clear();
+    hlodProvider_.shutdown();
     hlodProxies_.clear();
     initialized_ = false;
     packaged_ = false;

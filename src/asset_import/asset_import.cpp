@@ -17,6 +17,13 @@ Capabilities capabilities() noexcept {
     Capabilities result;
     result.parcel = kBackend == Backend::Parcel;
     result.sourceScan = kBackend == Backend::Parcel;
+    result.sourceImport = kBackend == Backend::Parcel;
+    result.importRules = kBackend == Backend::Parcel;
+    result.dependencyGraph = kBackend == Backend::Parcel;
+    result.pack = kBackend == Backend::Parcel;
+    result.packVerify = kBackend == Backend::Parcel;
+    result.assetSync = kBackend == Backend::Parcel;
+    result.assetCatalog = kBackend == Backend::Parcel;
     return result;
 }
 

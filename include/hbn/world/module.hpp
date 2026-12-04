@@ -9,7 +9,7 @@ namespace hbn {
 class World;
 
 struct RenderService;
-struct AssetService;
+class AssetService;
 class AudioService;
 struct UiService;
 struct InputService;

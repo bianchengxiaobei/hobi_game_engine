@@ -119,6 +119,16 @@ class SandboxWorldApplier {
 
     void clearPending() noexcept { queue_.clear(); }
 
+    void releaseOwnedEntities() {
+        for (const auto& [handle, id] : entities_) {
+            (void)handle;
+            if (world_.lookup(id) != entt::null) {
+                world_.commands().destroy(id);
+            }
+        }
+        entities_.clear();
+    }
+
     std::vector<SandboxComponentState> captureSnapshot() const {
         std::vector<SandboxComponentState> states;
         const entt::registry& registry = world_.registry();

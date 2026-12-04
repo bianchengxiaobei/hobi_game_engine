@@ -1,6 +1,7 @@
 #include <hbn/render/render_device.hpp>
 #include <hbn/render/ui_renderer.hpp>
 
+#include "gpu_marker.hpp"
 #include "render_device_impl.hpp"
 #include "ui_filter_shaders.hpp"
 #if (defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
@@ -116,6 +117,7 @@ struct UiRenderer::Impl {
     bgfx::ViewId currentView = kUiPresentView;
     bgfx::ViewId nextPassView = kUiFirstLayerView;
     hbg::Mat4 projection{};
+    GpuMarker* gpuMarker = nullptr;
 
     Impl() {
         for (bgfx::UniformHandle& uniform : filterRows) {
@@ -546,6 +548,7 @@ struct UiRenderer::Impl {
         projection = {};
         resources = nullptr;
         nextTexture = 1;
+        gpuMarker = nullptr;
     }
 
 #else
@@ -569,6 +572,7 @@ bool UiRenderer::initialize(RenderDevice& device, std::string* error) {
         return fail(error, "UI renderer requires an initialized RenderDevice");
     }
     impl_->resources = &deviceImpl->device.resources();
+    impl_->gpuMarker = &deviceImpl->gpuMarker;
     impl_->program = deviceImpl->renderer.shaderLibrary().program(hbg::shader::PassId::Ui, 0);
     if (!impl_->program.valid()) {
         impl_->releaseResources();
@@ -636,6 +640,9 @@ void UiRenderer::beginFrame(std::uint16_t width, std::uint16_t height) {
                             1000.0f, homogeneous);
     impl_->ensureSharedDepth();
     impl_->beginPass(0, true, true);
+    if (impl_->gpuMarker != nullptr && impl_->gpuMarker->mark("UI")) {
+        bgfx::setMarker("UI");
+    }
 
 #else
     impl_->width = width;
@@ -1170,6 +1177,9 @@ void UiRenderer::endFrame() {
     bgfx::setViewTransform(kUiPresentView, nullptr, impl_->projection.data());
     bgfx::setScissor(0, 0, impl_->width, impl_->height);
     bgfx::touch(kUiPresentView);
+    if (impl_->gpuMarker != nullptr && impl_->gpuMarker->mark("Present")) {
+        bgfx::setMarker("Present");
+    }
     impl_->submitLayerQuad(0, false, 1.0f, 1.0f, true);
 
 #endif

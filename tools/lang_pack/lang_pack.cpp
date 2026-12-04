@@ -1057,8 +1057,7 @@ bool build(const BuildOptions& options, BuildReport& report, std::string* error)
     }
     if (!writeLocaleManifest(stage / "locale.json", options, packageName, displayName, fallback,
                              fonts, error) ||
-        !writeTranslationTable(stage / "l10n.json", translationEntries, error) ||
-        !writeFilesManifest(stage, report.packSize, error)) {
+        !writeTranslationTable(stage / "l10n.json", translationEntries, error)) {
         return false;
     }
 
@@ -1068,6 +1067,9 @@ bool build(const BuildOptions& options, BuildReport& report, std::string* error)
     fs::remove(stage / "import.db", fsError);
     if (fsError) {
         return fail(error, "failed to clean staging directory: " + fsError.message());
+    }
+    if (!writeFilesManifest(stage, report.packSize, error)) {
+        return false;
     }
 
     fs::create_directories(options.outputRoot, fsError);

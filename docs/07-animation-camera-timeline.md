@@ -249,6 +249,8 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
   - Audio 事件目前由 `hbn_audio::AudioService::consumeTimelineEvent()` 消费：
     OpenAL 后端按 clip 路径播放 WAV/OGG，处理 schedule/seek/pause/resume/stop/
     speed/volume/pan/spatial blend。服务尚未接入游戏主循环。
+  - `TimelineService::setMuteAudioScrubbing(false)` 关闭 seek 静音，让播放头跳到
+    音轨中间时重新 schedule；`TimelinePreviewSession` 默认开启 audio scrubbing。
   - 专用相机轨使用 `kind: "custom"`、`typeId: "HBN.CameraTrack"`，绑定目标需有
     `LocalTransform`（镜头参数需 `CameraRig`）。clip 的 `params` 支持
     positionX/Y/Z、rotationX/Y/Z（度）、enabled、priority、fieldOfView/fov、
@@ -267,7 +269,7 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 
 | 资产 | 来源 | Parcel 类型 | 运行时 |
 |---|---|---|---|
-| 动画 Clip | `.anim` / glTF -> `.ab`；Parcel glTF `AnimationClipAsset` 的离线转换后置 | RawFileAsset（按 GUID 查地址） | `hbn::animation::AnimationClip`/`.abh` |
+| 动画 Clip | `.anim` / glTF -> `.ab`；Parcel glTF `AnimationClipAsset` 在场景激活时按 `SkinBinding` joint 顺序转为 BoneLocal Clip | RawFileAsset（按 GUID 查地址）或 AnimationClipAsset | `hbn::animation::AnimationClip`/`.abh` |
 | 骨架 | glTF skeleton / 场景 joint 层级 | 场景 `SkinBinding` + `LocalTransform` | `hbn::animation::Skeleton` |
 | 蒙皮网格 | Parcel glTF/FBX MeshAsset | MeshAsset（含 `skinVertices`） | `RenderAssetRegistry::addMesh` |
 | 材质/纹理 | MaterialAsset + TextureAsset | 两者均按 GUID 加载，材质异步预取纹理 | `hbg::asset::Material/ImageAsset` |
@@ -279,8 +281,11 @@ skin joint 写入，`morphChannelsApplied` 统计 base/source/layer 实际采样
 `--scene` 读取 `.hbnscene`，`--scene-asset` 通过 `AssetService::load(Scene)` 读取
 Parcel SceneAsset；`AnimationPlayer.clips` 中 `RawFileAsset` 由 `AnimatorSystem`
 异步加载并驱动 SkinBinding。没有 SceneAsset 时仍可用 fallback mesh/VFX 路径。
-实际 GLB 导入出的 `AnimationClipAsset` 目前不会被 AnimatorSystem 直接消费；
-需先离线转换为 RawFile `.ab` 并确保骨骼顺序与 SkinComponent 一致。
+实际 GLB 导入出的 `AnimationClipAsset` 在 `AssetScene::activateScene` 中读取，
+按 `SkinBinding.joints` 顺序转换为引擎 BoneLocal Clip 并注入 `AnimatorSystem`；
+根实体上的 Player 会复制到蒙皮实体，转换后的 Clip 使用派生 GUID 避免不同骨架
+共享。实际 GLB headless 已验证 13 个 animator/采样通过；离线 `.ab` 烘焙工具
+仍作为后续 cook 优化项。
 
 ## 8. 测试与验收
 
@@ -334,8 +339,11 @@ Parcel SceneAsset；`AnimationPlayer.clips` 中 `RawFileAsset` 由 `AnimatorSyst
   资产实例化，以及 `HBN.CameraTrack` 写入/恢复相机参数。
 - `hbn.asset.humanoid_pack_create` + `hbn.integration.game_humanoid_assets`：
   Parcel Texture/Material/MeshAsset + RawFile `.ab` + SceneAsset 的加载、蒙皮
-  动画采样与 D3D11 截图（`game_humanoid_render/pixels`）；实际 GLB 的
-  `AnimationClipAsset` 转换仍是待办。
+  动画采样与 D3D11 截图（`game_humanoid_render/pixels`）；
+  `hbn.integration.game_humanoid_parcel_animation` 覆盖根实体 Player +
+  `AnimationClipAsset` 的运行时转换、骨架映射和
+  `--expect-animation-motion`。实际 GLB headless 已读出 13 个 animator/采样
+  （`motion=12.7853`），D3D12 `--render --screenshot` 640x360 也已验证。
 - `hbn.audio.*`：内存 WAV/OGG 解码、clip/voice 生命周期与 OpenAL 初始化，以及
   Schedule/Volume/Stop Timeline 事件映射。
 

@@ -12,6 +12,8 @@
 
 #include <hbn/animation/abh_format.hpp>
 #include <hbn/animation/animation.hpp>
+#include <hbn/animation/authoring.hpp>
+#include <hbn/animation/humanoid.hpp>
 #include <hbn/animation/ik.hpp>
 #include <hbn/core/ids.hpp>
 
@@ -374,4 +376,232 @@ TEST_CASE("two-bone IK rejects invalid chains and mismatched poses") {
         pose, skeleton, 0, 1, 2, {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, 1.0f,
         &error));
     CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("authoring clip round-trips bones properties morphs and events") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    anim::BoneLocalClip source;
+    source.length = 1.25F;
+    source.looping = true;
+    source.averageSpeed = 0.5F;
+    anim::BoneChannel bone;
+    bone.boneIndex = 2;
+    bone.hasPosition = 1;
+    bone.position[0].preWrap = anim::WrapMode::Loop;
+    bone.position[0].keys = {
+        anim::Keyframe{0.0F, 1.0F, 1.0F, 2.0F},
+        anim::Keyframe{1.25F, 3.0F, 3.0F, 1.0F},
+    };
+    source.channels.push_back(bone);
+    anim::PropertyChannel property;
+    property.path = anim::hashString("Mesh");
+    property.attribute = anim::hashString("Shift");
+    property.curve.keys = {
+        anim::Keyframe{0.0F, 0.25F, 0.0F, 0.0F},
+        anim::Keyframe{1.25F, 0.75F, 0.0F, 0.0F},
+    };
+    source.properties.push_back(property);
+    source.markers.push_back(anim::EventMarker{0.5F, anim::hashString("Hit")});
+    const std::vector<std::uint8_t> bytes = anim::encodeClip(source);
+    REQUIRE_FALSE(bytes.empty());
+
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    hbn::animation::AuthoringClip decoded;
+    bool compressed = true;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::animation::decodeAuthoringClip(data, decoded, &compressed, &error), error);
+    CHECK_FALSE(compressed);
+    CHECK(decoded.length == doctest::Approx(1.25F));
+    CHECK(decoded.looping);
+    CHECK(decoded.averageSpeed == doctest::Approx(0.5F));
+    REQUIRE(decoded.bones.size() == 1);
+    CHECK(decoded.bones[0].boneIndex == 2);
+    CHECK(decoded.bones[0].hasPosition);
+    REQUIRE(decoded.bones[0].position[0].keys.size() == 2);
+    CHECK(decoded.bones[0].position[0].preWrap ==
+          hbn::animation::AuthoringWrapMode::Loop);
+    CHECK(decoded.bones[0].position[0].keys[1].value == doctest::Approx(3.0F));
+    REQUIRE(decoded.properties.size() == 1);
+    CHECK(decoded.properties[0].attribute == anim::hashString("Shift"));
+    REQUIRE(decoded.events.size() == 1);
+    CHECK(decoded.events[0].nameHash == anim::hashString("Hit"));
+
+    hbn::animation::AuthoringMorphChannel morph;
+    morph.morphIndex = 3;
+    morph.curve.keys = {
+        hbn::animation::AuthoringKeyframe{0.0F, 0.1F},
+        hbn::animation::AuthoringKeyframe{1.25F, 0.9F},
+    };
+    decoded.morphs.push_back(morph);
+    std::vector<std::byte> plain;
+    REQUIRE_MESSAGE(hbn::animation::encodeAuthoringClip(decoded, false, plain, &error), error);
+    hbn::animation::AuthoringClip plainDecoded;
+    compressed = true;
+    REQUIRE_MESSAGE(
+        hbn::animation::decodeAuthoringClip(plain, plainDecoded, &compressed, &error), error);
+    CHECK_FALSE(compressed);
+    REQUIRE(plainDecoded.morphs.size() == 1);
+    CHECK(plainDecoded.morphs[0].morphIndex == 3);
+    CHECK(plainDecoded.morphs[0].curve.keys[1].value == doctest::Approx(0.9F));
+
+    std::vector<std::byte> packed;
+    REQUIRE_MESSAGE(hbn::animation::encodeAuthoringClip(decoded, true, packed, &error), error);
+    hbn::animation::AuthoringClip packedDecoded;
+    compressed = false;
+    REQUIRE_MESSAGE(
+        hbn::animation::decodeAuthoringClip(packed, packedDecoded, &compressed, &error), error);
+    CHECK(compressed);
+    CHECK(packedDecoded.length == doctest::Approx(1.25F));
+    REQUIRE(packedDecoded.bones.size() == 1);
+    CHECK(packedDecoded.bones[0].position[0].keys[0].value == doctest::Approx(1.0F));
+#endif
+}
+
+TEST_CASE("humanoid clip samples through an avatar and bakes to bone local") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::animation::Skeleton skeleton;
+    skeleton.bones.push_back(hbn::animation::Bone{
+        "Hips", -1, hbn::Vec3{0.0f, 1.0f, 0.0f}, hbn::Quat::identity(),
+        hbn::Vec3{1.0f, 1.0f, 1.0f}, hbn::Mat4::identity()});
+    skeleton.bones.push_back(hbn::animation::Bone{
+        "Spine", 0, hbn::Vec3{0.0f, 0.2f, 0.0f}, hbn::Quat::identity(),
+        hbn::Vec3{1.0f, 1.0f, 1.0f}, hbn::Mat4::identity()});
+
+    hbn::animation::HumanoidAvatarDesc desc;
+    desc.bones.push_back({"Hips", "Hips"});
+    desc.bones.push_back({"Spine", "Spine"});
+    hbn::animation::HumanoidAvatar avatar;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::animation::buildHumanoidAvatar(skeleton, desc, avatar, &error), error);
+
+    hbn::animation::AuthoringClip authored;
+    authored.humanoid = true;
+    authored.length = 1.0f;
+    authored.humanoidData.muscles.resize(95);
+    authored.humanoidData.muscles[0].keys = {
+        hbn::animation::AuthoringKeyframe{0.0f, 0.0f},
+        hbn::animation::AuthoringKeyframe{1.0f, 0.5f},
+    };
+    std::vector<std::byte> bytes;
+    REQUIRE_MESSAGE(
+        hbn::animation::encodeAuthoringClip(authored, false, bytes, &error), error);
+    hbn::animation::AuthoringClip decodedAuthoring;
+    REQUIRE_MESSAGE(
+        hbn::animation::decodeAuthoringClip(bytes, decodedAuthoring, nullptr, &error), error);
+    CHECK(decodedAuthoring.humanoid);
+    REQUIRE(decodedAuthoring.humanoidData.muscles.size() == 95);
+
+    const std::span<const std::byte> data(bytes.data(), bytes.size());
+    const std::unique_ptr<hbn::animation::AnimationClip> clip =
+        hbn::animation::AnimationClip::decode(data, &error);
+    REQUIRE(clip != nullptr);
+    CHECK(clip->valid());
+
+    CHECK(clip->makeSampler(skeleton, &error) == nullptr);
+    CHECK(error.find("HumanoidAvatar") != std::string::npos);
+
+    hbn::animation::Pose pose;
+    REQUIRE_MESSAGE(clip->sample(skeleton, avatar, 0.5f, pose, &error), error);
+    REQUIRE(pose.matches(skeleton));
+    CHECK(std::abs(pose.locals[1].rotation.x) > 0.01f);
+
+    hbn::animation::AuthoringClip baked;
+    REQUIRE_MESSAGE(
+        hbn::animation::bakeHumanoidClip(*clip, avatar, skeleton, 10.0f, baked, &error), error);
+    CHECK_FALSE(baked.humanoid);
+    REQUIRE(baked.bones.size() == skeleton.bones.size());
+    CHECK(baked.bones[0].hasPosition);
+    CHECK(baked.bones[0].position[0].keys.size() == 11);
+
+    std::vector<std::byte> bakedBytes;
+    REQUIRE_MESSAGE(
+        hbn::animation::encodeAuthoringClip(baked, false, bakedBytes, &error), error);
+    const std::span<const std::byte> bakedData(bakedBytes.data(), bakedBytes.size());
+    const std::unique_ptr<hbn::animation::AnimationClip> bakedClip =
+        hbn::animation::AnimationClip::decode(bakedData, &error);
+    REQUIRE(bakedClip != nullptr);
+    hbn::animation::Pose bakedPose;
+    REQUIRE_MESSAGE(bakedClip->sample(skeleton, 0.5f, bakedPose, &error), error);
+    CHECK(bakedPose.locals[1].rotation.x == doctest::Approx(pose.locals[1].rotation.x));
+    CHECK(bakedPose.locals[1].rotation.w == doctest::Approx(pose.locals[1].rotation.w));
+#endif
+}
+
+TEST_CASE("authoring humanoid clip round-trips root and muscle curves") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::animation::AuthoringClip clip;
+    clip.humanoid = true;
+    clip.length = 0.5f;
+    clip.humanoidData.muscles.resize(95);
+    clip.humanoidData.muscles[0].keys = {
+        hbn::animation::AuthoringKeyframe{0.0f, 0.1f},
+        hbn::animation::AuthoringKeyframe{0.5f, 0.9f},
+    };
+    clip.humanoidData.hasRootT = true;
+    clip.humanoidData.rootT[1].keys = {
+        hbn::animation::AuthoringKeyframe{0.0f, 1.0f},
+        hbn::animation::AuthoringKeyframe{0.5f, 2.0f},
+    };
+    std::vector<std::byte> bytes;
+    std::string error;
+    REQUIRE_MESSAGE(
+        hbn::animation::encodeAuthoringClip(clip, true, bytes, &error), error);
+    hbn::animation::AuthoringClip decoded;
+    bool compressed = false;
+    REQUIRE_MESSAGE(
+        hbn::animation::decodeAuthoringClip(bytes, decoded, &compressed, &error), error);
+    CHECK(compressed);
+    CHECK(decoded.humanoid);
+    REQUIRE(decoded.humanoidData.muscles.size() == 95);
+    CHECK(decoded.humanoidData.muscles[0].keys[1].value == doctest::Approx(0.9f));
+    CHECK(decoded.humanoidData.hasRootT);
+    REQUIRE(decoded.humanoidData.rootT[1].keys.size() == 2);
+    CHECK(decoded.humanoidData.rootT[1].keys[1].value == doctest::Approx(2.0f));
+#endif
+}
+
+TEST_CASE("authoring clip contract has stable defaults") {
+    hbn::animation::AuthoringClip clip;
+    CHECK_FALSE(clip.humanoid);
+    CHECK(clip.length == 0.0f);
+    CHECK_FALSE(clip.looping);
+    CHECK(clip.averageSpeed == 0.0f);
+    CHECK(clip.bones.empty());
+    CHECK(clip.properties.empty());
+    CHECK(clip.morphs.empty());
+    CHECK(clip.events.empty());
+    CHECK(clip.humanoidData.muscles.empty());
+    CHECK_FALSE(clip.humanoidData.hasRootT);
+    CHECK_FALSE(clip.humanoidData.hasHandQ);
+
+    hbn::animation::AuthoringBoneChannel bone;
+    CHECK(bone.boneIndex == -1);
+    CHECK_FALSE(bone.hasPosition);
+    CHECK_FALSE(bone.hasRotation);
+    CHECK_FALSE(bone.hasScale);
+    CHECK(bone.position[0].keys.empty());
+    CHECK(bone.rotation[0].keys.empty());
+    CHECK(bone.scale[0].keys.empty());
+
+    hbn::animation::AuthoringKeyframe key;
+    CHECK(key.time == 0.0f);
+    CHECK(key.value == 0.0f);
+    CHECK(key.inWeight == doctest::Approx(1.0f / 3.0f));
+    CHECK(key.outWeight == doctest::Approx(1.0f / 3.0f));
+    CHECK_FALSE(key.constant);
+
+    hbn::animation::AuthoringCurve curve;
+    CHECK(curve.preWrap == hbn::animation::AuthoringWrapMode::ClampForever);
+    CHECK(curve.postWrap == hbn::animation::AuthoringWrapMode::ClampForever);
+
+    hbn::animation::AuthoringMorphChannel morph;
+    CHECK(morph.morphIndex == 0u);
+    CHECK(morph.curve.keys.empty());
 }

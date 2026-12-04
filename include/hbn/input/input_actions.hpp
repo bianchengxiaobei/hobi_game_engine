@@ -98,6 +98,7 @@ class InputActionAsset {
     bool toJson(std::string& out, std::string* error = nullptr) const;
     bool toBinary(std::vector<std::uint8_t>& out, std::string* error = nullptr) const;
 
+    std::string name() const;
     std::vector<InputActionInfo> actions() const;
     std::vector<InputBindingInfo> bindings(std::string_view action = {}) const;
     std::vector<InputControlSchemeInfo> schemes() const;
@@ -105,11 +106,15 @@ class InputActionAsset {
 
     bool setBindingOverride(std::string_view action, std::string_view bindingId,
                             std::string_view path, std::string* error = nullptr);
+    bool setBindingOverride(std::string_view action, std::string_view bindingId,
+                            std::string_view path, std::string_view processors,
+                            std::string_view interactions, std::string* error = nullptr);
     bool resetBindingOverride(std::string_view action, std::string_view bindingId,
                               std::string* error = nullptr);
     bool saveOverrides(std::string& out, std::string* error = nullptr) const;
     bool loadOverrides(std::string_view json, std::vector<std::string>* warnings = nullptr,
                        std::string* error = nullptr);
+    bool applyIdsFrom(const InputActionAsset& source, std::string* error = nullptr);
 
     struct Impl;
 

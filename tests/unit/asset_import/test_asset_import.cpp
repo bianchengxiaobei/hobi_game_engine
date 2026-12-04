@@ -26,8 +26,11 @@ TEST_CASE("asset import exposes the AIP-010 skeleton contract") {
     const Capabilities caps = hbn::asset_import::capabilities();
     CHECK(caps.parcel == (info.backend == Backend::Parcel));
     CHECK(caps.sourceScan == caps.parcel);
-    CHECK_FALSE(caps.sourceImport);
-    CHECK_FALSE(caps.dependencyGraph);
-    CHECK_FALSE(caps.pack);
-    CHECK_FALSE(caps.assetCatalog);
+    CHECK(caps.sourceImport == caps.parcel);
+    CHECK(caps.importRules == caps.parcel);
+    CHECK(caps.dependencyGraph == caps.parcel);
+    CHECK(caps.pack == caps.parcel);
+    CHECK(caps.packVerify == caps.parcel);
+    CHECK(caps.assetSync == caps.parcel);
+    CHECK(caps.assetCatalog == caps.parcel);
 }

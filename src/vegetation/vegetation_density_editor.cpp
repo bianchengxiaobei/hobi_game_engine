@@ -62,7 +62,7 @@ float smoothFalloff(const float distance, const float radius, const float hardne
     if (distance >= radius) {
         return 0.0f;
     }
-    const float inner = std::clamp(1.0f - hardness, 0.0f, 1.0f) * radius;
+    const float inner = std::clamp(hardness, 0.0f, 1.0f) * radius;
     if (distance <= inner) {
         return 1.0f;
     }

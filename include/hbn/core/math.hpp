@@ -176,4 +176,15 @@ inline Vec3 transformPoint(const Mat4& matrix, const Vec3& point) noexcept {
 
 #endif
 
+struct Bounds {
+    Vec3 min{1.0f, 1.0f, 1.0f};
+    Vec3 max{-1.0f, -1.0f, -1.0f};
+
+    bool valid() const noexcept { return min.x <= max.x && min.y <= max.y && min.z <= max.z; }
+
+    Vec3 center() const noexcept {
+        return Vec3{(min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f, (min.z + max.z) * 0.5f};
+    }
+};
+
 } // namespace hbn

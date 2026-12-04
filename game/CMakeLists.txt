@@ -1,9 +1,16 @@
-set(hbn_game_sources main.cpp asset_scene.cpp)
+set(hbn_game_sources main.cpp asset_scene.cpp game_console.cpp input_plan.cpp)
 if(TARGET hbn_session)
     list(APPEND hbn_game_sources scene_runtime.cpp)
 endif()
 add_executable(hobi_new_game ${hbn_game_sources})
 target_link_libraries(hobi_new_game PRIVATE hbn_full hbn_profile)
+if(TARGET hbg_app)
+    target_link_libraries(hobi_new_game PRIVATE hbg_app)
+endif()
+if(TARGET anim)
+    target_link_libraries(hobi_new_game PRIVATE anim)
+    target_compile_definitions(hobi_new_game PRIVATE HBN_GAME_HAS_ANIM_IMPORT=1)
+endif()
 hbn_set_engine_warnings(hobi_new_game)
 hbn_set_runtime_library(hobi_new_game)
 if(MSVC)
@@ -46,11 +53,23 @@ if(HBN_ENABLE_STREAMING AND TARGET hbn_streaming)
     target_compile_definitions(hobi_new_game PRIVATE HBN_GAME_HAS_STREAMING=1)
 endif()
 
+if(HBN_ENABLE_STREAMING AND TARGET hbn_streaming AND HBN_ENABLE_WATER AND TARGET hbn_water)
+    target_compile_definitions(hobi_new_game PRIVATE HBN_GAME_HAS_WATER=1)
+endif()
+
 if(HBN_BUILD_TESTS)
     add_test(NAME hbn.integration.game_loop COMMAND hobi_new_game --headless --frames=3)
     set_tests_properties(hbn.integration.game_loop PROPERTIES
         LABELS integration
         TIMEOUT 15)
+
+    add_test(NAME hbn.integration.game_console_exec
+        COMMAND ${CMAKE_COMMAND}
+            "-DGAME=$<TARGET_FILE:hobi_new_game>"
+            -P "${PROJECT_SOURCE_DIR}/tests/integration/game_console_exec.cmake")
+    set_tests_properties(hbn.integration.game_console_exec PROPERTIES
+        LABELS integration
+        TIMEOUT 20)
 
     if(HBN_SCRIPTING_DOTNET_AVAILABLE AND HBN_SCRIPTING_NETHOST_DLL)
         add_test(NAME hbn.script.game_runtime COMMAND hobi_new_game

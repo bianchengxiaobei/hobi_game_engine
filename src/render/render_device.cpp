@@ -10,17 +10,35 @@
 #include <tracy/Tracy.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <string>
 #include <utility>
 
 #if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
 #include <bgfx/bgfx.h>
 #include <gfx/device.h>
 #include <gfx/resource_manager.h>
+#include <render/debug/debug_display.h>
 #include <render/passes/forward_renderer.h>
 #include <render/scene/render_scene.h>
+#endif
+
+#if !defined(HBN_RENDER_HAS_PSO_CACHE)
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+#if defined(__has_include)
+#if __has_include("gfx/pso_cache.h")
+#define HBN_RENDER_HAS_PSO_CACHE 1
+#endif
+#endif
+#endif
+#ifndef HBN_RENDER_HAS_PSO_CACHE
+#define HBN_RENDER_HAS_PSO_CACHE 0
+#endif
 #endif
 
 namespace hbn::render {
@@ -31,6 +49,97 @@ bool fail(std::string* error, const char* message) {
         *error = message;
     }
     return false;
+}
+
+bool fail(std::string* error, std::string message) {
+    if (error != nullptr) {
+        *error = std::move(message);
+    }
+    return false;
+}
+
+bool validHdrSettings(const HdrOutputSettings& settings) {
+    if (settings.mode != HdrOutputMode::Sdr && settings.mode != HdrOutputMode::Hdr10) {
+        return false;
+    }
+    if (!std::isfinite(settings.paperWhiteNits) || settings.paperWhiteNits <= 0.0f ||
+        !std::isfinite(settings.maxLuminanceNits) ||
+        settings.maxLuminanceNits < settings.paperWhiteNits) {
+        return false;
+    }
+    return true;
+}
+
+bool validUpscalerSettings(const UpscalerSettings& settings) {
+    const auto kind = static_cast<std::uint32_t>(settings.kind);
+    if (kind > static_cast<std::uint32_t>(UpscalerKind::Dlss)) {
+        return false;
+    }
+    const auto quality = static_cast<std::uint32_t>(settings.quality);
+    if (quality > static_cast<std::uint32_t>(UpscalerQuality::UltraPerformance)) {
+        return false;
+    }
+    return std::isfinite(settings.sharpness) && settings.sharpness >= 0.0f &&
+           settings.sharpness <= 1.0f;
+}
+
+bool isFullViewport(const Vec4& viewport) {
+    return viewport.x == 0.0f && viewport.y == 0.0f && viewport.z == 1.0f && viewport.w == 1.0f;
+}
+
+std::string normalizeDebugViewName(std::string_view value) {
+    std::string normalized;
+    normalized.reserve(value.size());
+    for (const char character : value) {
+        const unsigned char byte = static_cast<unsigned char>(character);
+        if (std::isalnum(byte) != 0) {
+            normalized.push_back(static_cast<char>(std::tolower(byte)));
+        }
+    }
+    return normalized;
+}
+
+std::string debugViewAliasTarget(const std::string& value) {
+    if (value == "none") {
+        return "off";
+    }
+    if (value == "lightdata") {
+        return "lightdatatexture";
+    }
+    if (value == "normal") {
+        return "normalbuffer";
+    }
+    if (value == "hiz") {
+        return "hizmaxdepth";
+    }
+    if (value == "lightcluster") {
+        return "lightclustertiles";
+    }
+    if (value == "shadowatlasdirectional") {
+        return "directionalshadowatlas";
+    }
+    if (value == "shadowatlaspunctual") {
+        return "punctualshadowatlas";
+    }
+    if (value == "ao") {
+        return "ambientocclusion";
+    }
+    if (value == "ssao") {
+        return "screenspaceambientocclusiondenoised";
+    }
+    if (value == "ssr") {
+        return "screenspacereflectionsdenoised";
+    }
+    if (value == "ssgi") {
+        return "screenspaceglobalilluminationdenoised";
+    }
+    if (value == "dof") {
+        return "depthoffieldcoc";
+    }
+    if (value == "fxaa") {
+        return "fxaaedges";
+    }
+    return {};
 }
 
 #if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
@@ -93,8 +202,26 @@ RenderCapabilities makeCapabilities(const bgfx::Caps& caps) {
     result.readback = true;
     result.maxTextureSize = caps.limits.maxTextureSize;
     result.maxDrawCalls = caps.limits.maxDrawCalls;
+    result.hdr10 = (caps.supported & BGFX_CAPS_HDR10) != 0;
+    result.psoCache = HBN_RENDER_HAS_PSO_CACHE && result.backend == RenderBackend::Vulkan;
     return result;
 }
+
+#if HBN_RENDER_HAS_PSO_CACHE
+PsoCacheStats mapPsoCacheStats(const hbg::gfx::PsoCacheStats& source) {
+    PsoCacheStats result;
+    result.supported = source.supported;
+    result.enabled = source.enabled;
+    result.hits = source.hits;
+    result.misses = source.misses;
+    result.bytes = source.bytes;
+    result.readMs = source.readMs;
+    result.writeMs = source.writeMs;
+    result.warmupMs = source.warmupMs;
+    result.lastError = source.lastError;
+    return result;
+}
+#endif
 
 #if defined(HBN_HAS_HDRP)
 hbg::Vec3 unprojectPoint(const hbg::Mat4& inverseViewProjection, const float x, const float y,
@@ -250,6 +377,7 @@ std::uint32_t pickHdrpScene(const hbg::render::RenderScene& scene, const float n
 
 RenderDevice::RenderDevice() : impl_(std::make_unique<Impl>()) {
     impl_->uiRenderer = std::make_unique<UiRenderer>();
+    impl_->frameCapture = std::make_unique<FrameCapture>();
 }
 
 RenderDevice::~RenderDevice() { shutdown(); }
@@ -274,6 +402,9 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
     if (config.backend == RenderBackend::Unknown) {
         return fail(error, "render device backend is invalid");
     }
+    if (!validHdrSettings(config.hdr)) {
+        return fail(error, "invalid HDR output settings");
+    }
 
     hbg::gfx::DeviceDesc desc;
     desc.backend = toBgfxBackend(config.backend);
@@ -283,8 +414,14 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
     desc.vsync = config.vsync;
     desc.debug = config.debug;
     desc.profile = config.profile;
+#if HBN_RENDER_HAS_PSO_CACHE
+    desc.psoCache.directory = config.psoCacheDirectory;
+    desc.psoCache.version = config.psoCacheVersion;
+    desc.psoCache.enabled = config.psoCacheEnabled;
+#endif
 
     impl_->initStage = RenderInitStage::Device;
+    const auto startupStart = std::chrono::steady_clock::now();
     if (!impl_->device.init(desc)) {
         return fail(error, "render device initialization failed");
     }
@@ -306,6 +443,10 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
         impl_->device.shutdown();
         return fail(error, "forward renderer initialization failed");
     }
+
+    const double startupMs = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - startupStart)
+                                 .count();
 
 #if defined(HBN_HAS_HDRP) && !defined(HBN_HAS_HBG)
     hbg::render::PipelineSettings pipelineSettings = hbg::render::PipelineSettings::defaults();
@@ -333,6 +474,26 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
     impl_->frameIndex = 0;
     impl_->stats = {};
     impl_->capabilities = makeCapabilities(*impl_->device.caps());
+    impl_->psoCacheDirectory = config.psoCacheDirectory;
+    impl_->psoCacheStats = {};
+    impl_->psoCacheStats.supported = impl_->capabilities.psoCache;
+#if HBN_RENDER_HAS_PSO_CACHE
+    impl_->psoCacheStats = mapPsoCacheStats(impl_->device.psoCacheStats());
+    impl_->psoCacheStats.supported = impl_->capabilities.psoCache;
+    impl_->psoCacheStats.enabled =
+        impl_->psoCacheStats.supported && impl_->psoCacheStats.enabled;
+    if (impl_->capabilities.backend == RenderBackend::Direct3D11) {
+        impl_->psoCacheStats.warmupMs = config.psoWarmupEnabled ? startupMs : 0.0;
+    }
+#else
+    (void)startupMs;
+#endif
+    impl_->hdrSettings = config.hdr;
+    if (impl_->hdrSettings.mode == HdrOutputMode::Hdr10 && !impl_->capabilities.hdr10) {
+        impl_->hdrSettings.mode = HdrOutputMode::Sdr;
+    }
+    impl_->hdrActive = impl_->hdrSettings.mode == HdrOutputMode::Hdr10;
+    impl_->upscalerSettings = {};
     impl_->gpuDeformationEnabled = config.gpuDeformation;
 #if defined(HBN_HAS_HBG)
     impl_->renderer.setSkinComputeEnabled(impl_->gpuDeformationEnabled &&
@@ -343,6 +504,14 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
 #endif
     impl_->pendingScreenshot.clear();
     impl_->initialized = true;
+    impl_->debugDrawPass = std::make_unique<DebugDrawPass>();
+    std::string debugDrawError;
+    if (!impl_->debugDrawPass->initialize(&debugDrawError)) {
+        std::fprintf(stderr, "debug draw unavailable: %s\n", debugDrawError.c_str());
+        impl_->debugDrawPass.reset();
+    } else {
+        impl_->debugDrawPass->setGpuMarker(&impl_->gpuMarker);
+    }
     impl_->videoOverlay = std::make_unique<VideoOverlay>();
     std::string videoError;
     if (!impl_->videoOverlay->initialize(&videoError)) {
@@ -358,6 +527,13 @@ bool RenderDevice::initialize(const RenderDeviceConfig& config,
     if (!impl_->uiRenderer->initialize(*this, &uiError)) {
         impl_->uiRenderer->shutdown();
     }
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    std::string dynamicMeshError;
+    impl_->dynamicMeshSink = makeDynamicMeshSink(*this, &dynamicMeshError);
+    if (impl_->dynamicMeshSink == nullptr && !dynamicMeshError.empty()) {
+        std::fprintf(stderr, "dynamic mesh unavailable: %s\n", dynamicMeshError.c_str());
+    }
+#endif
     impl_->initStage = RenderInitStage::None;
     if (error != nullptr) {
         error->clear();
@@ -370,12 +546,26 @@ void RenderDevice::shutdown() {
     if (impl_ == nullptr) {
         return;
     }
+    if (impl_->frameCapture) {
+        impl_->frameCapture->shutdown();
+    }
 #if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    impl_->dynamicMeshSink.reset();
     if (impl_->videoOverlay) {
         impl_->renderer.setExternalVideoPassCallback({});
         impl_->videoOverlay->shutdown();
         impl_->videoOverlay.reset();
     }
+    if (impl_->debugPassRegistered) {
+        impl_->renderer.setExternalDebugPassCallback({});
+        impl_->debugPassRegistered = false;
+    }
+    if (impl_->debugDrawPass) {
+        impl_->debugDrawPass->setGpuMarker(nullptr);
+        impl_->debugDrawPass->shutdown();
+        impl_->debugDrawPass.reset();
+    }
+    impl_->debugDraw = nullptr;
     if (impl_->device.isValid()) {
         if (impl_->uiRenderer) {
             impl_->uiRenderer->shutdown();
@@ -394,11 +584,18 @@ void RenderDevice::shutdown() {
     impl_->debugOverlay = {};
     impl_->stats = {};
     impl_->capabilities = {};
+    impl_->psoCacheStats = {};
+    impl_->psoCacheDirectory.clear();
+    impl_->hdrSettings = {};
+    impl_->upscalerSettings = {};
+    impl_->hdrActive = false;
     impl_->pendingScreenshot.clear();
     impl_->width = 0;
     impl_->height = 0;
     impl_->frameIndex = 0;
     impl_->gpuDeformationEnabled = true;
+    impl_->debugDrawEnabled = true;
+    impl_->debugPassRegistered = false;
     impl_->initialized = false;
     impl_->initStage = RenderInitStage::None;
 }
@@ -517,6 +714,110 @@ void RenderDevice::setDrawSource(const hbg::render::EcsDrawSource* source) noexc
 #else
     (void)source;
 #endif
+}
+
+void RenderDevice::setDebugDraw(const DebugDraw* debugDraw) noexcept {
+    impl_->debugDraw = debugDraw;
+}
+
+void RenderDevice::setDebugDrawEnabled(const bool enabled) noexcept {
+    impl_->debugDrawEnabled = enabled;
+}
+
+bool RenderDevice::debugDrawEnabled() const noexcept { return impl_->debugDrawEnabled; }
+
+bool RenderDevice::setDebugView(const std::string_view view, std::string* error) {
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    const std::string normalized = normalizeDebugViewName(view);
+    if (normalized.empty()) {
+        return fail(error, "debug view is empty");
+    }
+
+    std::size_t index = hbg::render::debugDisplayModeCount();
+    const char* const first = normalized.data();
+    const char* const last = first + normalized.size();
+    std::size_t numericIndex = 0;
+    const auto numeric = std::from_chars(first, last, numericIndex);
+    if (numeric.ec == std::errc{} && numeric.ptr == last) {
+        if (numericIndex < hbg::render::debugDisplayModeCount()) {
+            index = numericIndex;
+        }
+    } else {
+        const std::string aliasTarget = debugViewAliasTarget(normalized);
+        for (std::size_t modeIndex = 0; modeIndex < hbg::render::debugDisplayModeCount();
+             ++modeIndex) {
+            const std::string modeName =
+                normalizeDebugViewName(hbg::render::debugDisplayModeNameAt(modeIndex));
+            if (normalized == modeName || (!aliasTarget.empty() && aliasTarget == modeName)) {
+                index = modeIndex;
+                break;
+            }
+        }
+    }
+    if (index >= hbg::render::debugDisplayModeCount()) {
+        return fail(error, "unknown debug view: " + std::string(view));
+    }
+
+    const hbg::render::DebugDisplayMode mode = hbg::render::debugDisplayModeAt(index);
+    if (impl_->initialized) {
+        impl_->renderer.setDebugDisplayMode(mode);
+    }
+    impl_->debugView = normalizeDebugViewName(hbg::render::debugDisplayModeNameAt(index));
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+#else
+    (void)view;
+    return fail(error, "debug view requires a render backend");
+#endif
+}
+
+std::string RenderDevice::debugView() const { return impl_->debugView; }
+
+void RenderDevice::setGpuMarkersEnabled(const bool enabled) noexcept {
+    impl_->gpuMarker.setEnabled(enabled);
+}
+
+bool RenderDevice::gpuMarkersEnabled() const noexcept { return impl_->gpuMarker.enabled(); }
+
+bool RenderDevice::gpuCaptureAvailable() const noexcept {
+    return impl_->frameCapture != nullptr && impl_->frameCapture->available();
+}
+
+const GpuCaptureStatus& RenderDevice::gpuCaptureStatus() const noexcept {
+    static const GpuCaptureStatus unavailable;
+    return impl_->frameCapture != nullptr ? impl_->frameCapture->status() : unavailable;
+}
+
+bool RenderDevice::requestGpuCapture(std::string* error) {
+    if (!impl_->initialized) {
+        return fail(error, "render device is not initialized");
+    }
+    if (impl_->frameCapture == nullptr) {
+        return fail(error, "GPU capture is unavailable");
+    }
+    return impl_->frameCapture->request(error);
+}
+
+bool RenderDevice::beginGpuCapture(std::string* error) {
+    if (!impl_->initialized) {
+        return fail(error, "render device is not initialized");
+    }
+    if (impl_->frameCapture == nullptr) {
+        return fail(error, "GPU capture is unavailable");
+    }
+    return impl_->frameCapture->begin(error);
+}
+
+bool RenderDevice::endGpuCapture(std::string* error) {
+    if (!impl_->initialized) {
+        return fail(error, "render device is not initialized");
+    }
+    if (impl_->frameCapture == nullptr) {
+        return fail(error, "GPU capture is unavailable");
+    }
+    return impl_->frameCapture->end(error);
 }
 
 void RenderDevice::setShadowsEnabled(const bool enabled) noexcept {
@@ -666,6 +967,131 @@ RenderPickResult RenderDevice::pickResult() const {
 #endif
 }
 
+const PsoCacheStats& RenderDevice::psoCacheStats() const noexcept { return impl_->psoCacheStats; }
+
+bool RenderDevice::clearPsoCache(std::string* error) {
+#if !HBN_RENDER_HAS_PSO_CACHE || !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
+    return fail(error, "PSO cache is not supported by this backend");
+#else
+    if (!impl_->psoCacheStats.supported) {
+        return fail(error, "PSO cache is not supported by this backend");
+    }
+    if (!impl_->psoCacheStats.enabled || impl_->psoCacheDirectory.empty()) {
+        return fail(error, "PSO cache is not enabled");
+    }
+    if (!impl_->device.clearPsoCache(error)) {
+        impl_->psoCacheStats = mapPsoCacheStats(impl_->device.psoCacheStats());
+        return false;
+    }
+    impl_->psoCacheStats = mapPsoCacheStats(impl_->device.psoCacheStats());
+    return true;
+#endif
+}
+
+bool RenderDevice::setPsoCacheEnabled(bool enabled, std::string* error) {
+#if !HBN_RENDER_HAS_PSO_CACHE || !(defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP))
+    (void)enabled;
+    return fail(error, "PSO cache is not supported by this backend");
+#else
+    if (!impl_->psoCacheStats.supported) {
+        return fail(error, "PSO cache is not supported by this backend");
+    }
+    if (enabled && impl_->psoCacheDirectory.empty()) {
+        return fail(error, "PSO cache directory is empty");
+    }
+    impl_->device.setPsoCacheEnabled(enabled);
+    impl_->psoCacheStats = mapPsoCacheStats(impl_->device.psoCacheStats());
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+#endif
+}
+
+bool RenderDevice::setHdrOutput(const HdrOutputSettings& settings, std::string* error) {
+    if (!validHdrSettings(settings)) {
+        return fail(error, "invalid HDR output settings");
+    }
+
+    HdrOutputSettings applied = settings;
+    if (applied.mode == HdrOutputMode::Hdr10 && !impl_->capabilities.hdr10) {
+        applied.mode = HdrOutputMode::Sdr;
+    }
+    impl_->hdrSettings = applied;
+    impl_->hdrActive = applied.mode == HdrOutputMode::Hdr10;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+const HdrOutputSettings& RenderDevice::hdrOutput() const noexcept { return impl_->hdrSettings; }
+
+bool RenderDevice::hdrOutputActive() const noexcept { return impl_->hdrActive; }
+
+bool RenderDevice::setUpscaler(const UpscalerSettings& settings, std::string* error) {
+    if (!validUpscalerSettings(settings)) {
+        return fail(error, "invalid upscaler settings");
+    }
+
+    const auto available = [this](const UpscalerKind kind) {
+        return (impl_->capabilities.upscalers & upscalerBit(kind)) != 0;
+    };
+    UpscalerKind kind = settings.kind;
+    if (kind != UpscalerKind::None && !available(kind)) {
+        if (kind == UpscalerKind::Dlss) {
+            kind = available(UpscalerKind::Fsr2)
+                       ? UpscalerKind::Fsr2
+                       : (available(UpscalerKind::TaaU) ? UpscalerKind::TaaU : UpscalerKind::None);
+        } else {
+            kind = available(UpscalerKind::TaaU)
+                       ? UpscalerKind::TaaU
+                       : (available(UpscalerKind::Fsr2) ? UpscalerKind::Fsr2 : UpscalerKind::None);
+        }
+    }
+    impl_->upscalerSettings = settings;
+    impl_->upscalerSettings.kind = kind;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+const UpscalerSettings& RenderDevice::upscaler() const noexcept { return impl_->upscalerSettings; }
+
+bool RenderDevice::renderViews(const hbg::render::RenderScene& scene,
+                               const std::span<const RenderViewDesc> views,
+                               const std::uint16_t width, const std::uint16_t height,
+                               const float time, std::string* error) {
+    if (views.empty()) {
+        return fail(error, "render view list is empty");
+    }
+    if (views.size() != 1) {
+        return fail(error, "multiple render views are not supported");
+    }
+    const RenderViewDesc& view = views.front();
+    if (view.cameraIndex != 0) {
+        return fail(error, "multi-camera render views are not supported");
+    }
+    if (view.target != 0) {
+        return fail(error, "render target views are not supported");
+    }
+    if (!isFullViewport(view.viewport)) {
+        return fail(error, "viewport render views are not supported");
+    }
+    if (view.upscaler.kind != UpscalerKind::None) {
+        return fail(error, "per-view upscaling is not supported");
+    }
+    if (!render(scene, width, height, time, error)) {
+        return false;
+    }
+    impl_->stats.renderViews = 1;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
 bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint16_t width,
                           const std::uint16_t height, const float time, std::string* error) {
     ZoneNamedN(hbnRenderZone, "RenderDevice::render", hbn::profile::tracyEnabled());
@@ -693,9 +1119,31 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     const std::uint16_t renderHeight =
         impl_->viewportTarget.valid() ? impl_->viewportHeight : height;
 
+    if (impl_->frameCapture) {
+        impl_->frameCapture->beginFrame();
+    }
+
     if (impl_->videoOverlay) {
         impl_->videoOverlay->beginFrame();
     }
+
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    if (impl_->debugDrawPass) {
+        impl_->debugDrawPass->prepare(impl_->debugDraw, impl_->debugDrawEnabled);
+        if (impl_->debugDrawPass->hasLines()) {
+            if (!impl_->debugPassRegistered) {
+                impl_->renderer.setExternalDebugPassCallback(
+                    [this](const hbg::render::ExternalDebugPassContext& context) {
+                        impl_->debugDrawPass->render(context);
+                    });
+                impl_->debugPassRegistered = true;
+            }
+        } else if (impl_->debugPassRegistered) {
+            impl_->renderer.setExternalDebugPassCallback({});
+            impl_->debugPassRegistered = false;
+        }
+    }
+#endif
 
 #if defined(HBN_HAS_HBG)
     {
@@ -748,6 +1196,9 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
         bgfx::frame();
     }
     impl_->device.resources().endFrame();
+    if (impl_->frameCapture) {
+        impl_->frameCapture->endFrame();
+    }
     ++impl_->frameIndex;
 
     RenderFrameStats& stats = impl_->stats;
@@ -766,12 +1217,10 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     stats.debugLineCount = 0;
     stats.debugDrawCalls = 0;
     if (bgfxStats != nullptr) {
-        stats.cpuSubmitMs =
-            ticksToMilliseconds(bgfxStats->cpuTimeEnd - bgfxStats->cpuTimeBegin,
-                                bgfxStats->cpuTimerFreq);
-        stats.gpuFrameMs =
-            ticksToMilliseconds(bgfxStats->gpuTimeEnd - bgfxStats->gpuTimeBegin,
-                                bgfxStats->gpuTimerFreq);
+        stats.cpuSubmitMs = ticksToMilliseconds(bgfxStats->cpuTimeEnd - bgfxStats->cpuTimeBegin,
+                                                bgfxStats->cpuTimerFreq);
+        stats.gpuFrameMs = ticksToMilliseconds(bgfxStats->gpuTimeEnd - bgfxStats->gpuTimeBegin,
+                                               bgfxStats->gpuTimerFreq);
         if (stats.gpuFrameMs <= 0.0 && bgfxStats->latencyGpu > 0) {
             stats.gpuFrameMs = static_cast<double>(bgfxStats->latencyGpu) / 1000000.0;
         }
@@ -800,10 +1249,17 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     const hbg::render::ForwardRenderer::FrameDiagnostics diagnostics =
         impl_->renderer.frameDiagnostics();
     stats.frameIndex = impl_->frameIndex;
+    stats.renderViews = 1;
+    stats.hdrActive = impl_->hdrActive;
+    stats.upscaler = impl_->upscalerSettings.kind;
     stats.passCount = diagnostics.passCount;
     stats.videoUploads = impl_->videoOverlay ? impl_->videoOverlay->uploads() : 0;
     stats.videoSurfaces = impl_->videoOverlay ? impl_->videoOverlay->renderedSurfaces() : 0;
     stats.videoFullscreen = impl_->videoOverlay ? impl_->videoOverlay->renderedFullscreen() : 0;
+#if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)
+    stats.debugLineCount = impl_->debugDrawPass ? impl_->debugDrawPass->lineCount() : 0;
+    stats.debugDrawCalls = impl_->debugDrawPass ? impl_->debugDrawPass->drawCalls() : 0;
+#endif
     stats.deferred = diagnostics.deferred;
 #if defined(HBN_HAS_HBG)
     stats.opaqueInstances = diagnostics.opaqueInstances;
@@ -820,6 +1276,18 @@ bool RenderDevice::render(const hbg::render::RenderScene& scene, const std::uint
     stats.deformationDispatches = diagnostics.gpuSkinningDispatches;
     stats.gpuDeformation = diagnostics.gpuSkinningActive;
 #endif
+#if HBN_RENDER_HAS_PSO_CACHE
+    if (impl_->psoCacheStats.supported) {
+        const PsoCacheStats latest = mapPsoCacheStats(impl_->device.psoCacheStats());
+        impl_->psoCacheStats.hits = latest.hits;
+        impl_->psoCacheStats.misses = latest.misses;
+        impl_->psoCacheStats.bytes = latest.bytes;
+        impl_->psoCacheStats.readMs = latest.readMs;
+        impl_->psoCacheStats.writeMs = latest.writeMs;
+        impl_->psoCacheStats.enabled = latest.enabled;
+        impl_->psoCacheStats.lastError = latest.lastError;
+    }
+#endif
     if (error != nullptr) {
         error->clear();
     }
@@ -834,6 +1302,8 @@ hbg::gfx::ResourceManager* RenderDevice::resources() noexcept {
     return nullptr;
 #endif
 }
+
+DynamicMeshSink* RenderDevice::dynamicMeshSink() noexcept { return impl_->dynamicMeshSink.get(); }
 
 RenderBackend RenderDevice::backend() const noexcept {
 #if defined(HBN_HAS_HBG) || defined(HBN_HAS_HDRP)

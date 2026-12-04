@@ -2,26 +2,36 @@
 
 ## 0. 状态与范围
 
-- 状态：规划稿，依赖 `docs/36` 的 P0/G1–G9。
+- 状态：实施中（2026-12-04）；TIME-001、Input 2.0 原生运行时/CLI、C# 动作/原始输入/
+  捕获查询（ABI v12）以及 Scene 请求/状态、session 与编辑器 PIE 替换/卸载（scene 字段
+  ABI v13，当前 host ABI v15）已完成；Input/Scene 运行时绑定契约与 CLI 文档已落地，
+  剩余编辑器宿主服务迁移（RT-001b）。
 - 目标：让 C# 脚本具备通用游戏循环所需输入、场景切换、时间控制和运行时服务绑定。
 - 非目标：网络同步、输入回放/录像、复杂 UI 文本输入、完整存档系统（存档见 `docs/41`）。
 
 ## 1. 现状
 
-- `InputService` 只暴露 `InputSnapshot`：`move/jump/fire` 和 `frame`
-  （`include/hbn/input/input.hpp`）。
-- 动作映射硬编码在 `src/input/input.cpp`：`Move`（WASD）、`Jump`（Space）、
-  `Fire`（鼠标左键）；没有鼠标位置、滚轮、任意键、手柄轴/按键的 C# 访问。
-- C# `Input` 只有 `Move/Jump*/Fire*/Frame`（`managed/Hobi.Scripting/Input.cs`）。
+- `InputService` 保留 `InputSnapshot`（`move/jump/fire`/`frame`），并已提供动作资产、
+  任意动作/原始鼠标键盘手柄、UI 捕获与焦点查询（`include/hbn/input/input.hpp`）。
+- C# `Input` 同时保留 legacy 快照并提供 `TryGetAction`/`GetAxis*`/`GetButton*`、
+  鼠标/键盘/手柄和 UI 捕获查询（`managed/Hobi.Scripting/Input.cs`，host ABI v12）。
 - `Time` 已有 `DeltaTime/UnscaledDeltaTime/Elapsed/Frame`（`managed/Hobi.Scripting/Time.cs`），
-  没有时间缩放/暂停。
-- `Scene.Load(path)` 的 C# API 已由 `hbn_session` 接线；普通 `hobi_new_game --scene`、
-  `--scene-runtime` 和 `hobi_cli run` 可用（P2c）。编辑器 PIE 尚未接入统一场景服务。
-- `hbn_session::RuntimeSystems::loadScene` 只允许加载一次（`src/session/runtime.cpp:1102`），
-  重复请求写入 `ScriptService::lastError()`；重载/卸载语义留给 SCENE-002。
-- UI 捕获状态已在 `InputService` 中存在（`setUiCapture`/`uiCaptures*`），C# 未暴露。
+  并已提供脚本可见的 `TimeScale`/`Paused`；引擎全局暂停接线后置。
+- `Scene` 托管 API 已提供 `Load/Reload/Unload`、`CurrentPath/IsLoaded/IsLoading/LastError`；
+  普通 `hobi_new_game --scene`、`--scene-runtime`、`hobi_cli run` 走 session 请求队列，
+  编辑器 PIE 走 `EditorPieSession` 的请求队列；两者均在帧边界替换/卸载。
+- `hbn_session` 维护单场景请求队列；`RuntimeSystems::replaceScene/unloadScene` 在脚本帧后
+  执行，失败保留旧场景并写入 `Scene.LastError`。直接 `RuntimeSession::loadScene` 仍保留
+  初始加载的一次性语义。编辑器 PIE 从 `EditorPieConfig.scene` 初始化 `CurrentPath`，
+  并在 `stop()` 时清空外部 `ScriptService` 的场景回调。
+- UI 捕获状态由 `InputService`/`UiService` 读取，C# 已暴露 `UiCaptures*`/
+  `PointerOverUi`/`Focused`。
 
 ## 2. 输入 API
+
+实现状态（2026-12-04）：`InputService` 的原生动作资产、手柄/原始输入、注入、重绑定、
+持久化和 CLI/会话接线已完成（见 `docs/42`）；C# 已保留 legacy `InputSnapshot` 并通过
+host ABI v12 `inputQuery` 提供通用动作/原始输入/UI 捕获（IN2-032/033）。
 
 ### 2.1 保留现有 API
 
@@ -108,13 +118,14 @@ public static class Input
     public static bool UiCapturesKeyboard { get; }
     public static bool UiCapturesText { get; }
     public static bool PointerOverUi { get; }
+    public static bool Focused { get; }
 }
 ```
 
 - `KeyCode` 枚举值是稳定整数，新增值只能追加；文档注明与 `UiKey` 的映射。
 - `MouseWheel` 是当帧滚轮增量；无鼠标设备时为 0。
 - 手柄不存在时所有手柄查询返回 0/false；不报错。
-- `UiCaptures*`/`PointerOverUi` 直接读 `InputService`/`UiService` 的当前状态，
+- `UiCaptures*`/`PointerOverUi`/`Focused` 直接读 `InputService`/`UiService` 的当前状态，
   供脚本决定是否处理游戏输入；输入服务本身已在 UI 捕获时清空 Move/Jump/Fire。
 - 文本输入不通过 `Input` 暴露；由 UI 表单/RmlUi 处理。
 
@@ -155,12 +166,16 @@ public static class Scene
 
 实现要点：
 
-- `ScriptService` 只暴露 `setSceneLoadCallback(std::function<bool(std::string_view)>)`；
-  由运行时组合层（`hbn_session`/game/editor PIE）实现替换/重载/卸载。
-- `hbn_session::RuntimeSystems` 增加 `requestSceneLoad/requestSceneReload/requestSceneUnload`
-  和帧边界执行；`loadScene` 的「只允许一次」改为可配置（初始场景 vs 运行时切换）。
-- 场景加载必须走 `SceneLoader::instantiateDeferred` 或 staging World，避免在系统遍历中
-  直接创建/销毁 entity。
+- `ScriptService` 提供 `setSceneRequestCallback`/`setSceneStatusCallback`；`Load` 只入队，
+  `hbn_session` 在脚本帧后执行替换/卸载并回填状态。旧 `setSceneLoadCallback` 保留给
+  直接宿主/兼容测试。
+- `hbn_session::RuntimeSystems` 提供 `replaceScene`/`unloadScene`；`RuntimeSession`
+  维护单请求队列与 `currentPath/loaded/loading/lastError`。
+- `EditorPieSession` 在 `attachWithScripts` 后向外部 `ScriptService` 安装同一对
+  request/status 回调；`initializeScripts`/`step` 在脚本执行后处理队列，调用
+  `RuntimeSystems::replaceScene/unloadScene`，`stop()` 清空回调防止悬垂。宿主/测试也可用
+  `requestSceneLoad/Reload/Unload` 与 `sceneLoaded()` 访问同一队列。
+- 场景替换在帧边界执行；失败保留旧场景并写入 `Scene.LastError`。
 
 ## 4. 时间 API
 
@@ -200,12 +215,15 @@ P0/BASE-001 要求所有入口一致：
 
 | 测试 | 类型 | 内容 |
 |---|---|---|
-| `script.input.actions` | 单测 | 注入 Move/Jump/Fire，验证 Pressed/Held/Released |
-| `script.input.raw` | 单测 | 鼠标位置/按键/滚轮、无设备降级 |
-| `script.input.ui_capture` | 单测 | UI 捕获时 Move/Jump/Fire 清零，状态可读 |
-| `script.scene.request` | 单测 | 请求排队、成功/失败、LastError |
-| `script.scene.replace` | 集成 | 旧场景销毁、新场景实例化、脚本 OnDestroy |
-| `script.time.scale` | 单测 | TimeScale/Paused 对 DeltaTime 的影响 |
+| `script.input.query` | 单测（已完成） | 动作 Pressed/Held/Released、鼠标/键盘/手柄、未知动作降级 |
+| `script.input.snapshot` | 单测（已完成） | legacy Move/Jump/Fire 快照兼容 |
+| `script.input.ui_capture` | 单测（已完成） | UI 捕获/焦点/指针悬停状态可读 |
+| `script.scene.request` | 单测（已完成） | Load/Reload/Unload 请求转发、状态读取、旧回调兼容 |
+| `script.scene.session` | 集成（已完成） | session 请求在帧后执行、失败保留旧场景；11 断言 |
+| `script.runtime_bindings` | 集成（已完成） | 输入查询与场景 request/status 安装/清空、Debug Draw、宿主回调保留；50 断言 |
+| `script.scene.editor_pie` | 集成（已完成） | PIE 帧后请求、CurrentPath、失败保留旧场景、Unload；16 断言 |
+| `script.scene.replace` | 集成（待补） | 旧场景销毁、新场景实例化、脚本 OnDestroy |
+| `script.time.scale` | 单测（已完成） | TimeScale/Paused 对 DeltaTime/UnscaledDeltaTime 的影响 |
 | `hbn.integration.game_loop` | 集成 | 3 帧 headless 不回归 |
 | `game_scene_runtime` | 集成 | 场景运行时 + 脚本 + 截图/报告 |
 
@@ -217,20 +235,31 @@ P0/BASE-001 要求所有入口一致：
 > `INP-001..INP-004` 的输入资产、手柄/原始输入、重绑定、CLI 与编辑器范围统一由
 > `docs/42-input-system-v2.md` 管理；本节保留 C# API 侧验收与编号映射。
 
-- [ ] INP-001 扩展 `InputSnapshot`/`InputService`：原始输入、动作状态、UI 捕获状态。
-- [ ] INP-002 扩展 host ABI 输入回调（动作查询、原始输入、捕获状态）。
-- [ ] INP-003 托管 `Input` API + `KeyCode`/`MouseButton`/`Gamepad*` 枚举。
-- [ ] INP-004 测试注入辅助与输入单测。
-- [ ] SCENE-001 `ScriptService` 场景回调改为请求/结果模型（保持旧签名兼容）。
-- [ ] SCENE-002 `hbn_session` 实现 Load/Reload/Unload 帧边界执行。
-- [ ] SCENE-003 game/editor PIE 接入同一场景服务。
-- [ ] SCENE-004 `Scene` 托管 API + 错误/加载状态。
-- [ ] TIME-001 `TimeScale/Paused` host 回调与托管属性。
-- [ ] RT-001 BASE-001 绑定矩阵落地 + 契约测试。
-  当前状态：`hbn_session` 已接入 `ScriptRuntimeBindings`，契约测试覆盖回调安装/清空；
-  Scene.Load 已接线并回传失败原因；Nav 与 BehaviorTree 已接线。普通 `hobi_new_game --scene`
-  已随 P2c 迁移；编辑器 PIE 的迁移随 BASE-002、BASE-004 完成。
-- [ ] RT-002 更新 `docs/09`、`docs/21`、`docs/32`（CLI 运行时）。
+- [x] INP-001 扩展 `InputSnapshot`/`InputService`：原始输入、动作状态、UI 捕获状态
+  （Input 2.0 原生部分已完成）。
+- [x] INP-002 扩展 host ABI 输入回调：v12 追加 `inputQuery`（动作/鼠标/键盘/手柄/捕获）。
+- [x] INP-003 托管 `Input` API + `KeyCode`/`MouseButton`/`Gamepad*` 枚举。
+- [x] INP-004 输入查询单测：`hbn.script.script input query api exposes actions and raw devices`。
+- [x] SCENE-001 `ScriptService` 场景请求/状态回调（`sceneRequest`/`sceneStatus`，旧
+  `setSceneLoadCallback` 保持兼容）。
+- [x] SCENE-002 `hbn_session` 实现 Load/Reload/Unload 帧边界队列与替换/卸载；
+  `script.scene.request` 26 断言、session 失败保留旧场景 11 断言通过。
+- [x] SCENE-003 game/editor PIE 接入同一场景服务；`EditorPieSession` 使用
+  `RuntimeSystems::replaceScene/unloadScene` 与帧后请求队列；PIE 场景定向测试 16 断言通过。
+- [x] SCENE-004 `Scene` 托管 API（CurrentPath/IsLoaded/IsLoading/LastError/
+  Load/Reload/Unload）。
+- [x] TIME-001 `TimeScale/Paused` 托管属性（脚本可见时间缩放；`script.time.scale` 已通过；
+  引擎全局暂停接线后置）。
+- [x] RT-001 BASE-001 绑定矩阵落地 + 契约测试。
+  当前状态：`ScriptRuntimeBindings` 已包含 `inputQuery`/`sceneRequest`/`sceneStatus`，
+  `makeScriptRuntimeBindings` 统一构造，`hbn_session` 与编辑器 PIE 共用
+  `applyInputAndScene`；契约测试 50 断言覆盖安装/清空、输入动作、场景请求、Debug Draw 与宿主回调保留。
+- [ ] RT-001b 编辑器 PIE 完整宿主服务迁移到 `ScriptRuntimeBindings`（audio、physics、
+  nav、UI、video 等），保留现有 PIE 生命周期语义。debug/video/physics/physics2D/joint/
+  ragdoll/vehicle/character 已由编辑器 host bindings 安装；audio/animator/UI 由
+  `applyServices` 安装并在 stop 清理；nav 仍由编辑器独立系统管理。
+- [x] RT-002 更新 `docs/09`、`docs/21`、`docs/32`（CLI 运行时）；补充 Input/Scene/Time
+  运行时语义、失败保留旧场景与定向测试状态。
 
 ## 8. 验收标准
 

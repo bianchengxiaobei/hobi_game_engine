@@ -1,6 +1,7 @@
 # 46 破坏系统（Destruction v1：预碎片 + Ragdoll 角色）
 
-> 状态：需求与实施规划（2026-12-03）
+> 状态：实施中（DES-010..100 已落地，DES-110 CPU 测试/基准已接入；渲染 golden
+> 待外部渲染器恢复，2026-12-04）
 > 关联：`docs/00`、`docs/01`、`docs/13`、`docs/16`、`docs/17`、`docs/18`、
 > `docs/45-secondary-motion.md`
 > 结论：v1 做预碎片掩体破坏与角色 Ragdoll + 独立可拆卸部件；不存档；不做运行时
@@ -253,6 +254,26 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
                                             std::string*)>;
 ```
 
+### 5.5 `DestructionSystem`
+
+- `applyDamage(DamageEvent)` 只入队；`update(World&, dt)` 合并同帧事件并扣血。
+- `impulse > 0` 且小于 `Destructible.impactThreshold` 的冲击忽略；显式伤害
+  （`impulse=0`）仍按 `amount` 扣血。`health <= 0` 时调用 provider。
+- 输出按 `Destructible.maxChunks`、全局预算和每帧上限截断；未生成的 chunk
+  保留在系统内下一帧继续生成，避免单帧尖峰。
+- 每个碎块实体经 `CommandBuffer::create` 生成，包含 `LocalTransform`、
+  `hbn::destruction::DebrisTag`、`hbn::destruction::DebrisChunk`；有
+  `meshAsset` 时额外创建 `MeshRenderer`。`RigidBody` 固定为 Dynamic，质量取 chunk.mass。
+- 有效凸包（≥4 顶点、非共面、≤256 顶点）用 `CompoundCollider` 单个 ConvexHull part；
+  否则按 chunk 顶点 bounds 回退 `Collider` Box。
+- `RigidBodyImpulse` 记录沿 `impactNormal + 0.5 * radial` 的冲量，物理同步创建 body 后的
+  首个 step 消费并移除；冲量强度为 `max(event.impulse, 1)`。
+- 完整对象只移除 `MeshRenderer`/`MeshCollision`/`Collider`/`CompoundCollider`/`RigidBody`，保留实体与
+  `PersistentId`；`DestructibleState` 记录 destroyed/chunkCount/revision。
+- `DebrisTag.lifetime=0` 不自动回收；寿命到期或全局预算超限时经 CommandBuffer
+  销毁。`registerDestructionSystem(..., priority=30)` 注册到 `FramePhase::Update`。
+
+
 ## 6. `.hbnfracture` 格式
 
 建议 JSON v1，与 Parcel RawFile 一起打包：
@@ -338,6 +359,13 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 4. 下一物理步 Ragdoll 自动创建/激活；Animator 不再覆盖骨骼。
 5. 身体蒙皮由 `SkinBinding` 的 joint 世界矩阵驱动，跟随 Ragdoll。
 
+实现说明（DES-070/080）：激活前先验证 `Ragdoll.bones` 及引用实体；失败时
+不排队激活/移除，`DestructibleState.destroyed` 保持 false。部件最多处理 8 个；
+`SkinBinding`、骨骼实体、父级链不在角色/骨骼层级内的部件跳过并计入
+`skippedParts`。世界变换在 `CommandBuffer` flush 时写入 `LocalTransform` 并清除
+`Parent`，同时从旧父级 `Children` 移除。无既有碰撞体时按 `MeshCollision` bounds
+生成 Box，缺失 bounds 用 0.5 立方体回退；角色部件不添加自动回收 `DebrisTag`。
+
 ### 8.3 限制
 
 - v1 不做角色蒙皮网格切割；不做断肢蒙皮重映射。
@@ -372,14 +400,18 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 ## 10. 场景、Prefab 与打包
 
 - scene metadata v6 预留 `SceneDestructibleRecord` section：
-  `entity + Destructible`；`detachableParts` 存 `PersistentId`。
+  `entity + Destructible`；`detachableParts` 存 `PersistentId`。section 使用 v6
+  预留的 size 字段，不新增 header 版本；记录版本 1，编码 kind/enabled、fracture、
+  health/impactThreshold/debrisLifetime/maxChunks 和 detachableParts。
 - `SceneLoader`：实体/层级解析后应用；`detachableParts` 在 Prefab/流式 cell
   重映射。
 - `SceneWriter`：收集 `Destructible`；`DestructibleState` 不写。
 - `Prefab`：copy/count/remap；`fracture` 是资产 GUID，不重映射。
 - `instantiateDeferred`/流式 cell：同 SceneLoader。
-- `hbn_packager`：校验 `.hbnfracture` 版本、hash、chunk 上限、mesh 引用；缺失时
-  告警并保留场景可加载。
+- `hbn_packager`：扫描 `.hbnfracture` 并校验版本、sourceMesh/sourceHash、
+  maxChunks、chunk mesh/material、CPU geometry 与索引范围；存在
+  `asset_catalog.json` 时拒绝缺失的 mesh/material GUID。无 catalog 时只做语义
+  校验并告警；运行时 provider 失败返回错误，DestructionSystem 不崩溃。
 - v1 不增加 Editor Inspector/C# API；破坏状态不存档。
 
 ## 11. 性能预算
@@ -401,12 +433,19 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 ### 12.1 单元/集成
 
 - `hbn.destruction.threshold`：health/伤害/阈值/重复触发。
+- `hbn.destruction.damage events`：同帧伤害合并与重复触发抑制。
+- `hbn.destruction.degenerate hull`：凸包无效时 Box 回退。
 - `hbn.destruction.provider`：预碎片 provider、mock runtime provider、超 maxChunks。
-- `hbn.destruction.cover`：spawn 数量、刚体落地、冲量方向、寿命/预算回收。
+- `hbn.destruction.cover`：spawn 数量、每帧/全局预算、寿命回收。
+- `hbn.destruction.max chunks`：provider 输出按 maxChunks 截断。
+- `hbn.destruction.system`：`registerDestructionSystem` 优先级 30。
 - `hbn.destruction.character`：Ragdoll 激活、AnimationPlayer 移除、身体跟随、
   4 个部件脱附、带 SkinBinding 部件拒绝。
-- `hbn.destruction.scene`：metadata v6、Prefab/deferred 往返、重载恢复完整。
-- `hbn.destruction.packager`：缺资产/坏 hash/缺 chunk。
+- `hbn.scene.scene and prefab round-trip destructibles`：metadata v6、
+  Scene/Prefab/deferred 往返与 detachableParts 重映射；`DestructibleState` 不写。
+- `hbn.packager.secondary_assets`：`.hbnfracture` 合法资产、缺源 Mesh、空 hash、
+  坏索引。
+- `hbn.destruction.bench_fracture`：32 chunk 生成中位耗时预算。
 - 模块矩阵：`HBN_ENABLE_DESTRUCTION=OFF`、`hbn_min`。
 
 ### 12.2 渲染
@@ -417,6 +456,9 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 - `hbn.destruction.character_ragdoll_hdrp_d3d11/_vulkan`
 - 完整对象与破碎后同场景；阴影/透明/双面按材质。
 
+当前外部 `ecs-graphics` 在 `hbn_render` 的 PSO cache API 不匹配，render lane
+无法完整构建/生成 golden；上述 4 组测试在渲染器恢复后补入 `tests/golden/`。
+
 ### 12.3 命令
 
 ```powershell
@@ -425,25 +467,28 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 .\tools\run-tests.ps1 -Mode full
 ```
 
-`secondary` 模式在实现后与 `docs/45` 共用；纯文档阶段不执行。
+`secondary` 模式已包含 `hbn.destruction.*` 单测、场景/打包用例和
+`hbn.destruction.bench_fracture` 并共用 `docs/45` 的 CPU/GPU 构建链；
+DES-010..100 同时随 `quick`/`full` 运行。4 组 destruction golden 的
+`-Mode render` 命令保留，待外部渲染器恢复后生成并启用。
 
 ## 13. 任务清单
 
 | ID | 任务 | 依赖 | 验收 |
 |---|---|---|---|
 | DES-000 | 本文、D056、docs/00/13/16/18 更新 | — | 文档评审通过 |
-| DES-010 | `hbn_destruction` 模块骨架、CMake 选项、contract | DES-000 | 关闭选项可构建；`hbn_min` 不链接 |
-| DES-020 | `Destructible`/`DestructibleState`/`DamageEvent` 组件 | DES-010 | 编译；单测组件 |
-| DES-030 | `FractureProvider` 接口 + mock provider | DES-020 | mock provider 单测 |
-| DES-040 | `.hbnfracture` 解析/校验/缓存 | DES-030 | 坏 JSON/hash/超限测试 |
-| DES-050 | `DestructionSystem` 掩体流程、CommandBuffer 生成 | DES-040 | 阈值/碎块/回收 |
-| DES-060 | 碎块刚体、凸包/Box 回退、冲量 | DES-050 | 落地/方向/预算 |
-| DES-070 | 角色 Ragdoll 激活、移除 Animation/CharacterController | DES-050 | 身体跟随、无覆盖 |
-| DES-080 | 可拆卸部件脱附、校验、刚体化 | DES-070 | 4 部件/拒绝蒙皮部件 |
-| DES-090 | Scene/Prefab/deferred/metadata v6 | DES-020/040 | 往返/重载 |
-| DES-100 | packager 校验、缺资产回退 | DES-090 | 打包用例 |
-| DES-110 | 单测、4 组 golden、性能基准 | DES-060/080/100 | `secondary` + render 通过 |
-| DES-120 | 文档收尾、Voronoi provider 接口复核、发布说明 | DES-110 | DoD 完整 |
+| DES-010 | `hbn_destruction` 模块骨架、CMake 选项、contract | DES-000 | 完成（2026-12-04）：`HBN_ENABLE_DESTRUCTION`、optional 模块、`hbn.contract.destruction_matrix` 与模块 contract 通过；`hbn_min` 不链接 |
+| DES-020 | `Destructible`/`DestructibleState`/`DamageEvent` 组件 | DES-010 | 完成（2026-12-04）：scene components 默认值；`DamageEvent` POD；`hbn.destruction.*` 组件测试通过 |
+| DES-030 | `FractureProvider` 接口 + mock provider | DES-020 | 完成（2026-12-04）：POD `FractureRequest`/`FractureChunkDesc`/`FractureMeshUpdate` 与 provider 接口；mock provider 单测通过 |
+| DES-040 | `.hbnfracture` 解析/校验/缓存 | DES-030 | 完成（2026-12-04）：`FractureAsset` v1 JSON、GUID/transform/hull/CPU geometry、chunk 上限、`FractureAssetCache`；坏 JSON/版本/超限/越界/退化 hull 与缓存测试通过 |
+| DES-050 | `DestructionSystem` 掩体流程、CommandBuffer 生成 | DES-040 | 完成（2026-12-04）：伤害合并/阈值、provider 调用、maxChunks/预算/每帧上限、`DebrisTag`/`DebrisChunk` 生成、完整对象隐藏与寿命回收测试通过 |
+| DES-060 | 碎块刚体、凸包/Box 回退、冲量 | DES-050 | 完成（2026-12-04）：Dynamic `RigidBody`、有效凸包 `CompoundCollider`/Box 回退、`RigidBodyImpulse` 首步消费与方向测试通过 |
+| DES-070 | 角色 Ragdoll 激活、移除 Animation/CharacterController | DES-050 | 完成（2026-12-04）：Character 分支校验 Ragdoll、激活并移除 AnimationPlayer/CharacterController，保留 SkinBinding/MeshRenderer；无效 Ragdoll 不破坏控制组件 |
+| DES-080 | 可拆卸部件脱附、校验、刚体化 | DES-070 | 完成（2026-12-04）：世界变换保持、Parent/Children 摘除、Dynamic RigidBody + Box Collider + RigidBodyImpulse；拒绝 SkinBinding/层级外部/骨骼实体，最多 8 部件 |
+| DES-090 | Scene/Prefab/deferred/metadata v6 | DES-020/040 | 完成（2026-12-04）：`SceneDestructibleRecord` 使用 v6 预留 section；Scene/Prefab/deferred/cell 往返并重映射 detachableParts；DestructibleState 不入场景 |
+| DES-100 | packager 校验、缺资产回退 | DES-090 | 完成（2026-12-04）：扫描 `.hbnfracture` v1、sourceMesh/sourceHash/maxChunks/chunk mesh/material/CPU geometry/索引范围；catalog 存在时校验 GUID；`hbn.packager.secondary_assets` 覆盖合法/缺源 Mesh/空 hash/坏索引 |
+| DES-110 | 单测、4 组 golden、性能基准 | DES-060/080/100 | CPU 单测与 `hbn.destruction.bench_fracture` 完成；4 组 destruction golden 因外部 `ecs-graphics`/渲染 lane 不可用未生成，待恢复后补 |
+| DES-120 | 文档收尾、Voronoi provider 接口复核、发布说明 | DES-110 | 完成（2026-12-04）：`FractureProvider` POD 接口维持通用 chunk 描述，Voronoi 不需改 DestructionSystem；文档/变更记录同步 |
 
 ## 14. 里程碑
 
@@ -475,7 +520,7 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 
 ## 16. 实现前仍需核对
 
-1. `DamageEvent` 由谁派发：玩法/C#/测试；v1 先提供原生 `applyDamage` + dispatcher。
+1. `DamageEvent` 由谁派发：玩法/C#/测试；v1 先提供原生 `applyDamage`；dispatcher 适配后续接入。
 2. 角色 Ragdoll 激活后 `AnimationPlayer` 移除是否影响其他依赖动画的组件（需要回归）。
 3. 可拆卸部件的碰撞体默认 Box 还是 ConvexHull；v1 先 Box，凸包后续。
 4. 碎块材质/阴影是否复用源对象；v1 复用。
@@ -492,6 +537,4 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 - `docs/16`：backlog 状态。
 - `docs/17`：`secondary` 测试模式与破坏预算。
 - `docs/18`：P2 preflight 事实。
-- `docs/45`：共享动态网格/metadata v6。
-- `patches/`：破坏相关渲染补丁（仅运行时碎片动态网格需要）。
-- `docs/44`：`.hbnfracture` 打包/校验（实现时补）。
+- `docs/4

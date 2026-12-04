@@ -33,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -183,6 +184,8 @@ TEST_CASE("ui service binds and updates data model values") {
     CHECK(service.text(document, "value") == "World");
     CHECK(service.data("title") == "World");
     CHECK_FALSE(service.setData("missing", "value"));
+    CHECK_FALSE(service.bindData("late", "value", &error));
+    CHECK_FALSE(error.empty());
 }
 
 TEST_CASE("ui service update records a profiler scope") {
@@ -423,6 +426,131 @@ TEST_CASE("ui service delegates clicks to identified descendants") {
     REQUIRE(service.dispatchInput(applyUp));
     CHECK(staticClicks == 1);
 }
+TEST_CASE("ui service tracks documents and element existence") {
+    hbn::ui::UiService service;
+    std::string error;
+    REQUIRE(service.initialize(makeConfig(), &error));
+    CHECK(service.documentCount() == 0);
+    CHECK(service.latestDocument() == 0);
+    CHECK(service.documentAt(0) == 0);
+
+    constexpr std::string_view kFirst = R"(
+<rml><head/><body><div id="first">First</div></body></rml>)";
+    constexpr std::string_view kSecond = R"(
+<rml><head/><body><input id="field" type="text" value="initial"/></body></rml>)";
+    const hbn::ui::UiDocumentHandle first =
+        service.loadDocumentFromMemory(kFirst, "first.rml", true, &error);
+    const hbn::ui::UiDocumentHandle second =
+        service.loadDocumentFromMemory(kSecond, "second.rml", true, &error);
+    REQUIRE_MESSAGE(first != 0, error);
+    REQUIRE_MESSAGE(second != 0, error);
+    REQUIRE(first != second);
+    CHECK(service.documentCount() == 2);
+    CHECK(service.documentAt(0) == first);
+    CHECK(service.documentAt(1) == second);
+    CHECK(service.documentAt(2) == 0);
+    CHECK(service.latestDocument() == second);
+    CHECK(service.findDocument("first.rml") == first);
+    CHECK(service.findDocument("second.rml") == second);
+    CHECK(service.findDocument("missing.rml") == 0);
+    CHECK(service.documentExists(first));
+    bool visible = false;
+    REQUIRE(service.documentVisible(second, visible));
+    CHECK(visible);
+    CHECK_FALSE(service.documentVisible(999, visible));
+    CHECK(service.elementExists(first, "first"));
+    CHECK_FALSE(service.elementExists(first, "field"));
+    CHECK(service.elementExists(second, "field"));
+    CHECK_FALSE(service.elementExists(second, "missing"));
+    CHECK_FALSE(service.elementExists(second, ""));
+
+    std::string changed;
+    REQUIRE_FALSE(service.onValueChanged(second, "missing", [](std::string) {}));
+    REQUIRE_FALSE(service.onValueChanged(first, "first", [](std::string) {}));
+    REQUIRE(service.onValueChanged(second, "field",
+                                   [&changed](std::string value) { changed = std::move(value); }));
+    auto* context = Rml::GetContext("hbn.ui");
+    REQUIRE(context != nullptr);
+    REQUIRE(context->GetNumDocuments() == 2);
+    auto* field = context->GetDocument(1)->GetElementById("field");
+    REQUIRE(field != nullptr);
+    REQUIRE(service.setValue(second, "field", "42"));
+    Rml::Dictionary parameters;
+    REQUIRE(field->DispatchEvent("change", parameters));
+    CHECK(changed == "42");
+    service.setVisible(second, false);
+    REQUIRE(service.documentVisible(second, visible));
+    CHECK_FALSE(visible);
+
+    int localeCallbacks = 0;
+    service.setOnLocaleChanged([&localeCallbacks] { ++localeCallbacks; });
+    REQUIRE(service.reloadDocuments(&error));
+    CHECK(localeCallbacks == 1);
+    CHECK(service.documentCount() == 2);
+    CHECK(service.documentAt(0) == first);
+    CHECK(service.documentAt(1) == second);
+    CHECK(service.elementExists(second, "field"));
+
+    service.unloadDocument(first);
+    CHECK(service.documentCount() == 1);
+    CHECK(service.documentAt(0) == second);
+    CHECK(service.latestDocument() == second);
+    service.unloadDocument(second);
+    CHECK(service.documentCount() == 0);
+}
+
+TEST_CASE("ui service subscribes and unsubscribes script events") {
+    hbn::ui::UiService service;
+    std::string error;
+    REQUIRE(service.initialize(makeConfig(), &error));
+
+    constexpr std::string_view kDocument = R"(
+<rml>
+<head><style>body { font-family: SegoeUI; font-size: 18px; }
+#container { display: block; width: 200px; height: 80px; }
+#apply { display: block; width: 120px; height: 30px; }
+#field { display: block; width: 200px; height: 30px; }</style></head>
+<body>
+    <div id="container"><div id="row">Row</div></div>
+    <button id="apply">Apply</button>
+    <input id="field" type="text" value="initial"/>
+</body>
+</rml>)";
+    const hbn::ui::UiDocumentHandle document =
+        service.loadDocumentFromMemory(kDocument, "events.rml", true, &error);
+    REQUIRE_MESSAGE(document != 0, error);
+    std::vector<std::pair<std::string, std::string>> events;
+    auto record = [&events](std::string id, std::string value) {
+        events.emplace_back(std::move(id), std::move(value));
+    };
+    REQUIRE(service.subscribeEvent(document, "apply", 0, 7, record));
+    REQUIRE(service.subscribeEvent(document, "container", 1, 8, record));
+    REQUIRE(service.subscribeEvent(document, "field", 2, 9, record));
+    REQUIRE_FALSE(service.subscribeEvent(document, "apply", 2, 10, record));
+    REQUIRE_FALSE(service.subscribeEvent(document, "missing", 0, 11, record));
+
+    auto* context = Rml::GetContext("hbn.ui");
+    REQUIRE(context != nullptr);
+    auto* apply = context->GetDocument(0)->GetElementById("apply");
+    auto* field = context->GetDocument(0)->GetElementById("field");
+    REQUIRE(apply != nullptr);
+    REQUIRE(field != nullptr);
+    Rml::Dictionary parameters;
+    REQUIRE(apply->DispatchEvent("click", parameters));
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].first == "apply");
+    REQUIRE(service.setValue(document, "field", "42"));
+    REQUIRE(field->DispatchEvent("change", parameters));
+    REQUIRE(events.size() == 2);
+    CHECK(events[1].first == "field");
+    CHECK(events[1].second == "42");
+
+    REQUIRE(service.unsubscribeEvent(document, 7));
+    REQUIRE_FALSE(service.unsubscribeEvent(document, 7));
+    REQUIRE(apply->DispatchEvent("click", parameters));
+    CHECK(events.size() == 2);
+}
+
 TEST_CASE("ui service reads and writes form control values") {
     hbn::ui::UiService service;
     std::string error;

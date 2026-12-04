@@ -1,5 +1,6 @@
 #include <hbn/vegetation/vegetation_mesh.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -15,6 +16,48 @@ bool fail(std::string* error, std::string message) {
 }
 
 } // namespace
+
+bool buildVegetationPrototypeLod(const VegetationPrototype& prototype, const std::uint32_t lod,
+                                 VegetationPrototype& out, std::string* error) {
+    if (prototype.vertices.empty() || prototype.indices.empty()) {
+        return fail(error, "vegetation prototype is empty");
+    }
+    if (prototype.indices.size() % 3 != 0) {
+        return fail(error, "vegetation prototype indices must form triangles");
+    }
+    for (const std::uint32_t index : prototype.indices) {
+        if (index >= prototype.vertices.size()) {
+            return fail(error, "vegetation prototype index is out of range");
+        }
+    }
+
+    VegetationPrototype result;
+    result.vertices = prototype.vertices;
+    result.material = prototype.material;
+    result.lodDistances = prototype.lodDistances;
+    result.windStrengthScale = prototype.windStrengthScale;
+    result.windSpeedScale = prototype.windSpeedScale;
+    const std::uint32_t triangleStride = 1u << std::min<std::uint32_t>(lod, 16u);
+    result.indices.reserve(prototype.indices.size());
+    for (std::size_t triangle = 0; triangle < prototype.indices.size() / 3; ++triangle) {
+        if (triangle % triangleStride != 0) {
+            continue;
+        }
+        const std::size_t offset = triangle * 3;
+        result.indices.push_back(prototype.indices[offset]);
+        result.indices.push_back(prototype.indices[offset + 1]);
+        result.indices.push_back(prototype.indices[offset + 2]);
+    }
+    if (result.indices.empty()) {
+        return fail(error, "vegetation prototype LOD has no triangles");
+    }
+
+    out = std::move(result);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
 
 bool buildVegetationChunkMesh(const VegetationChunk& chunk,
                               const VegetationPrototypeTable& prototypes, const std::uint32_t lod,

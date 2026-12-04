@@ -7,8 +7,10 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include <hbn/core/math.hpp>
+#include <hbn/render/dynamic_mesh_sink.hpp>
 
 namespace hbg::gfx {
 class ResourceManager;
@@ -27,6 +29,7 @@ class ShaderLibrary;
 namespace hbn::render {
 
 class UiRenderer;
+class DebugDraw;
 
 enum class RenderBackend : std::uint8_t {
     Auto,
@@ -49,6 +52,56 @@ enum class ShaderProfile : std::uint8_t {
     Metal,
 };
 
+enum class HdrOutputMode : std::uint8_t { Sdr = 0, Hdr10 = 1 };
+enum class UpscalerKind : std::uint8_t { None = 0, Fsr2 = 1, TaaU = 2, Dlss = 3 };
+enum class UpscalerQuality : std::uint8_t {
+    Quality = 0,
+    Balanced,
+    Performance,
+    UltraPerformance,
+};
+
+constexpr std::uint32_t upscalerBit(const UpscalerKind kind) noexcept {
+    return kind == UpscalerKind::None ? 0u : (1u << static_cast<std::uint32_t>(kind));
+}
+
+struct HdrOutputSettings {
+    HdrOutputMode mode = HdrOutputMode::Sdr;
+    bool autoDetect = true;
+    float paperWhiteNits = 203.0f;
+    float maxLuminanceNits = 1000.0f;
+};
+
+struct UpscalerSettings {
+    UpscalerKind kind = UpscalerKind::None;
+    UpscalerQuality quality = UpscalerQuality::Quality;
+    float sharpness = 0.0f;
+    bool resetHistory = false;
+};
+
+struct PsoCacheStats {
+    bool supported = false;
+    bool enabled = false;
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+    std::uint64_t bytes = 0;
+    double readMs = 0.0;
+    double writeMs = 0.0;
+    double warmupMs = 0.0;
+    std::string lastError;
+};
+
+struct VirtualTextureStats {
+    std::uint64_t residentPages = 0;
+    std::uint64_t requestedPages = 0;
+    std::uint64_t uploadedPages = 0;
+    std::uint64_t evictedPages = 0;
+    std::uint64_t residentBytes = 0;
+    std::uint64_t pendingRequests = 0;
+    double lastDiskReadMs = 0.0;
+    double lastUploadMs = 0.0;
+};
+
 struct RenderCapabilities {
     bool compute = false;
     bool storageBuffer = false;
@@ -61,6 +114,11 @@ struct RenderCapabilities {
     std::uint32_t maxDrawCalls = 0;
     RenderBackend backend = RenderBackend::Unknown;
     ShaderProfile profile = ShaderProfile::Unknown;
+    bool hdr10 = false;
+    bool psoCache = false;
+    bool virtualTexture = false;
+    bool multiView = false;
+    std::uint32_t upscalers = 0;
 };
 
 struct RenderDeviceConfig {
@@ -72,12 +130,32 @@ struct RenderDeviceConfig {
     bool debug = false;
     bool profile = true;
     bool gpuDeformation = true;
+    std::string psoCacheDirectory;
+    bool psoCacheEnabled = true;
+    bool psoWarmupEnabled = true;
+    std::string psoCacheVersion = "1";
+    HdrOutputSettings hdr{};
+};
+
+struct RenderViewDesc {
+    std::uint32_t cameraIndex = 0;
+    std::uint64_t target = 0;
+    Vec4 viewport{0.0f, 0.0f, 1.0f, 1.0f};
+    bool clear = true;
+    UpscalerSettings upscaler{};
 };
 
 struct RenderPickResult {
     bool ready = false;
     std::uint32_t slot = 0xffffffffu;
     std::uint64_t sequence = 0;
+};
+
+struct GpuCaptureStatus {
+    bool available = false;
+    bool capturing = false;
+    std::uint32_t captureCount = 0;
+    std::string lastError;
 };
 
 struct RenderFrameStats {
@@ -110,6 +188,12 @@ struct RenderFrameStats {
     bool ecsGpuCompaction = false;
     bool ecsDrawSource = false;
     bool deferred = false;
+    std::uint32_t renderViews = 0;
+    std::uint32_t virtualTextureRequests = 0;
+    std::uint32_t virtualTextureUploads = 0;
+    std::uint32_t virtualTextureEvictions = 0;
+    bool hdrActive = false;
+    UpscalerKind upscaler = UpscalerKind::None;
 };
 
 enum class VideoOverlayFormat : std::uint8_t { I420, NV12 };
@@ -164,8 +248,29 @@ class RenderDevice {
     bool resize(std::uint16_t width, std::uint16_t height);
 
     void setDrawSource(const hbg::render::EcsDrawSource* source) noexcept;
+    // Main thread only. The pointer is read during render() and must remain valid
+    // until it is replaced or cleared.
+    void setDebugDraw(const DebugDraw* debugDraw) noexcept;
+    void setDebugDrawEnabled(bool enabled) noexcept;
+    bool debugDrawEnabled() const noexcept;
     void setShadowsEnabled(bool enabled) noexcept;
     void setGpuDeformationEnabled(bool enabled) noexcept;
+    // Accepts a DebugDisplayMode name (for example "depth" or "albedo") or an
+    // index in [0, debug display mode count). Invalid values leave the current
+    // view unchanged.
+    bool setDebugView(std::string_view view, std::string* error = nullptr);
+    std::string debugView() const;
+    // Gates engine GPU markers for DebugDraw/UI/Present; renderer pass markers
+    // follow the backend's debug-annotation build setting.
+    void setGpuMarkersEnabled(bool enabled) noexcept;
+    bool gpuMarkersEnabled() const noexcept;
+    // RenderDoc capture. requestGpuCapture() starts and ends one capture around
+    // the next render(); begin/endGpuCapture() keep a multi-frame capture open.
+    bool gpuCaptureAvailable() const noexcept;
+    const GpuCaptureStatus& gpuCaptureStatus() const noexcept;
+    bool requestGpuCapture(std::string* error = nullptr);
+    bool beginGpuCapture(std::string* error = nullptr);
+    bool endGpuCapture(std::string* error = nullptr);
     void setOverlayCallback(std::function<void(std::uint16_t, std::uint16_t)> callback);
     void setDebugOverlayCallback(std::function<void(std::uint16_t, std::uint16_t)> callback);
     // Legacy fullscreen helper: uploads the frame and installs one fullscreen
@@ -186,6 +291,9 @@ class RenderDevice {
     RenderPickResult pickResult() const;
     bool render(const hbg::render::RenderScene& scene, std::uint16_t width, std::uint16_t height,
                 float time, std::string* error = nullptr);
+    bool renderViews(const hbg::render::RenderScene& scene, std::span<const RenderViewDesc> views,
+                     std::uint16_t width, std::uint16_t height, float time,
+                     std::string* error = nullptr);
 
     // Optional offscreen target for editor viewports. While enabled, the scene is
     // rendered at the target size and `render()` still uses window width/height for
@@ -200,9 +308,19 @@ class RenderDevice {
 
     hbg::gfx::ResourceManager* resources() noexcept;
     hbg::render::ForwardRenderer* forwardRenderer() noexcept;
+    // Main thread only. The device owns the sink until shutdown().
+    DynamicMeshSink* dynamicMeshSink() noexcept;
     RenderBackend backend() const noexcept;
     const char* backendName() const noexcept;
     const RenderCapabilities& capabilities() const noexcept;
+    const PsoCacheStats& psoCacheStats() const noexcept;
+    bool clearPsoCache(std::string* error = nullptr);
+    bool setPsoCacheEnabled(bool enabled, std::string* error = nullptr);
+    bool setHdrOutput(const HdrOutputSettings& settings, std::string* error = nullptr);
+    const HdrOutputSettings& hdrOutput() const noexcept;
+    bool hdrOutputActive() const noexcept;
+    bool setUpscaler(const UpscalerSettings& settings, std::string* error = nullptr);
+    const UpscalerSettings& upscaler() const noexcept;
     RenderInitStage initializationStage() const noexcept;
     const RenderFrameStats& lastFrameStats() const noexcept;
 

@@ -24,6 +24,7 @@
 #include <hbn/scene/scene_writer.hpp>
 #include <hbn/streaming/cell_state.hpp>
 #include <hbn/streaming/hlod.hpp>
+#include <hbn/streaming/hlod_provider.hpp>
 #include <hbn/streaming/hlod_proxy_system.hpp>
 #include <hbn/streaming/local_cell_source.hpp>
 #include <hbn/streaming/streaming_plan.hpp>
@@ -694,6 +695,87 @@ TEST_CASE("HLOD selection hides active cells and chooses lod by distance") {
     CHECK(proxies.empty());
 }
 
+TEST_CASE("HLOD provider loads evicts and reloads cell sidecars") {
+    std::error_code fsError;
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "hbn_hlod_provider";
+    std::filesystem::remove_all(root, fsError);
+    std::filesystem::create_directories(root, fsError);
+    REQUIRE_FALSE(fsError);
+
+    const std::string hlod =
+        R"json({"schema":1,"clusters":[{"bounds":[0,0,0,100,100,100],"proxy":"bounds","lods":[{"maxDistance":2000}]}]})json";
+    for (const char* name : {"h1.hbnhlod", "h2.hbnhlod"}) {
+        std::ofstream output(root / name, std::ios::binary | std::ios::trunc);
+        REQUIRE(output);
+        output.write(hlod.data(), static_cast<std::streamsize>(hlod.size()));
+    }
+
+    hbn::streaming::WorldManifest manifest;
+    manifest.name = "hlod-provider";
+    manifest.gridX = 2;
+    manifest.gridZ = 1;
+    manifest.cellSize = 100.0f;
+    hbn::streaming::WorldCellDesc first;
+    first.slot = 1;
+    first.id = "c1";
+    first.hlod = "h1.hbnhlod";
+    manifest.cells.push_back(first);
+    hbn::streaming::WorldCellDesc second;
+    second.slot = 2;
+    second.id = "c2";
+    second.hlod = "h2.hbnhlod";
+    manifest.cells.push_back(second);
+
+    hbn::streaming::WorldPartition partition;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::streaming::buildWorldPartition(manifest, partition, &error), error);
+
+    hbn::streaming::HlodProviderConfig config;
+    config.root = root.string();
+    config.eager = true;
+    hbn::streaming::HlodAssetProvider provider;
+    REQUIRE_MESSAGE(provider.initialize(manifest, nullptr, config, &error), error);
+    CHECK(provider.initialized());
+    CHECK(provider.assets().size() == 2);
+    CHECK(provider.asset(1) != nullptr);
+    CHECK(provider.asset(2) != nullptr);
+    CHECK(provider.stats().loaded == 2);
+    CHECK(provider.stats().resident == 2);
+
+    REQUIRE_MESSAGE(provider.update(partition, hbn::Vec3{50.0f, 0.0f, 50.0f}, 10.0f, &error),
+                    error);
+    CHECK(provider.assets().size() == 1);
+    CHECK(provider.asset(1) != nullptr);
+    CHECK(provider.asset(2) == nullptr);
+    CHECK(provider.stats().released == 1);
+
+    REQUIRE_MESSAGE(provider.update(partition, hbn::Vec3{150.0f, 0.0f, 50.0f}, 10.0f, &error),
+                    error);
+    CHECK(provider.assets().size() == 1);
+    CHECK(provider.asset(1) == nullptr);
+    CHECK(provider.asset(2) != nullptr);
+    CHECK(provider.stats().loaded == 3);
+
+    REQUIRE_MESSAGE(provider.update(partition, hbn::Vec3{50.0f, 0.0f, 50.0f}, 10.0f, &error),
+                    error);
+    CHECK(provider.assets().size() == 1);
+    CHECK(provider.asset(1) != nullptr);
+    CHECK(provider.asset(2) == nullptr);
+
+    REQUIRE_MESSAGE(provider.update(partition, hbn::Vec3{50.0f, 0.0f, 50.0f}, 0.0f, &error), error);
+    CHECK(provider.assets().empty());
+    CHECK_FALSE(provider.release(1));
+    provider.shutdown();
+    CHECK_FALSE(provider.initialized());
+    CHECK(provider.assets().empty());
+
+    REQUIRE_MESSAGE(provider.initialize(manifest, nullptr, config, &error), error);
+    CHECK(provider.assets().size() == 2);
+    provider.shutdown();
+
+    std::filesystem::remove_all(root, fsError);
+}
+
 TEST_CASE("HLOD proxy system creates and hides bounds proxies") {
     hbn::streaming::WorldPartition partition;
     configurePartition(partition, 2, 2, 10.0f);
@@ -1292,6 +1374,20 @@ TEST_CASE("world bake partitions roots and remaps references") {
     hbn::Joint joint;
     joint.connected = childA;
     source.registry().emplace<hbn::Joint>(source.lookup(rootA), joint);
+    hbn::PlanarLight planarLight;
+    planarLight.shape = hbn::PlanarLightShape::Freeform;
+    planarLight.cookie.bytes[0] = 0x71;
+    planarLight.shapePath = {{0.0f, 0.0f}, {1.0f, 0.0f}};
+    planarLight.targetSortingLayers[0] = 8;
+    planarLight.targetSortingLayerCount = 1;
+    source.registry().emplace<hbn::PlanarLight>(source.lookup(rootA), planarLight);
+    hbn::PlanarShadowCaster planarCaster;
+    planarCaster.shapePath = {{0.0f, 0.0f}};
+    planarCaster.alphaCutoff = 0.2f;
+    source.registry().emplace<hbn::PlanarShadowCaster>(source.lookup(rootA), planarCaster);
+    hbn::PlanarLightSettings planarSettings;
+    planarSettings.styles[2].enabled = false;
+    source.registry().emplace<hbn::PlanarLightSettings>(source.lookup(rootB), planarSettings);
 
     hbn::streaming::WorldBakeConfig config;
     config.partition.cellSize = 100.0f;
@@ -1338,6 +1434,16 @@ TEST_CASE("world bake partitions roots and remaps references") {
     CHECK(target.registry().get<hbn::Parent>(targetChild).value == targetRoot);
     CHECK(target.registry().get<hbn::Joint>(targetRoot).connected ==
           target.persistentId(targetChild));
+    REQUIRE(target.registry().all_of<hbn::PlanarLight>(targetRoot));
+    const hbn::PlanarLight& savedLight = target.registry().get<hbn::PlanarLight>(targetRoot);
+    CHECK(savedLight.shape == hbn::PlanarLightShape::Freeform);
+    CHECK(savedLight.cookie.bytes[0] == 0x71);
+    REQUIRE(savedLight.shapePath.size() == 2);
+    CHECK(savedLight.targetSortingLayerCount == 1);
+    CHECK(savedLight.targetSortingLayers[0] == 8);
+    REQUIRE(target.registry().all_of<hbn::PlanarShadowCaster>(targetRoot));
+    CHECK(target.registry().get<hbn::PlanarShadowCaster>(targetRoot).alphaCutoff ==
+          doctest::Approx(0.2f));
 
     hbn::streaming::WorldBakeResult repeated;
     REQUIRE_MESSAGE(hbn::streaming::bakeWorldPartition(source, config, repeated, &error), error);
@@ -1376,11 +1482,61 @@ TEST_CASE("world bake partitions roots and remaps references") {
     REQUIRE_FALSE(isNull(crossRootB));
     CHECK(crossTarget.registry().get<hbn::Joint>(crossRootA).connected ==
           crossTarget.persistentId(crossRootB));
+    REQUIRE(crossTarget.registry().all_of<hbn::PlanarLightSettings>(crossRootB));
+    CHECK_FALSE(crossTarget.registry().get<hbn::PlanarLightSettings>(crossRootB).styles[2].enabled);
 
     config.crossCellReferences = hbn::streaming::CrossCellReferencePolicy::Error;
     hbn::streaming::WorldBakeResult strict;
     CHECK_FALSE(hbn::streaming::bakeWorldPartition(source, config, strict, &error));
     CHECK(error.find("cross-cell") != std::string::npos);
+}
+
+TEST_CASE("world bake is deterministic for 200 cells") {
+    hbn::World source;
+    std::vector<hbn::PersistentId> roots;
+    roots.reserve(200);
+    for (std::uint32_t index = 0; index < 200; ++index) {
+        roots.push_back(source.commands().create());
+    }
+    source.endFrame();
+    for (std::uint32_t index = 0; index < 200; ++index) {
+        hbn::LocalTransform transform;
+        transform.position = hbn::Vec3{static_cast<float>(index % 20U) * 100.0f + 50.0f, 0.0f,
+                                       static_cast<float>(index / 20U) * 100.0f + 50.0f};
+        source.registry().emplace<hbn::LocalTransform>(source.lookup(roots[index]), transform);
+    }
+
+    hbn::streaming::WorldBakeConfig config;
+    config.partition.cellSize = 100.0f;
+    config.partition.cellCountX = 20;
+    config.partition.cellCountZ = 10;
+    config.name = "deterministic";
+    config.bakeHlod = true;
+
+    std::string error;
+    hbn::streaming::WorldBakeResult first;
+    hbn::streaming::WorldBakeResult second;
+    REQUIRE_MESSAGE(hbn::streaming::bakeWorldPartition(source, config, first, &error), error);
+    REQUIRE_MESSAGE(hbn::streaming::bakeWorldPartition(source, config, second, &error), error);
+    REQUIRE(first.cells.size() == 200);
+    REQUIRE(second.cells.size() == first.cells.size());
+    CHECK(hbn::streaming::serializeWorldManifest(first.manifest) ==
+          hbn::streaming::serializeWorldManifest(second.manifest));
+
+    for (std::size_t index = 0; index < first.cells.size(); ++index) {
+        const hbn::streaming::BakedCell& lhs = first.cells[index];
+        const hbn::streaming::BakedCell& rhs = second.cells[index];
+        CHECK(lhs.desc.slot == rhs.desc.slot);
+        CHECK(lhs.desc.scene == rhs.desc.scene);
+        CHECK(lhs.hlodAddress == rhs.hlodAddress);
+        std::vector<std::byte> lhsBytes;
+        std::vector<std::byte> rhsBytes;
+        REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(lhs.scene, lhsBytes, &error), error);
+        REQUIRE_MESSAGE(hbn::scene::SceneWriter::encode(rhs.scene, rhsBytes, &error), error);
+        CHECK(lhsBytes == rhsBytes);
+        CHECK(hbn::streaming::serializeHlodAsset(lhs.hlod) ==
+              hbn::streaming::serializeHlodAsset(rhs.hlod));
+    }
 }
 
 TEST_CASE("world bake reports unassigned and oversized entities") {

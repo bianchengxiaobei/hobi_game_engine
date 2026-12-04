@@ -36,6 +36,9 @@ endif()
 if(TARGET hbn_vegetation)
     add_subdirectory(unit/vegetation)
 endif()
+if(TARGET hbn_water)
+    add_subdirectory(unit/water)
+endif()
 add_subdirectory(unit/physics)
 if(TARGET hbn_physics2d)
     add_subdirectory(unit/physics2d)
@@ -58,9 +61,16 @@ endif()
 if(TARGET hbn_secondary)
     add_subdirectory(unit/secondary)
 endif()
+if(TARGET hbn_destruction)
+    add_subdirectory(unit/destruction)
+endif()
 add_subdirectory(unit/ui)
 add_subdirectory(unit/script)
 add_subdirectory(unit/diagnostics)
+if(TARGET hbn_scene AND TARGET hbn_world AND TARGET hbn_platform)
+    # The headless editor document test avoids the renderer-dependent editor target.
+    add_subdirectory(unit/editor_animator)
+endif()
 if(TARGET hbn_editor)
     add_subdirectory(unit/editor)
     find_program(HBN_EDITOR_UI_CONTRACT_DOTNET dotnet)
@@ -242,3 +252,34 @@ add_test(NAME hbn.contract.secondary_matrix
         "-DMODULES_MANIFEST=${HBN_MODULES_GENERATED_DIR}/modules.json"
         -P "${PROJECT_SOURCE_DIR}/cmake/VerifySecondaryMatrix.cmake")
 set_tests_properties(hbn.contract.secondary_matrix PROPERTIES LABELS contract)
+
+if(TARGET hbn_destruction)
+    set(hbn_destruction_target TRUE)
+else()
+    set(hbn_destruction_target FALSE)
+endif()
+
+set(hbn_destruction_in_min FALSE)
+set(hbn_destruction_in_full FALSE)
+if(TARGET hbn_min)
+    get_target_property(hbn_min_links hbn_min INTERFACE_LINK_LIBRARIES)
+    if(hbn_min_links AND "hbn_destruction" IN_LIST hbn_min_links)
+        set(hbn_destruction_in_min TRUE)
+    endif()
+endif()
+if(TARGET hbn_full)
+    get_target_property(hbn_full_links hbn_full INTERFACE_LINK_LIBRARIES)
+    if(hbn_full_links AND "hbn_destruction" IN_LIST hbn_full_links)
+        set(hbn_destruction_in_full TRUE)
+    endif()
+endif()
+
+add_test(NAME hbn.contract.destruction_matrix
+    COMMAND "${CMAKE_COMMAND}"
+        "-DDESTRUCTION_ENABLED=${HBN_ENABLE_DESTRUCTION}"
+        "-DDESTRUCTION_TARGET=${hbn_destruction_target}"
+        "-DDESTRUCTION_IN_MIN=${hbn_destruction_in_min}"
+        "-DDESTRUCTION_IN_FULL=${hbn_destruction_in_full}"
+        "-DMODULES_MANIFEST=${HBN_MODULES_GENERATED_DIR}/modules.json"
+        -P "${PROJECT_SOURCE_DIR}/cmake/VerifyDestructionMatrix.cmake")
+set_tests_properties(hbn.contract.destruction_matrix PROPERTIES LABELS contract)

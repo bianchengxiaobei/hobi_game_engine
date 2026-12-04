@@ -81,6 +81,7 @@ class AssetScene {
     std::size_t animationMissingClips() const noexcept;
     std::size_t animationPendingClips() const noexcept;
     std::size_t animationFailures() const noexcept;
+    float animationPoseDelta() const noexcept;
     std::size_t sceneResolvedObjects() const noexcept;
     std::uint64_t revision() const noexcept;
     double lastUpdateMs() const noexcept;
@@ -115,6 +116,9 @@ class AssetScene {
     double maxUpdateMs_ = 0.0;
     bool meshObjectAdded_ = false;
     bool animationWarningLogged_ = false;
+    bool animationPoseInitialized_ = false;
+    float animationPoseBase_ = 0.0F;
+    float animationPoseDelta_ = 0.0F;
     bool gpuVfx_ = false;
     bool initialized_ = false;
     bool ready_ = false;

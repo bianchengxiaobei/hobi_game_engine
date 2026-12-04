@@ -1,6 +1,7 @@
 #include <hbn/input/input.hpp>
 
 #include <hbn/core/log.hpp>
+#include <hbn/platform/paths.hpp>
 
 #include <algorithm>
 #include <array>
@@ -8,18 +9,27 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #if defined(HBN_HAS_INSYS) && HBN_HAS_INSYS
 #include <insys/actions/action_asset.h>
 #include <insys/actions/action_state.h>
+#include <insys/actions/binding_override.h>
+#include <insys/actions/rebinding.h>
 #include <insys/actions/value_type.h>
 #include <insys/asset/asset_loader.h>
 #include <insys/backend/glfw_backend.h>
 #include <insys/backend/runtime.h>
+#include <insys/device_states.h>
+#include <insys/event_trace.h>
+#include <insys/input_listeners.h>
 #include <insys/low/event.h>
 #include <insys/low/state_format.h>
 #include <insys/system.h>
@@ -360,6 +370,94 @@ const char* gamepadButtonControlName(InputGamepadButton button) noexcept {
     }
 }
 
+std::uint32_t gamepadButtonBit(InputGamepadButton button) noexcept {
+    switch (button) {
+    case InputGamepadButton::South:
+        return 1u << 6;
+    case InputGamepadButton::East:
+        return 1u << 5;
+    case InputGamepadButton::West:
+        return 1u << 7;
+    case InputGamepadButton::North:
+        return 1u << 4;
+    case InputGamepadButton::LeftBumper:
+        return 1u << 10;
+    case InputGamepadButton::RightBumper:
+        return 1u << 11;
+    case InputGamepadButton::Back:
+        return 1u << 13;
+    case InputGamepadButton::Start:
+        return 1u << 12;
+    case InputGamepadButton::LeftStick:
+        return 1u << 8;
+    case InputGamepadButton::RightStick:
+        return 1u << 9;
+    case InputGamepadButton::DPadUp:
+        return 1u << 0;
+    case InputGamepadButton::DPadDown:
+        return 1u << 1;
+    case InputGamepadButton::DPadLeft:
+        return 1u << 2;
+    case InputGamepadButton::DPadRight:
+        return 1u << 3;
+    default:
+        return 0;
+    }
+}
+
+bool writeTextAtomically(const std::filesystem::path& path, const std::string_view text,
+                         std::string* error) {
+    std::error_code code;
+    const std::filesystem::path parent = path.parent_path();
+    if (!parent.empty()) {
+        std::filesystem::create_directories(parent, code);
+        if (code) {
+            *error = "cannot create overrides directory: " + code.message();
+            return false;
+        }
+    }
+    const std::filesystem::path temp = path.string() + ".tmp";
+    {
+        std::ofstream stream(temp, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            *error = "cannot open overrides temporary file";
+            return false;
+        }
+        stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!stream) {
+            std::filesystem::remove(temp, code);
+            *error = "cannot write overrides temporary file";
+            return false;
+        }
+    }
+
+    const std::filesystem::path backup = path.string() + ".bak";
+    std::filesystem::remove(backup, code);
+    const bool exists = std::filesystem::exists(path, code);
+    if (exists) {
+        std::filesystem::rename(path, backup, code);
+        if (code) {
+            std::filesystem::remove(temp, code);
+            *error = "cannot replace overrides: " + code.message();
+            return false;
+        }
+    }
+    std::filesystem::rename(temp, path, code);
+    if (code) {
+        if (exists) {
+            std::error_code restoreError;
+            std::filesystem::rename(backup, path, restoreError);
+        }
+        std::filesystem::remove(temp, code);
+        *error = "cannot activate overrides: " + code.message();
+        return false;
+    }
+    if (exists) {
+        std::filesystem::remove(backup, code);
+    }
+    return true;
+}
+
 constexpr std::size_t kMaxInputActionEvents = 64;
 
 bool bytesLookLikeJson(std::span<const std::uint8_t> bytes) {
@@ -490,6 +588,38 @@ bool buildRuntimeActionAsset(const InputActionAsset& asset,
 } // namespace
 
 struct InputService::Impl {
+    struct InjectionOverlay {
+        bool active = false;
+        bool hasButton = false;
+        bool button = false;
+        bool hasValue = false;
+        float value = 0.0f;
+        bool hasAxis = false;
+        InputVector2 axis{};
+        bool previousHeld = false;
+        bool pressed = false;
+        bool held = false;
+        bool released = false;
+        float outputValue = 0.0f;
+        InputVector2 outputAxis{};
+    };
+
+    struct PlayerLookup {
+        std::vector<insys::ActionDef*> actionByHandle;
+        std::unordered_map<std::string, InputActionHandle, ActionNameHash, ActionNameEqual>
+            actionByName;
+        std::vector<std::uint8_t> actionPointerBound;
+        std::vector<std::uint8_t> actionUiMap;
+        std::vector<InjectionOverlay> injectionOverlay;
+        std::string currentActionMap;
+    };
+
+    struct ExtraPlayer {
+        std::unique_ptr<insys::ActionAsset> actions;
+        PlayerLookup lookup;
+        InputGamepadState rawGamepad;
+    };
+
     bool initialize(const InputConfig& config, void* nativeWindow, std::string* error) {
         const bool headless = nativeWindow == nullptr;
         if (headless && !config.enableInHeadless) {
@@ -504,6 +634,7 @@ struct InputService::Impl {
         settings_.useHid = !headless && config.backends.hid;
         system_ = std::make_unique<insys::System>(runtime_, settings_);
 
+        playerCount_ = std::max<std::uint32_t>(1, config.localPlayers);
         if (headless) {
             insys::DeviceDescription keyboardDescription;
             keyboardDescription.interfaceName = "Keyboard";
@@ -517,6 +648,15 @@ struct InputService::Impl {
                     *error = "headless input device setup failed";
                 }
                 return false;
+            }
+            for (std::uint32_t player = 0; playerCount_ > 1 && player < playerCount_; ++player) {
+                insys::DeviceDescription gamepadDescription;
+                gamepadDescription.interfaceName = "Gamepad";
+                gamepadDescription.deviceClass = "Gamepad";
+                gamepadDescription.product = player == 0
+                                                 ? std::string("Injected Gamepad 0")
+                                                 : "Injected Gamepad " + std::to_string(player);
+                (void)system_->manager().create_device("Gamepad", gamepadDescription);
             }
         } else {
             if (!backend_.initialize(static_cast<GLFWwindow*>(nativeWindow), runtime_,
@@ -541,6 +681,7 @@ struct InputService::Impl {
 #endif
         }
 
+        refreshGamepadDevices();
         InputActionAsset configuredAsset;
         std::string assetSource;
         if (!loadConfiguredActionAsset(config, configuredAsset, assetSource, error)) {
@@ -551,11 +692,16 @@ struct InputService::Impl {
             shutdown();
             return false;
         }
-        actions_->enable(system_->manager());
-        if (insys::ActionMap* uiMap = actions_->find_map("UI")) {
-            uiMap->disable();
+        configureActionAsset(*actions_, 0, config.defaultActionMap);
+        extraPlayers_.clear();
+        extraPlayers_.resize(playerCount_ > 0 ? playerCount_ - 1 : 0);
+        for (std::uint32_t player = 1; player < playerCount_; ++player) {
+            ExtraPlayer& extra = extraPlayers_[player - 1];
+            extra.actions = std::make_unique<insys::ActionAsset>(actions_->clone());
+            configureActionAsset(*extra.actions, player, config.defaultActionMap);
         }
-        HBN_LOG_INFO("input") << "input action asset: " << assetSource;
+        HBN_LOG_INFO("input") << "input action asset: " << assetSource
+                              << " players=" << playerCount_;
 
         move_ = actions_->find_action("Move");
         jump_ = actions_->find_action("Jump");
@@ -568,19 +714,38 @@ struct InputService::Impl {
             return false;
         }
 
-        rebuildActionLookup();
-        connectActionEvents();
+        rebuildActionLookup(*actions_, primary_, 0);
+        for (std::uint32_t player = 1; player < playerCount_; ++player) {
+            ExtraPlayer& extra = extraPlayers_[player - 1];
+            rebuildActionLookup(*extra.actions, extra.lookup, player);
+        }
+        connectActionEvents(*actions_, 0);
+        for (std::uint32_t player = 1; player < playerCount_; ++player) {
+            ExtraPlayer& extra = extraPlayers_[player - 1];
+            connectActionEvents(*extra.actions, player);
+        }
+        queuedInjections_.clear();
+        injectionWarnedUnknown_.clear();
+        bindingOverridesPath_ = config.bindingOverridesPath;
+        rebind_.reset();
+        rebindResult_ = {};
         keyBits_.fill(0);
         pendingText_.clear();
         injectedDirty_ = false;
         uiPointerCapture_ = false;
         uiKeyboardCapture_ = false;
         uiTextCapture_ = false;
-        multiplayerWarned_ = false;
+
         eventCount_ = 0;
         eventOverflowWarned_ = false;
         frame_ = 0;
         initialized_ = true;
+        deviceChangeListenerId_ = system_->add_device_change_listener(
+            [this](insys::Device* device, insys::DeviceChange change) {
+                handleDeviceChange(device, change);
+            });
+        lastFocused_ = runtime_.focus_state() == insys::FocusState::Normal;
+        deviceStateDirty_ = false;
         captureRawState();
         logBackendStatus(config, headless);
         return true;
@@ -588,25 +753,42 @@ struct InputService::Impl {
 
     void shutdown() noexcept {
         initialized_ = false;
+        if (system_ != nullptr && deviceChangeListenerId_ != 0) {
+            system_->remove_device_change_listener(deviceChangeListenerId_);
+            deviceChangeListenerId_ = 0;
+        }
         if (actions_) {
             actions_->disable();
+        }
+        for (ExtraPlayer& extra : extraPlayers_) {
+            if (extra.actions) {
+                extra.actions->disable();
+            }
         }
 #if defined(_WIN32)
         xinputBackend_.reset();
 #endif
         backend_.shutdown();
+        rebind_.reset();
+        rebindResult_ = {};
+        bindingOverridesPath_.clear();
+        trace_.reset();
         actions_.reset();
+        extraPlayers_.clear();
         system_.reset();
-        actionByHandle_.clear();
-        actionByName_.clear();
-        actionPointerBound_.clear();
-        actionUiMap_.clear();
+        primary_ = {};
+        queuedInjections_.clear();
+        injectionWarnedUnknown_.clear();
         move_ = nullptr;
         jump_ = nullptr;
         fire_ = nullptr;
         keyboard_ = nullptr;
         rawMouse_ = {};
-        rawGamepad_ = {};
+        rawGamepads_.clear();
+        gamepadDevices_.clear();
+        injectedGamepads_.clear();
+        injectedGamepadDirty_.clear();
+        playerCount_ = 0;
         keyboardAvailable_ = false;
         keyBits_.fill(0);
         keyDown_.fill(0);
@@ -614,11 +796,14 @@ struct InputService::Impl {
         keyReleased_.fill(0);
         pendingText_.clear();
         injectedDirty_ = false;
+        injectedMouse_ = {};
+        injectedMouseDirty_ = false;
         initialized_ = false;
         uiPointerCapture_ = false;
         uiKeyboardCapture_ = false;
         uiTextCapture_ = false;
-        multiplayerWarned_ = false;
+        lastFocused_ = false;
+        deviceStateDirty_ = false;
         eventCount_ = 0;
         eventOverflowWarned_ = false;
         frame_ = 0;
@@ -659,18 +844,150 @@ struct InputService::Impl {
                               << " hid=" << (hidAvailable ? "on" : "off");
     }
 
-    void rebuildActionLookup() {
-        actionByHandle_.clear();
-        actionByName_.clear();
-        actionPointerBound_.clear();
-        actionUiMap_.clear();
-        if (!actions_) {
+    PlayerLookup& lookupFor(std::uint32_t player) {
+        return player == 0 ? primary_ : extraPlayers_[player - 1].lookup;
+    }
+
+    const PlayerLookup& lookupFor(std::uint32_t player) const {
+        return player == 0 ? primary_ : extraPlayers_[player - 1].lookup;
+    }
+
+    insys::ActionAsset* assetFor(std::uint32_t player) {
+        if (player == 0) {
+            return actions_.get();
+        }
+        if (player - 1 >= extraPlayers_.size()) {
+            return nullptr;
+        }
+        return extraPlayers_[player - 1].actions.get();
+    }
+
+    const insys::ActionAsset* assetFor(std::uint32_t player) const {
+        if (player == 0) {
+            return actions_.get();
+        }
+        if (player - 1 >= extraPlayers_.size()) {
+            return nullptr;
+        }
+        return extraPlayers_[player - 1].actions.get();
+    }
+
+    std::vector<insys::Device*> devicesForPlayer(std::uint32_t player) const {
+        std::vector<insys::Device*> devices;
+        if (player == 0) {
+            if (keyboard_ != nullptr) {
+                devices.push_back(keyboard_);
+            }
+            if (system_ != nullptr) {
+                if (insys::Device* mouse = system_->manager().device_by_layout("Mouse")) {
+                    devices.push_back(mouse);
+                }
+            }
+        }
+        if (player < gamepadDevices_.size() && gamepadDevices_[player] != nullptr) {
+            devices.push_back(gamepadDevices_[player]);
+        }
+        return devices;
+    }
+
+    void refreshGamepadDevices() {
+        std::vector<insys::Gamepad*> available;
+        if (system_ != nullptr) {
+            for (insys::Device* device : system_->manager().devices()) {
+                if (device == nullptr) {
+                    continue;
+                }
+                for (const std::string& layout : device->layoutLineage) {
+                    if (layout == "Gamepad") {
+                        available.push_back(static_cast<insys::Gamepad*>(device));
+                        break;
+                    }
+                }
+            }
+        }
+
+        gamepadDevices_.resize(playerCount_, nullptr);
+        rawGamepads_.resize(playerCount_);
+        injectedGamepads_.resize(playerCount_);
+        injectedGamepadDirty_.resize(playerCount_, 0);
+        for (insys::Gamepad*& assigned : gamepadDevices_) {
+            if (assigned != nullptr &&
+                std::find(available.begin(), available.end(), assigned) == available.end()) {
+                assigned = nullptr;
+            }
+        }
+        for (insys::Gamepad* candidate : available) {
+            if (std::find(gamepadDevices_.begin(), gamepadDevices_.end(), candidate) !=
+                gamepadDevices_.end()) {
+                continue;
+            }
+            const auto slot = std::find(gamepadDevices_.begin(), gamepadDevices_.end(), nullptr);
+            if (slot == gamepadDevices_.end()) {
+                break;
+            }
+            *slot = candidate;
+        }
+    }
+
+    void applyDeviceFilters() {
+        if (actions_ == nullptr) {
             return;
         }
+        actions_->devices = devicesForPlayer(0);
+        if (actions_->state() != nullptr) {
+            (void)actions_->re_resolve();
+        }
+        for (std::uint32_t player = 1; player < playerCount_ && player <= extraPlayers_.size();
+             ++player) {
+            ExtraPlayer& extra = extraPlayers_[player - 1];
+            if (extra.actions == nullptr) {
+                continue;
+            }
+            extra.actions->devices = devicesForPlayer(player);
+            if (extra.actions->state() != nullptr) {
+                (void)extra.actions->re_resolve();
+            }
+        }
+    }
+
+    void configureActionAsset(insys::ActionAsset& asset, std::uint32_t player,
+                              std::string_view defaultActionMap) {
+        asset.devices = devicesForPlayer(player);
+        asset.enable(system_->manager());
+        std::string& currentMap = lookupFor(player).currentActionMap;
+        currentMap.clear();
+        insys::ActionMap* defaultMap =
+            defaultActionMap.empty() ? nullptr : asset.find_map(defaultActionMap);
+        if (defaultMap != nullptr) {
+            for (insys::ActionMap& map : asset.maps) {
+                map.disable();
+            }
+            defaultMap->enable(system_->manager());
+            currentMap = defaultMap->name;
+        } else {
+            if (insys::ActionMap* uiMap = asset.find_map("UI")) {
+                uiMap->disable();
+            }
+            for (const insys::ActionMap& map : asset.maps) {
+                if (map.enabled()) {
+                    currentMap = map.name;
+                    break;
+                }
+            }
+        }
+    }
+
+    void rebuildActionLookup(insys::ActionAsset& asset, PlayerLookup& lookup,
+                             std::uint32_t player) {
+        lookup.actionByHandle.clear();
+        lookup.actionByName.clear();
+        lookup.actionPointerBound.clear();
+        lookup.actionUiMap.clear();
+        lookup.injectionOverlay.clear();
 
         int maxActionIndex = -1;
         std::size_t actionCount = 0;
-        for (const insys::ActionMap& map : actions_->maps) {
+        for (const insys::ActionMap& map : asset.maps) {
             for (const insys::ActionDef& action : map.actions) {
                 maxActionIndex = std::max(maxActionIndex, action.actionIndex);
                 ++actionCount;
@@ -681,12 +998,13 @@ struct InputService::Impl {
         }
 
         const std::size_t handleCount = static_cast<std::size_t>(maxActionIndex) + 1;
-        actionByHandle_.assign(handleCount, nullptr);
-        actionPointerBound_.assign(handleCount, 0);
-        actionUiMap_.assign(handleCount, 0);
-        actionByName_.reserve(actionCount * 2);
+        lookup.actionByHandle.assign(handleCount, nullptr);
+        lookup.actionPointerBound.assign(handleCount, 0);
+        lookup.actionUiMap.assign(handleCount, 0);
+        lookup.injectionOverlay.assign(handleCount, {});
+        lookup.actionByName.reserve(actionCount * 2);
 
-        for (insys::ActionMap& map : actions_->maps) {
+        for (insys::ActionMap& map : asset.maps) {
             const bool uiMap = equalsIgnoreCase(map.name, "UI");
             for (insys::ActionDef& action : map.actions) {
                 if (action.actionIndex < 0 ||
@@ -695,47 +1013,48 @@ struct InputService::Impl {
                 }
                 const std::size_t index = static_cast<std::size_t>(action.actionIndex);
                 InputActionHandle handle;
-                handle.value = static_cast<std::uint32_t>(index) + 1;
-                actionByHandle_[index] = &action;
-                actionUiMap_[index] = uiMap ? 1 : 0;
-                actionByName_.emplace(action.name, handle);
+                handle.value = ((player + 1u) << 24u) | (static_cast<std::uint32_t>(index) + 1u);
+                lookup.actionByHandle[index] = &action;
+                lookup.actionUiMap[index] = uiMap ? 1 : 0;
+                lookup.actionByName.emplace(action.name, handle);
                 if (action.id.valid()) {
-                    actionByName_.emplace(action.id.to_string(), handle);
+                    lookup.actionByName.emplace(action.id.to_string(), handle);
                 }
                 for (const insys::Binding& binding : map.bindings) {
                     if (!equalsIgnoreCase(binding.action, action.name)) {
                         continue;
                     }
                     if (isPointerPath(binding.effective_path())) {
-                        actionPointerBound_[index] = 1;
+                        lookup.actionPointerBound[index] = 1;
                         break;
                     }
                 }
             }
         }
     }
-
-    bool shouldSuppressActionEvent(const insys::ActionDef& action) const {
+    bool shouldSuppressActionEvent(const insys::ActionDef& action, std::uint32_t player) const {
         if (!uiKeyboardCapture_ && !uiTextCapture_ && !uiPointerCapture_) {
             return false;
         }
-        if (action.actionIndex < 0) {
+        if (action.actionIndex < 0 || player >= playerCount_) {
             return uiKeyboardCapture_ || uiTextCapture_;
         }
+        const PlayerLookup& lookup = lookupFor(player);
         const std::size_t index = static_cast<std::size_t>(action.actionIndex);
-        if (index >= actionUiMap_.size()) {
+        if (index >= lookup.actionUiMap.size()) {
             return uiKeyboardCapture_ || uiTextCapture_;
         }
-        if (actionUiMap_[index] != 0) {
+        if (lookup.actionUiMap[index] != 0) {
             return false;
         }
         return uiKeyboardCapture_ || uiTextCapture_ ||
-               (uiPointerCapture_ && actionPointerBound_[index] != 0);
+               (uiPointerCapture_ && lookup.actionPointerBound[index] != 0);
     }
 
-    void enqueueActionEvent(InputActionEventType type, const insys::CallbackContext& context) {
+    void enqueueActionEvent(InputActionEventType type, const insys::CallbackContext& context,
+                            std::uint32_t player) {
         if (!initialized_ || context.action == nullptr ||
-            shouldSuppressActionEvent(*context.action)) {
+            shouldSuppressActionEvent(*context.action, player)) {
             return;
         }
         if (eventCount_ >= kMaxInputActionEvents) {
@@ -749,7 +1068,7 @@ struct InputService::Impl {
         InputActionEvent& event = eventStorage_[eventCount_++];
         event.type = type;
         event.action.assign(context.action->name);
-        event.player = 0;
+        event.player = player;
         event.value = 0.0f;
         event.axis = {};
         event.frame = frame_;
@@ -776,22 +1095,19 @@ struct InputService::Impl {
         }
     }
 
-    void connectActionEvents() {
-        if (!actions_) {
-            return;
-        }
+    void connectActionEvents(insys::ActionAsset& asset, std::uint32_t player) {
         std::size_t maxActionNameLength = 0;
-        for (insys::ActionMap& map : actions_->maps) {
+        for (insys::ActionMap& map : asset.maps) {
             for (insys::ActionDef& action : map.actions) {
                 maxActionNameLength = std::max(maxActionNameLength, action.name.size());
-                action.started = [this](const insys::CallbackContext& context) {
-                    enqueueActionEvent(InputActionEventType::Started, context);
+                action.started = [this, player](const insys::CallbackContext& context) {
+                    enqueueActionEvent(InputActionEventType::Started, context, player);
                 };
-                action.performed = [this](const insys::CallbackContext& context) {
-                    enqueueActionEvent(InputActionEventType::Performed, context);
+                action.performed = [this, player](const insys::CallbackContext& context) {
+                    enqueueActionEvent(InputActionEventType::Performed, context, player);
                 };
-                action.canceled = [this](const insys::CallbackContext& context) {
-                    enqueueActionEvent(InputActionEventType::Canceled, context);
+                action.canceled = [this, player](const insys::CallbackContext& context) {
+                    enqueueActionEvent(InputActionEventType::Canceled, context, player);
                 };
             }
         }
@@ -801,36 +1117,167 @@ struct InputService::Impl {
     }
 
     bool supportsPlayer(std::uint32_t player) const {
-        if (player == 0) {
-            return true;
-        }
-        if (!multiplayerWarned_) {
-            HBN_LOG_WARN("input") << "only player 0 is enabled; player " << player
-                                  << " is unavailable";
-            multiplayerWarned_ = true;
-        }
-        return false;
+        return initialized_ && player < playerCount_;
     }
 
+    std::uint32_t localPlayerCount() const { return initialized_ ? playerCount_ : 0; }
+
+    void handleDeviceChange(insys::Device* device, insys::DeviceChange change) {
+        if (!initialized_) {
+            return;
+        }
+        if ((change == insys::DeviceChange::Removed ||
+             change == insys::DeviceChange::Disconnected) &&
+            device == keyboard_) {
+            keyboard_ = nullptr;
+            injectedDirty_ = false;
+        }
+        deviceStateDirty_ = true;
+    }
+
+    void resetTransientState() {
+        rawMouse_ = {};
+        for (InputGamepadState& gamepad : rawGamepads_) {
+            gamepad = {};
+        }
+        keyboardAvailable_ = false;
+        keyDown_.fill(0);
+        keyPressed_.fill(0);
+        keyReleased_.fill(0);
+        keyBits_.fill(0);
+        pendingText_.clear();
+        injectedDirty_ = false;
+        injectedMouse_ = {};
+        injectedMouseDirty_ = false;
+        for (InputGamepadState& gamepad : injectedGamepads_) {
+            gamepad = {};
+        }
+        std::fill(injectedGamepadDirty_.begin(), injectedGamepadDirty_.end(), 0);
+        if (system_ != nullptr) {
+            keyboard_ =
+                static_cast<insys::Keyboard*>(system_->manager().device_by_layout("Keyboard"));
+            refreshGamepadDevices();
+            applyDeviceFilters();
+        } else {
+            keyboard_ = nullptr;
+        }
+    }
+    bool setActionMapEnabled(std::string_view mapName, bool enabled, std::uint32_t player) {
+        insys::ActionAsset* asset = assetFor(player);
+        if (!initialized_ || asset == nullptr || mapName.empty() || !supportsPlayer(player)) {
+            return false;
+        }
+        insys::ActionMap* map = asset->find_map(mapName);
+        if (map == nullptr) {
+            return false;
+        }
+        PlayerLookup& lookup = lookupFor(player);
+        if (enabled) {
+            map->enable(system_->manager());
+            if (lookup.currentActionMap.empty()) {
+                lookup.currentActionMap = map->name;
+            }
+        } else {
+            map->disable();
+            if (equalsIgnoreCase(lookup.currentActionMap, map->name)) {
+                lookup.currentActionMap.clear();
+                for (const insys::ActionMap& candidate : asset->maps) {
+                    if (candidate.enabled()) {
+                        lookup.currentActionMap = candidate.name;
+                        break;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    bool switchActionMap(std::string_view mapName, std::uint32_t player) {
+        insys::ActionAsset* asset = assetFor(player);
+        if (!initialized_ || asset == nullptr || mapName.empty() || !supportsPlayer(player)) {
+            return false;
+        }
+        insys::ActionMap* target = asset->find_map(mapName);
+        if (target == nullptr) {
+            return false;
+        }
+        for (insys::ActionMap& map : asset->maps) {
+            map.disable();
+        }
+        target->enable(system_->manager());
+        lookupFor(player).currentActionMap = target->name;
+        return true;
+    }
+
+    std::string currentActionMap(std::uint32_t player) const {
+        const insys::ActionAsset* asset = assetFor(player);
+        if (!initialized_ || asset == nullptr || !supportsPlayer(player)) {
+            return {};
+        }
+        const PlayerLookup& lookup = lookupFor(player);
+        if (!lookup.currentActionMap.empty()) {
+            for (const insys::ActionMap& map : asset->maps) {
+                if (map.enabled() && equalsIgnoreCase(map.name, lookup.currentActionMap)) {
+                    return map.name;
+                }
+            }
+        }
+        for (const insys::ActionMap& map : asset->maps) {
+            if (map.enabled()) {
+                return map.name;
+            }
+        }
+        return {};
+    }
+
+    bool setControlScheme(std::string_view schemeName, std::uint32_t player) {
+        insys::ActionAsset* asset = assetFor(player);
+        if (!initialized_ || asset == nullptr || schemeName.empty() || !supportsPlayer(player)) {
+            return false;
+        }
+        const insys::ControlScheme* scheme = nullptr;
+        for (const insys::ControlScheme& candidate : asset->controlSchemes) {
+            if (equalsIgnoreCase(candidate.name, schemeName) ||
+                candidate.id.to_string() == schemeName) {
+                scheme = &candidate;
+                break;
+            }
+        }
+        if (scheme == nullptr) {
+            return false;
+        }
+        if (scheme->bindingGroup.empty()) {
+            asset->bindingMask.reset();
+        } else {
+            insys::Binding mask;
+            mask.groups = scheme->bindingGroup;
+            asset->bindingMask = std::move(mask);
+        }
+        return asset->state() == nullptr || asset->re_resolve();
+    }
     InputActionHandle findAction(std::string_view actionName, std::uint32_t player) const {
         if (!initialized_ || actionName.empty() || !supportsPlayer(player)) {
             return {};
         }
-        const auto found = actionByName_.find(actionName);
-        return found != actionByName_.end() ? found->second : InputActionHandle{};
+        const auto found = lookupFor(player).actionByName.find(actionName);
+        return found != lookupFor(player).actionByName.end() ? found->second : InputActionHandle{};
     }
 
-    InputActionState queryAction(const insys::ActionDef* action) const {
+    InputActionState queryAction(const insys::ActionDef* action, std::uint32_t player) const {
         InputActionState result;
-        if (!initialized_ || action == nullptr || action->state == nullptr) {
+        const insys::ActionAsset* asset = assetFor(player);
+        if (!initialized_ || action == nullptr || action->state == nullptr || asset == nullptr) {
             return result;
         }
         if (action->mapIndex >= 0) {
             const std::size_t mapIndex = static_cast<std::size_t>(action->mapIndex);
-            if (!actions_ || mapIndex >= actions_->maps.size() ||
-                !actions_->maps[mapIndex].enabled()) {
+            if (mapIndex >= asset->maps.size() || !asset->maps[mapIndex].enabled()) {
                 return result;
             }
+        }
+        if (!focused()) {
+            result.available = true;
+            return result;
         }
 
         const insys::ActionState& state = *action->state;
@@ -868,10 +1315,20 @@ struct InputService::Impl {
         }
 
         if (action->actionIndex >= 0) {
+            const PlayerLookup& lookup = lookupFor(player);
             const std::size_t index = static_cast<std::size_t>(action->actionIndex);
-            if (index < actionPointerBound_.size()) {
-                const bool gameplayAction = actionUiMap_[index] == 0;
-                const bool pointerBlocked = uiPointerCapture_ && actionPointerBound_[index] != 0;
+            if (index < lookup.injectionOverlay.size() && lookup.injectionOverlay[index].active) {
+                const InjectionOverlay& overlay = lookup.injectionOverlay[index];
+                result.pressed = overlay.pressed;
+                result.held = overlay.held;
+                result.released = overlay.released;
+                result.value = overlay.outputValue;
+                result.axis = overlay.outputAxis;
+            }
+            if (index < lookup.actionPointerBound.size()) {
+                const bool gameplayAction = lookup.actionUiMap[index] == 0;
+                const bool pointerBlocked =
+                    uiPointerCapture_ && lookup.actionPointerBound[index] != 0;
                 const bool keyboardBlocked = uiKeyboardCapture_ || uiTextCapture_;
                 if (gameplayAction && (pointerBlocked || keyboardBlocked)) {
                     result.pressed = false;
@@ -889,11 +1346,17 @@ struct InputService::Impl {
         if (!initialized_ || handle.value == 0) {
             return {};
         }
-        const std::size_t index = static_cast<std::size_t>(handle.value - 1);
-        if (index >= actionByHandle_.size()) {
+        const std::uint32_t player = (handle.value >> 24u) - 1u;
+        const std::uint32_t local = handle.value & 0x00FFFFFFu;
+        if (local == 0 || !supportsPlayer(player)) {
             return {};
         }
-        return queryAction(actionByHandle_[index]);
+        const PlayerLookup& lookup = lookupFor(player);
+        const std::size_t index = static_cast<std::size_t>(local - 1u);
+        if (index >= lookup.actionByHandle.size()) {
+            return {};
+        }
+        return queryAction(lookup.actionByHandle[index], player);
     }
 
     std::vector<InputActionInfo> actions() const {
@@ -946,10 +1409,321 @@ struct InputService::Impl {
         return result;
     }
 
-    void captureRawState() {
-        InputMouseState mouseState;
-        InputGamepadState gamepadState;
+    void queueInjection(const InputInjection& injection) { queuedInjections_.push_back(injection); }
 
+    void queueInjection(std::span<const InputInjection> injections) {
+        queuedInjections_.insert(queuedInjections_.end(), injections.begin(), injections.end());
+    }
+
+    bool startInputTrace(std::string* error) {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        if (!initialized_ || system_ == nullptr) {
+            *error = "input service is not initialized";
+            return false;
+        }
+        if (!trace_) {
+            trace_ = std::make_unique<insys::EventTrace>();
+        }
+        trace_->disable();
+        trace_->clear();
+        trace_->attach(system_->manager());
+        trace_->enable();
+        if (!trace_->enabled()) {
+            *error =
+                trace_->last_error().empty() ? "input trace could not start" : trace_->last_error();
+            return false;
+        }
+        return true;
+    }
+
+    void stopInputTrace() {
+        if (trace_) {
+            trace_->disable();
+        }
+    }
+
+    bool saveInputTrace(std::string_view path, std::string* error) const {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        if (!trace_) {
+            *error = "input trace is not available";
+            return false;
+        }
+        if (!trace_->save(std::filesystem::path(path))) {
+            *error = trace_->last_error();
+            return false;
+        }
+        return true;
+    }
+
+    bool loadInputTrace(std::string_view path, std::string* error) {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        if (!initialized_ || system_ == nullptr) {
+            *error = "input service is not initialized";
+            return false;
+        }
+        if (!trace_) {
+            trace_ = std::make_unique<insys::EventTrace>();
+        }
+        trace_->attach(system_->manager());
+        if (!trace_->load(std::filesystem::path(path))) {
+            *error = trace_->last_error();
+            return false;
+        }
+        return true;
+    }
+
+    bool replayInputTrace(double speed, std::string* error) {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        if (!initialized_ || system_ == nullptr || !trace_) {
+            *error = "input trace is not loaded";
+            return false;
+        }
+        trace_->attach(system_->manager());
+        trace_->replay(system_->manager(), speed);
+        if (!trace_->last_error().empty()) {
+            *error = trace_->last_error();
+            return false;
+        }
+        return true;
+    }
+
+    InputTraceInfo inputTraceInfo() const {
+        InputTraceInfo info;
+        if (trace_) {
+            info.recording = trace_->enabled();
+            info.events = trace_->event_count();
+            info.bytes = trace_->total_bytes();
+            info.droppedEvents = trace_->dropped_event_count();
+            info.error = trace_->last_error();
+        }
+        return info;
+    }
+
+    void applyInjections() {
+        for (const InputInjection& injection : queuedInjections_) {
+            if (injection.action.empty() || !supportsPlayer(injection.player)) {
+                continue;
+            }
+            if (!injection.hasButton && !injection.hasValue && !injection.hasAxis) {
+                continue;
+            }
+            PlayerLookup& lookup = lookupFor(injection.player);
+            const auto found = lookup.actionByName.find(injection.action);
+            if (found == lookup.actionByName.end()) {
+                if (injectionWarnedUnknown_.insert(injection.action).second) {
+                    HBN_LOG_WARN("input")
+                        << "injection for unknown action '" << injection.action << "'";
+                }
+                continue;
+            }
+            const std::uint32_t local = found->second.value & 0x00FFFFFFu;
+            if (local == 0) {
+                continue;
+            }
+            const std::size_t index = static_cast<std::size_t>(local - 1u);
+            if (index >= lookup.injectionOverlay.size()) {
+                continue;
+            }
+
+            InjectionOverlay& overlay = lookup.injectionOverlay[index];
+            overlay.active = true;
+            if (injection.hasButton) {
+                overlay.hasButton = true;
+                overlay.button = injection.button;
+            }
+            if (injection.hasValue) {
+                overlay.hasValue = true;
+                overlay.value = injection.value;
+            }
+            if (injection.hasAxis) {
+                overlay.hasAxis = true;
+                overlay.axis = injection.axis;
+            }
+        }
+
+        for (std::uint32_t player = 0; player < playerCount_; ++player) {
+            PlayerLookup& lookup = lookupFor(player);
+            for (std::size_t index = 0; index < lookup.injectionOverlay.size(); ++index) {
+                InjectionOverlay& overlay = lookup.injectionOverlay[index];
+                if (!overlay.active) {
+                    continue;
+                }
+                const insys::ActionDef* action =
+                    index < lookup.actionByHandle.size() ? lookup.actionByHandle[index] : nullptr;
+                if (action == nullptr) {
+                    continue;
+                }
+
+                bool targetHeld = overlay.previousHeld;
+                if (overlay.hasButton) {
+                    targetHeld = overlay.button;
+                } else if (overlay.hasValue) {
+                    targetHeld = overlay.value != 0.0f;
+                } else if (overlay.hasAxis) {
+                    targetHeld = overlay.axis.x != 0.0f || overlay.axis.y != 0.0f;
+                }
+
+                overlay.pressed = targetHeld && !overlay.previousHeld;
+                overlay.released = !targetHeld && overlay.previousHeld;
+                overlay.held = targetHeld;
+                overlay.previousHeld = targetHeld;
+
+                if (action->type == insys::ActionType::Button) {
+                    overlay.outputAxis = {};
+                    if (overlay.hasButton) {
+                        overlay.outputValue = overlay.button ? 1.0f : 0.0f;
+                    } else if (overlay.hasValue) {
+                        overlay.outputValue = overlay.value;
+                    } else {
+                        overlay.outputValue = targetHeld ? 1.0f : 0.0f;
+                    }
+                } else {
+                    if (overlay.hasAxis) {
+                        overlay.outputAxis = overlay.axis;
+                    }
+                    if (overlay.hasValue) {
+                        overlay.outputValue = overlay.value;
+                    } else if (overlay.hasButton) {
+                        overlay.outputValue = overlay.button ? 1.0f : 0.0f;
+                    }
+                }
+            }
+        }
+        queuedInjections_.clear();
+    }
+    void applyInjectedDeviceStates() {
+        if (injectedMouseDirty_) {
+            injectedMouseDirty_ = false;
+            auto* mouse = static_cast<insys::Mouse*>(system_->manager().device_by_layout("Mouse"));
+            if (mouse != nullptr) {
+                insys::MouseState native;
+                native.position = {injectedMouse_.position.x, injectedMouse_.position.y};
+                native.delta = {injectedMouse_.delta.x, injectedMouse_.delta.y};
+                native.scroll = {injectedMouse_.wheelX, injectedMouse_.wheelY};
+                for (std::size_t index = 0; index < kInputMouseButtonCount; ++index) {
+                    if (injectedMouse_.down[index]) {
+                        native.buttons[index / 8] |= static_cast<std::uint8_t>(1u << (index % 8));
+                    }
+                }
+                const auto event = insys::low::make_state_event(
+                    insys::kFormatMouse, &native, static_cast<std::uint32_t>(sizeof(native)),
+                    mouse->deviceId, runtime_.now());
+                system_->manager().queue_event(
+                    reinterpret_cast<const insys::low::Event*>(event.data()));
+            }
+        }
+
+        for (std::uint32_t player = 0; player < playerCount_; ++player) {
+            if (player >= injectedGamepadDirty_.size() || injectedGamepadDirty_[player] == 0) {
+                continue;
+            }
+            injectedGamepadDirty_[player] = 0;
+            if (player >= gamepadDevices_.size() || gamepadDevices_[player] == nullptr) {
+                continue;
+            }
+            insys::Gamepad* pad = gamepadDevices_[player];
+            insys::GamepadState native;
+            for (std::size_t index = 0; index < kInputGamepadButtonCount; ++index) {
+                if (injectedGamepads_[player].down[index]) {
+                    native.buttons |= gamepadButtonBit(static_cast<InputGamepadButton>(index));
+                }
+            }
+            native.leftStick = {
+                injectedGamepads_[player].axes[static_cast<std::size_t>(InputGamepadAxis::LeftX)],
+                injectedGamepads_[player].axes[static_cast<std::size_t>(InputGamepadAxis::LeftY)]};
+            native.rightStick = {
+                injectedGamepads_[player].axes[static_cast<std::size_t>(InputGamepadAxis::RightX)],
+                injectedGamepads_[player].axes[static_cast<std::size_t>(InputGamepadAxis::RightY)]};
+            native.leftTrigger = injectedGamepads_[player]
+                                     .axes[static_cast<std::size_t>(InputGamepadAxis::LeftTrigger)];
+            native.rightTrigger =
+                injectedGamepads_[player]
+                    .axes[static_cast<std::size_t>(InputGamepadAxis::RightTrigger)];
+            const auto event = insys::low::make_state_event(
+                insys::kFormatGamepad, &native, static_cast<std::uint32_t>(sizeof(native)),
+                pad->deviceId, runtime_.now());
+            system_->manager().queue_event(
+                reinterpret_cast<const insys::low::Event*>(event.data()));
+        }
+    }
+    void readGamepadState(insys::Gamepad* pad, InputGamepadState& gamepadState) const {
+        if (pad == nullptr) {
+            return;
+        }
+        const std::uint8_t* current = pad->current_state();
+        if (current == nullptr) {
+            return;
+        }
+        gamepadState.available = true;
+        for (std::size_t index = 0; index < kInputGamepadButtonCount; ++index) {
+            const char* controlName =
+                gamepadButtonControlName(static_cast<InputGamepadButton>(index));
+            if (controlName == nullptr) {
+                continue;
+            }
+            const insys::Control* control = pad->find_control(controlName);
+            if (control != nullptr) {
+                gamepadState.down[index] = control->read_bool(current);
+            }
+        }
+        if (const insys::Control* dpad = pad->dpad(); dpad != nullptr) {
+            const insys::Vector2 value = dpad->read_vector2(current);
+            constexpr float kDpadThreshold = 0.5f;
+            gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadUp)] =
+                value.y > kDpadThreshold;
+            gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadDown)] =
+                value.y < -kDpadThreshold;
+            gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadLeft)] =
+                value.x < -kDpadThreshold;
+            gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadRight)] =
+                value.x > kDpadThreshold;
+        }
+        if (pad->left_stick() != nullptr) {
+            const insys::Vector2 value = pad->left_stick()->read_vector2(current);
+            gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::LeftX)] = value.x;
+            gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::LeftY)] = value.y;
+        }
+        if (pad->right_stick() != nullptr) {
+            const insys::Vector2 value = pad->right_stick()->read_vector2(current);
+            gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::RightX)] = value.x;
+            gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::RightY)] = value.y;
+        }
+        if (pad->left_trigger() != nullptr) {
+            gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::LeftTrigger)] =
+                pad->left_trigger()->read_float(current);
+        }
+        if (pad->right_trigger() != nullptr) {
+            gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::RightTrigger)] =
+                pad->right_trigger()->read_float(current);
+        }
+    }
+
+    void captureRawState() {
+        if (runtime_.focus_state() != insys::FocusState::Normal) {
+            rawMouse_ = {};
+            for (InputGamepadState& gamepad : rawGamepads_) {
+                gamepad = {};
+            }
+            keyboardAvailable_ = false;
+            keyDown_.fill(0);
+            keyPressed_.fill(0);
+            keyReleased_.fill(0);
+            return;
+        }
+
+        InputMouseState mouseState;
         if (system_ != nullptr) {
             if (auto* mouse =
                     static_cast<insys::Mouse*>(system_->manager().device_by_layout("Mouse"));
@@ -983,75 +1757,27 @@ struct InputService::Impl {
                     }
                 }
             }
-
-            if (auto* pad =
-                    static_cast<insys::Gamepad*>(system_->manager().device_by_layout("Gamepad"));
-                pad != nullptr) {
-                const std::uint8_t* current = pad->current_state();
-                if (current != nullptr) {
-                    gamepadState.available = true;
-                    for (std::size_t index = 0; index < kInputGamepadButtonCount; ++index) {
-                        const char* controlName =
-                            gamepadButtonControlName(static_cast<InputGamepadButton>(index));
-                        if (controlName == nullptr) {
-                            continue;
-                        }
-                        const insys::Control* control = pad->find_control(controlName);
-                        if (control != nullptr) {
-                            gamepadState.down[index] = control->read_bool(current);
-                        }
-                    }
-
-                    if (const insys::Control* dpad = pad->dpad(); dpad != nullptr) {
-                        const insys::Vector2 value = dpad->read_vector2(current);
-                        constexpr float kDpadThreshold = 0.5f;
-                        gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadUp)] =
-                            value.y > kDpadThreshold;
-                        gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadDown)] =
-                            value.y < -kDpadThreshold;
-                        gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadLeft)] =
-                            value.x < -kDpadThreshold;
-                        gamepadState.down[static_cast<std::size_t>(InputGamepadButton::DPadRight)] =
-                            value.x > kDpadThreshold;
-                    }
-
-                    if (pad->left_stick() != nullptr) {
-                        const insys::Vector2 value = pad->left_stick()->read_vector2(current);
-                        gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::LeftX)] =
-                            value.x;
-                        gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::LeftY)] =
-                            value.y;
-                    }
-                    if (pad->right_stick() != nullptr) {
-                        const insys::Vector2 value = pad->right_stick()->read_vector2(current);
-                        gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::RightX)] =
-                            value.x;
-                        gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::RightY)] =
-                            value.y;
-                    }
-                    if (pad->left_trigger() != nullptr) {
-                        gamepadState.axes[static_cast<std::size_t>(InputGamepadAxis::LeftTrigger)] =
-                            pad->left_trigger()->read_float(current);
-                    }
-                    if (pad->right_trigger() != nullptr) {
-                        gamepadState
-                            .axes[static_cast<std::size_t>(InputGamepadAxis::RightTrigger)] =
-                            pad->right_trigger()->read_float(current);
-                    }
-                }
-            }
         }
 
         for (std::size_t index = 0; index < kInputMouseButtonCount; ++index) {
             mouseState.pressed[index] = mouseState.down[index] && !rawMouse_.down[index];
             mouseState.released[index] = !mouseState.down[index] && rawMouse_.down[index];
         }
-        for (std::size_t index = 0; index < kInputGamepadButtonCount; ++index) {
-            gamepadState.pressed[index] = gamepadState.down[index] && !rawGamepad_.down[index];
-            gamepadState.released[index] = !gamepadState.down[index] && rawGamepad_.down[index];
-        }
         rawMouse_ = mouseState;
-        rawGamepad_ = gamepadState;
+
+        for (std::uint32_t player = 0; player < playerCount_; ++player) {
+            InputGamepadState gamepadState;
+            insys::Gamepad* pad =
+                player < gamepadDevices_.size() ? gamepadDevices_[player] : nullptr;
+            readGamepadState(pad, gamepadState);
+            for (std::size_t index = 0; index < kInputGamepadButtonCount; ++index) {
+                gamepadState.pressed[index] =
+                    gamepadState.down[index] && !rawGamepads_[player].down[index];
+                gamepadState.released[index] =
+                    !gamepadState.down[index] && rawGamepads_[player].down[index];
+            }
+            rawGamepads_[player] = gamepadState;
+        }
 
         const auto previousKeys = keyDown_;
         keyDown_.fill(0);
@@ -1080,7 +1806,7 @@ struct InputService::Impl {
     }
 
     InputMouseState mouse(std::uint32_t player) const {
-        if (!initialized_ || !supportsPlayer(player)) {
+        if (!initialized_ || !focused() || !supportsPlayer(player) || player != 0) {
             return {};
         }
         return rawMouse_;
@@ -1088,7 +1814,7 @@ struct InputService::Impl {
 
     InputKeyboardState keyboard(std::uint32_t player) const {
         InputKeyboardState result;
-        if (!initialized_ || !supportsPlayer(player)) {
+        if (!initialized_ || !focused() || !supportsPlayer(player) || player != 0) {
             return result;
         }
         result.available = keyboardAvailable_;
@@ -1096,27 +1822,28 @@ struct InputService::Impl {
     }
 
     InputGamepadState gamepad(std::uint32_t player) const {
-        if (!initialized_ || !supportsPlayer(player)) {
+        if (!initialized_ || !focused() || !supportsPlayer(player) ||
+            player >= rawGamepads_.size()) {
             return {};
         }
-        return rawGamepad_;
+        return rawGamepads_[player];
     }
 
     bool keyDown(InputKey key) const {
         const std::size_t index = static_cast<std::size_t>(key);
-        return initialized_ && keyboardAvailable_ && index < keyDown_.size() &&
+        return initialized_ && focused() && keyboardAvailable_ && index < keyDown_.size() &&
                keyDown_[index] != 0;
     }
 
     bool keyPressed(InputKey key) const {
         const std::size_t index = static_cast<std::size_t>(key);
-        return initialized_ && keyboardAvailable_ && index < keyPressed_.size() &&
+        return initialized_ && focused() && keyboardAvailable_ && index < keyPressed_.size() &&
                keyPressed_[index] != 0;
     }
 
     bool keyReleased(InputKey key) const {
         const std::size_t index = static_cast<std::size_t>(key);
-        return initialized_ && keyboardAvailable_ && index < keyReleased_.size() &&
+        return initialized_ && focused() && keyboardAvailable_ && index < keyReleased_.size() &&
                keyReleased_[index] != 0;
     }
 
@@ -1147,12 +1874,15 @@ struct InputService::Impl {
         eventCount_ = 0;
         ++frame_;
         (void)deltaTime;
-        if (injectedDirty_) {
+        if (injectedDirty_ && keyboard_ != nullptr &&
+            runtime_.focus_state() == insys::FocusState::Normal) {
             const auto event = insys::low::make_state_event(
                 insys::kFormatKeyboard, keyBits_.data(),
                 static_cast<std::uint32_t>(keyBits_.size()), keyboard_->deviceId, runtime_.now());
             system_->manager().queue_event(
                 reinterpret_cast<const insys::low::Event*>(event.data()));
+            injectedDirty_ = false;
+        } else if (injectedDirty_) {
             injectedDirty_ = false;
         }
         backend_.poll();
@@ -1161,8 +1891,27 @@ struct InputService::Impl {
             xinputBackend_->poll();
         }
 #endif
+
+        const bool focusedNow = runtime_.focus_state() == insys::FocusState::Normal;
+        if (focusedNow != lastFocused_) {
+            lastFocused_ = focusedNow;
+            resetTransientState();
+        }
+        if (deviceStateDirty_) {
+            deviceStateDirty_ = false;
+            resetTransientState();
+        }
+        if (focusedNow) {
+            applyInjectedDeviceStates();
+        }
+
         system_->update(insys::UpdateType::Dynamic);
+        if (deviceStateDirty_) {
+            deviceStateDirty_ = false;
+            resetTransientState();
+        }
         captureRawState();
+        applyInjections();
         pendingText_.assign(system_->manager().pending_text().begin(),
                             system_->manager().pending_text().end());
         system_->manager().clear_pending_text();
@@ -1207,6 +1956,63 @@ struct InputService::Impl {
         return true;
     }
 
+    bool injectMouseState(const InputMouseState& state) {
+        if (!initialized_ || system_ == nullptr) {
+            return false;
+        }
+        if (system_->manager().device_by_layout("Mouse") == nullptr) {
+            const bool wasDirty = deviceStateDirty_;
+            insys::DeviceDescription description;
+            description.interfaceName = "Mouse";
+            description.deviceClass = "Mouse";
+            description.product = "Injected Mouse";
+            if (system_->manager().create_device("Mouse", description) == nullptr) {
+                return false;
+            }
+            deviceStateDirty_ = wasDirty;
+            applyDeviceFilters();
+        }
+        injectedMouse_ = state;
+        injectedMouse_.available = true;
+        injectedMouseDirty_ = true;
+        return true;
+    }
+
+    bool injectGamepadState(const InputGamepadState& state, std::uint32_t player) {
+        if (!initialized_ || system_ == nullptr || !supportsPlayer(player)) {
+            return false;
+        }
+        if (player >= gamepadDevices_.size() || gamepadDevices_[player] == nullptr) {
+            const bool wasDirty = deviceStateDirty_;
+            insys::DeviceDescription description;
+            description.interfaceName = "Gamepad";
+            description.deviceClass = "Gamepad";
+            description.product = player == 0 ? std::string("Injected Gamepad 0")
+                                              : "Injected Gamepad " + std::to_string(player);
+            insys::Device* created = system_->manager().create_device("Gamepad", description);
+            if (created == nullptr) {
+                return false;
+            }
+            deviceStateDirty_ = wasDirty;
+            refreshGamepadDevices();
+            if (player < gamepadDevices_.size()) {
+                if (gamepadDevices_[player] != created) {
+                    for (insys::Gamepad*& assigned : gamepadDevices_) {
+                        if (assigned == created) {
+                            assigned = nullptr;
+                        }
+                    }
+                    gamepadDevices_[player] = static_cast<insys::Gamepad*>(created);
+                }
+            }
+            applyDeviceFilters();
+        }
+        injectedGamepads_[player] = state;
+        injectedGamepads_[player].available = true;
+        injectedGamepadDirty_[player] = 1;
+        return true;
+    }
+
     InputSnapshot snapshot() const {
         InputSnapshot result;
         result.available = initialized_;
@@ -1215,9 +2021,9 @@ struct InputService::Impl {
             return result;
         }
 
-        const InputActionState move = queryAction(move_);
-        const InputActionState jump = queryAction(jump_);
-        const InputActionState fire = queryAction(fire_);
+        const InputActionState move = queryAction(move_, 0);
+        const InputActionState jump = queryAction(jump_, 0);
+        const InputActionState fire = queryAction(fire_, 0);
         result.move = move.axis;
         result.jumpPressed = jump.pressed;
         result.jumpHeld = jump.held;
@@ -1330,6 +2136,291 @@ struct InputService::Impl {
         uiTextCapture_ = text;
     }
 
+    bool startRebind(const InputRebindRequest& request, std::string* error) {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        if (!initialized_ || actions_ == nullptr || system_ == nullptr) {
+            *error = "input service is not initialized";
+            return false;
+        }
+        if (request.player != 0) {
+            *error = "input rebinding currently supports player 0 only";
+            return false;
+        }
+        if (rebind_ != nullptr && rebind_->running()) {
+            *error = "another input rebind is already running";
+            return false;
+        }
+
+        insys::ActionDef* action = actions_->find_action(request.action);
+        if (action == nullptr) {
+            *error = "input action not found: " + request.action;
+            return false;
+        }
+        const int mapIndex = action->mapIndex;
+        if (mapIndex < 0 || mapIndex >= static_cast<int>(actions_->maps.size())) {
+            *error = "input action map is unavailable";
+            return false;
+        }
+        insys::ActionMap& map = actions_->maps[static_cast<std::size_t>(mapIndex)];
+
+        int localIndex = -1;
+        insys::Binding* binding = nullptr;
+        if (!request.bindingId.empty()) {
+            const insys::Guid id = insys::Guid::parse(request.bindingId);
+            if (!id.valid()) {
+                *error = "invalid binding id: " + request.bindingId;
+                return false;
+            }
+            for (std::size_t index = 0; index < map.bindings.size(); ++index) {
+                if (map.bindings[index].id == id) {
+                    localIndex = static_cast<int>(index);
+                    binding = &map.bindings[index];
+                    break;
+                }
+            }
+        } else if (request.bindingIndex >= 0) {
+            int globalIndex = 0;
+            for (insys::ActionMap& candidateMap : actions_->maps) {
+                for (std::size_t index = 0; index < candidateMap.bindings.size(); ++index) {
+                    if (globalIndex == request.bindingIndex) {
+                        if (candidateMap.name == map.name) {
+                            localIndex = static_cast<int>(index);
+                            binding = &candidateMap.bindings[index];
+                        }
+                        break;
+                    }
+                    ++globalIndex;
+                }
+                if (binding != nullptr || globalIndex > request.bindingIndex) {
+                    break;
+                }
+            }
+        } else {
+            for (std::size_t index = 0; index < map.bindings.size(); ++index) {
+                if (equalsIgnoreCase(map.bindings[index].action, action->name)) {
+                    localIndex = static_cast<int>(index);
+                    binding = &map.bindings[index];
+                    break;
+                }
+            }
+        }
+        if (binding == nullptr || localIndex < 0) {
+            *error = "input binding not found";
+            return false;
+        }
+
+        auto operation = std::make_unique<insys::RebindingOperation>();
+        operation->with_action(*action);
+        operation->with_target_binding(localIndex);
+        if (!request.expectedControlLayout.empty()) {
+            operation->with_expected_control_type(request.expectedControlLayout);
+        }
+        if (request.excludePointer) {
+            operation->with_controls_excluding("<Mouse>/delta");
+        }
+        if (request.timeoutSeconds > 0.0f) {
+            operation->with_timeout(request.timeoutSeconds);
+        }
+        operation->with_generalizing_path(true);
+        operation->start();
+        if (!operation->running()) {
+            *error = "input rebind could not start";
+            return false;
+        }
+
+        rebind_ = std::move(operation);
+        rebindResult_ = {};
+        rebindResult_.status = InputRebindStatus::Waiting;
+        rebindResult_.action = action->name;
+        rebindResult_.bindingId = binding->id.to_string();
+        return true;
+    }
+
+    InputRebindResult pollRebind() {
+        InputRebindResult result = rebindResult_;
+        if (result.status != InputRebindStatus::Waiting) {
+            rebindResult_ = {};
+            return result;
+        }
+        if (rebind_ == nullptr) {
+            result.status = InputRebindStatus::Canceled;
+            rebindResult_ = {};
+            return result;
+        }
+        if (rebind_->matched()) {
+            result.status = InputRebindStatus::Completed;
+            result.path = rebind_->matched_path();
+            if (actions_ != nullptr) {
+                for (const insys::ActionMap& map : actions_->maps) {
+                    for (const insys::Binding& binding : map.bindings) {
+                        if (binding.id.to_string() == result.bindingId) {
+                            continue;
+                        }
+                        if (binding.effective_path() == result.path) {
+                            result.conflicts.push_back(map.name + "/" + binding.action);
+                        }
+                    }
+                }
+            }
+            for (const std::string& conflict : result.conflicts) {
+                HBN_LOG_WARN("input")
+                    << "rebind conflict: " << result.path << " already used by " << conflict;
+            }
+            rebind_.reset();
+            rebindResult_ = {};
+            return result;
+        }
+        if (!rebind_->running()) {
+            result.status = InputRebindStatus::Canceled;
+            rebind_.reset();
+            rebindResult_ = {};
+            return result;
+        }
+        return result;
+    }
+
+    void cancelRebind() {
+        if (rebind_ != nullptr && rebindResult_.status == InputRebindStatus::Waiting) {
+            rebind_->cancel();
+            rebindResult_.status = InputRebindStatus::Canceled;
+        }
+    }
+
+    bool findBindingById(std::string_view bindingId, insys::ActionMap*& map,
+                         insys::Binding*& binding, std::string* error) {
+        if (!actions_) {
+            *error = "input action asset is empty";
+            return false;
+        }
+        const insys::Guid id = insys::Guid::parse(bindingId);
+        if (!id.valid()) {
+            *error = "invalid binding id";
+            return false;
+        }
+        for (insys::ActionMap& candidateMap : actions_->maps) {
+            for (insys::Binding& candidate : candidateMap.bindings) {
+                if (candidate.id == id) {
+                    map = &candidateMap;
+                    binding = &candidate;
+                    return true;
+                }
+            }
+        }
+        *error = "input binding not found";
+        return false;
+    }
+
+    bool resetBinding(std::string_view action, std::string_view bindingId, std::string* error) {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        (void)action;
+        insys::ActionMap* map = nullptr;
+        insys::Binding* binding = nullptr;
+        if (!findBindingById(bindingId, map, binding, error)) {
+            return false;
+        }
+        (void)map;
+        binding->overridePath.clear();
+        binding->overrideProcessors.clear();
+        binding->overrideInteractions.clear();
+        if (actions_->state() != nullptr) {
+            (void)actions_->re_resolve();
+        }
+        return true;
+    }
+
+    bool resetAllBindings(std::string* error) {
+        (void)error;
+        if (!actions_) {
+            return false;
+        }
+        for (insys::ActionMap& map : actions_->maps) {
+            for (insys::Binding& binding : map.bindings) {
+                binding.overridePath.clear();
+                binding.overrideProcessors.clear();
+                binding.overrideInteractions.clear();
+            }
+        }
+        if (actions_->state() != nullptr) {
+            (void)actions_->re_resolve();
+        }
+        return true;
+    }
+
+    bool effectiveOverridesPath(std::filesystem::path& path, std::string* error) const {
+        if (!bindingOverridesPath_.empty()) {
+            path = bindingOverridesPath_;
+            return true;
+        }
+        const hbn::Result<std::string> directory = hbn::platform::userDataDirectory("hobi_new");
+        if (!directory) {
+            *error = "cannot resolve user data directory: " + directory.error();
+            return false;
+        }
+        path = std::filesystem::path(directory.value()) / "input" / "bindings.json";
+        return true;
+    }
+
+    bool saveBindingOverrides(std::string* error) {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        if (!initialized_ || actions_ == nullptr) {
+            *error = "input service is not initialized";
+            return false;
+        }
+        std::filesystem::path path;
+        if (!effectiveOverridesPath(path, error)) {
+            return false;
+        }
+        try {
+            const std::string json = insys::save_binding_overrides(*actions_);
+            return writeTextAtomically(path, json, error);
+        } catch (const std::exception& exception) {
+            *error = exception.what();
+            return false;
+        }
+    }
+
+    bool loadBindingOverrides(std::string* error) {
+        std::string ignoredError;
+        if (error == nullptr) {
+            error = &ignoredError;
+        }
+        if (!initialized_ || actions_ == nullptr) {
+            *error = "input service is not initialized";
+            return false;
+        }
+        std::filesystem::path path;
+        if (!effectiveOverridesPath(path, error)) {
+            return false;
+        }
+        std::ifstream stream(path, std::ios::binary);
+        if (!stream) {
+            *error = "cannot open binding overrides: " + path.string();
+            return false;
+        }
+        std::ostringstream buffer;
+        buffer << stream.rdbuf();
+        try {
+            std::vector<std::string> warnings;
+            insys::load_binding_overrides(*actions_, buffer.str(), &warnings);
+            for (const std::string& warning : warnings) {
+                HBN_LOG_WARN("input") << warning;
+            }
+            return true;
+        } catch (const std::exception& exception) {
+            *error = exception.what();
+            return false;
+        }
+    }
+
     insys::backend::Runtime runtime_;
     insys::Settings settings_;
     std::unique_ptr<insys::System> system_;
@@ -1338,17 +2429,24 @@ struct InputService::Impl {
     std::unique_ptr<insys::backend::XInputBackend> xinputBackend_;
 #endif
     std::unique_ptr<insys::ActionAsset> actions_;
-    std::vector<insys::ActionDef*> actionByHandle_;
-    std::unordered_map<std::string, InputActionHandle, ActionNameHash, ActionNameEqual>
-        actionByName_;
-    std::vector<std::uint8_t> actionPointerBound_;
-    std::vector<std::uint8_t> actionUiMap_;
+    std::unique_ptr<insys::RebindingOperation> rebind_;
+    InputRebindResult rebindResult_;
+    std::string bindingOverridesPath_;
+    PlayerLookup primary_;
+    std::vector<ExtraPlayer> extraPlayers_;
+    std::vector<insys::Gamepad*> gamepadDevices_;
+    std::vector<InputGamepadState> rawGamepads_;
+    std::vector<InputGamepadState> injectedGamepads_;
+    std::vector<std::uint8_t> injectedGamepadDirty_;
+    std::uint32_t playerCount_ = 0;
+    std::unique_ptr<insys::EventTrace> trace_;
+    std::vector<InputInjection> queuedInjections_;
+    std::unordered_set<std::string> injectionWarnedUnknown_;
     insys::ActionDef* move_ = nullptr;
     insys::ActionDef* jump_ = nullptr;
     insys::ActionDef* fire_ = nullptr;
     insys::Keyboard* keyboard_ = nullptr;
     InputMouseState rawMouse_;
-    InputGamepadState rawGamepad_;
     std::array<InputActionEvent, kMaxInputActionEvents> eventStorage_{};
     std::size_t eventCount_ = 0;
     bool eventOverflowWarned_ = false;
@@ -1359,11 +2457,15 @@ struct InputService::Impl {
     std::array<std::uint8_t, (insys::kKeyCount + 7) / 8> keyBits_{};
     std::vector<char32_t> pendingText_;
     bool injectedDirty_ = false;
+    InputMouseState injectedMouse_{};
+    bool injectedMouseDirty_ = false;
     bool initialized_ = false;
+    int deviceChangeListenerId_ = 0;
+    bool deviceStateDirty_ = false;
+    bool lastFocused_ = false;
     bool uiPointerCapture_ = false;
     bool uiKeyboardCapture_ = false;
     bool uiTextCapture_ = false;
-    mutable bool multiplayerWarned_ = false;
     std::uint64_t frame_ = 0;
 };
 
@@ -1386,6 +2488,40 @@ struct InputService::Impl {
         (void)down;
         return false;
     }
+    bool injectMouseState(const InputMouseState& state) {
+        (void)state;
+        return false;
+    }
+    bool injectGamepadState(const InputGamepadState& state, std::uint32_t player) {
+        (void)state;
+        (void)player;
+        return false;
+    }
+    bool startRebind(const InputRebindRequest& request, std::string* error) {
+        (void)request;
+        (void)error;
+        return false;
+    }
+    InputRebindResult pollRebind() { return {}; }
+    void cancelRebind() {}
+    bool resetBinding(std::string_view action, std::string_view bindingId, std::string* error) {
+        (void)action;
+        (void)bindingId;
+        (void)error;
+        return false;
+    }
+    bool resetAllBindings(std::string* error) {
+        (void)error;
+        return false;
+    }
+    bool saveBindingOverrides(std::string* error) {
+        (void)error;
+        return false;
+    }
+    bool loadBindingOverrides(std::string* error) {
+        (void)error;
+        return false;
+    }
     InputSnapshot snapshot() const { return InputSnapshot{}; }
     InputUiFrame uiFrame() { return InputUiFrame{}; }
     InputActionHandle findAction(std::string_view actionName, std::uint32_t player) const {
@@ -1402,6 +2538,57 @@ struct InputService::Impl {
         (void)actionName;
         return {};
     }
+    bool setActionMapEnabled(std::string_view mapName, bool enabled, std::uint32_t player) {
+        (void)mapName;
+        (void)enabled;
+        (void)player;
+        return false;
+    }
+    bool switchActionMap(std::string_view mapName, std::uint32_t player) {
+        (void)mapName;
+        (void)player;
+        return false;
+    }
+    std::string currentActionMap(std::uint32_t player) const {
+        (void)player;
+        return {};
+    }
+    bool setControlScheme(std::string_view schemeName, std::uint32_t player) {
+        (void)schemeName;
+        (void)player;
+        return false;
+    }
+    void queueInjection(const InputInjection& injection) { (void)injection; }
+    void queueInjection(std::span<const InputInjection> injections) { (void)injections; }
+    bool startInputTrace(std::string* error) {
+        if (error != nullptr) {
+            *error = "insys input backend is unavailable";
+        }
+        return false;
+    }
+    void stopInputTrace() {}
+    bool saveInputTrace(std::string_view path, std::string* error) const {
+        (void)path;
+        if (error != nullptr) {
+            *error = "input trace is not available";
+        }
+        return false;
+    }
+    bool loadInputTrace(std::string_view path, std::string* error) {
+        (void)path;
+        if (error != nullptr) {
+            *error = "insys input backend is unavailable";
+        }
+        return false;
+    }
+    bool replayInputTrace(double speed, std::string* error) {
+        (void)speed;
+        if (error != nullptr) {
+            *error = "input trace is not loaded";
+        }
+        return false;
+    }
+    InputTraceInfo inputTraceInfo() const { return {}; }
     InputMouseState mouse(std::uint32_t player) const {
         (void)player;
         return {};
@@ -1444,6 +2631,8 @@ struct InputService::Impl {
         (void)text;
     }
 
+    std::uint32_t localPlayerCount() const { return 0; }
+
     bool initialized_ = false;
     bool uiPointerCapture_ = false;
     bool uiKeyboardCapture_ = false;
@@ -1471,6 +2660,14 @@ InputSnapshot InputService::snapshot() const { return impl_->snapshot(); }
 InputUiFrame InputService::uiFrame() { return impl_->uiFrame(); }
 
 bool InputService::injectKey(char key, bool down) { return impl_->injectKey(key, down); }
+
+bool InputService::injectMouseState(const InputMouseState& state) {
+    return impl_->injectMouseState(state);
+}
+
+bool InputService::injectGamepadState(const InputGamepadState& state, std::uint32_t player) {
+    return impl_->injectGamepadState(state, player);
+}
 
 void InputService::setUiCapture(bool pointer, bool keyboard, bool text) {
     impl_->setUiCapture(pointer, keyboard, text);
@@ -1554,77 +2751,71 @@ std::span<const InputActionEvent> InputService::events() const { return impl_->e
 
 bool InputService::setActionMapEnabled(std::string_view mapName, bool enabled,
                                        std::uint32_t player) {
-    (void)mapName;
-    (void)enabled;
-    (void)player;
-    return false;
+    return impl_->setActionMapEnabled(mapName, enabled, player);
 }
 
 bool InputService::switchActionMap(std::string_view mapName, std::uint32_t player) {
-    (void)mapName;
-    (void)player;
-    return false;
+    return impl_->switchActionMap(mapName, player);
 }
 
 std::string InputService::currentActionMap(std::uint32_t player) const {
-    (void)player;
-    return {};
+    return impl_->currentActionMap(player);
 }
 
 bool InputService::setControlScheme(std::string_view schemeName, std::uint32_t player) {
-    (void)schemeName;
-    (void)player;
-    return false;
+    return impl_->setControlScheme(schemeName, player);
 }
 
-std::uint32_t InputService::localPlayerCount() const { return impl_->initialized_ ? 1u : 0u; }
+std::uint32_t InputService::localPlayerCount() const { return impl_->localPlayerCount(); }
 
 bool InputService::startRebind(const InputRebindRequest& request, std::string* error) {
-    (void)request;
-    if (error != nullptr) {
-        *error = "input rebinding is not implemented yet";
-    }
-    return false;
+    return impl_->startRebind(request, error);
 }
 
-InputRebindResult InputService::pollRebind() { return {}; }
+InputRebindResult InputService::pollRebind() { return impl_->pollRebind(); }
 
-void InputService::cancelRebind() {}
+void InputService::cancelRebind() { impl_->cancelRebind(); }
 
 bool InputService::resetBinding(std::string_view action, std::string_view bindingId,
                                 std::string* error) {
-    (void)action;
-    (void)bindingId;
-    if (error != nullptr) {
-        *error = "input rebinding is not implemented yet";
-    }
-    return false;
+    return impl_->resetBinding(action, bindingId, error);
 }
 
-bool InputService::resetAllBindings(std::string* error) {
-    if (error != nullptr) {
-        *error = "input rebinding is not implemented yet";
-    }
-    return false;
-}
+bool InputService::resetAllBindings(std::string* error) { return impl_->resetAllBindings(error); }
 
 bool InputService::saveBindingOverrides(std::string* error) {
-    if (error != nullptr) {
-        *error = "input binding overrides are not implemented yet";
-    }
-    return false;
+    return impl_->saveBindingOverrides(error);
 }
 
 bool InputService::loadBindingOverrides(std::string* error) {
-    if (error != nullptr) {
-        *error = "input binding overrides are not implemented yet";
-    }
-    return false;
+    return impl_->loadBindingOverrides(error);
 }
 
-void InputService::queueInjection(const InputInjection& injection) { (void)injection; }
+void InputService::queueInjection(const InputInjection& injection) {
+    impl_->queueInjection(injection);
+}
 
-void InputService::queueInjection(std::span<const InputInjection> injections) { (void)injections; }
+void InputService::queueInjection(std::span<const InputInjection> injections) {
+    impl_->queueInjection(injections);
+}
+
+bool InputService::startInputTrace(std::string* error) { return impl_->startInputTrace(error); }
+
+void InputService::stopInputTrace() { impl_->stopInputTrace(); }
+
+bool InputService::saveInputTrace(std::string_view path, std::string* error) const {
+    return impl_->saveInputTrace(path, error);
+}
+
+bool InputService::loadInputTrace(std::string_view path, std::string* error) {
+    return impl_->loadInputTrace(path, error);
+}
+
+bool InputService::replayInputTrace(double speed, std::string* error) {
+    return impl_->replayInputTrace(speed, error);
+}
+
+InputTraceInfo InputService::inputTraceInfo() const { return impl_->inputTraceInfo(); }
 
 bool InputService::focused() const { return impl_->focused(); }
 

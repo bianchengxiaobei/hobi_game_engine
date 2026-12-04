@@ -1,6 +1,7 @@
 #include <hbn/editor/editor_sprite_editor.hpp>
 
 #include <hbn/scene/sprite_alpha_contour.hpp>
+#include <hbn/scene/sprite_collision.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -760,6 +761,53 @@ bool EditorSpriteEditor::setSelectedPhysicsShape(std::vector<Vec2> points, std::
     return true;
 }
 
+bool EditorSpriteEditor::setSelectedPhysicsShapes(std::vector<std::vector<Vec2>> shapes,
+                                                  std::string* error) {
+    if (!open_) {
+        return fail("sprite editor is not open", error);
+    }
+    if (selected() == nullptr) {
+        return fail("select a sprite first", error);
+    }
+    const Snapshot before = snapshot();
+    if (!document_.setPhysicsShapes(selectedId_, std::move(shapes), error)) {
+        return false;
+    }
+    record(before);
+    error_.clear();
+    return true;
+}
+
+bool EditorSpriteEditor::simplifySelectedPhysicsShape(const float tolerance,
+                                                     const std::size_t maxPoints,
+                                                     std::string* error) {
+    if (!open_) {
+        return fail("sprite editor is not open", error);
+    }
+    const SpriteSheetEntry* entry = selected();
+    if (entry == nullptr) {
+        return fail("select a sprite first", error);
+    }
+    if (entry->physicsShapes.empty() && entry->physicsShape.empty()) {
+        return fail("sprite has no physics shape to simplify", error);
+    }
+    std::vector<std::vector<Vec2>> shapes =
+        entry->physicsShapes.empty() ? std::vector<std::vector<Vec2>>{entry->physicsShape}
+                                     : entry->physicsShapes;
+    for (std::vector<Vec2>& shape : shapes) {
+        std::vector<Vec2> simplified;
+        if (!hbn::scene::simplifySpritePhysicsShape(shape, tolerance, maxPoints, simplified,
+                                                    error)) {
+            return false;
+        }
+        shape = std::move(simplified);
+    }
+    if (entry->physicsShapes.empty()) {
+        return setSelectedPhysicsShape(std::move(shapes.front()), error);
+    }
+    return setSelectedPhysicsShapes(std::move(shapes), error);
+}
+
 bool EditorSpriteEditor::generateSelectedOutlineFromAlpha(
     const std::uint8_t alphaThreshold, const float tolerance, const std::size_t maxPoints,
     std::string* error, const std::size_t componentIndex) {
@@ -812,6 +860,49 @@ bool EditorSpriteEditor::generateSelectedPhysicsShapeFromAlpha(
         return false;
     }
     return setSelectedPhysicsShape(std::move(points), error);
+}
+
+bool EditorSpriteEditor::generateSelectedPhysicsShapesFromAlpha(
+    const std::uint8_t alphaThreshold, const float tolerance, const std::size_t maxPoints,
+    std::string* error) {
+    if (!open_) {
+        return fail("sprite editor is not open", error);
+    }
+    const SpriteSheetEntry* entry = selected();
+    if (entry == nullptr) {
+        return fail("select a sprite first", error);
+    }
+    if (texturePixels_.empty() || document_.textureWidth == 0U || document_.textureHeight == 0U) {
+        return fail("load the sprite texture before generating a physics shape", error);
+    }
+    hbn::scene::SpriteAlphaContourOptions options;
+    options.alphaThreshold = alphaThreshold;
+    options.simplificationTolerance = tolerance;
+    options.maxPoints = maxPoints;
+    options.componentIndex = 0;
+    hbn::scene::SpriteAlphaContourInfo info;
+    std::vector<std::vector<Vec2>> shapes;
+    std::vector<Vec2> points;
+    if (!hbn::scene::extractSpriteAlphaContour(texturePixels_, document_.textureWidth,
+                                               document_.textureHeight, entry->rect, options,
+                                               points, &info, error)) {
+        return false;
+    }
+    shapes.push_back(std::move(points));
+    if (info.componentCount > hbn::scene::kMaxSpritePhysicsShapes) {
+        return fail("sprite has too many alpha components for physics shapes", error);
+    }
+    for (std::size_t component = 1U; component < info.componentCount; ++component) {
+        options.componentIndex = component;
+        points.clear();
+        if (!hbn::scene::extractSpriteAlphaContour(texturePixels_, document_.textureWidth,
+                                                   document_.textureHeight, entry->rect, options,
+                                                   points, nullptr, error)) {
+            return false;
+        }
+        shapes.push_back(std::move(points));
+    }
+    return setSelectedPhysicsShapes(std::move(shapes), error);
 }
 
 bool EditorSpriteEditor::addSelectedOutlinePoint(const Vec2 point, std::string* error) {
@@ -893,7 +984,7 @@ bool EditorSpriteEditor::clearSelectedOutline(std::string* error) {
 }
 
 bool EditorSpriteEditor::clearSelectedPhysicsShape(std::string* error) {
-    return setSelectedPhysicsShape({}, error);
+    return setSelectedPhysicsShapes({}, error);
 }
 
 bool EditorSpriteEditor::renameSelected(std::string name, std::string* error) {

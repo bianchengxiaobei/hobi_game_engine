@@ -23,4 +23,9 @@ bool collectNavCollisionGeometry(World& world, const NavCollisionGeometryOptions
                                  std::vector<float>& vertices, std::vector<std::int32_t>& indices,
                                  std::string* error = nullptr);
 
+// Clips a triangle soup to the inclusive AABB, replacing vertices/indices.
+// Returns false for malformed triangles, non-finite data, or min > max.
+bool clipNavGeometryToBounds(std::vector<float>& vertices, std::vector<std::int32_t>& indices,
+                             const Vec3& min, const Vec3& max, std::string* error = nullptr);
+
 } // namespace hbn::nav

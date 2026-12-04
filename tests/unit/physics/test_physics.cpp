@@ -1213,6 +1213,8 @@ TEST_CASE("physics sprite physics shape bakes an aligned planar mesh collider") 
     invalid.physicsShape = {{0.0F, 0.0F}, {1.0F, 1.0F}};
     CHECK_FALSE(hbn::scene::buildSpriteCollisionMesh(invalid, renderer, 7, collision, &error));
     CHECK(error.find("three") != std::string::npos);
+    REQUIRE_MESSAGE(hbn::scene::buildSpriteCollisionMesh(view, renderer, 7, collision, &error),
+                    error);
 
     hbn::World world;
     const hbn::PersistentId sprite =
@@ -1349,4 +1351,225 @@ TEST_CASE("physics reports sensor contacts") {
     }
     CHECK(foundSensorContact);
     physics.shutdown();
+}
+
+TEST_CASE("physics creates simulates and destroys a soft body") {
+    hbn::physics::SoftBodyConfig softBody;
+    const int resolution = 3;
+    softBody.vertices.reserve(static_cast<std::size_t>(resolution * resolution));
+    for (int z = 0; z < resolution; ++z) {
+        for (int x = 0; x < resolution; ++x) {
+            softBody.vertices.push_back(
+                {static_cast<float>(x) * 0.5F, 2.0F, static_cast<float>(z) * 0.5F});
+        }
+    }
+    for (int z = 0; z + 1 < resolution; ++z) {
+        for (int x = 0; x + 1 < resolution; ++x) {
+            const std::uint32_t a = static_cast<std::uint32_t>(z * resolution + x);
+            const std::uint32_t b = a + 1U;
+            const std::uint32_t c = a + static_cast<std::uint32_t>(resolution);
+            const std::uint32_t d = c + 1U;
+            softBody.indices.insert(softBody.indices.end(), {a, b, c, b, d, c});
+        }
+    }
+    softBody.pinnedVertices = {0};
+    softBody.iterations = 5;
+
+    hbn::World world;
+    hbn::physics::PhysicsWorld physics;
+    hbn::physics::PhysicsConfig config;
+    config.workerThreads = 1;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize(config, &error), error);
+
+    const hbn::PersistentId target(12000);
+    REQUIRE_MESSAGE(physics.createSoftBody(target, softBody, &error), error);
+    CHECK(physics.hasSoftBody(target));
+    CHECK(physics.stats().softBodies == 1);
+    CHECK(physics.stats().softBodyVertices == 9);
+    CHECK(physics.stats().softBodyFaces == 8);
+    CHECK_FALSE(physics.createSoftBody(target, softBody, &error));
+    CHECK(error.find("already exists") != std::string::npos);
+
+    std::vector<hbn::Vec3> initial;
+    REQUIRE(physics.softBodyVertices(target, initial));
+    REQUIRE(initial.size() == softBody.vertices.size());
+    const hbn::Vec3 initialCenter = initial[4];
+    for (int frame = 0; frame < 90; ++frame) {
+        REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    }
+
+    std::vector<hbn::Vec3> positions;
+    REQUIRE(physics.softBodyVertices(target, positions));
+    REQUIRE(positions.size() == softBody.vertices.size());
+    CHECK(positions[4].y < initialCenter.y - 0.05F);
+    for (const std::uint32_t index : softBody.pinnedVertices) {
+        CHECK(positions[index].y > 1.8F);
+    }
+
+    std::vector<hbn::Vec3> normals;
+    REQUIRE(physics.softBodyNormals(target, normals));
+    REQUIRE(normals.size() == softBody.vertices.size());
+    for (const hbn::Vec3& normal : normals) {
+        const float length = std::sqrt(normal.x * normal.x + normal.y * normal.y +
+                                       normal.z * normal.z);
+        CHECK(length > 0.9F);
+    }
+
+    CHECK(physics.destroySoftBody(target));
+    CHECK_FALSE(physics.hasSoftBody(target));
+    CHECK(physics.stats().softBodies == 0);
+    CHECK_FALSE(physics.softBodyVertices(target, positions));
+    CHECK_FALSE(physics.destroySoftBody(target));
+    physics.shutdown();
+}
+
+TEST_CASE("soft bodies share cached settings by key") {
+    hbn::physics::SoftBodyConfig softBody;
+    softBody.vertices = {{0.0F, 0.0F, 0.0F}, {0.5F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.5F},
+                         {0.5F, 0.0F, 0.5F}};
+    softBody.indices = {0, 1, 2, 1, 3, 2};
+    softBody.settingsKey = hbn::physics::SoftBodySettingsKey{0x1234U, 0x5678U};
+
+    hbn::physics::PhysicsWorld physics;
+    hbn::physics::PhysicsConfig config;
+    config.workerThreads = 1;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize(config, &error), error);
+
+    const hbn::PersistentId first(12500);
+    const hbn::PersistentId second(12501);
+    REQUIRE_MESSAGE(physics.createSoftBody(first, softBody, &error), error);
+    REQUIRE_MESSAGE(physics.createSoftBody(second, softBody, &error), error);
+
+    hbn::physics::PhysicsStats stats = physics.stats();
+    CHECK(stats.softBodies == 2);
+    CHECK(stats.softBodySharedSettings == 1);
+    CHECK(stats.softBodySettingsHits == 1);
+
+    CHECK(physics.destroySoftBody(first));
+    CHECK(physics.destroySoftBody(second));
+    CHECK(physics.stats().softBodies == 0);
+    CHECK(physics.stats().softBodySharedSettings == 1);
+
+    REQUIRE_MESSAGE(physics.createSoftBody(first, softBody, &error), error);
+    stats = physics.stats();
+    CHECK(stats.softBodySharedSettings == 1);
+    CHECK(stats.softBodySettingsHits == 2);
+    CHECK(physics.destroySoftBody(first));
+
+    hbn::physics::SoftBodyConfig other = softBody;
+    other.settingsKey = hbn::physics::SoftBodySettingsKey{0x1234U, 0x9abcU};
+    REQUIRE_MESSAGE(physics.createSoftBody(first, other, &error), error);
+    stats = physics.stats();
+    CHECK(stats.softBodySharedSettings == 2);
+    CHECK(stats.softBodySettingsHits == 2);
+    physics.shutdown();
+}
+
+TEST_CASE("physics applies soft body skin joint matrices") {
+    hbn::physics::SoftBodyConfig softBody;
+    softBody.vertices = {{0.0F, 0.0F, 0.0F}, {0.5F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.5F},
+                         {0.5F, 0.0F, 0.5F}};
+    softBody.indices = {0, 1, 2, 1, 3, 2};
+    hbn::physics::SoftBodySkinBinding skin;
+    skin.vertex = 0;
+    skin.count = 1;
+    skin.maxDistance = 0.0F;
+    skin.weights[0].bone = "Hips";
+    skin.weights[0].weight = 1.0F;
+    skin.weights[0].joint = 0;
+    softBody.skinned.push_back(skin);
+
+    hbn::physics::PhysicsWorld physics;
+    hbn::physics::PhysicsConfig config;
+    config.workerThreads = 1;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize(config, &error), error);
+    const hbn::PersistentId target(12600);
+    REQUIRE_MESSAGE(physics.createSoftBody(target, softBody, &error), error);
+
+    hbn::Mat4 joint = hbn::Mat4::identity();
+    joint.values[12] = 1.0F;
+    const hbn::Mat4 joints[] = {joint};
+    REQUIRE(physics.updateSoftBodySkin(target, joints, true));
+
+    std::vector<hbn::Vec3> positions;
+    REQUIRE(physics.softBodyVertices(target, positions));
+    CHECK(positions[0].x > 0.5F);
+    physics.shutdown();
+}
+
+TEST_CASE("physics rejects invalid soft body configurations") {
+    hbn::World world;
+    hbn::physics::PhysicsWorld physics;
+    hbn::physics::PhysicsConfig config;
+    config.workerThreads = 1;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize(config, &error), error);
+
+    hbn::physics::SoftBodyConfig empty;
+    CHECK_FALSE(physics.createSoftBody(hbn::PersistentId(13000), empty, &error));
+    CHECK(error.find("vertices") != std::string::npos);
+
+    hbn::physics::SoftBodyConfig outOfRange;
+    outOfRange.vertices = {{0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F}};
+    outOfRange.indices = {0, 1, 3};
+    CHECK_FALSE(physics.createSoftBody(hbn::PersistentId(13001), outOfRange, &error));
+    CHECK(error.find("range") != std::string::npos);
+
+    hbn::physics::SoftBodyConfig degenerate;
+    degenerate.vertices = {{0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}, {2.0F, 0.0F, 0.0F}};
+    degenerate.indices = {0, 1, 2};
+    CHECK_FALSE(physics.createSoftBody(hbn::PersistentId(13002), degenerate, &error));
+    CHECK(error.find("degenerate") != std::string::npos);
+
+    hbn::physics::SoftBodyConfig nonManifold;
+    nonManifold.vertices = {{0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F},
+                            {0.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}};
+    nonManifold.indices = {0, 1, 2, 0, 1, 3, 0, 1, 4};
+    CHECK_FALSE(physics.createSoftBody(hbn::PersistentId(13003), nonManifold, &error));
+    CHECK(error.find("non-manifold") != std::string::npos);
+
+    hbn::physics::SoftBodyConfig badPinned;
+    badPinned.vertices = {{0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F}};
+    badPinned.indices = {0, 1, 2};
+    badPinned.pinnedVertices = {3};
+    CHECK_FALSE(physics.createSoftBody(hbn::PersistentId(13004), badPinned, &error));
+    CHECK(error.find("pinned") != std::string::npos);
+
+    hbn::physics::SoftBodyConfig badSkin = badPinned;
+    badSkin.pinnedVertices.clear();
+    badSkin.skinned.push_back(hbn::physics::SoftBodySkinBinding{0, {}, 5});
+    CHECK_FALSE(physics.createSoftBody(hbn::PersistentId(13005), badSkin, &error));
+    CHECK(error.find("skin binding") != std::string::npos);
+    physics.shutdown();
+}
+
+TEST_CASE("physics consumes a queued rigid body impulse on the first step") {
+    hbn::World world;
+    const hbn::PersistentId bodyId =
+        createTransformBody(world, true, {0.0F, 0.0F, 0.0F}, {1.0F, 1.0F, 1.0F});
+    world.flushStructural();
+    const entt::entity entity = world.lookup(bodyId);
+    REQUIRE(world.registry().valid(entity));
+
+    hbn::RigidBodyImpulse impulse;
+    impulse.value = {0.0F, 10.0F, 0.0F};
+    world.registry().emplace<hbn::RigidBodyImpulse>(entity, impulse);
+
+    hbn::physics::PhysicsWorld physics;
+    hbn::physics::PhysicsConfig config;
+    config.gravity = {0.0F, 0.0F, 0.0F};
+    config.workerThreads = 1;
+    std::string error;
+    REQUIRE_MESSAGE(physics.initialize(config, &error), error);
+    REQUIRE_MESSAGE(physics.step(world, 1.0F / 60.0F, &error), error);
+    CHECK(physics.linearVelocity(bodyId).y == doctest::Approx(10.0F).epsilon(0.01));
+
+    const auto* applied = world.registry().try_get<hbn::RigidBodyImpulse>(entity);
+    REQUIRE(applied != nullptr);
+    CHECK(applied->applied);
+    world.flushStructural();
+    CHECK(world.registry().try_get<hbn::RigidBodyImpulse>(entity) == nullptr);
 }

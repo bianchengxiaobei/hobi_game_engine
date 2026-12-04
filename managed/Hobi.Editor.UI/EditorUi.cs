@@ -388,6 +388,7 @@ public sealed class EditorContext
     public string RigidBody2DLinearDamping { get; set; } = string.Empty;
     public string RigidBody2DAngularDamping { get; set; } = string.Empty;
     public bool RigidBody2DFixedRotation { get; set; }
+    public bool RigidBody2DContinuous { get; set; }
     public bool RigidBody2DEnabled { get; set; }
     public bool HasCollider2D { get; set; }
     public string Collider2DShape { get; set; } = string.Empty;
@@ -3302,6 +3303,13 @@ public static class EditorUi
                         Id = "csharp-rb2-fixed-rotation",
                         Label = "Fixed rotation",
                         Checked = context.RigidBody2DFixedRotation,
+                    },
+                    new UiRow
+                    {
+                        Kind = "checkbox",
+                        Id = "csharp-rb2-continuous",
+                        Label = "Continuous",
+                        Checked = context.RigidBody2DContinuous,
                     },
                     new UiRow
                     {

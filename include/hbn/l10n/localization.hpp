@@ -51,6 +51,9 @@ struct LocaleManifest {
 /// Parsers leave out unchanged on failure and clear error on success.
 bool parseCatalog(std::string_view json, Catalog& out, std::string* error = nullptr);
 bool parseLocaleManifest(std::string_view json, LocaleManifest& out, std::string* error = nullptr);
+/// Reads locale.default from a packaged package.json.
+bool parsePackageDefaultLocale(std::string_view json, std::string& out,
+                               std::string* error = nullptr);
 bool parseTranslationTable(std::string_view locale, std::string_view json, TranslationTable& out,
                            std::string* error = nullptr);
 

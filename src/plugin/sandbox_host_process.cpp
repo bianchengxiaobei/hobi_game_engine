@@ -13,6 +13,7 @@
 #include <hbn/plugin/sandbox_path.hpp>
 #include <hbn/plugin/sandbox_snapshot.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -229,12 +230,22 @@ struct SnapshotMapping {
 };
 
 HostContext* g_logContext = nullptr;
+constexpr std::size_t kSandboxHostMaxComponentTypes = 4096;
+constexpr std::size_t kSandboxHostMaxSystems = 1024;
 
 std::uint64_t registerComponentType(void* host, const HbnComponentDesc* desc) {
-    if (host == nullptr || desc == nullptr || desc->type_id == 0 || desc->size == 0) {
+    if (host == nullptr || desc == nullptr || desc->struct_size < sizeof(HbnComponentDesc) ||
+        desc->type_id == 0 || desc->size == 0 ||
+        desc->size > hbn::plugin::sandbox::kSandboxComponentSnapshotMaxBytes ||
+        desc->alignment == 0 || (desc->alignment & (desc->alignment - 1)) != 0 ||
+        desc->alignment > desc->size) {
         return 0;
     }
     auto* context = static_cast<HostContext*>(host);
+    if (!context->componentSizes.contains(desc->type_id) &&
+        context->componentSizes.size() >= kSandboxHostMaxComponentTypes) {
+        return 0;
+    }
     context->componentSizes[desc->type_id] = desc->size;
     return desc->type_id;
 }
@@ -308,10 +319,15 @@ void removeComponent(void* host, HbnEntity entity, std::uint64_t typeId) {
 }
 
 void registerSystem(void* host, const HbnSystemDesc* desc) {
-    if (host == nullptr || desc == nullptr || desc->update == nullptr) {
+    if (host == nullptr || desc == nullptr || desc->update == nullptr ||
+        desc->struct_size < sizeof(HbnSystemDesc)) {
         return;
     }
-    static_cast<HostContext*>(host)->systems.push_back(*desc);
+    auto* context = static_cast<HostContext*>(host);
+    if (context->systems.size() >= kSandboxHostMaxSystems) {
+        return;
+    }
+    context->systems.push_back(*desc);
 }
 
 void logMessage(std::int32_t level, const char* category, const char* message) {
@@ -368,7 +384,8 @@ void releaseAsset(void* host, HbnAsset asset) {
 }
 
 std::uint64_t registerAssetType(void* host, const HbnAssetTypeDesc* desc) {
-    if (host == nullptr || desc == nullptr || desc->name == nullptr || *desc->name == '\0') {
+    if (host == nullptr || desc == nullptr || desc->struct_size < sizeof(HbnAssetTypeDesc) ||
+        desc->name == nullptr || *desc->name == '\0') {
         return 0;
     }
     const std::string_view name(desc->name);
@@ -397,7 +414,8 @@ std::string wideToUtf8(const wchar_t* text) {
     return output;
 }
 
-bool configureDllSearch(const std::string& pluginPath) {
+bool configureDllSearch(const std::string& pluginPath,
+                        const std::vector<std::string>& allowedPluginRoots) {
     if (SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 |
                                  LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
                                  LOAD_LIBRARY_SEARCH_USER_DIRS) == FALSE) {
@@ -407,7 +425,20 @@ bool configureDllSearch(const std::string& pluginPath) {
     if (absolute.parent_path().empty()) {
         return false;
     }
-    return AddDllDirectory(absolute.parent_path().c_str()) != nullptr;
+    std::vector<std::filesystem::path> directories;
+    directories.push_back(absolute.parent_path());
+    for (const std::string& root : allowedPluginRoots) {
+        const std::filesystem::path directory = hbn::plugin::utf8::fromString(root);
+        if (std::find(directories.begin(), directories.end(), directory) == directories.end()) {
+            directories.push_back(directory);
+        }
+    }
+    for (const std::filesystem::path& directory : directories) {
+        if (AddDllDirectory(directory.c_str()) == nullptr) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::unique_ptr<SnapshotMapping> openSnapshot(const wchar_t* nameVariable,
@@ -505,7 +536,7 @@ int hbn::plugin::sandbox::runSandboxHostProcess(const SandboxHostProcessOptions&
         !hbn::plugin::sandbox::isSandboxPathWithinRoots(path, allowedRoots)) {
         return 17;
     }
-    if (!configureDllSearch(path)) {
+    if (!configureDllSearch(path, allowedRoots)) {
         return 19;
     }
 

@@ -26,6 +26,7 @@
 #include <hbn/terrain/terrain_asset.hpp>
 #include <hbn/terrain/terrain_atlas.hpp>
 #include <hbn/terrain/terrain_chunk.hpp>
+#include <hbn/terrain/terrain_height_sampler.hpp>
 #include <hbn/terrain/terrain_loader.hpp>
 #include <hbn/terrain/terrain_render.hpp>
 #include <hbn/terrain/terrain_render_system.hpp>
@@ -400,6 +401,37 @@ TEST_CASE("terrain service samples height and selects lod") {
     CHECK(hbn::terrain::selectTerrainLod(8.0f, distances, 1, 2.0f) == 0);
     CHECK(hbn::terrain::selectTerrainLod(9.0f, distances, 1, 2.0f) == 1);
     CHECK(hbn::terrain::selectTerrainLod(5.0f, {}, 2) == 0);
+}
+
+TEST_CASE("terrain height sampler crosses configured chunk bounds") {
+    hbn::terrain::TerrainAsset asset;
+    asset.chunkSize = 10.0f;
+    asset.resolution = 2;
+    asset.heightScale = 2.0f;
+
+    hbn::terrain::TerrainHeightfield field;
+    field.resolution = 2;
+    field.heights = {1.0f, 1.0f, 1.0f, 1.0f};
+
+    hbn::terrain::TerrainService first;
+    std::string error;
+    REQUIRE_MESSAGE(first.configure(asset, field, hbn::Vec3{100.0f, 0.0f, 200.0f}, &error), error);
+    hbn::terrain::TerrainService second;
+    asset.heightScale = 3.0f;
+    REQUIRE_MESSAGE(second.configure(asset, field, hbn::Vec3{110.0f, 0.0f, 200.0f}, &error), error);
+
+    hbn::terrain::TerrainHeightSampler sampler;
+    REQUIRE_MESSAGE(sampler.addChunk(std::move(first), &error), error);
+    REQUIRE_MESSAGE(sampler.addChunk(std::move(second), &error), error);
+    CHECK(sampler.chunkCount() == 2);
+    CHECK(sampler.sampleHeightWorld(hbn::Vec3{105.0f, 40.0f, 205.0f}) == doctest::Approx(2.0f));
+    CHECK(sampler.sampleHeightWorld(hbn::Vec3{115.0f, 0.0f, 205.0f}) == doctest::Approx(3.0f));
+    CHECK(sampler.sampleHeightWorld(hbn::Vec3{99.0f, 0.0f, 205.0f}) == doctest::Approx(0.0f));
+    CHECK(sampler.sampleHeightWorld(hbn::Vec3{121.0f, 0.0f, 205.0f}) == doctest::Approx(0.0f));
+
+    hbn::terrain::TerrainService empty;
+    CHECK_FALSE(sampler.addChunk(std::move(empty), &error));
+    CHECK_FALSE(error.empty());
 }
 
 TEST_CASE("terrain loader configures service from descriptor and payloads") {

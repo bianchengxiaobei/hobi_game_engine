@@ -13,6 +13,7 @@ execute_process(
         --grid-tile-width=20
         --grid-tile-height=20
         "--grid-output-dir=${ROOT}/tiles"
+        "--report=${ROOT}/grid_report.json"
     RESULT_VARIABLE bake_result
     OUTPUT_VARIABLE bake_output
     ERROR_VARIABLE bake_error)
@@ -46,6 +47,24 @@ foreach(name IN LISTS expected_tiles)
         message(FATAL_ERROR "split navmesh tile is not v2: ${path}")
     endif()
 endforeach()
+
+set(report_path "${ROOT}/grid_report.json")
+if(NOT EXISTS "${report_path}")
+    message(FATAL_ERROR "navmesh bake report is missing: ${report_path}")
+endif()
+file(READ "${report_path}" report)
+if(NOT report MATCHES "\"split\": true")
+    message(FATAL_ERROR "navmesh bake report did not mark split output: ${report}")
+endif()
+if(NOT report MATCHES "\"tiles\": 4")
+    message(FATAL_ERROR "navmesh bake report did not record 4 tiles: ${report}")
+endif()
+if(NOT report MATCHES "\"source\": \"render\"")
+    message(FATAL_ERROR "navmesh bake report did not record render source: ${report}")
+endif()
+if(NOT report MATCHES "\"sourceHash\": \"[0-9a-f]+\"")
+    message(FATAL_ERROR "navmesh bake report did not record a source hash: ${report}")
+endif()
 
 execute_process(
     COMMAND "${NAV_BAKE}"

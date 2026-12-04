@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "name": "MinimalTimeline",
+  "duration": 4.0,
+  "markerTrack": 6,
+  "bindings": [
+    { "index": 0, "name": "Actor", "kind": "animation" },
+    { "index": 1, "name": "Audio", "kind": "audio" },
+    { "index": 2, "name": "Camera", "kind": "director" }
+  ],
+  "tracks": [
+    {
+      "index": 0,
+      "kind": "animation",
+      "name": "Animation",
+      "binding": 0,
+      "clips": [0],
+      "curves": "",
+      "params": { "applyAvatarMask": false }
+    },
+    {
+      "index": 1,
+      "kind": "audio",
+      "name": "Audio",
+      "binding": 1,
+      "clips": [1],
+      "params": { "volume": 0.8 }
+    },
+    {
+      "index": 2,
+      "kind": "activation",
+      "name": "Activation",
+      "binding": 0,
+      "clips": [2]
+    },
+    {
+      "index": 3,
+      "kind": "control",
+      "name": "Control",
+      "binding": 2,
+      "clips": [3]
+    },
+    {
+      "index": 4,
+      "kind": "custom",
+      "name": "Video",
+      "binding": 0,
+      "clips": [4],
+      "typeId": "HBN.VideoTrack"
+    },
+    {
+      "index": 5,
+      "kind": "custom",
+      "name": "Camera",
+      "binding": 2,
+      "clips": [5],
+      "typeId": "HBN.CameraTrack"
+    },
+    {
+      "index": 6,
+      "kind": "signal",
+      "name": "Signals",
+      "binding": -1,
+      "clips": []
+    }
+  ],
+  "clips": [
+    {
+      "index": 0,
+      "track": 0,
+      "displayName": "Idle",
+      "start": 0.0,
+      "duration": 2.0,
+      "clipIn": 0.0,
+      "timeScale": 1.0,
+      "asset": { "type": "animationClip", "clip": "animation/idle.ab" }
+    },
+    {
+      "index": 1,
+      "track": 1,
+      "displayName": "Music",
+      "start": 0.0,
+      "duration": 4.0,
+      "asset": { "type": "audioClip", "clip": "audio/theme.ogg", "loop": true }
+    },
+    {
+      "index": 2,
+      "track": 2,
+      "displayName": "Show",
+      "start": 0.0,
+      "duration": 4.0,
+      "asset": { "type": "activation" }
+    },
+    {
+      "index": 3,
+      "track": 3,
+      "displayName": "Prefab",
+      "start": 1.0,
+      "duration": 2.0,
+      "asset": { "type": "control", "prefab": "prefabs/prop.hbprefab" }
+    },
+    {
+      "index": 4,
+      "track": 4,
+      "displayName": "VideoClip",
+      "start": 0.5,
+      "duration": 3.0,
+      "asset": { "type": "custom", "typeId": "HBN.VideoTrack", "params": { "clip": "video/intro.webm" } }
+    },
+    {
+      "index": 5,
+      "track": 5,
+      "displayName": "CameraClip",
+      "start": 0.0,
+      "duration": 4.0,
+      "asset": { "type": "custom", "typeId": "HBN.CameraTrack", "params": { "fieldOfView": 0.9 } }
+    }
+  ],
+  "markers": [
+    {
+      "index": 0,
+      "track": 6,
+      "time": 1.0,
+      "type": "signal",
+      "typeId": "HBN.Test.Marker",
+      "flags": 3
+    }
+  ],
+  "editor": {
+    "frameRate": 60,
+    "durationMode": "fixed",
+    "showMarkers": true,
+    "layout": { "trackHeight": 26 }
+  },
+  "x-fixture-note": "unknown fields must survive editor round-trip"
+}

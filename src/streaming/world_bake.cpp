@@ -392,6 +392,9 @@ bool bakeWorldPartition(const World& source, const WorldBakeConfig& config,
         copy(Light{});
         copy(MeshRenderer{});
         copy(SpriteRenderer{});
+        copy(PlanarLight{});
+        copy(PlanarShadowCaster{});
+        copy(PlanarLightSettings{});
         copy(Decal{});
         copy(ReflectionProbe{});
         copy(LocalFogVolume{});

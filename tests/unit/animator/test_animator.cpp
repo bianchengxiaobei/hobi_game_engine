@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <initializer_list>
 #include <span>
@@ -12,6 +13,7 @@
 
 #include <hbn/core/ids.hpp>
 #include <hbn/scene/animator.hpp>
+#include <hbn/scene/animator_controller.hpp>
 #include <hbn/scene/components.hpp>
 #include <hbn/world/persistent_id_index.hpp>
 #include <hbn/world/world.hpp>
@@ -915,6 +917,535 @@ TEST_CASE("animator blends a 1D blend tree with layers") {
     CHECK(animator.stats().layersSampled == 1);
     CHECK(animator.stats().layerBonesBlended == 1);
     CHECK(animator.stats().failed == 0);
+#endif
+}
+
+TEST_CASE("animator evaluates graph layers with independent time weight and masks") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid baseGuid = clipGuid(0x70);
+    const hbn::asset::AssetGuid upperGuid = clipGuid(0x71);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &baseGuid, &upperGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {baseGuid, upperGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+
+            hbn::AnimationStateMachine machine;
+            machine.enabled = true;
+            machine.state = 1;
+            world.registry().emplace<hbn::AnimationStateMachine>(entity, machine);
+
+            hbn::AnimationBlendTree legacyTree;
+            legacyTree.enabled = true;
+            legacyTree.samples = {{0, 0.0f, 0.0f}};
+            world.registry().emplace<hbn::AnimationBlendTree>(entity, std::move(legacyTree));
+
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            hbn::AnimationGraphLayer base;
+            base.name = "Base";
+            hbn::AnimationGraphState baseState;
+            baseState.name = "idle";
+            baseState.clipIndex = 0;
+            baseState.loop = true;
+            base.states.push_back(baseState);
+            graph.layers.push_back(base);
+
+            hbn::AnimationGraphLayer upper;
+            upper.name = "Upper";
+            upper.weight = 0.5F;
+            upper.targetWeight = 0.5F;
+            upper.boneMask = {0.5F};
+            hbn::AnimationGraphState upperState;
+            upperState.name = "wave";
+            upperState.clipIndex = 1;
+            upperState.speed = 2.0F;
+            upperState.loop = true;
+            upper.states.push_back(upperState);
+            graph.layers.push_back(std::move(upper));
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid, const float x) {
+        const std::vector<std::uint8_t> bytes = encodePositionClip(x, 1.0f, true);
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(baseGuid, 10.0F);
+    decode(upperGuid, 20.0F);
+
+    REQUIRE(animator.update(world, 0.0F, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().failed == 0);
+    CHECK(animator.stats().layersSampled == 2);
+    CHECK(animator.stats().layerBonesBlended == 1);
+    const entt::entity entity = world.lookup(entityId);
+    hbn::AnimationGraph& graph = world.registry().get<hbn::AnimationGraph>(entity);
+    hbn::AnimationPlayer& player = world.registry().get<hbn::AnimationPlayer>(entity);
+    CHECK(player.clipIndex == 0);
+    CHECK(player.time == doctest::Approx(0.0F));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(12.5F));
+
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(player.time == doctest::Approx(0.25F));
+    CHECK(graph.layers[0].time == doctest::Approx(0.25F));
+    CHECK(graph.layers[1].time == doctest::Approx(0.5F));
+
+    graph.layers[1].weight = 0.0F;
+    graph.layers[1].targetWeight = 1.0F;
+    graph.layers[1].fadeSpeed = 4.0F;
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(graph.layers[1].weight == doctest::Approx(1.0F));
+    CHECK(animator.stats().layerWeightFades == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(15.0F));
+
+    graph.layers[1].additive = true;
+    REQUIRE(animator.update(world, 0.0F, &error));
+    CHECK(error.empty());
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0F));
+#endif
+}
+
+TEST_CASE("animator evaluates graph parameters any state exit time and phase sync") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid idleGuid = clipGuid(0x72);
+    const hbn::asset::AssetGuid runGuid = clipGuid(0x73);
+    const hbn::asset::AssetGuid jumpGuid = clipGuid(0x74);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &idleGuid, &runGuid, &jumpGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {idleGuid, runGuid, jumpGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            graph.parameters = {
+                hbn::AnimationParameter{"speed", hbn::AnimationParameterType::Float, 0.0F, false},
+                hbn::AnimationParameter{"jump", hbn::AnimationParameterType::Trigger, 0.0F,
+                                        false},
+            };
+            hbn::AnimationGraphLayer layer;
+            layer.name = "Base";
+            hbn::AnimationGraphState idle;
+            idle.name = "idle";
+            idle.clipIndex = 0;
+            hbn::AnimationGraphState run;
+            run.name = "run";
+            run.clipIndex = 1;
+            hbn::AnimationGraphState jump;
+            jump.name = "jump";
+            jump.clipIndex = 2;
+            layer.states = {idle, run, jump};
+            hbn::AnimationGraphTransition toRun;
+            toRun.fromState = 0;
+            toRun.toState = 1;
+            toRun.synchronizePhase = true;
+            toRun.conditions = {
+                hbn::AnimationTransitionCondition{0, hbn::AnimationConditionOp::Greater, 0.5F}};
+            hbn::AnimationGraphTransition toIdle;
+            toIdle.fromState = 1;
+            toIdle.toState = 0;
+            toIdle.conditions = {
+                hbn::AnimationTransitionCondition{0, hbn::AnimationConditionOp::Less, 0.5F}};
+            hbn::AnimationGraphTransition toJump;
+            toJump.fromState = -1;
+            toJump.toState = 2;
+            toJump.synchronizePhase = true;
+            toJump.conditions = {
+                hbn::AnimationTransitionCondition{1, hbn::AnimationConditionOp::Trigger, 0.0F}};
+            hbn::AnimationGraphTransition exitJump;
+            exitJump.fromState = 2;
+            exitJump.toState = 0;
+            exitJump.hasExitTime = true;
+            exitJump.exitTime = 0.75F;
+            layer.transitions = {toRun, toIdle, toJump, exitJump};
+            graph.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid, const float x) {
+        const std::vector<std::uint8_t> bytes = encodePositionClip(x, 1.0f, true);
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(idleGuid, 10.0F);
+    decode(runGuid, 20.0F);
+    decode(jumpGuid, 30.0F);
+
+    REQUIRE(animator.update(world, 0.1F, &error));
+    const entt::entity entity = world.lookup(entityId);
+    hbn::AnimationGraph& graph = world.registry().get<hbn::AnimationGraph>(entity);
+    hbn::AnimationPlayer& player = world.registry().get<hbn::AnimationPlayer>(entity);
+    REQUIRE(graph.parameterValues.size() == 2);
+    CHECK(graph.layers[0].currentState == 0);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(10.0F));
+
+    graph.parameterValues[0] = 1.0F;
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(graph.layers[0].currentState == 1);
+    CHECK(player.clipIndex == 1);
+    CHECK(player.time == doctest::Approx(0.35F));
+    CHECK(graph.layers[0].time == doctest::Approx(0.35F));
+    CHECK(animator.stats().stateTransitions == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0F));
+
+    graph.parameterValues[1] = 1.0F;
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(graph.layers[0].currentState == 2);
+    CHECK(graph.parameterValues[1] == doctest::Approx(0.0F));
+    CHECK(graph.layers[0].time == doctest::Approx(0.6F));
+    CHECK(animator.stats().stateTransitions == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(30.0F));
+
+    REQUIRE(animator.update(world, 0.1F, &error));
+    CHECK(graph.layers[0].currentState == 2);
+    REQUIRE(animator.update(world, 0.1F, &error));
+    CHECK(error.empty());
+    CHECK(graph.layers[0].currentState == 0);
+    CHECK(graph.layers[0].time == doctest::Approx(0.0F));
+    CHECK(animator.stats().stateTransitions == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(10.0F));
+#endif
+}
+
+TEST_CASE("animator evaluates graph state blend trees with parameters") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid baseGuid = clipGuid(0x75);
+    const hbn::asset::AssetGuid slowGuid = clipGuid(0x76);
+    const hbn::asset::AssetGuid fastGuid = clipGuid(0x77);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &baseGuid, &slowGuid, &fastGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {baseGuid, slowGuid, fastGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            graph.parameters = {
+                hbn::AnimationParameter{"speed", hbn::AnimationParameterType::Float, 0.0F, false}};
+            hbn::AnimationGraphLayer base;
+            base.name = "Base";
+            hbn::AnimationGraphState idle;
+            idle.name = "idle";
+            idle.clipIndex = 0;
+            base.states.push_back(idle);
+            graph.layers.push_back(base);
+
+            hbn::AnimationGraphLayer upper;
+            upper.name = "Locomotion";
+            hbn::AnimationGraphState locomotion;
+            locomotion.name = "locomotion";
+            locomotion.useBlendTree = true;
+            locomotion.blendMode = hbn::AnimationBlendMode::Linear1D;
+            locomotion.blendParameterX = 0;
+            locomotion.synchronizePhase = true;
+            locomotion.samples = {{1, 0.0F, 0.0F}, {2, 1.0F, 0.0F}};
+            upper.states.push_back(std::move(locomotion));
+            graph.layers.push_back(std::move(upper));
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid, const float x) {
+        const std::vector<std::uint8_t> bytes = encodePositionClip(x, 1.0f, true);
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(baseGuid, 0.0F);
+    decode(slowGuid, 10.0F);
+    decode(fastGuid, 30.0F);
+
+    const entt::entity entity = world.lookup(entityId);
+    hbn::AnimationGraph& graph = world.registry().get<hbn::AnimationGraph>(entity);
+    graph.parameterValues = {0.5F};
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(graph.layers[1].time == doctest::Approx(0.25F));
+    CHECK(animator.stats().blendTreeSamples == 2);
+    CHECK(animator.stats().layersSampled == 2);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0F));
+
+    graph.parameterValues[0] = 0.25F;
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(15.0F));
+    CHECK(graph.layers[1].time == doctest::Approx(0.5F));
+#endif
+}
+
+TEST_CASE("animator crossfades and interrupts graph transitions") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid idleGuid = clipGuid(0x78);
+    const hbn::asset::AssetGuid runGuid = clipGuid(0x79);
+    const hbn::asset::AssetGuid jumpGuid = clipGuid(0x7a);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &idleGuid, &runGuid, &jumpGuid, joint](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {idleGuid, runGuid, jumpGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            graph.parameters = {
+                hbn::AnimationParameter{"speed", hbn::AnimationParameterType::Float, 0.0F, false}};
+            hbn::AnimationGraphLayer layer;
+            layer.name = "Base";
+            hbn::AnimationGraphState idle;
+            idle.name = "idle";
+            idle.clipIndex = 0;
+            hbn::AnimationGraphState run;
+            run.name = "run";
+            run.clipIndex = 1;
+            hbn::AnimationGraphState jump;
+            jump.name = "jump";
+            jump.clipIndex = 2;
+            layer.states = {idle, run, jump};
+            hbn::AnimationGraphTransition toRun;
+            toRun.fromState = 0;
+            toRun.toState = 1;
+            toRun.fadeDuration = 1.0F;
+            toRun.synchronizePhase = true;
+            toRun.conditions = {
+                hbn::AnimationTransitionCondition{0, hbn::AnimationConditionOp::Greater, 0.5F}};
+            layer.transitions = {toRun};
+            graph.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const auto decode = [&animator, &error](const hbn::asset::AssetGuid& guid, const float x) {
+        const std::vector<std::uint8_t> bytes = encodePositionClip(x, 1.0f, true);
+        const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                              bytes.size());
+        REQUIRE(animator.decodeClip(guid, data, &error));
+    };
+    decode(idleGuid, 0.0F);
+    decode(runGuid, 10.0F);
+    decode(jumpGuid, 20.0F);
+
+    REQUIRE(animator.update(world, 0.0F, &error));
+    const entt::entity entity = world.lookup(entityId);
+    hbn::AnimationGraph& graph = world.registry().get<hbn::AnimationGraph>(entity);
+    graph.parameterValues[0] = 1.0F;
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(2.5F));
+
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(5.0F));
+
+    hbn::AnimationGraphTransition toJump;
+    toJump.fromState = 1;
+    toJump.toState = 2;
+    toJump.fadeDuration = 1.0F;
+    toJump.synchronizePhase = true;
+    toJump.conditions = {
+        hbn::AnimationTransitionCondition{0, hbn::AnimationConditionOp::Greater, 1.5F}};
+    graph.layers[0].transitions.push_back(toJump);
+    graph.parameterValues[0] = 2.0F;
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(error.empty());
+    CHECK(graph.layers[0].currentState == 2);
+    CHECK(animator.stats().transitionsStarted == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(8.75F));
+
+    REQUIRE(animator.update(world, 0.75F, &error));
+    CHECK(animator.stats().transitionsCompleted == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(20.0F));
+#endif
+}
+
+TEST_CASE("animator graph marker transitions report layer events") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid markerGuid = clipGuid(0x7b);
+    const hbn::asset::AssetGuid targetGuid = clipGuid(0x7c);
+    const std::uint64_t marker = hbn::fnv1a64("Hit");
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &markerGuid, &targetGuid, joint, marker](const entt::entity entity) {
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {markerGuid, targetGuid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            hbn::AnimationGraphLayer layer;
+            layer.name = "Base";
+            hbn::AnimationGraphState idle;
+            idle.name = "idle";
+            idle.clipIndex = 0;
+            idle.loop = false;
+            hbn::AnimationGraphState hit;
+            hit.name = "hit";
+            hit.clipIndex = 1;
+            layer.states = {idle, hit};
+            hbn::AnimationGraphTransition transition;
+            transition.fromState = 0;
+            transition.toState = 1;
+            transition.trigger = hbn::AnimationStateTrigger::Marker;
+            transition.marker = marker;
+            layer.transitions = {transition};
+            graph.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    const std::vector<std::uint8_t> markerBytes =
+        encodeMarkerPositionClip(0.0F, 0.5F, marker, 1.0F, false);
+    const std::vector<std::uint8_t> targetBytes = encodePositionClip(10.0F, 1.0F, false);
+    const std::span<const std::byte> markerData(
+        reinterpret_cast<const std::byte*>(markerBytes.data()), markerBytes.size());
+    const std::span<const std::byte> targetData(
+        reinterpret_cast<const std::byte*>(targetBytes.data()), targetBytes.size());
+    REQUIRE(animator.decodeClip(markerGuid, markerData, &error));
+    REQUIRE(animator.decodeClip(targetGuid, targetData, &error));
+
+    AnimationEventRecorder recorder;
+    world.events().sink<hbn::scene::AnimationEvent>().connect<&AnimationEventRecorder::onEvent>(
+        recorder);
+    REQUIRE(animator.update(world, 0.25F, &error));
+    CHECK(animator.stats().eventsFired == 0);
+    REQUIRE(animator.update(world, 0.3F, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().eventsFired == 1);
+    const entt::entity entity = world.lookup(entityId);
+    CHECK(world.registry().get<hbn::AnimationGraph>(entity).layers[0].currentState == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(10.0F));
+    world.endFrame();
+    REQUIRE(recorder.events.size() == 1);
+    CHECK(recorder.events[0].name == marker);
+    CHECK(recorder.events[0].layerIndex == 0);
+#endif
+}
+
+TEST_CASE("animator extracts graph layer zero root motion once") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId joint = createJoint(world, {}, "Root", hbn::Vec3{});
+    const hbn::asset::AssetGuid motionGuid = clipGuid(0x7d);
+    const hbn::PersistentId entityId = world.commands().create(
+        {}, [&world, &motionGuid, joint](const entt::entity entity) {
+            world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            hbn::SkinBinding binding;
+            binding.joints = {joint};
+            binding.inverseBindMatrices = {hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {motionGuid};
+            player.applyRootMotion = true;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            hbn::AnimationGraphLayer layer;
+            hbn::AnimationGraphState state;
+            state.clipIndex = 0;
+            layer.states.push_back(state);
+            graph.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    anim::BoneLocalClip motion;
+    motion.length = 1.0F;
+    motion.looping = true;
+    anim::BoneChannel channel;
+    channel.boneIndex = 0;
+    channel.hasPosition = 1;
+    channel.position[0].keys = {
+        anim::Keyframe{0.0F, 0.0F, 0.0F, 10.0F},
+        anim::Keyframe{1.0F, 10.0F, 10.0F, 0.0F},
+    };
+    motion.channels.push_back(channel);
+    const std::vector<std::uint8_t> bytes = anim::encodeClip(motion);
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(motionGuid, data, &error));
+    REQUIRE(animator.update(world, 0.5F, &error));
+    CHECK(animator.stats().rootMotionApplied == 0);
+    REQUIRE(animator.update(world, 0.5F, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().rootMotionApplied == 1);
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(entityId)).position.x ==
+          doctest::Approx(5.0F));
+    CHECK(world.registry().get<hbn::LocalTransform>(world.lookup(joint)).position.x ==
+          doctest::Approx(0.0F));
 #endif
 }
 
@@ -3008,5 +3539,297 @@ TEST_CASE("animator emits marker events after LOD skipped frames") {
     REQUIRE(recorder.events.size() == 1);
     CHECK(recorder.events.front().entity == world.lookup(owner));
     CHECK(recorder.events.front().name == marker);
+#endif
+}
+
+TEST_CASE("animator controller JSON compiles clips parameters layers and transitions") {
+    const std::string json = R"({
+        "version": 1,
+        "clips": [
+            {"id": "idle", "asset": "guid:00000000000000000000000000000001"},
+            {"id": "run", "asset": "guid:00000000000000000000000000000002"},
+            {"id": "air", "asset": "guid:00000000000000000000000000000003"}
+        ],
+        "parameters": [
+            {"name": "speed", "type": "float", "default": 0.5},
+            {"name": "grounded", "type": "bool", "default": true},
+            {"name": "jump", "type": "trigger"}
+        ],
+        "layers": [
+            {
+                "name": "Base",
+                "states": [
+                    {
+                        "name": "locomotion",
+                        "blendTree": {
+                            "mode": "Linear1D",
+                            "parameterX": "speed",
+                            "synchronizePhase": true,
+                            "samples": [
+                                {"clip": "idle", "x": 0.0},
+                                {"clip": "run", "x": 1.0}
+                            ]
+                        }
+                    },
+                    {"name": "air", "clip": "air"}
+                ],
+                "defaultState": "locomotion",
+                "transitions": [
+                    {
+                        "from": "locomotion",
+                        "to": "air",
+                        "synchronizePhase": true,
+                        "conditions": [{"parameter": "jump", "op": "Trigger"}]
+                    }
+                ]
+            },
+            {
+                "name": "Upper",
+                "weight": 0.5,
+                "boneMask": [1.0, 0.0],
+                "states": [{"name": "wave", "clip": "run"}]
+            }
+        ]
+    })";
+
+    hbn::scene::AnimatorControllerAsset asset;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::scene::parseAnimatorController(json, asset, &error), error);
+    REQUIRE(asset.clips.size() == 3);
+    CHECK(asset.clips[0] ==
+          hbn::asset::AssetGuid{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}});
+    REQUIRE(asset.graph.parameters.size() == 3);
+    CHECK(asset.graph.parameters[0].name == "speed");
+    CHECK(asset.graph.parameters[0].defaultValue == doctest::Approx(0.5F));
+    CHECK(asset.graph.parameters[1].type == hbn::AnimationParameterType::Bool);
+    CHECK(asset.graph.parameters[1].defaultBool);
+    CHECK(asset.graph.parameters[2].type == hbn::AnimationParameterType::Trigger);
+    REQUIRE(asset.graph.layers.size() == 2);
+    REQUIRE(asset.graph.layers[0].states.size() == 2);
+    CHECK(asset.graph.layers[0].name == "Base");
+    CHECK(asset.graph.layers[0].states[0].name == "locomotion");
+    CHECK(asset.graph.layers[0].states[0].useBlendTree);
+    CHECK(asset.graph.layers[0].states[0].blendParameterX == 0);
+    REQUIRE(asset.graph.layers[0].states[0].samples.size() == 2);
+    CHECK(asset.graph.layers[0].states[0].samples[1].clipIndex == 1);
+    CHECK(asset.graph.layers[0].states[1].clipIndex == 2);
+    CHECK(asset.graph.layers[0].defaultState == 0);
+    REQUIRE(asset.graph.layers[0].transitions.size() == 1);
+    CHECK(asset.graph.layers[0].transitions[0].toState == 1);
+    CHECK(asset.graph.layers[0].transitions[0].synchronizePhase);
+    REQUIRE(asset.graph.layers[0].transitions[0].conditions.size() == 1);
+    CHECK(asset.graph.layers[0].transitions[0].conditions[0].parameter == 2);
+    CHECK(asset.graph.layers[0].transitions[0].conditions[0].op ==
+          hbn::AnimationConditionOp::Trigger);
+    CHECK(asset.graph.layers[1].weight == doctest::Approx(0.5F));
+    CHECK(asset.graph.layers[1].boneMask == std::vector<float>{1.0F, 0.0F});
+
+    std::string saved;
+    REQUIRE_MESSAGE(hbn::scene::serializeAnimatorController(asset, saved, &error), error);
+    hbn::scene::AnimatorControllerAsset reparsed;
+    REQUIRE_MESSAGE(hbn::scene::parseAnimatorController(saved, reparsed, &error), error);
+    REQUIRE(reparsed.clips.size() == asset.clips.size());
+    REQUIRE(reparsed.graph.parameters.size() == asset.graph.parameters.size());
+    REQUIRE(reparsed.graph.layers.size() == asset.graph.layers.size());
+    CHECK(reparsed.graph.layers[0].states[0].useBlendTree);
+    REQUIRE(reparsed.graph.layers[0].states[0].samples.size() == 2);
+    CHECK(reparsed.graph.layers[0].states[0].samples[1].clipIndex == 1);
+    REQUIRE(reparsed.graph.layers[0].transitions.size() == 1);
+    CHECK(reparsed.graph.layers[0].transitions[0].conditions[0].parameter == 2);
+    CHECK(reparsed.graph.layers[1].boneMask == std::vector<float>{1.0F, 0.0F});
+
+    const std::string invalid = R"({"version":1,"clips":[],"layers":[]})";
+    CHECK_FALSE(hbn::scene::parseAnimatorController(invalid, asset, &error));
+    CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("animation graph contract has stable defaults") {
+    hbn::AnimationGraph graph;
+    CHECK_FALSE(graph.enabled);
+    CHECK(graph.parameters.empty());
+    CHECK(graph.layers.empty());
+    CHECK(graph.parameterValues.empty());
+    CHECK(graph.parameterFlags.empty());
+
+    hbn::AnimationParameter parameter;
+    CHECK(parameter.name.empty());
+    CHECK(parameter.type == hbn::AnimationParameterType::Float);
+    CHECK(parameter.defaultValue == 0.0f);
+    CHECK_FALSE(parameter.defaultBool);
+
+    hbn::AnimationGraphState state;
+    CHECK(state.name.empty());
+    CHECK(state.clipIndex == -1);
+    CHECK_FALSE(state.useBlendTree);
+    CHECK(state.blendMode == hbn::AnimationBlendMode::Linear1D);
+    CHECK(state.blendParameterX == -1);
+    CHECK(state.blendParameterY == -1);
+    CHECK(state.synchronizePhase);
+    CHECK(state.speed == 1.0f);
+    CHECK(state.loop);
+
+    hbn::AnimationTransitionCondition condition;
+    CHECK(condition.parameter == -1);
+    CHECK(condition.op == hbn::AnimationConditionOp::Greater);
+    CHECK(condition.threshold == 0.0f);
+
+    hbn::AnimationGraphTransition transition;
+    CHECK(transition.fromState == -1);
+    CHECK(transition.toState == 0);
+    CHECK(transition.trigger == hbn::AnimationStateTrigger::End);
+    CHECK_FALSE(transition.hasExitTime);
+    CHECK(transition.exitTime == 1.0f);
+    CHECK_FALSE(transition.synchronizePhase);
+    CHECK(transition.fadeMode == hbn::AnimationFadeMode::FixedDuration);
+    CHECK(transition.conditions.empty());
+
+    hbn::AnimationGraphLayer layer;
+    CHECK(layer.name.empty());
+    CHECK_FALSE(layer.additive);
+    CHECK(layer.weight == 1.0f);
+    CHECK(layer.targetWeight == 1.0f);
+    CHECK(layer.defaultState == 0);
+    CHECK(layer.currentState == 0);
+    CHECK(layer.states.empty());
+    CHECK(layer.transitions.empty());
+
+    hbn::AnimatorController controller;
+    CHECK_FALSE(controller.controller.valid());
+    CHECK(controller.enabled);
+
+    hbn::scene::AnimationEvent event;
+    CHECK(event.layerIndex == 0);
+}
+
+TEST_CASE("animator script parameter API sets graph float bool and triggers") {
+    hbn::World world;
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world](const entt::entity entity) {
+            hbn::AnimationPlayer player;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            graph.parameters = {
+                hbn::AnimationParameter{"speed", hbn::AnimationParameterType::Float, 0.25f,
+                                        false},
+                hbn::AnimationParameter{"grounded", hbn::AnimationParameterType::Bool, 0.0f,
+                                        true},
+                hbn::AnimationParameter{"jump", hbn::AnimationParameterType::Trigger, 0.0f,
+                                        false},
+            };
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.setParameterFloat(world, entityId, "speed", 1.5f, &error));
+    float speed = 0.0f;
+    REQUIRE(animator.tryGetParameterFloat(world, entityId, "speed", speed, &error));
+    CHECK(speed == doctest::Approx(1.5f));
+    REQUIRE(animator.setParameterBool(world, entityId, "grounded", false, &error));
+    bool grounded = true;
+    REQUIRE(animator.tryGetParameterBool(world, entityId, "grounded", grounded, &error));
+    CHECK_FALSE(grounded);
+    REQUIRE(animator.setTrigger(world, entityId, "jump", &error));
+    const entt::entity entity = world.lookup(entityId);
+    const hbn::AnimationGraph& graph =
+        world.registry().get<hbn::AnimationGraph>(entity);
+    REQUIRE(graph.parameterValues.size() == 3);
+    CHECK(graph.parameterValues[2] == 1.0f);
+    REQUIRE(animator.resetTrigger(world, entityId, "jump", &error));
+    CHECK(graph.parameterValues[2] == 0.0f);
+    CHECK_FALSE(animator.setParameterFloat(world, entityId, "missing", 1.0f, &error));
+    CHECK_FALSE(animator.setParameterFloat(world, entityId, "grounded", 1.0f, &error));
+    CHECK(graph.parameterValues[1] == 0.0f);
+}
+
+TEST_CASE("animator script state API reports graph layer state") {
+    hbn::World world;
+    const hbn::PersistentId entityId =
+        world.commands().create({}, [&world](const entt::entity entity) {
+            hbn::AnimationPlayer player;
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationGraph graph;
+            graph.enabled = true;
+            hbn::AnimationGraphLayer layer;
+            layer.name = "Base";
+            layer.currentState = 0;
+            layer.time = 0.5F;
+            layer.weight = 0.75F;
+            layer.targetWeight = 1.0F;
+            hbn::AnimationGraphState state;
+            state.name = "idle";
+            state.clipIndex = 3;
+            state.speed = 1.25F;
+            layer.states.push_back(std::move(state));
+            graph.layers.push_back(std::move(layer));
+            world.registry().emplace<hbn::AnimationGraph>(entity, std::move(graph));
+        });
+    world.commands().flush(world.registry());
+
+    hbn::scene::AnimatorSystem animator;
+    hbn::scene::AnimatorLayerState state;
+    std::string error;
+    REQUIRE(animator.tryGetLayerState(world, entityId, 0, state, &error));
+    CHECK(state.valid);
+    CHECK(state.clipIndex == 3);
+    CHECK(state.time == doctest::Approx(0.5F));
+    CHECK(state.speed == doctest::Approx(1.25F));
+    CHECK(state.weight == doctest::Approx(0.75F));
+    CHECK_FALSE(animator.tryGetLayerState(world, entityId, 1, state, &error));
+}
+
+TEST_CASE("animator samples a humanoid clip through an animation rig avatar") {
+#if !defined(HBN_HAS_ANIM)
+    MESSAGE("AnimancerCpp is unavailable");
+#else
+    hbn::World world;
+    const hbn::PersistentId hips = createJoint(world, {}, "Hips", hbn::Vec3{0.0f, 1.0f, 0.0f});
+    const hbn::PersistentId spine =
+        createJoint(world, hips, "Spine", hbn::Vec3{0.0f, 0.2f, 0.0f});
+
+    const hbn::asset::AssetGuid guid = clipGuid(0x77);
+    const hbn::PersistentId ownerId =
+        world.commands().create({}, [&world, &guid, hips, spine](const entt::entity entity) {
+            hbn::LocalTransform transform;
+            world.registry().emplace<hbn::LocalTransform>(entity, transform);
+            hbn::SkinBinding binding;
+            binding.joints = {hips, spine};
+            binding.inverseBindMatrices = {hbn::Mat4::identity(), hbn::Mat4::identity()};
+            world.registry().emplace<hbn::SkinBinding>(entity, std::move(binding));
+            hbn::AnimationPlayer player;
+            player.clips = {guid};
+            world.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+            hbn::AnimationRig rig;
+            rig.bones = {{hbn::AnimationBoneRole::Hips, "Hips"},
+                         {hbn::AnimationBoneRole::Spine, "Spine"}};
+            world.registry().emplace<hbn::AnimationRig>(entity, std::move(rig));
+        });
+    world.commands().flush(world.registry());
+
+    anim::HumanoidClip clip;
+    clip.length = 1.0f;
+    clip.muscles.resize(95);
+    clip.muscles[0].keys = {
+        anim::Keyframe{0.0f, 0.0f, 0.0f, 0.0f},
+        anim::Keyframe{1.0f, 0.5f, 0.0f, 0.0f},
+    };
+    const std::vector<std::uint8_t> bytes = anim::encodeClip(clip);
+    REQUIRE_FALSE(bytes.empty());
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte*>(bytes.data()),
+                                          bytes.size());
+
+    hbn::scene::AnimatorSystem animator;
+    std::string error;
+    REQUIRE(animator.decodeClip(guid, data, &error));
+    REQUIRE(animator.update(world, 0.5f, &error));
+    CHECK(error.empty());
+    CHECK(animator.stats().failed == 0);
+
+    const hbn::LocalTransform& spineTransform =
+        world.registry().get<hbn::LocalTransform>(world.lookup(spine));
+    CHECK(std::abs(spineTransform.rotation.x) > 0.01f);
+    CHECK(world.registry().valid(world.lookup(ownerId)));
 #endif
 }

@@ -49,6 +49,8 @@ struct PropertyChannel {
     std::uint64_t attribute = 0;
 };
 
+class HumanoidAvatar;
+
 struct RootMotionDelta {
     Vec3 translation{};
     Quat rotation{};
@@ -109,8 +111,14 @@ class AnimationClip {
 
     std::unique_ptr<Sampler> makeSampler(const Skeleton& skeleton,
                                          std::string* error = nullptr) const;
+    // The avatar must outlive the sampler. Humanoid clips require a non-null
+    // avatar; BoneLocal clips ignore it.
+    std::unique_ptr<Sampler> makeSampler(const Skeleton& skeleton, const HumanoidAvatar* avatar,
+                                         std::string* error = nullptr) const;
     bool sample(Sampler& sampler, float time, Pose& pose, std::string* error = nullptr) const;
     bool sample(const Skeleton& skeleton, float time, Pose& pose,
+                std::string* error = nullptr) const;
+    bool sample(const Skeleton& skeleton, const HumanoidAvatar& avatar, float time, Pose& pose,
                 std::string* error = nullptr) const;
     bool sampleProperty(std::size_t index, float time, float& value,
                         std::string* error = nullptr) const;

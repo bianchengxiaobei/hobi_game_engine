@@ -1,0 +1,4 @@
+# Generate more lines from this template for scale tests:
+# python -c "import json; [print(json.dumps({'cmd':'entity.create','args':{'name':f'Scale{i:04d}','position':[i%32,0,i//32]}})) for i in range(1000)]" > plans/scale-1000.jsonl
+# hobi_cli batch plans/scale-1000.jsonl --project . --dry-run --json
+{"cmd":"entity.create","args":{"name":"ScaleTemplate","position":[0,0,0]}}

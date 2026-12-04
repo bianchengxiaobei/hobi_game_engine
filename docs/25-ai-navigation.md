@@ -1,15 +1,17 @@
 # 25 AI 与导航：Recast/Detour、NavAgent、行为树（规划）
 
-> 状态：**实现中（2026-12-02）；AI2/AI4 核心已实现并通过单测，AI5 编辑器已编译通过**。
+> 状态：**实现中（2026-12-04）；AI2/AI4 核心已实现并通过单测，AI5 编辑器库与主程序
+> 已编译，链接/运行仍待并行 VFX 配置解锁**。
 > 本文覆盖 `docs/16-post-beta-backlog.md` 第 11 项，并给出模块边界、数据格式、
 > 阶段拆分、验收与风险。
 > 关联：`docs/00` §3.2、`docs/01` D014/D035、`docs/03` 后置模块、`docs/04`、
 > `docs/06`、`docs/10`、`docs/13`、`docs/17`、`docs/21`、`docs/23`。
 >
-> 结论：截至 2026-12-02，`hbn_nav` 已落地 AI2 核心（单 tile 构建/查询、
+> 结论：截至 2026-12-04，`hbn_nav` 已落地 AI2 核心（单 tile 构建/查询、
 > `NavMeshService`、`NavAgentSystem`）与 `hbn_nav_bake`；`hbn_ai` 已落地
 > BehaviorTree.CPP 运行时、XML/JSON 加载、内置节点与黑板/输出队列。AI2 单测
-> 24/4226、AI4 单测 8/49 通过；编辑器源码在 NAV/AI 开启时编译通过（当前工作区链接受无关的 hbn_vegetation 改动阻塞）。
+> 26/4306、AI4 单测 8/49 通过；标准 `-Mode editor` **166/166**，编辑器 shell smoke
+> 与 10 次 PIE 启停（含 navmesh）已验证。
 > `spikes/ai0` 仍是由 `HBN_BUILD_AI0_SPIKE` 控制的验证探针。
 > 2026-12-01 用户已确认框架选择（D035）：
 > - 导航用 `recastnavigation`（Recast/Detour/DetourCrowd，vcpkg、zlib、PRIVATE）。
@@ -155,15 +157,15 @@
 2. **依赖已进正式模块**：`recastnavigation`/`behaviortree-cpp` 均为 PRIVATE；三平台
    AI CI matrix 已加入，待远端实跑。
 3. **Parcel 与编辑器已接入**：type 25-27、Scene/Prefab/cell 往返、Inspector、
-   资产 GUID/黑板编辑与 AI 页签 Bake/Clear 已落地；损坏 payload 专项用例仍待补。
+   资产 GUID/黑板编辑与 AI 页签 Bake/Clear 已落地；损坏 payload 专项用例已覆盖。
 4. **数据/运行时已落地**：`.hbnnav` v2 多 tile、`.hbnbt` XML/JSON、DetourCrowd、
    路径预算、off-mesh、tile pin/budget、流式 cell 接线与 CharacterController 回退已接。
 5. **编辑器可视化已落地**：navmesh/path、tile bounds/状态、AI 参数与 Bake 结果；
    感知由应用层 raycast + 黑板示例提供，不新增引擎模块。
 6. **C# API 已完成核心**：`NavAgent`/`NavMeshVolume`/`Nav` helper、黑板/状态 host
    bridge 与 ABI v7 已接。
-7. **测试/性能**：`hbn_nav_tests` 24 用例/4226 断言、`hbn_ai_tests` 8 用例/49
-   断言通过；`-Mode ai` 已加入；30 分钟持续 soak/内存增长仍待跑。
+7. **测试/性能**：`hbn_nav_tests` 26 用例/4306 断言、`hbn_ai_tests` 8 用例/49
+   断言通过；`-Mode ai` 已加入；AI lane 200k 帧 soak 内存稳定；realtime game soak 资产场景 1200 帧增长 0 MB。
 8. **打包路径已接**：`.hbnnav`/`.hbnbt` 校验与 raw 打包已完成。
 
 核查方式（2026-12-02）：`src/nav`、`include/hbn/nav`、`src/ai`、
@@ -834,24 +836,28 @@ void registerBehaviorTreeSystems(World& world, BehaviorTreeService& service);
 
 ```text
 hbn_nav_bake --scene=<file.hbns> --mesh-dir=<dir> --output=<file.hbnnav>
-hbn_nav_bake --demo --output=<file.hbnnav>
+hbn_nav_bake --demo --output=<file.hbnnav> --report=<report.json>
 hbn_nav_bake --demo --grid-origin-x=0 --grid-origin-z=0 \
-  --grid-tile-width=20 --grid-tile-height=20 --grid-output-dir=<dir>
+  --grid-tile-width=20 --grid-tile-height=20 --grid-output-dir=<dir> \
+  --report=<report.json>
 ```
 
-- 输入收集（AI2/编辑器）：实例化场景后收集静态 `MeshRenderer`，从 `--mesh-dir` 的
-  `<guid>.prca`/`meshes/<guid>.prca` 解码 MeshAsset，按层级世界变换合并
-  顶点/索引；编辑器另收集静态 `Collider`/`CompoundCollider`/`MeshCollision`/
-  heightfield；忽略无 mesh、空 mesh 与无 `LocalTransform` 的实体。
+- 输入收集（AI2/编辑器）：实例化场景后，`--source=render`（默认）收集静态
+  `MeshRenderer`，从 `--mesh-dir` 的 `<guid>.prca`/`meshes/<guid>.prca` 解码
+  MeshAsset；`--source=collision` 收集 `Collider`/`CompoundCollider`/`MeshCollision`/
+  heightfield，`both` 合并两者；忽略无 mesh、空 mesh 与无 `LocalTransform` 的实体。
 - 参数：`--agent-radius/--agent-height/--max-climb/--max-slope/--cell-size/
   --cell-height`；`--demo` 生成平地用于无资产冒烟。
 - 输出：单文件 `.hbnnav` v2（见 §4.1，兼容 v1）；`--grid-output-dir` 使用
-  `buildNavMeshTiles` 输出 `tile_<x>_<y>.hbnnav` 多 tile，打印 tile 数、字节数与 sourceHash。
+  `buildNavMeshTiles` 输出 `tile_<x>_<y>.hbnnav` 多 tile，打印 tile 数、字节数与
+  sourceHash；`--report=<file>` 写 JSON（source/split/tiles/polygons/bytes/sourceHash）。
 - 确定性：输入顺序稳定、固定 Recast 参数、不写时间戳；重复执行字节一致。
-- 已补：`Collider`/`CompoundCollider`/`MeshCollision`/heightfield 几何来源与
-  `NavMeshVolume.source` 过滤。待补：volume 范围裁剪、`--source`/`--report` CLI。
-- 构建/运行验证在 AI2 收尾时复跑（本次实现期间宿主有并发 vcpkg/ffmpeg 构建，
-  vcpkg 安装锁导致无法完成新 target 的配置）。
+- 已补：`Collider`/`CompoundCollider`/`MeshCollision`/heightfield 几何来源、
+  `NavMeshVolume.source` 过滤、`--source=render|collision|both` 与 `--report` JSON；
+  编辑器按 `NavMeshVolume.center/extents` 裁剪烘焙几何。
+- 构建/运行验证：`hbn.nav.bake_grid` 已覆盖单文件/多 tile、v2 magic、缺失参数
+  与 `--report` JSON；`--source` 的碰撞几何由 `hbn.nav.nav collision geometry`
+  用例覆盖。
 
 ## 6. BehaviorTree.CPP 集成语义
 
@@ -886,7 +892,7 @@ hbn_nav_bake --demo --grid-origin-x=0 --grid-origin-z=0 \
 估算为单人周，包含测试但不含跨里程碑缓冲。D035 选择完整后 Beta 范围，
 总计约 **15-20 周**；Parcel 改动与双依赖接入是主要增量。
 
-### AI0 预研与决策（2 周，进行中）
+### AI0 预研与决策（2 周，核心完成）
 
 - [x] Spike：`recastnavigation` 1.6.0#1 经 vcpkg 接入；CMake targets 为
       `RecastNavigation::Recast/Detour/DetourCrowd`；静态库、Zlib。
@@ -933,7 +939,7 @@ cmake --build --preset win-debug --target hbn_ai0_spike hbn_ai0_character_spike
 Spike 代码在 `spikes/ai0/`，由 `HBN_BUILD_AI0_SPIKE` 控制，默认 OFF；正式模块
 仍从 AI1 开始，不在 `src/` 中留下探针代码。
 
-### AI1 Parcel 组件与场景桥（2 周，进行中）
+### AI1 Parcel 组件与场景桥（2 周，核心完成）
 
 - [x] Parcel：type 25/26/27 常量、DTO、codec、registry、引用收集、单测。
 - [x] 提交并推送 Parcel（`35f8135`）；更新 `deps.lock.json`、`docs/06`、`docs/11`。
@@ -952,7 +958,7 @@ AI1 当前证据（2026-12-01）：
   `scene round trips AI components and prefabs`。
 - `deps.lock.json` parcel commit：`35f8135e65bcaf77b0e48cf285938e64b712568c`。
 
-### AI2 导航核心（4 周，进行中）
+### AI2 导航核心（4 周，核心完成）
 
 - [x] 新增 `hbn_nav` 模块骨架与 `HBN_ENABLE_NAV`（默认 OFF）；
       `hbn.contract.nav_matrix` 契约测试已通过。
@@ -970,7 +976,7 @@ AI1 当前证据（2026-12-01）：
 AI3 当前证据（2026-12-03，`build/ai-debug`）：
 
 ```text
-hbn_nav_tests: 24 test cases / 4226 assertions passed
+hbn_nav_tests: 26 test cases / 4306 assertions passed
 hbn.contract.nav_matrix: Passed
 hbn_nav_bake --demo: wrote hbn_nav_demo.hbnnav polygons=3 bytes=664 sourceHash=589145c3e9b4eac1
 hbn_nav_bake --grid-output-dir: wrote 4 tiles (tile_-1_-1 .. tile_0_0)
@@ -1007,10 +1013,11 @@ cmake --build build/ai-debug --target hbn_nav_tests
       区分 Loaded/Missing/OutOfBounds。
 - [x] alwaysLoaded cell 的 navmesh tile pin，预算裁剪保留 pinned tile。
 - [x] 运行时 tile 预算（`setTileBudget`/`trimTiles`）、`stats.bytes` 统计与预算字段。
-- [x] Tracy zone：`nav/update`、`nav/path`、`nav/tile_add`、`nav/tile_trim`。
+- [x] Tracy zone：`nav/update`、`nav/path`、`nav/tile_add`、`nav/tile_trim`；
+      按 `hbn::profile::tracyEnabled()` 门控。
 - [x] `CharacterController.velocity` 输出；无 CharacterController 时直接移动回退。
 - [x] 集成：4×4 cell 跨 cell 路径、1000 次加载/卸载统计归零。
-- 退出：200 agent 预算内 soak/p95 与长时间内存增长仍待补（已有 200 agent 10 帧预算用例）。
+- 退出：Release p95 与 200k 帧内存稳定性已通过（1000 agent 4.1 MB 稳定，BT+nav 17.2 MB 稳定）。
 
 ### AI4 行为树（4 周，核心完成）
 
@@ -1021,7 +1028,7 @@ cmake --build build/ai-debug --target hbn_nav_tests
 - [x] 内置节点：NavMoveTo/NavStop/Wait/SetBlackboardValue/BlackboardCondition/
       FaceTarget/PlayAnimation/Signal/Log。
 - [x] `NavRequest`/`AiCommand` 输出队列（game/editor 桥在 AI5 接）。
-- [ ] C# 黑板读写与行为树启停；组件生成器更新（AI5）。
+- [x] C# 黑板读写与行为树启停；组件生成器更新（AI5 host ABI v4）。
 - [x] 单测（test_ai.cpp）：XML/JSON、Wait、NavRequest/AiCommand、错误路径、debug snapshot。
 - 退出：巡逻/追击/等待/搜索行为可数据驱动运行，编辑器可看到节点状态。
 
@@ -1062,7 +1069,7 @@ hbn.contract.ai_matrix: Passed
 - [x] PIE 接线：启动时在 play World 初始化 `NavMeshService`/`BehaviorTreeService`，
       加载 `.hbnbt`，每帧先 tick BT → 转 `NavRequest` → `NavAgentSystem`；
       停止时释放 nav/ai 服务。
-- [x] PIE 10 次启停无残留：`--pie-cycles=10` 验证通过。
+- [x] PIE 10 次启停无残留：`--pie-cycles=10 --navmesh=<demo>` 验证通过。
 - [x] tile 卸载/BT halt 验收：nav unload 后 agent Inactive、速度归零、reload
       恢复 Moving；BT halt 移除实例、restart 保留树并恢复 Running。
 - [x] `hbn_packager`：扫描并校验 `.hbnnav` header/size 与 `.hbnbt` XML/JSON，
@@ -1074,25 +1081,45 @@ hbn.contract.ai_matrix: Passed
       与 `hbn.integration.min_smoke` 通过；both-ON 下 nav/ai 单测通过。
 - [x] 三平台 CI matrix（AI/nav 测试与 bake target）已加入 `.github/workflows/ci.yml`，待实跑确认。
 - [x] `-Mode ai` 加入 `tools/run-tests.ps1` 与 `docs/17`/`AGENTS.md`。
+- [x] `hbn_nav_bake --source=render|collision|both` 与 `--report=<json>`；
+      `hbn.nav.bake_grid` 断言 report source/split/tiles/sourceHash。
+- [x] 编辑器 `NavMeshVolume.center/extents` 范围裁剪，`clipNavGeometryToBounds`
+      单测覆盖相交/完全外部/非法 bounds。
 - [x] `hbn_ai_nav_bench`：200 agent BT+路径、1000 agent、1000 次路径查询；
       Debug 预算 100/100/5 ms，Release 预算 8/6/1 ms。
-- [x] 1 km² 烘焙（cell 0.3 90.6 s）与 600 帧 soak 基准。
+- [x] 1 km² 烘焙（cell 0.3 90.6 s）与 600 帧 soak 基准；Release p95
+      BT+nav 1.27 ms / 1000 agent 0.37 ms / path 0.006 ms；200k 帧内存稳定。
 - [x] 峰值内存：1 km² cell 0.3 峰值 working set 399.6 MB、输出 40 KB；
       cell 1.0 峰值 42 MB。`tools/soak.ps1` 可跑 30 分钟 realtime（短跑通过）。
-- [ ] 30 分钟持续 soak/内存增长。
+- [x] 长时间 soak：200k 帧（约 55 分钟模拟），1000 agent 4.1 MB、
+      BT+nav 17.2 MB 稳定；realtime game soak 资产场景 1200 帧、5 s warmup
+      后 PrivateMemory 增长 0 MB。
 - [x] 快速开始/脚本 API/编辑器手册（`docs/35`、`examples/ai-scripts`、AI 页签）。
 - [x] 应用层感知示例：`examples/ai-scripts/PerceptionExample.cs`。
-- 退出：§1.3 验收全部通过。
+- 退出：§1.3 验收除带 AI 树的场景运行外已通过。
 
-AI5 当前证据（2026-12-03）：`gen_csharp.py --check` 通过；`hobi_editor`
-源码在 `build/ai-debug`（`HBN_ENABLE_NAV=ON`、`HBN_ENABLE_AI=ON`、VFX 关闭）
-编译通过，覆盖 AI 页签后台 Bake/Cancel/tile overlay、Inspector 资产 GUID/黑板
-编辑、Add/Remove 与 BT 调试；当前工作区 editor 链接仍被并行改动缺失的
-`hbn_vegetation.lib` 阻塞。`hbn_nav_tests` 24 用例/4226 断言通过，覆盖
-unload/reload、tile info、Door off-mesh、collision/heightfield 几何、
-progress/cancel、4x4/1000-cycle/200-agent；AI 组件损坏 payload 回滚与
-AI roundtrip 通过。`hbn.packager.ai_assets` 通过；`dotnet build examples/ai-scripts`
-与 `check_l10n_coverage.py` 通过。三平台 AI CI matrix 已加入，待远端实跑。
+AI5 当前证据（2026-12-04）：`gen_csharp.py --check` 通过；`hbn_editor.lib` 与
+`hobi_editor` 主程序在 `build/ai-debug`（`HBN_ENABLE_NAV=ON`、`HBN_ENABLE_AI=ON`）
+已编译并生成 `hobi_editor.exe`；标准 `-Mode editor` **166/166** 通过。AI lane
+（VFX OFF）补齐 vfx adapter 后验证：`hbn.editor.shell_smoke` 通过，
+`hbn.editor.pie_nav_cycles` CTest 通过；手动
+`--pie-cycles=10 --navmesh=<demo>.hbnnav` 10/10 通过（`PIE AI ready: 0 trees`，
+无树场景启停无崩溃）。已修复 AI 页签未调用 `ImGui::EndTabBar()` 的壳断言。
+`tools/soak.ps1` 资产场景 1200 帧（`--expect-scene`，5 s warmup）PrivateMemory
+baseline/final 30.66 MB、增长 0 MB。
+现有源码覆盖 AI 页签后台 Bake/Cancel/tile overlay、Inspector 资产 GUID/黑板编辑、
+Add/Remove 与 BT 调试。
+`hbn_ai_nav_bench` Release 通过（AI lane 41/41）：BT+nav 200 agent p95
+1.27 ms、600 帧 1.07 ms，1000 agent p95 0.37 ms，1000 次路径查询 p95
+0.006 ms，均低于 8/6/1 ms 预算；200k 帧 profiler-off soak 中 nav 4.1 MB、
+BT+nav 17.2 MB 稳定。Tracy zone 现按 `hbn::profile::tracyEnabled()` 启用，
+无 profiler 的 benchmark 不再产生内存增长。
+`hbn_nav_tests` 26 用例/4306 断言通过，覆盖
+unload/reload、tile info、Door off-mesh、collision/heightfield 几何、真实凸包三角化、
+体积范围裁剪、progress/cancel、4x4/1000-cycle/200-agent；AI 组件损坏 payload 回滚与
+AI roundtrip 通过。`hbn.packager.ai_assets` 通过；`hbn.nav.bake_grid` 覆盖
+`--report` JSON；`dotnet build examples/ai-scripts` 与 `check_l10n_coverage.py`
+通过。三平台 AI CI matrix 已加入，待远端实跑。
 
 ## 8. 测试与性能
 
@@ -1101,6 +1128,7 @@ AI roundtrip 通过。`hbn.packager.ai_assets` 通过；`dotnet build examples/a
 - `hbn.nav.mesh`：manifest 解析、schema 版本、endianness、缺失 tile、hash 失配。
 - `hbn.nav.query`：sample/project/raycast/path、区域代价、部分路径、不可达。
 - `hbn.nav.tile`：add/remove、重复 add、卸载后查询失效、跨 cell 连接。
+- `hbn.nav.geometry`：Collider/Compound/Mesh/HeightField 收集、凸包三角化与体积范围裁剪。
 - `hbn.nav.agent`：目标、重算、停止距离、速度/加速度、area mask、失败状态、
   cell 卸载停用、DetourCrowd 代理。
 - `hbn.nav.budget`：请求队列、每帧预算、超预算延后、取消。
@@ -1224,6 +1252,8 @@ Tracy/基准数据（`docs/17`）。
   -Frames 108000 -SampleSeconds 60 -MaxGrowthMB 4 `
   -ExtraArgs @("--mode=bt_nav", "--agents=200")
 ```
+
+内存 soak 在未连接 Tracy 时测量；nav zone 已按 `hbn::profile::tracyEnabled()` 门控。
 
 `hbn_ai_nav_bench --mode=build --half-size=500 --cell-size=0.3` 同时输出
 `peak_ws_mb`；当前 Debug 实测约 399.6 MB（Recast 峰值，最终 `.hbnnav` 40 KB）。

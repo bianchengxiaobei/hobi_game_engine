@@ -1,6 +1,7 @@
 add_executable(hobi_cli
     main.cpp
     cli.cpp
+    audit.cpp
     commands_common.cpp
     commands_schema.cpp
     commands_project.cpp
@@ -9,15 +10,29 @@ add_executable(hobi_cli
     commands_component.cpp
     commands_batch.cpp
     commands_script.cpp
-    commands_run.cpp)
+    commands_animator.cpp
+    commands_run.cpp
+    commands_asset.cpp
+    commands_input.cpp
+    commands_package.cpp
+    input_plan.cpp)
 target_link_libraries(hobi_cli PRIVATE
-    hbn_editor hbn_script_csharp parcel_assets parcel_pack parcel_serialize)
+    hbn_editor hbn_script_csharp hbn_input hbn_platform parcel_assets parcel_pack
+    parcel_serialize)
+if(TARGET hbn_asset_import)
+    target_link_libraries(hobi_cli PRIVATE hbn_asset_import)
+    target_compile_definitions(hobi_cli PRIVATE HBN_CLI_HAS_ASSET_IMPORT=1)
+endif()
+if(TARGET insys AND TARGET insys_backend_glfw)
+    target_compile_definitions(hobi_cli PRIVATE HBN_CLI_HAS_INSYS=1)
+endif()
 if(TARGET hbn_session)
     target_link_libraries(hobi_cli PRIVATE hbn_session)
     target_compile_definitions(hobi_cli PRIVATE HBN_CLI_HAS_SESSION=1)
 endif()
 target_compile_definitions(hobi_cli PRIVATE
     HBN_CLI_HAS_PARCEL_JSON=1
+    "HBN_CLI_TEMPLATE_ROOT=\"${PROJECT_SOURCE_DIR}/templates\""
     "HBN_CLI_TEMPLATE_DIR=\"${PROJECT_SOURCE_DIR}/templates/game\"")
 if(HBN_SCRIPTING_NETHOST_DLL)
     add_custom_command(TARGET hobi_cli POST_BUILD

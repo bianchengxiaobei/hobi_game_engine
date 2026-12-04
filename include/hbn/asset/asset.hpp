@@ -34,6 +34,7 @@ enum class AssetKind : std::uint8_t {
     VolumetricFogProfile,
     IesProfile,
     Sprite,
+    AnimationClip,
 };
 
 struct AssetGuid {
@@ -74,9 +75,43 @@ struct AssetDependency {
     std::string type;
 };
 
+// Engine-neutral mirror of a Parcel AnimationClipAsset channel. Targets are
+// Parcel scene entity ids; callers map them to their own skeleton.
+enum class AnimationChannelPath : std::uint8_t {
+    Translation = 0,
+    Rotation,
+    Scale,
+    Weights,
+};
+
+struct AnimationChannelData {
+    std::uint64_t target = 0;
+    AnimationChannelPath path = AnimationChannelPath::Translation;
+    bool step = false;
+    bool cubic = false;
+    std::vector<float> times;
+    std::vector<std::array<float, 4>> values;
+    std::vector<std::array<float, 4>> inTangents;
+    std::vector<std::array<float, 4>> outTangents;
+};
+
+struct AnimationClipData {
+    std::string name;
+    float duration = 0.0F;
+    std::vector<AnimationChannelData> channels;
+};
+
+enum class AssetPlayMode : std::uint8_t {
+    Package = 0,
+    EditorSimulate,
+};
+
 struct AssetConfig {
     std::string packageName = "game";
     std::string root;
+    AssetPlayMode playMode = AssetPlayMode::Package;
+    std::string simulateRoot;     // Required for EditorSimulate; loose cooked root.
+    std::string simulateManifest; // Optional; defaults to simulateRoot/manifest.bytes.
     std::uint32_t workerThreads = 0;
     double frameBudgetMs = 4.0;
     bool verifyBundleOnLoad = true;
@@ -131,6 +166,10 @@ class AssetService {
     bool initialize(const AssetConfig& config, std::string* error = nullptr);
     void shutdown();
     bool initialized() const noexcept;
+    AssetPlayMode playMode() const noexcept;
+    // Reloads the package manifest. In EditorSimulate mode this also rescans
+    // the loose cooked root so newly added GUID files can be loaded.
+    bool reloadManifest(std::string* error = nullptr);
 
     void update(double budgetMs = -1.0);
     const AssetUpdateStats& updateStats() const noexcept;
@@ -147,6 +186,10 @@ class AssetService {
     AssetState state(AssetHandle handle) const noexcept;
     bool ready(AssetHandle handle) const noexcept;
     std::span<const std::byte> bytes(AssetHandle handle) const noexcept;
+    // Copies an AnimationClipAsset into an engine-neutral keyframe view. The
+    // handle must be ready and loaded with AssetKind::AnimationClip.
+    bool readAnimationClip(AssetHandle handle, AnimationClipData& out,
+                           std::string* error = nullptr) const;
     void release(AssetHandle handle) noexcept;
 
     // Returns base-package assets with active language-pack overrides merged by

@@ -92,13 +92,14 @@
    `HlodProxySystem` + SceneResolve + EcsBridge/RenderSubmit 可绘制代理；打包路径
    按 GUID 加载，本地路径解码 cooked mesh；双端 golden 仍待补。
 4. **地形/植被/水数据格式与工具不完整**；Parcel 只有 Mesh/Scene/Raw 等基础资产；
-   `.hbnveg`、密度图解码、确定性散布、prototype 合并网格与距离 LOD 已落地，
-   但 species mesh 资产解码、streaming cell provider、双端 golden 和编辑器未接；
-   水体格式与工具尚未实现。
-5. **两套渲染器都缺大世界材质/pass**：`RenderAssetRegistry` 的程序化材质已支持
+   `.hbnveg`、密度图解码、确定性散布、prototype 合并网格与距离 LOD、species mesh
+   异步加载、streaming cell provider、双端 golden、编辑器密度/viewport 笔刷已落地；
+   水体 `.hbnwater`、cell provider/runtime、编辑器与 D032 驻留已落地，双端 golden
+   仍受外部渲染器初始化问题阻塞。
+5. **两套渲染器的大世界 pass**：`RenderAssetRegistry` 的程序化材质已支持
    lit/unlit、透明、baseColor/normal 贴图、metallic/roughness/normalScale；
-   Tier 1 用标准材质绕过，Tier 2 splat/custom pass 仍需 ecs-graphics 与
-   hdrp-bgfx 双端扩展。
+   Tier 1 用标准材质，Tier 2 地形 splat 已通过双端 external pass + sink 落地，
+   场景光接入与法线贴图美术验证待补。
 6. **编辑器是单世界**：没有 cell 隔离编辑、世界分区面板、地形/植被/水工具。
 7. **没有自动 cell 分区**：单场景 4 km 世界无法直接生成 1024 个 cell 场景；需要
    bounds 切分、跨 cell 引用重写与 alwaysLoaded 规则（D032）。
@@ -398,17 +399,21 @@ localId    : 48 bit，来自 Parcel SceneEntityId
    `HeightFieldCollider` 自动填充；`hbn_terrain_render_smoke` 覆盖 atlas 槽位复用与
    GPU release，`hbn_terrain_lod_render_smoke` 覆盖双端混合 LOD 接缝及 LOD 反转，
    `hbn_terrain_character_render_smoke` 让 CharacterController 实际走上
-   `HeightFieldCollider` 并做双端 golden；`hbn_asset_tests` 覆盖 mip 距离选择、
+   `HeightFieldCollider` 并做双端 golden；`hbn_terrain_splat_render_smoke`
+   覆盖 Tier 2 四层 albedo/权重贴图 external pass 的 D3D11/Vulkan golden；
+   `hbn_asset_tests` 覆盖 mip 距离选择、
    每帧/每 cell 预算、full-mip fallback 与 registry 选中 mip 应用；
    `hbn_physics_tests` 覆盖 Jolt `HeightFieldShape` 射线、刚体落地、角色移动/
    layer mask 与实体移除；`hbn_vegetation_tests` 覆盖 `.hbnveg` 回环、密度图
    解码、确定性散布、坡度/高度过滤、实例预算、chunk 归属、prototype 合并/LOD
    stride、species mesh GUID 解码、内存/文件/异步包密度加载、streaming provider
    生命周期、cell renderer 放置/chunk 注册、material 分组、渲染系统 LOD 切换、
-   距离剔除与每帧 mesh 构建预算；`hbn_vegetation_render_smoke` 覆盖双端 D3D11
+   逐实例 LOD、非法 species lodDistances 拒绝、距离剔除、每帧 mesh 构建预算与
+   instanced 100k 实例预算；
+   `hbn_vegetation_render_smoke` 覆盖双端 D3D11
    近/远 LOD 与 cell 边界 golden。
 
-仍未完成：水体、示例世界；完成前
+仍未完成：水体 W1 双端 golden/编辑器与示例世界；完成前
 `HBN_ENABLE_STREAMING` 保持 OFF。
 
 ## 5. 数据格式
@@ -430,7 +435,8 @@ Parcel `RawFileAsset`/`TextAsset`，JSON v1，引擎侧解析（无新依赖）�
     "frame": "<guid>",
     "postProcess": "<guid>",
     "shadow": "<guid>",
-    "volumetricFog": "<guid>"
+    "volumetricFog": "<guid>",
+    "water": "world/open/water_settings"
   },
   "streaming": {
     "loadRadius": 2,
@@ -467,8 +473,8 @@ Parcel `RawFileAsset`/`TextAsset`，JSON v1，引擎侧解析（无新依赖）�
 - 世界级 settings 只加载一次；cell 场景不再各自携带 settings。
 - 版本迁移用 `registerWorldMigration(from, to)`，与场景迁移链分离。
 - 编辑器写 JSON；运行时可直接读；`--manifest-cache` 另写 `.hbnworldc`，内容等价。
-- `.hbnworldc` 二进制版本为 2（新增 `maxUnloadEntitiesPerUpdate`）；旧缓存会被拒绝，
-  需要重新生成。
+- `.hbnworldc` 二进制版本为 3（新增世界级 `settings.water` 引用）；版本 2 缓存仍可
+  读取，版本 1 会被拒绝，需要重新生成。
 - 当前 `parseWorldManifest` 已实现 schema 1 校验；`buildWorldPartition` 按 `slot`
   反推 cell 坐标并填充运行时分区。`bounds` 已解析保留，暂不作为加载依据。
 - `streaming.maxInstancesPerFrame` 接入 `StreamingServiceConfig::maxCommitEntitiesPerUpdate`：
@@ -569,6 +575,7 @@ Parcel `RawFileAsset`/`TextAsset`，JSON v1，引擎侧解析（无新依赖）�
           "maxSlopeDegrees": 35.0,
           "heightRange": [0.0, 250.0],
           "lodDistances": [40.0, 120.0],
+          "wind": { "strength": 0.5, "speed": 1.0 },
           "gameplay": { "enabled": true, "colliderRadius": 0.45, "colliderHeight": 3.0 }
         }
       ]
@@ -578,6 +585,8 @@ Parcel `RawFileAsset`/`TextAsset`，JSON v1，引擎侧解析（无新依赖）�
 ```
 
 - 摆放确定性：`hash(cellSlot, layer, seed, index)` + 密度图采样；相同输入永远相同结果。
+- `wind.strength`/`wind.speed` 是乘到 `VegetationRenderConfig` 全局风参数上的系数；
+  缺省为 1。当前由 instanced CPU 摆动消费，shader 风接入后复用同一数据。
 - 分块（建议 32 m）合批为合并网格（MVP）；后续可切 GPU instancing。
 - `gameplay.enabled` 的树/岩石会生成独立静态 `RigidBody`/`Collider` 实体；视觉仍在合批 chunk 中，草不生成碰撞。
 
@@ -590,7 +599,9 @@ Parcel `RawFileAsset`/`TextAsset`，JSON v1，引擎侧解析（无新依赖）�
   让水体直接随 cell 场景保存；这条路径不作为 MVP 依赖。
 - 字段：bounds/extents、surfaceHeight、depth、shallow/deep color、flow、foam、
   reflection/refraction 开关、render layer。
-- 世界级 `WaterSettings`（材质、反射分辨率、默认参数）由 world manifest 提供。
+- 世界级 `WaterSettings`（材质、反射分辨率、默认参数）由 world manifest 的
+  `settings.water` 提供；cell sidecar 的 `settings` 覆盖世界默认值，volume 显式字段
+  再覆盖 sidecar。`WaterRuntime` 加载一次并把默认值传给每个 cell provider。
 
 ### 5.6 HLOD 资产
 
@@ -769,8 +780,9 @@ class StreamingService {
 - **渲染（双端，D031）**：
   - Tier 1：每 chunk 烘焙 albedo/normal atlas + 标准 PBR 材质，ecs-graphics 与
     hdrp-bgfx 共用；先跑通地形与流式，不新增自定义 pass。
-  - Tier 2：4 层 splat 材质（albedo/normal + 权重贴图），两套后端都实现；
-    需要 `hbn_asset` 材质描述与两边 shader 变体，按 `worldCapabilities()` 降级。
+  - Tier 2：`TerrainSplatSink` + 双端 `External Terrain Splat` pass，提交 4 层
+    tiled albedo 和 RGBA8 权重贴图；嵌入 DXBC/SPIR-V shader，D3D11/Vulkan
+    golden 已通过。当前使用固定方向光近似并混合四层法线贴图，场景光接入后续补齐。
 - **物理扩展**：`HeightFieldCollider`（归一化高度、offset/scale、layer/mask、
   revision）由 `TerrainChunkRenderSystem` 在 chunk 实体上自动填充；physics 创建
   Jolt `HeightFieldShape`，实体销毁后 sync 移除 body。高度/`revision` 改变时重建。
@@ -779,6 +791,15 @@ class StreamingService {
   不写碰撞组件；契约测试覆盖降级构建。
 - `TerrainService::sampleHeight(worldPos)` 与 `sampleHeightWorld` 已供植被/水/
   编辑器使用；CPU 采样 O(1)。
+- `TerrainEditor` 提供 Raise/Lower/Smooth/Flatten/Slope/Splat 笔刷：
+  按世界半径/强度/硬度在高度图或 RGBA8 splat 上编辑，`beginStroke/endStroke`
+  只对受影响 texel 区域做快照（上限 200 条 Undo），支持 Redo、raw R16/R32
+  heightmap 与 splat payload 回写，并可 `applyTo(TerrainService)`；editor World
+  页签已接载入/笔刷参数/Paint/Undo/Save 与 viewport ground-plane 绘制。
+- `TerrainHeightSampler` 组合多个 chunk service，按世界 XZ 查找所属 chunk；
+  `loadTerrainHeightChunk` 支持本地/包内 `.hbnterrain`。session、game 与 editor PIE
+  在启动时按 world manifest 的 `cell.terrain` 加载并作为 vegetation runtime 的高度
+  采样器；缺失/损坏的 terrain 资产降级为 0 高度。
 - LOD 选择：`selectTerrainLod` 按距离阈值与滞回带选 4 级；
   `TerrainChunkRenderCache` 按每帧预算懒构建并切换 active mesh。
 - 加载/卸载：cache 限制 active chunk 数、按预算生成/注册 LOD；
@@ -812,21 +833,36 @@ ready 后注册到 `RenderAssetRegistry`，`VegetationCellRenderer` 将 cell 保
 `maxVisibleInstances` 预算，cell 重载使用稳定 key，layer base 在最后一个引用卸载后回收。
 species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合批 mesh 仍只负责视觉。
 `VegetationDensityEditor` 提供密度笔刷、橡皮、统计、Undo/Redo 与 raw 密度图保存；
-编辑器 World 页已有基础密度面板（按 UV 坐标绘制，viewport 笔刷光标后置）。
+编辑器 World 页支持 UV 坐标绘制和 viewport 绘制：左键拖拽把地面命中点按
+world origin/extent 映射到密度图，显示笔刷半径/中心光标，可切换橡皮。
+`hardness=0` 为软边、`hardness=1` 为硬边。
 `hbn_vegetation_render_smoke`
 覆盖近 chunk LOD0、远 chunk LOD1、32 m cell 边界和两种材质；ecs-graphics D3D11
 与 hdrp-bgfx D3D11 分别使用 `tests/golden/hbn_vegetation_render_d3d11.png` 和
-`hbn_vegetation_render_hdrp_d3d11.png`。风/instancing 与 viewport 笔刷光标未接。
+`hbn_vegetation_render_hdrp_d3d11.png`，ecs-graphics Vulkan 复用 D3D11 golden，
+并新增 `--instanced` 的 D3D11/Vulkan smoke 验证逐实例提交。
+`VegetationRenderConfig::instancing` 启用 Tier 2 逐实例路径：species prototype
+按 LOD 注册一次共享 mesh，每个可见实例创建一个 `MeshRenderer` 实体，由 ECS
+batch builder 在 GPU 合批；每个实例按自身到相机的 XZ 距离和 species 的
+`lodDistances` 独立选 LOD（为空时回退到 `VegetationRenderConfig::lodDistances`，
+带滞回），仍受最近 chunk 优先和 `maxVisibleInstances` 预算。
+`lodFadeSeconds` 开启 LOD dither 淡入：系统写入渲染器无关的 `RenderLodFade`，
+`EcsBridge` 在提取前镜像为 `unity_LODFade`；合并 chunk 与 instanced 路径都支持。
+instanced 路径的 `wind` 用确定性 CPU 变换摆动整株实例，并乘以 species 的
+`wind.strength`/`wind.speed`；shader 风变体仍待 ecs-graphics/hdrp-bgfx 的
+自定义 shader 接口；HDRP fallback 继续走合并 chunk。
 
 - 密度图解码、确定性采样、坡向/高度过滤、分块合批。
 - `VegetationChunk` 组件：cell、layer、bounds、LOD、instance 统计。
 - MVP：每 32 m 分块生成合并网格（按 species/material 分组），每个 LOD 一个 mesh；
-  避免 10 万级独立实体。gameplay 树可单独保留实体 + 碰撞（后续）。
+  避免 10 万级独立实体。gameplay 树/岩石生成独立静态碰撞实体，视觉仍在合并网格。
 - 双端：Tier 1 合并网格 + 标准材质，ecs-graphics 与 hdrp-bgfx 共用；
   Tier 2 风/GPU instancing/淡入两套后端都实现或按能力降级。
 - 合批有顶点/内存预算；远景按距离降低密度；超预算时优先保近处和 gameplay 实例。
-- 风：Tier 1 静态；Tier 2 shader 风，双端实现。
-- LOD/淡入：按距离切换 mesh；跨淡入需要材质 alpha/dither，后置。
+- 风：Tier 1 静态；Tier 2 instanced 路径已接确定性 CPU 变换摆动；shader 风变体
+  仍待双端自定义 shader 接口。
+- LOD/淡入：按距离切换 mesh；`lodFadeSeconds` 通过 `unity_LODFade` dither 淡入，
+  instanced 与合并 chunk 路径共用。
 - 编辑器：密度画笔、橡皮、密度统计、Undo（density 区域快照）。
 - 与 HLOD：远景植被可以合并进 cell 的 HLOD；MVP 先由植被自己的 LOD 处理。
 
@@ -843,10 +879,25 @@ species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合
     两套后端都实现，缺失时降级为无反射。
   - **W3（双端）**：折射/水下雾/泡沫/流动贴图；两套后端都实现或明确 capability 降级。
 - 物理：MVP 不做浮力；后续可选 `Buoyancy`（Jolt 水面查询）。
-- 编辑器：创建/编辑 volume、参数、预览；与地形高度联动。
+- 编辑器：创建/编辑 volume、参数、预览；与地形高度联动。World 页签的
+  `EditorWaterPanel` 已支持 sidecar load/save、volume 增删和中心/范围/水面/
+  颜色/flow/foam/反射折射字段；viewport 已绘制 volume 代理线框、选中深度线和
+  名称，Alt+拖拽可移动 volume，Ctrl+拖拽在地形表面新建 volume；
+  `snap surface to terrain` 对移动/新建的水面高度做地形吸附。
+- 已落地：`.hbnwater` schema 1（settings/volumes、bounds 或 center+extents）、本地/
+  AssetService 包内加载、`WaterSystem` 世界空间水面网格（按 terrain 高度裁剪 dry
+  quad）、浅深色/岸边 alpha 纹理、程序化透明材质与 MeshRenderer 接线；
+  `WaterCellContentProvider` 随流式 cell 激活/卸载，session/game 已由
+  `WaterRuntime` 组合。世界级 settings 从 manifest `settings.water` 加载并作为
+  cell sidecar 默认值；编辑器 volume 面板已完成，双端 golden 与反射/折射仍后置。
 
 ### 6.6 HLOD
 
+- `HlodAssetProvider` 拥有 manifest 中每个 `cell.hlod` 的加载状态：本地路径与
+  AssetService 打包地址共用同一套解析/错误路径；初始化可按需或 eager 加载，
+  `update(partition, camera, hlodRadius)` 按 cell XZ 距离在预算内加载并驱逐半径外
+  资产，`shutdown()` 释放全部并允许重新初始化。`WorldRuntime` 通过 provider
+  生成每帧 `hlodProxies()`，不再在 initialize 内直接持有 HLOD map。
 - 运行时在 `hbn_streaming` 内：
   - 每个 cell/cluster 的代理实体在 HLOD 半径内加载；MVP 每 cell 一个 proxy 资产，
     HLOD 半径内 cell 很多时再合并为区域共享 proxy；
@@ -901,9 +952,12 @@ species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合
 - 默认预算：每帧 2 MB / 0.5 ms（`uploadBytesPerMs` 可调），总显存 512 MB，
   每 cell 64 MB；均可在 `TextureResidencyConfig` 调整。缺少 mip streaming 时
   `mipStreamingSupported=false` 强制全 mip 并累计 `fullMipFallbacks` 统计。
-- 剩余：水面/植被在各自系统实现后接入；per-mip IO（RawAssetReader 分段读取）
-  与虚拟纹理后置。当前实现以“选中 mip 作为基础层重建纹理”完成驻留，不做
-  partial mip update。
+- 水面已接入：`WaterSystem` 按 volume 距离设置 `TextureUsage::Water` 贴图目标 mip，
+  以 cell slot 作为 cell。植被已接入：`VegetationChunkRenderSystem` 把物种材质
+  引用的 baseColor/normal 等贴图标记为 `TextureUsage::Vegetation`，按最近可见
+  chunk 距离设置目标 mip，并以该 chunk key 作为 cell。per-mip IO（RawAssetReader
+  分段读取）与虚拟纹理后置。当前实现以“选中 mip 作为基础层重建纹理”完成驻留，
+  不做 partial mip update。
 
 ## 7. 里程碑与任务
 
@@ -978,10 +1032,18 @@ species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合
       SceneResolve。
 - [x] game world + render 模式接入 `EcsBridge`/`RenderSubmitSystem`，
       PostTransform 调 `updateLocalToWorld` 与 SceneResolve；代理走 ECS 绘制。
-- [ ] HLOD cell provider 生命周期、双端 golden 与实际渲染回归。
+- [x] HLOD cell provider 生命周期：`HlodAssetProvider` 从 manifest 收集
+      `cell.hlod`，本地/打包 sidecar 统一加载；`update()` 按 HLOD 半径加载/驱逐，
+      `shutdown()` 释放全部资产并可重新 initialize；测试覆盖加载、驱逐、回载与重开。
+- [ ] HLOD 双端 golden 与实际渲染回归。
 - [ ] 可选 meshoptimizer 私有依赖；更新 `deps.lock.json`/`vcpkg.json`（若采用）。
-- [ ] 编辑器 Bake 面板、进度、预览、结果统计。
-- [ ] 测试：代理与原 cell 切换在 ecs-graphics/hdrp-bgfx 双端截图；100 cells 批量烘焙确定性。
+- [x] 编辑器 Bake 面板：`EditorHlodBakePanel` 生成 `hbn_world_bake --partition`
+      命令，后台线程执行并 `poll()` 发布成功/失败、entities/cells 与 manifest 统计；
+      World 页签已接 tool/scene/output/grid/cell-size/HLOD mesh dir 与进度条。
+      代理预览开关仍待接渲染。
+- [x] 批量烘焙确定性：20×10 = 200 cells 的 manifest、每 cell 场景字节与
+      `.hbnhlod` sidecar 两次烘焙逐字节一致（`hbn.streaming.world bake is deterministic`）。
+- [ ] 测试：代理与原 cell 切换在 ecs-graphics/hdrp-bgfx 双端截图。
 - 退出：未加载 cell 无空洞；代理切换无重复绘制；烘焙可重复；双端可渲染。
 
 ### LW3 地形（4-5 周）
@@ -1003,6 +1065,9 @@ species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合
       断言无 clear color 漏出。ecs-graphics D3D11/Vulkan 与 hdrp-bgfx D3D11 通过
       （`hbn.render.terrain_lod_d3d11` / `hbn.render.terrain_lod_vulkan`）。
 - [x] `TerrainService::sampleHeight` 与 LOD 滞回选择（`hbn_terrain_tests`）。
+- [x] `TerrainHeightSampler` 跨 chunk 世界坐标采样，并从 world manifest 加载
+      `cell.terrain`；session/game/editor 的 vegetation runtime 已接入
+      （`hbn_terrain_tests` 的 height sampler 用例）。
 - [x] `TerrainChunkRenderCache` 限制 active chunk 数、按每帧预算懒构建 LOD，
       `removeChunk` 释放 CPU 缓存（`hbn_terrain_tests`）。
 - [x] `TerrainChunkRenderSystem` 经命令缓冲创建/更新 `MeshRenderer` 实体并
@@ -1034,10 +1099,20 @@ species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合
       ecs-graphics / hdrp-bgfx 重建选中 mip（`hbn_asset_tests`）。
 - [x] 地形 atlas 接入驻留：按 chunk 距离切 mip，chunk key 作为 cell；
       `hbn_terrain_tests` 验证近/远/近往返的 mip 变化。
-- [ ] 水面/植被材质接入驻留（对应系统实现后）。
+- [x] 水面材质接入驻留：`WaterSystem` 以 volume 距离设置 `TextureUsage::Water`
+      贴图的 mip target，并把生成贴图绑定到 cell；`hbn.water.texture_residency` 验证
+      远/近 mip 往返。
+- [x] 植被材质接入驻留：`VegetationChunkRenderSystem` 取物种材质引用的
+      baseColor/normal 等贴图并标记 `TextureUsage::Vegetation`，按最近可见 chunk
+      距离设置 mip，chunk key 作为 cell；`hbn.vegetation.material textures follow
+      chunk residency` 验证材质贴图发现、近/远/近 mip 往返与 cell 绑定。
 - [ ] 完整 per-mip IO/虚拟纹理仍后置；记录与 `docs/16` 第 12 项的边界。
-- [ ] Tier 2：4 层 splat 材质双端实现，按 `worldCapabilities()` 降级。
-- [ ] 编辑器高度/坡度/压平笔刷、splat 绘制、Undo、保存。
+- [x] Tier 2：4 层 albedo splat + 权重贴图双端 custom pass；
+      `hbn.render.terrain_splat_d3d11`/`hbn.render.terrain_splat_vulkan` 共用
+      `tests/golden/hbn_terrain_splat_d3d11.png`。场景光接入与法线贴图美术验证待补。
+- [x] 编辑器高度/平滑/压平/坡度笔刷、splat 绘制、Undo、保存：
+      `hbn::terrain::TerrainEditor` 做区域快照 Undo/Redo、raw payload 回写；
+      editor World 页签与 viewport ground-plane 笔刷已接线，待地形表面射线拾取。
 - [x] golden：双端地形边界接缝与 LOD 切换：
       `hbn_terrain_lod_render_smoke` 用 `tests/golden/hbn_terrain_lod.png`，
       `--golden-tolerance=4 --golden-max-diff-percent=0.5`；ECS D3D11/Vulkan 与
@@ -1066,19 +1141,42 @@ species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合
       分配全局 layer base，注册 prototypes/chunk，卸载时移除。
 - [x] 按 prototype material 分组，每组独立 mesh/entity；无 material 回退默认材质。
 - [x] `VegetationRuntime` 接入 session/game/editor PIE；`VegetationPrototypeLoader` 异步加载 species mesh/material。
-- [x] 编辑器基础密度面板（坐标笔刷/橡皮/统计/Undo/保存）；viewport 笔刷光标后置。
+- [x] 编辑器密度面板与 viewport 笔刷（世界坐标映射、光标、橡皮/统计/Undo/保存）。
 - [x] 测试：确定性（同种子同结果）、cell 重载、100k 实例预算。
 - [x] gameplay 树/岩石独立静态碰撞实体，视觉仍走合并 chunk。
 - [x] golden：ecs-graphics D3D11 与 hdrp-bgfx D3D11 近/远 LOD、cell 边界。
-- [ ] Tier 2 风/GPU instancing/LOD 淡入（需要渲染器 shader/instancing 接口）。
+- [x] Tier 2 GPU instancing（opt-in `instancing`）：共享 prototype LOD mesh，
+      逐实例 ECS 实体由 batch builder 合批；D3D11/Vulkan instanced smoke 通过。
+- [x] Tier 2 LOD 淡入：`RenderLodFade` → `unity_LODFade` dither；合并 chunk 与
+      instanced 路径均支持。
+- [x] Tier 2 风 v1：instanced 路径确定性 CPU 变换摆动；shader 风仍待双端自定义
+      shader 变体（能力缺失时走静态合批）。
+- [x] ecs-graphics Vulkan vegetation golden：`hbn.render.vegetation_vulkan`。
 - 退出：100k 植被在预算内；双端可渲染；无重复/漂浮实例；编辑器可绘制。
 
 ### LW5 水（3-4 周）
 
-- [ ] `WaterVolume` 数据/组件、cell 生命周期、世界 WaterSettings。
+- [x] `WaterVolume` 数据/组件、cell 生命周期、世界 WaterSettings。
+  - [x] `.hbnwater` schema 1、`WaterAsset/WaterSettings/WaterVolume`、本地与包内加载。
+  - [x] `WaterCellContentProvider` 随 `StreamingService` 激活/卸载；session/game
+        经 `WaterRuntime` 组合。
+  - [x] 世界级 WaterSettings 从 world manifest `settings.water` 引用：`WaterRuntime`
+        加载 settings-only `.hbnwater`，其字段作为 cell sidecar 默认值；session/game
+        已接线。
 - [ ] W1 水面网格 + 标准透明材质、岸边深度/颜色、地形联动，双端共用。
+  - [x] 世界空间网格按 `TerrainHeightSampler` 裁剪 dry quad；浅深色/alpha 岸边纹理、
+        程序化透明材质与 `MeshRenderer` 接线。
+  - [ ] 双端 golden 与真实 GPU 回归（受外部 ecs-graphics 初始化崩溃阻塞）。
 - [ ] W2/W3 平面反射/折射/水下/泡沫：ecs-graphics 与 hdrp-bgfx 双端实现或能力降级。
 - [ ] 编辑器 volume 创建/编辑/预览。
+  - [x] `EditorWaterPanel` 侧车 load/save/create、volume 增删与参数编辑；editor
+        World 页签已接列表、中心/范围/水面/颜色/flow/foam/开关字段。
+  - [x] viewport 代理预览：按 volume 水面范围绘制线框、选中 volume 深度线和名称，
+        `preview volumes` 可关闭。
+  - [x] viewport Alt+拖拽移动 volume，`snap surface to terrain` 可按地形高度吸附。
+  - [x] viewport Ctrl+拖拽拉出 volume，松手创建并选中。
+  - [x] 地形表面射线拾取：编辑器对当前 `TerrainEditor` 高度场做射线步进 + 二分，
+        无地形或未命中时回退 y=0 ground plane。
 - [ ] golden：双端水面与地形/岸边、透明排序、反射开关。
 - 退出：示例水体可运行；双端可渲染；无排序/接缝问题；反射按能力降级。
 
@@ -1104,8 +1202,8 @@ species 的 `gameplay` 可生成独立静态 `RigidBody`/`Collider` 实体，合
 - [ ] Partition 工具验收：单场景切 32×32 cells、跨 cell 引用、重复执行幂等。
 - [ ] 纹理驻留验收：高 mip 驱逐/回载、显存预算、双端 mip 上传无卡顿。
 - [ ] 性能基准：4 km 世界、25 cells、100k 植被、1080p60；显存/内存曲线。
-- [ ] `tools/run-tests.ps1 -Mode world`（streaming/terrain/vegetation/water/HLOD）；
-      更新 `AGENTS.md` 的测试命令。
+- [x] `tools/run-tests.ps1 -Mode world`（CPU lane：streaming/terrain/vegetation/water
+      单测；water renderer 用例仍走 `-Mode render`）；已更新 `AGENTS.md`。
 - [ ] 双后端 golden 矩阵：ecs-graphics D3D11/Vulkan + hdrp-bgfx D3D11
       （hdrp Vulkan 验证后纳入）；Tier 2 缺失能力用例。
 - [ ] 禁用矩阵、`hbn_min`、三平台编译、CI 接入；ecs-graphics fork 补丁记录。

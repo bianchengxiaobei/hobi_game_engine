@@ -42,7 +42,9 @@ Beta 是可被外部开发者下载、构建、打开示例工程并完成「编
 地形、水、植被、HLOD/世界分区、视频播放、VFX 运行时与编辑器、Lua/Python 后端、
 Metal/Linux 运行时验证、动态插件热卸载、网络、AI/导航、完整资产/场景编辑流水线、
 布料/软体/破坏（P2，v1 范围见 `docs/45-secondary-motion.md`、`docs/46-destruction.md`）、
-超分/纹理流送/PSO 缓存、GI 新特性、HDR 输出。详见 `docs/16-post-beta-backlog.md`。
+渲染现代化（P2：PSO 缓存、纹理流送与标准材质 VT、HDR10、Vulkan FSR2 + D3D11 TAAU、
+游戏 RenderTarget/2 人分屏；DLSS 仅接口；见 `docs/50-rendering-modernization.md`）、
+GI 新特性。详见 `docs/16-post-beta-backlog.md`。
 
 ### 3.3 非目标（不承诺）
 

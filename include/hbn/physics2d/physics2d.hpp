@@ -3,6 +3,7 @@
 #include <hbn/core/ids.hpp>
 #include <hbn/core/math.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -118,6 +119,24 @@ struct Physics2DJointDebug {
     bool runtime = false;
 };
 
+enum class Physics2DShapeKind : std::uint8_t {
+    Circle = 0,
+    Capsule,
+    Segment,
+    Polygon,
+};
+
+struct Physics2DShapeDebug {
+    PersistentId owner{};
+    Physics2DShapeKind kind = Physics2DShapeKind::Polygon;
+    Vec2 center{};
+    Vec2 point1{};
+    Vec2 point2{};
+    float radius = 0.0F;
+    bool sensor = false;
+    std::vector<Vec2> points;
+};
+
 struct Physics2DJointConfig {
     Physics2DJointType type = Physics2DJointType::Distance;
     Vec2 anchorA{};
@@ -155,11 +174,25 @@ class Physics2DWorld {
 
     bool raycast(Vec2 origin, Vec2 direction, float maxDistance, std::uint32_t layerMask,
                  PersistentId ignore, Physics2DRaycastHit* hit) const;
+    bool overlapCircle(Vec2 center, float radius, std::uint32_t layerMask, PersistentId ignore,
+                       std::vector<PersistentId>& targets, std::size_t maxResults) const;
 
     bool setLinearVelocity(PersistentId target, Vec2 velocity);
     bool linearVelocity(PersistentId target, Vec2& velocity) const;
     bool applyForce(PersistentId target, Vec2 force);
+    bool applyForce(PersistentId target, Vec2 force, Vec2 worldPoint);
     bool applyLinearImpulse(PersistentId target, Vec2 impulse);
+    bool applyLinearImpulse(PersistentId target, Vec2 impulse, Vec2 worldPoint);
+    bool addTorque(PersistentId target, float torque);
+    bool addAngularImpulse(PersistentId target, float impulse);
+    bool setAngularVelocity(PersistentId target, float velocity);
+    float angularVelocity(PersistentId target) const;
+    bool tryAngularVelocity(PersistentId target, float& velocity) const;
+    bool isContinuous(PersistentId target) const;
+    bool setContinuousCollision(bool enabled);
+    bool continuousCollision() const;
+    bool setGravity(Vec2 gravity);
+    Vec2 gravity() const;
 
     bool setLayerCollision(std::uint32_t layerA, std::uint32_t layerB, bool enabled);
     bool layerCollision(std::uint32_t layerA, std::uint32_t layerB) const;
@@ -172,6 +205,8 @@ class Physics2DWorld {
 
     bool createJoint(PersistentId joint, PersistentId first, PersistentId second,
                      const Physics2DJointConfig& config, std::string* error = nullptr);
+    bool setJointMotor(PersistentId joint, bool enable, float motorSpeed, float maxMotorForce);
+    bool setJointLimits(PersistentId joint, bool enable, float minLimit, float maxLimit);
     bool destroyJoint(PersistentId joint);
     bool hasJoint(PersistentId joint) const;
 
@@ -184,6 +219,7 @@ class Physics2DWorld {
     const std::vector<Physics2DContact>& contacts() const noexcept;
     const std::vector<Physics2DContactEvent>& contactEvents() const noexcept;
     std::vector<Physics2DJointDebug> joints() const;
+    std::vector<Physics2DShapeDebug> debugShapes() const;
 
   private:
     std::unique_ptr<Impl> impl_;

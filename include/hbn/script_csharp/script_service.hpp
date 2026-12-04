@@ -14,6 +14,9 @@
 
 namespace hbn {
 class World;
+namespace asset {
+struct AssetGuid;
+}
 }
 
 namespace hbn::script {
@@ -37,6 +40,199 @@ struct ScriptInputState {
     bool fireReleased = false;
     std::uint64_t frame = 0;
 };
+
+enum class ScriptInputQueryOperation : std::uint32_t {
+    Action = 0,
+    Mouse,
+    MouseButton,
+    Key,
+    GamepadAxis,
+    GamepadButton,
+    UiCapture,
+};
+
+struct ScriptInputQueryResult {
+    bool available = false;
+    bool pressed = false;
+    bool held = false;
+    bool released = false;
+    float value = 0.0F;
+    Vec2 axis{};
+    Vec2 position{};
+    Vec2 delta{};
+    float wheel = 0.0F;
+    bool uiCapturesPointer = false;
+    bool uiCapturesKeyboard = false;
+    bool uiCapturesText = false;
+    bool focused = false;
+    bool pointerOverUi = false;
+};
+
+using ScriptInputQueryCallback =
+    std::function<bool(ScriptInputQueryOperation operation, std::string_view name,
+                       std::uint32_t index, ScriptInputQueryResult& result)>;
+
+enum class ScriptSceneOperation : std::uint32_t { Load = 0, Reload, Unload };
+
+struct ScriptSceneStatus {
+    bool loaded = false;
+    bool loading = false;
+    std::string currentPath;
+    std::string lastError;
+};
+
+using ScriptSceneRequestCallback =
+    std::function<bool(ScriptSceneOperation operation, std::string_view path, std::string* error)>;
+using ScriptSceneStatusCallback = std::function<ScriptSceneStatus()>;
+
+enum class ScriptAnimatorParameterOperation : std::uint32_t {
+    SetFloat = 0,
+    SetBool,
+    SetTrigger,
+    ResetTrigger,
+    GetFloat,
+    GetBool,
+};
+
+/// value is the input for set operations and the output for get operations.
+using ScriptAnimatorParameterCallback =
+    std::function<bool(PersistentId entity, ScriptAnimatorParameterOperation operation,
+                       std::string_view name, float value, float& result)>;
+
+struct ScriptAnimatorLayerState {
+    std::int32_t clipIndex = -1;
+    float time = 0.0F;
+    float speed = 1.0F;
+    float weight = 1.0F;
+    float targetWeight = 1.0F;
+    bool additive = false;
+};
+
+using ScriptAnimatorLayerStateCallback =
+    std::function<bool(PersistentId entity, int layer, ScriptAnimatorLayerState& state)>;
+struct ScriptAnimatorState {
+    std::int32_t clipIndex = -1;
+    float time = 0.0F;
+    float normalizedTime = 0.0F;
+    float speed = 1.0F;
+    bool playing = false;
+    bool applyRootMotion = false;
+    int layerCount = 0;
+    int stateMachineState = 0;
+    bool stateMachineEnabled = false;
+    bool blendTreeEnabled = false;
+    float blendTreeX = 0.0F;
+    float blendTreeY = 0.0F;
+    Vec3 rootMotionTranslation{};
+    Quat rootMotionRotation{};
+    bool rootMotionValid = false;
+    int lastIKIssue = 0;
+};
+
+enum class ScriptAnimatorOperation : std::uint32_t {
+    PlayIndex = 0,
+    CrossFadeIndex = 1,
+    Stop = 2,
+    Pause = 3,
+    Resume = 4,
+    SetTime = 5,
+    SetSpeed = 6,
+    SetApplyRootMotion = 7,
+    SetPlaying = 8,
+    SetLayerWeight = 9,
+    SetLayerTargetWeight = 10,
+    SetLayerSpeed = 11,
+    SetLayerClip = 12,
+    SetLayerTime = 13,
+    PlayAddress = 14,
+    SetStateMachineState = 15,
+    SetStateMachineEnabled = 16,
+    SetBlendTreeParameterX = 17,
+    SetBlendTreeParameterY = 18,
+    SetBlendTreeEnabled = 19,
+};
+
+struct ScriptAnimatorClipGuid {
+    std::uint8_t bytes[16] = {};
+};
+
+struct ScriptAnimationEvent {
+    std::uint64_t entity = 0;
+    std::uint8_t clip[16] = {};
+    std::uint64_t nameHash = 0;
+    float normalizedTime = 0.0F;
+    float time = 0.0F;
+    std::uint8_t kind = 0;
+};
+
+using ScriptAnimatorGetStateCallback =
+    std::function<bool(PersistentId entity, ScriptAnimatorState& state)>;
+using ScriptAnimatorOpCallback =
+    std::function<bool(PersistentId entity, ScriptAnimatorOperation operation, float a, float b,
+                       std::string_view text)>;
+using ScriptAnimatorClipCountCallback = std::function<std::size_t(PersistentId entity)>;
+using ScriptAnimatorGetClipCallback =
+    std::function<bool(PersistentId entity, int index, ScriptAnimatorClipGuid& clip)>;
+using ScriptAnimatorClipDurationCallback =
+    std::function<bool(PersistentId entity, int index, float& seconds)>;
+
+enum class ScriptAnimatorMorphOperation : std::uint32_t { Count = 0, Get = 1, Set = 2 };
+using ScriptAnimatorMorphCallback = std::function<bool(
+    PersistentId entity, ScriptAnimatorMorphOperation operation, int index, float value,
+    float& result)>;
+
+struct ScriptAnimatorIK {
+    std::uint32_t kind = 0;
+    std::uint32_t side = 0;
+    std::uint32_t space = 0;
+    PersistentId target{};
+    Vec3 position{};
+    Quat rotation{};
+    float positionWeight = 1.0F;
+    float rotationWeight = 0.0F;
+    float weight = 1.0F;
+    bool enabled = true;
+};
+using ScriptAnimatorIKCallback =
+    std::function<bool(PersistentId entity, const ScriptAnimatorIK& target)>;
+
+struct ScriptAudioPlayExRequest {
+    std::string_view clip;
+    bool loop = false;
+    bool spatial = false;
+    float volume = 1.0F;
+    Vec3 position{};
+};
+using ScriptAudioPlayExCallback = std::function<std::uint32_t(const ScriptAudioPlayExRequest&)>;
+using ScriptAudioVoiceOpCallback =
+    std::function<bool(std::uint32_t voice, std::uint32_t operation, float a, float b, float c)>;
+using ScriptAudioBusGainCallback = std::function<bool(std::uint32_t bus, float gain)>;
+using ScriptAudioListenerCallback = std::function<void(Vec3 position, Quat rotation)>;
+
+enum class ScriptAssetOperation : std::uint32_t { Preload = 0, Resolve = 1, State = 2 };
+using ScriptAssetOpCallback = std::function<bool(
+    ScriptAssetOperation operation, std::string_view address, hbn::asset::AssetGuid& guid, int& state)>;
+
+enum class ScriptL10nOperation : std::uint32_t { Locale = 0, SetLocale = 1, Translate = 2 };
+using ScriptL10nCallback = std::function<bool(ScriptL10nOperation operation,
+                                              std::string_view input, std::string& output)>;
+using ScriptSceneSaveCallback = std::function<bool(std::string_view path)>;
+
+enum class ScriptDebugDrawShape : std::uint32_t { Line = 0, Sphere };
+
+struct ScriptDebugDrawRequest {
+    ScriptDebugDrawShape shape = ScriptDebugDrawShape::Line;
+    Vec3 from{};
+    Vec3 to{};
+    Vec3 center{};
+    float radius = 0.0F;
+    Vec4 color{1.0F, 1.0F, 1.0F, 1.0F};
+    bool depthTest = true;
+    int segments = 16;
+    float duration = 0.0F;
+};
+
+using ScriptDebugDrawCallback = std::function<bool(const ScriptDebugDrawRequest&)>;
 
 enum class ScriptBlackboardType : std::uint8_t { Bool = 0, Int, Float, String, Vec3 };
 
@@ -99,6 +295,12 @@ enum class ScriptPhysics2DOperation : std::uint32_t {
     AddForce = 0,
     AddImpulse,
     SetLinearVelocity,
+    AddTorque,
+    AddAngularImpulse,
+    SetAngularVelocity,
+    SetContinuousCollision,
+    GetContinuousCollision,
+    SetGravity,
 };
 
 struct ScriptPhysics2DRaycastHit {
@@ -113,7 +315,15 @@ using ScriptPhysics2DRaycastCallback =
                        PersistentId ignore, ScriptPhysics2DRaycastHit& hit)>;
 using ScriptPhysics2DApplyCallback =
     std::function<bool(PersistentId target, ScriptPhysics2DOperation operation, Vec2 value)>;
+using ScriptPhysics2DApplyV2Callback =
+    std::function<bool(PersistentId target, ScriptPhysics2DOperation operation, Vec2 value,
+                       bool hasPoint, Vec2 worldPoint)>;
+using ScriptPhysics2DOverlapCallback =
+    std::function<bool(Vec2 center, float radius, std::uint32_t layerMask, PersistentId ignore,
+                       std::vector<PersistentId>& targets, std::size_t maxResults)>;
 using ScriptPhysics2DVelocityCallback = std::function<bool(PersistentId target, Vec2& velocity)>;
+using ScriptPhysics2DAngularVelocityCallback =
+    std::function<bool(PersistentId target, float& velocity)>;
 using ScriptPhysics2DLayerCollisionCallback =
     std::function<bool(std::uint32_t layerA, std::uint32_t layerB, bool enabled)>;
 using ScriptPhysics2DLayerCollisionQueryCallback =
@@ -123,6 +333,8 @@ enum class ScriptPhysics2DJointOperation : std::uint32_t {
     Create = 0,
     Destroy,
     Has,
+    SetMotor,
+    SetLimits,
 };
 
 enum class ScriptPhysics2DJointType : std::uint32_t {
@@ -390,6 +602,71 @@ using ScriptPrefabInstantiateCallback =
     std::function<bool(std::string_view address, PersistentId parent, Vec3 position, Quat rotation,
                        Vec3 scale, PersistentId& root)>;
 
+// Logical asset GUIDs use the 32-character hex form produced by
+// AssetGuid::toHex. Variant selection is asynchronous; scripts poll status.
+enum class ScriptAssetVariantState : std::uint8_t {
+    Idle = 0,
+    Loading,
+    Ready,
+    Failed,
+};
+
+struct ScriptAssetVariantStatus {
+    std::string variant;
+    ScriptAssetVariantState state = ScriptAssetVariantState::Idle;
+    std::string error;
+};
+
+struct ScriptAssetVariantCallbacks {
+    std::function<bool(std::string_view logicalGuid, std::string_view variant, std::string* error)>
+        setVariant;
+    std::function<bool(std::string_view group, std::string_view variant, std::string* error)>
+        setGroupVariant;
+    std::function<bool(std::string_view logicalGuid, std::string& variant)> activeVariant;
+    std::function<bool(std::string_view logicalGuid, ScriptAssetVariantStatus& status)> status;
+};
+
+struct ScriptUiEvent {
+    int subscriptionId = 0;
+    std::string elementId;
+    std::string value;
+};
+
+struct ScriptUiDocumentCallbacks {
+    std::function<bool(std::string_view path, bool show, std::uint32_t& document)> loadDocument;
+    std::function<bool(std::string_view rml, std::string_view source, bool show,
+                       std::uint32_t& document)>
+        loadDocumentFromMemory;
+    std::function<void(std::uint32_t document)> unloadDocument;
+    std::function<bool(std::string_view path, std::uint32_t& document)> findDocument;
+    std::function<std::size_t()> documentCount;
+    std::function<bool(std::size_t index, std::uint32_t& document)> documentAt;
+    std::function<bool(std::uint32_t document, std::string_view elementId)> elementExists;
+    std::function<bool(std::uint32_t document, std::string_view elementId, std::string& text)>
+        getText;
+    std::function<bool(std::uint32_t document, std::string_view elementId, std::string_view value)>
+        setValue;
+    std::function<bool(std::uint32_t document, std::string_view elementId, std::string& value)>
+        getValue;
+    std::function<bool(std::uint32_t document, std::string_view elementId,
+                       std::string_view property, std::string_view value)>
+        setStyle;
+    std::function<bool(std::string_view name, std::string_view value)> bindData;
+    std::function<bool(std::string_view name, std::string_view value)> setData;
+    std::function<bool(std::string_view name, std::string& value)> getData;
+    std::function<bool(std::uint32_t document, std::string_view elementId, int kind,
+                       int subscriptionId)>
+        subscribe;
+    std::function<bool(std::uint32_t document, int subscriptionId)> unsubscribe;
+    std::function<bool(int query, int& value)> captureState;
+    std::function<bool(std::uint32_t document)> documentValid;
+    std::function<bool(std::uint32_t document, bool& visible)> documentVisible;
+    std::function<bool(std::uint32_t document, std::string_view elementId, std::string_view text)>
+        documentSetText;
+    std::function<bool(std::uint32_t document, bool visible)> documentSetVisible;
+    std::function<bool(ScriptUiEvent& event)> pollEvent;
+};
+
 enum class ScriptFieldType : std::uint8_t {
     Bool,
     Int,
@@ -432,7 +709,28 @@ class ScriptService {
     bool initialize(const ScriptServiceConfig& config, std::string* error = nullptr);
     void shutdown();
     void setWorld(hbn::World* world);
+    void setDebugDrawCallback(ScriptDebugDrawCallback callback);
     void setInputState(const ScriptInputState& input);
+    void setInputQueryCallback(ScriptInputQueryCallback callback);
+    void setSceneRequestCallback(ScriptSceneRequestCallback callback);
+    void setSceneStatusCallback(ScriptSceneStatusCallback callback);
+    void setAnimatorParameterCallback(ScriptAnimatorParameterCallback callback);
+    void setAnimatorLayerStateCallback(ScriptAnimatorLayerStateCallback callback);
+    void setAnimatorGetStateCallback(ScriptAnimatorGetStateCallback callback);
+    void setAnimatorOpCallback(ScriptAnimatorOpCallback callback);
+    void setAnimatorClipCountCallback(ScriptAnimatorClipCountCallback callback);
+    void setAnimatorGetClipCallback(ScriptAnimatorGetClipCallback callback);
+    void setAnimatorClipDurationCallback(ScriptAnimatorClipDurationCallback callback);
+    void setAnimatorMorphCallback(ScriptAnimatorMorphCallback callback);
+    void setAnimatorIKCallback(ScriptAnimatorIKCallback callback);
+    void setAudioPlayExCallback(ScriptAudioPlayExCallback callback);
+    void setAudioVoiceOpCallback(ScriptAudioVoiceOpCallback callback);
+    void setAudioBusGainCallback(ScriptAudioBusGainCallback callback);
+    void setAudioListenerCallback(ScriptAudioListenerCallback callback);
+    void setAssetOpCallback(ScriptAssetOpCallback callback);
+    void setL10nCallback(ScriptL10nCallback callback);
+    void setSceneSaveCallback(ScriptSceneSaveCallback callback);
+    void enqueueAnimationEvent(const ScriptAnimationEvent& event);
     void setSceneLoadCallback(std::function<bool(std::string_view, std::string*)> callback);
     void setAssetExistsCallback(std::function<bool(std::string_view)> callback);
     void setAudioPlayCallback(std::function<bool(std::string_view, bool)> callback);
@@ -451,15 +749,20 @@ class ScriptService {
     void setScriptDetachCallback(ScriptDetachCallback callback);
     void setPrefabExistsCallback(ScriptPrefabExistsCallback callback);
     void setPrefabInstantiateCallback(ScriptPrefabInstantiateCallback callback);
+    void setAssetVariantCallbacks(ScriptAssetVariantCallbacks callbacks);
     void setVideoStatusCallback(ScriptVideoStatusCallback callback);
     void setUiSetTextCallback(std::function<bool(std::string_view, std::string_view)> callback);
     void setUiSetVisibleCallback(std::function<bool(std::string_view, bool)> callback);
+    void setUiDocumentCallbacks(ScriptUiDocumentCallbacks callbacks);
     void setPhysicsRaycastCallback(ScriptPhysicsRaycastCallback callback);
     void setPhysicsApplyCallback(ScriptPhysicsApplyCallback callback);
     void setPhysicsVelocityCallback(ScriptPhysicsVelocityCallback callback);
     void setPhysics2DRaycastCallback(ScriptPhysics2DRaycastCallback callback);
     void setPhysics2DApplyCallback(ScriptPhysics2DApplyCallback callback);
+    void setPhysics2DApplyV2Callback(ScriptPhysics2DApplyV2Callback callback);
+    void setPhysics2DOverlapCallback(ScriptPhysics2DOverlapCallback callback);
     void setPhysics2DVelocityCallback(ScriptPhysics2DVelocityCallback callback);
+    void setPhysics2DAngularVelocityCallback(ScriptPhysics2DAngularVelocityCallback callback);
     void setPhysics2DLayerCollisionCallback(ScriptPhysics2DLayerCollisionCallback callback);
     void
     setPhysics2DLayerCollisionQueryCallback(ScriptPhysics2DLayerCollisionQueryCallback callback);
@@ -503,6 +806,9 @@ class ScriptService {
     ScriptServiceStats stats() const;
 
   private:
+    void dispatchUiEvents();
+    void dispatchAnimationEvents();
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

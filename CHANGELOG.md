@@ -5,15 +5,215 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- P2 rendering modernization starts with RM-100/110/120: both bgfx renderers persist Vulkan pipeline caches through `BgfxCallback` with validated/atomic files, D3D11 reports startup `warmupMs`, and `RenderDevice` exposes `psoCacheStats()`/`clearPsoCache()`/`setPsoCacheEnabled()` plus `r.pso.*` CVars. Cold/warm/truncated/versioned cache and D3D11 no-op are covered by `hbn.render.pso_*`.
+- P2 secondary motion baseline: `hbn_secondary` adds SpringBone chains,
+  Jolt SoftBody cloth/soft-body simulation, `.hbncloth` loading/validation,
+  scene/Prefab/deferred/cell round-trips, and a backend-neutral
+  `DynamicMeshSink` used by both ecs-graphics and hdrp-bgfx. Session presents
+  interpolated soft-body states and exposes `RuntimeStats`; packager validates
+  cloth sidecars. ECS and HDRP flag/cape plus real-Jolt cloth goldens cover
+  D3D11/Vulkan where applicable. v1 intentionally omits Editor Inspector and
+  C# secondary APIs; session now forwards source MeshRenderer material GUIDs
+  and cast/receive shadow flags to dynamic meshes; shader material binding,
+  dynamic shadows, and motion vectors remain follow-up work.
+- `hbn_destruction` P2 covers DES-010..100: optional module,
+  `Destructible`/`DestructibleState`/`DamageEvent`, POD `FractureProvider`
+  request/chunk/mesh-update interfaces, `.hbnfracture` v1 parsing/validation/
+  cache, and `DestructionSystem` cover flow that creates debris entities and
+  hides the intact object through `CommandBuffer`. Debris get dynamic rigid
+  bodies, convex-hull or box colliders, and first-step impulses. Character
+  destruction activates Ragdoll, removes AnimationPlayer/CharacterController,
+  preserves skinning, and detaches validated non-skinned parts with world
+  transforms, bodies, colliders, and impulses. Destructible metadata now
+  round-trips through Scene/Prefab/deferred/cell paths, `.hbnfracture` assets
+  are validated by the packager, and a 32-chunk fracture benchmark is wired
+  into `secondary`. Destruction render goldens remain pending external
+  renderer recovery.
+- `hbn::log` supports multiple removable sinks, and
+  `hbn::diagnostics::CvarRegistry` provides typed runtime CVars with
+  validation, reset, and change listeners.
+- `hbn::diagnostics::ConsoleService` provides thread-safe command execution,
+  history, bounded output entries, prefix completion, and worker-log capture.
+- `hobi_cli` supports `--audit-log=<path>` JSONL records (UTC time, command,
+  argv/options, result, duration, cwd), and `project doctor` reports dotnet,
+  nethost, packager, renderer, Parcel importer, and shader tool diagnostics.
+  Toolchain loading rejects unknown renderers and half-configured scripting
+  runtimes; `tools/hobi.ps1` validates `HOBI_CLI` before execution.
+- CLI-014 completes the editor command component codecs for `PrefabSource`,
+  `AudioListener`/`AudioReverbZone` and the extended `AudioSource`, animation
+  players/layers/BlendTree/LOD/rig/IK/MorphWeights, NavAgent/NavMeshVolume/
+  BehaviorTreeAgent, TimelinePlayerConfig, VideoPlayer, and the full VfxEmitter
+  field set. `component.schema` lists every supported field, and extended
+  round-trip and range tests cover the new codecs.
+- CLI-015/016/017/018 complete the hardening lane: `run --input-trace` writes
+  per-frame JSONL action snapshots (10000-line cap), `package run` forwards
+  input plan/report/trace/strict-plan to the packaged game, `hbn.cli.scale`
+  guards 1000 entity/Script command creation, `project new --template`
+  supports `game`/`minimal` with recursive `recipes/` copying, and CI adds a
+  daily/manual Windows `-Mode cli` lane.
+- Editor Console now runs JSON editor commands with history, completion, filter,
+  dry-run, and colored output; write commands push scene-snapshot Undo entries
+  and are rejected while PIE is active. `Run batch` accepts JSONL
+  `{"cmd","args"}` commands, reports failing line numbers, and supports
+  continue-on-error and dry-run; each successful write remains an Undo step.
+- Game window builds now provide an ImGui console (`~`/`Esc`, colored entries,
+  input bridge, and UI capture to block gameplay input); repeatable
+  `--console-exec` commands run on the main thread and work in headless mode.
+- First-batch CVars (`r.shadows`, `r.gpu_deformation`, `r.debug_view`,
+  `time.scale`, `time.paused`, `profile.enabled`, `debugdraw.enabled`,
+  `debugdraw.depth_test`, `gpu.markers`, `console.enabled`) are registered in
+  game and editor, exposed through `cvar.list/get/set/reset` and
+  `time.scale`/`time.paused` console commands, and applied through listeners.
+- `RenderDevice` now exposes RenderDoc GPU capture status and single-frame or
+  multi-frame requests through a dynamically loaded `renderdoc.dll`; the
+  editor Profiler button, `Tools -> Capture GPU frame` (`Ctrl+F11`), and the
+  game/editor `gpu.capture` console command use it. Missing RenderDoc disables
+  the UI and returns an explicit error.
+- Engine GPU markers are gated by the `gpu.markers` CVar and emitted for
+  DebugDraw, UI, and the UI present view through the shared private marker
+  helper; RenderGraph passes continue to emit their names when bgfx debug
+  annotations are enabled in the capture build.
+- HDRP D3D11 debug draw now has a pixel golden
+  (`hbn.render.hdrp_debug_draw_d3d11`) covering depth-tested and overlay lines,
+  with the existing HDRP smoke golden unchanged.
+- `tools/run-tests.ps1 -Mode debugtools` runs only the capture, GPU marker,
+  CVar/Console, Profiler model, and `hbn_min` smoke targets on the CPU lane
+  without configuring the renderer or running render smoke tests.
+- `AssetScene` now converts Parcel `AnimationClipAsset` clips to BoneLocal
+  clips at scene activation, remaps channels to each `SkinBinding` joint order,
+  and transfers root-player clips to skinned entities. Actual GLB validation
+  reads 13 animators with `motion=12.7853` and renders a D3D12 screenshot.
+- C# `Physics2D.SetJointMotor`/`SetJointLimits` can tune runtime 2D joint
+  motors and limits without recreating the joint.
+- C# `Physics2D.RaycastAll` collects multiple 2D ray hits into a caller-owned
+  array without adding host ABI surface.
+- `hbn_packager` copies and validates built language packs and an optional
+  base `l10n.json`, regenerates `languages.json`, and writes `package.json`
+  locale metadata; `release.ps1` accepts `-BaseL10n`, prebuilt packs, or builds
+  them from `localization/`.
+- `LocalizationRuntime` automatically mounts preinstalled language packs and
+  loads their `l10n.json` tables; newly installed packs load translations
+  before activation and keep the previous locale on table errors.
+- `RuntimeSession` installs localization for scene runs, loads the package
+  default table and installed packs, exposes locale switching/localization
+  stats, and `hobi_new_game --scene` accepts `--language`,
+  `--language-settings`, `--languages-root`, and `--default-locale`.
+  When no default locale is configured, it reads `locale.default` from the
+  packaged `package.json` before falling back to `zh-Hans`.
+- Packaged `run.bat` now forwards the package default locale, `languages/`,
+  and `language-settings.ini`, so packaged games use the packaged default and
+  persist locale changes.
+- `hobi_cli package run` and `package build --run` forward `--language`,
+  `--default-locale`, `--language-settings`, and `--languages-root`.
+- `hobi_cli package verify` validates `locale.default`, `l10n.json`, and staged
+  language pack manifests including `files.json` path/size/SHA-256, reporting
+  `defaultLocale/languagePacks/languageFiles/localizationValid`.
+- `hbn.cli.package` now exercises `package build --base-l10n --languages
+  --default-locale` and verifies the staged base table, language pack, and
+  localization metadata.
+- `hobi_cli release` accepts and forwards language-pack, base `l10n.json`, and
+  locale options; `release.json` records localization metadata and
+  `hbn.cli.release` verifies the localized package and zip.
+- Native/C# `Physics2D.OverlapCircle` queries overlapping 2D bodies with layer
+  masks, ignore handles, and a caller-owned result buffer. Host ABI is now v11.
+- Sprite physics contours can now be simplified through
+  `simplifySpritePhysicsShape` and the Sprite Editor “Simplify physics” action,
+  removing duplicate/collinear points and enforcing a point budget before
+  re-triangulation.
+- `tools/sprite_shape_decomposer.py` accepts `physicsShapes` and
+  `sprites` + `--sprite-id`, validating/decomposing every contour into a
+  per-shape `shapes[]` report while preserving the single-shape output; it now
+  also reports cross-contour overlaps for multi-shape sprites.
+- `hbn::editor::EditorHlodBakePanel` builds and runs
+  `hbn_world_bake --partition` on a worker thread, publishes success/failure,
+  entity/cell counts and manifest paths, and is exposed from the editor World
+  tab with grid, cell size, HLOD mesh dir, and progress controls.
+- `hbn::streaming::HlodAssetProvider` owns manifest HLOD sidecars with
+  local/packaged loading, per-update radius eviction/reload, resident-byte
+  stats, and shutdown/reinitialize lifecycle; `WorldRuntime` now routes
+  `hlodAssets()` and proxy selection through it.
+- `hbn_water` adds `.hbnwater` schema 1, local/AssetService loading,
+  terrain-clipped world-space surface meshes, shallow/deep shore textures, and
+  procedural transparent materials. `WaterCellContentProvider` and
+  `WaterRuntime` wire water volumes to streaming cell activation/unload, and the
+  session/game runtimes initialize them from `cell.water` sidecars.
+- World manifests gain `settings.water`; `WaterRuntime` loads the referenced
+  settings-only `.hbnwater` once and uses its fields as defaults for cell water
+  sidecars (cell settings and explicit volume fields still win).
+- Water surface textures register as `TextureUsage::Water`; `WaterSystem::update`
+  drives per-cell/per-distance mip residency from the camera, and the runtime
+  updates it after streaming activation.
+- Vegetation species material textures are discovered through
+  `RenderAssetRegistry::materialTextures`, retagged as `TextureUsage::Vegetation`,
+  and mip-resident by the nearest visible chunk's distance and cell.
+- `hbn::editor::EditorWaterPanel` loads/saves `.hbnwater` sidecars and edits
+  volume names, center/extents, surface/depth, shallow/deep colors, flow, foam,
+  reflection/refraction, and render layer from the editor World tab; the
+  viewport draws water volume proxies with a selected depth line and name,
+  supports Alt+drag volume movement, Ctrl+drag volume creation on the terrain
+  surface (y=0 fallback), and can snap the surface to terrain.
+- Terrain Tier 2 adds a backend-neutral `TerrainSplatSink` with four tiled
+  RGBA8 albedo/normal layers and a per-chunk weight map, drawn through new
+  external terrain-splat passes in ecs-graphics and hdrp-bgfx. D3D11/Vulkan
+  smoke uses `tests/golden/hbn_terrain_splat_d3d11.png`; scene lighting
+  integration remains follow-up work.
+- `hbn::terrain::TerrainEditor` adds raise/lower/smooth/flatten/slope height
+  brushes and RGBA8 splat painting with per-stroke region snapshots, bounded
+  undo/redo, raw R16/R32 payload save, and `applyTo(TerrainService)`. The
+  editor World tab exposes brush settings, paint/undo/save, and a viewport
+  ground-plane brush preview.
+- `.spritesheet` v8 adds `physicsShapes` for disconnected alpha contours;
+  Parcel `SpriteAsset` v6 and importer v6 preserve the multi-contour set.
+  `buildSpriteCollisionMesh` triangulates each contour into one `MeshCollision`
+  without sharing vertices across contours, and `Physics2DWorld` keeps them as
+  independent convex fixtures. The Sprite Editor can generate all alpha
+  components at once.
+
 ### Fixed
 
+- Runtime `Joint2D` length, limit, motor, and spring edits now update the
+  existing Box2D joint and wake both bodies instead of rebuilding the joint.
+- `RigidBody2D.continuous` now maps to Box2D's bullet flag, with native
+  `Physics2DWorld::isContinuous`, Inspector, scene/Prefab, and C# component
+  support. Existing runtime bodies switch the flag in place.
+- `Physics2DWorld::setContinuousCollision`/`continuousCollision` toggle the
+  global Box2D continuous solver at runtime; the editor View menu exposes the
+  option, PIE applies the selected state when it starts, and
+  `Physics2D.SetContinuousCollision`/`ContinuousCollision` expose it to C#.
+- `Physics2DWorld::setGravity`/`gravity` update and query the Box2D world
+  gravity at runtime; C# exposes `Physics2D.SetGravity`.
+- `Physics2DWorld::debugShapes()` exposes world-space runtime fixture geometry,
+  and PIE draws collider outlines when View → 2D physics gizmos is enabled.
+  Edit mode now draws the same gizmos for Box/Circle/Capsule/Polygon/Edge
+  `Collider2D` components.
+- Runtime `RigidBody2D.motionType` changes now switch the existing Box2D body
+  type in place instead of recreating it, preserving linear/angular velocity
+  and attached joints.
+- Runtime `WheeledVehicle2D` component edits now rebuild the assembled wheel
+  joints, so motor speed, suspension, limits, and per-wheel settings apply
+  without recreating the entity or physics world.
+- Sprite skin bind matrices and CPU collision sampling now apply `flipX`/
+  `flipY` around the sprite pivot, so skinned geometry and collision stay
+  aligned with the unskinned flipped sprite.
 - Writable sandbox result shared memory now carries a low mandatory label so
   restricted low-integrity child hosts can write back component snapshots.
+- Sandbox host sessions now treat child pipe EOF as a read failure instead of
+  spinning, and `SandboxPluginRuntime` destroys plugin-owned entities on
+  stop/terminate/attach failure even when plugin detach throws.
+- `SandboxPluginRuntime::restart()` can now recover after a child crash instead
+  of failing because the stop path already terminated the failed host. Added
+  bounded `autoRestartAttempts` for transparent recovery from `beginFrame`
+  crashes, with `restartCount()` reporting consumed attempts.
 - C# Tools input/checkbox/vec3 values are now initialized once and preserve
   in-progress edits; panel/mutation refreshes clear the model cache so the next
   C# frame reloads the selected entity's current values.
 - Renamed a shadowed local in `src/asset/render_assets.cpp` so `/W4`
   warnings-as-errors builds pass.
+- Fixed the vegetation density brush hardness direction: `hardness = 1` now
+  produces a hard edge and `hardness = 0` a soft falloff, matching the public
+  comment and the viewport brush UI.
 - Editor viewport mouse-wheel zoom now uses the standard direction: wheel up
   zooms in, wheel down zooms out. Right-button drag orbits the viewport camera,
   and vertical orbit drag direction now matches the cursor.
@@ -34,6 +234,16 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Added
 
+- P2 rendering modernization starts with RM-100/110/120: both bgfx renderers persist Vulkan pipeline caches through `BgfxCallback` with validated/atomic files, D3D11 reports startup `warmupMs`, and `RenderDevice` exposes `psoCacheStats()`/`clearPsoCache()`/`setPsoCacheEnabled()` plus `r.pso.*` CVars. Cold/warm/truncated/versioned cache and D3D11 no-op are covered by `hbn.render.pso_*`.
+- Runtime `RigidBody2D` mass/gravity/damping/fixedRotation changes now update the
+  existing Box2D body in place, preserving linear/angular velocity and joints.
+- 2D physics now exposes torque, angular impulse, angular velocity set/read, and
+  world-point force/impulse overloads, with matching C# `Physics2D.AddTorque`/
+  `AddAngularImpulse`/`SetAngularVelocity`/`TryGetAngularVelocity`/
+  `AddForceAtPosition`/`AddImpulseAtPosition` through appended host callbacks.
+- Sprite skin animation now drives `MeshCollision` through the same CPU lattice
+  used for rendering; `SpriteResolveSystem` keeps the rest topology while
+  `Physics2DWorld` rebuilds the fixture in place and preserves body velocity.
 - Added a formal humanoid asset smoke path: `hbn_sample_pack --humanoid`
   produces Parcel Texture/Material/Mesh/RawFile animation and a SceneAsset;
   `hobi_new_game` loads them through `AssetService`, `SceneLoader`, and
@@ -61,9 +271,71 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added a deterministic sandbox protocol fuzz corpus covering IPC
   frame/stream decoding, command decoding, and component snapshots with random
   and bit-flipped inputs; decoder size/consumed-bounds invariants are checked.
+- Added `hbn_unauthorized_plugin`, a real child-host fixture that attempts
+  unauthorized entity/component add/get/remove/destroy/release operations and an
+  asset load outside allowed roots; it also exercises the authorized entity
+  lifecycle and requires the sandbox to reject every unauthorized operation.
+- Added `SandboxPluginRuntimeConfig::logSink` to forward child attach/frame log
+  events to the host; error/fatal logs also update `lastError()`. Game and editor
+  now print sandbox logs through `HBN_LOG_*` and `stderr` respectively.
+- Wired editor plugin-panel load/unload/reload/setEnabled actions to sandbox
+  runtimes by plugin name or path, using `stop()` and `restart()`.
+- Added the host's allowed plugin roots to the DLL search path so sandboxed
+  plugins can load dependency DLLs from explicitly allowed directories; added a
+  real dependency-DLL fixture and runtime test.
+- Host component registration now rejects malformed descriptors (oversized
+  components, invalid alignment, or too many types). Asset-type and system
+  registration likewise validate their descriptor sizes and system count.
+- Added `SandboxPluginRuntimeConfig::expectedPluginSha256`; the runtime verifies
+  plugin file content before launch and rejects malformed or mismatched hashes.
 - Added AppContainer network capability allowlisting
   (`internetClient`/`internetClientServer`/`privateNetworkClientServer`) and
   verified capability SID injection into the child token.
+- Added `asset import` (AIP-070): `hbn_asset_import::runImport` maps the full
+  Parcel `ImportOptions` (source/output/db/target/jobs/force/dry-run, shader
+  manifest/build, repeated `--source-file`) and exposes JSON reports through
+  `hobi_cli asset import`. Explicit-source imports preserve unrelated ImportDB
+  records; dry-run writes no metadata/output. Added
+  `hbn.asset_import.asset import ...` tests, `hbn.cli.asset_import`, and extended
+  `hbn.cli.smoke`.
+- Added ASSET-002 `asset pack/verify/sync` (AIP-070): `hbn_asset_import::runPack`
+  loads project/pack configs with cooked/output/package/version/target/compression/
+  block-size/jobs/clean/verify-output overrides, `runVerify` validates
+  manifest/bundles/catalog/hashes, and `runSync` sequences import -> pack ->
+  verify. `hobi_cli` exposes all three commands with structured PackReport/verify
+  JSON. Added `hbn.asset_import.asset pack ...` tests and `hbn.cli.asset_pack`.
+- Completed ASSET-003: `project new` now copies `Assets/Models/template_cube.gltf`,
+  imports it through `hbn_asset_import::runImport`, reads the resulting mesh/material
+  GUIDs from `.parcelmeta`, and packs via `runPack`. The generated `pack.json`
+  contains the real collector config; non-Parcel builds keep the programmatic asset
+  fallback. CLI smoke now asserts source metadata, `import.db`, cooked mesh, and
+  package output.
+- Completed PKG-001: `hbn_packager --scene` copies the startup scene to
+  `scenes/<filename>`, writes `scene` into `package.json`, and wires
+  `--scene=%~dp0scenes\<filename>` into `run.bat`. `--report-json` writes a
+  structured success/failure report with package metadata, scene/input/world/
+  scripts, package-relative files, `exitCode`, and `error`. Added
+  `hbn.packager.scene_report`.
+- Completed CLI-011: `hobi_cli package build` runs script build, asset
+  sync/pack/verify, `hbn_packager`, and static package validation, returning
+  manifest hash and package files. `package verify` checks package.json,
+  assets/runtime/scene/input/world and script paths; `package run` invokes
+  `run.bat` with headless/frames/screenshot/report options and validates the
+  process, screenshot, and run report. Added `hbn.cli.package`.
+- Completed CLI-012: `hobi_cli release` runs project validation, script build,
+  asset sync, packager, package validation, and a 60-frame smoke run into a
+  versioned release directory. It writes `release.json` with stages,
+  engine/project/package versions, optional git commit, per-file SHA-256,
+  manifest/screenshot/zip hashes, writes a package-only zip with `--zip`, and
+  preserves the manifest with an explicit failing stage. Added
+  `hbn.cli.release`.
+- Completed EDITOR-001: `hobi_editor --project <dir|hobi.project.json>` (and
+  `--project=...`) resolves project directories, loads scene/Assets/package
+  output/script paths, applies toolchain packager/game and scripting defaults,
+  and displays the project/scene in the window title. Editor builds now emit an
+  adjacent `hobi_toolchain.json`; startup logs project/toolchain/scene load
+  status. Added `hbn.editor.project` plus directory-load coverage for
+  `ProjectConfig`.
 - Added P2c default game scene runtime: `hobi_new_game --scene` now uses
   `RuntimeSession` without requiring `--scene-runtime`; the flag remains as a
   compatibility alias. Windowed scene runs render through the session and can
@@ -141,6 +413,21 @@ Keep a Changelog, and the project uses semantic versioning.
 - Marked TEST-003 acceptance complete: the AUDIO-001, TIMELINE-001, and
   RUNTIME-001 asset-backed tests cover localized audio, Timeline time restoration,
   and failed-switch rollback.
+- Added INSTALL-001 language pack installation: `asset::installLanguagePack*`
+  validates `files.json` sizes/SHA-256, rejects unsafe/executable paths, retries
+  and cancels downloads, stages into `.installing-*`, and atomically replaces
+  `<languagesRoot>/<tag>` with rollback. URL installs use Parcel WinHTTP on
+  Windows; local directory and injected-fetcher paths are covered by tests.
+- Added INSTALL-002 automatic locale installation: `LocalizationRuntime` can be
+  configured with a `LanguagePackInstallSource` (custom installer or remote
+  `{locale}` base URL); switching to a missing locale installs/mounts it and
+  continues the switch, with old-locale preservation on install failure.
+- Fixed `hbn_lang_pack` writing `files.json` before staging cleanup, which could
+  list transient `cooked/` files instead of the published assets.
+- Added EDITOR-004 Resources tab: `LocalizationProject` loads/saves/validates
+  `resources.json` and builds a copyable `hbn_lang_pack` command; the editor tab
+  shows resource status, preview hooks, and runs the build through a process
+  runner with output in the editor console.
 - Added an FFmpeg license guard: `tools/verify-ffmpeg-license.ps1` rejects
   GPL/nonfree `HBN_FFMPEG_ROOT` builds in `tools/release.ps1`, and CMake warns
   when local development uses one. Corrected the FFmpeg notices to require an
@@ -164,6 +451,19 @@ Keep a Changelog, and the project uses semantic versioning.
 - Vegetation chunks now group instances by prototype material, with empty material
   falling back to the render-system default. Each group owns its mesh GUID and
   MeshRenderer entity; tests cover two-material group splitting.
+- Added opt-in Tier 2 vegetation rendering: `VegetationRenderConfig::instancing`
+  creates one ECS entity per retained instance with shared prototype LOD meshes
+  so the ECS renderer can batch GPU instances; `lodFadeSeconds` writes the
+  renderer-neutral `RenderLodFade` component, mirrored by `EcsBridge` to
+  `unity_LODFade` dithering for both merged and instanced paths. The instanced
+  path selects LOD per instance from its camera distance and the species
+  `lodDistances` (falling back to the render config) and applies deterministic
+  CPU wind sway scaled by the species `wind.strength`/`wind.speed`. Unit tests
+  cover prototype LOD decimation, per-instance LOD, entity creation, wind, fade
+  values and the 100k instance budget.
+  `--instanced` vegetation smoke passes on ecs-graphics D3D11 and Vulkan; Vulkan
+  also reuses the ECS vegetation golden. Shader wind remains pending a
+  dual-backend custom shader.
 - Added `RenderAssetRegistry::copyMesh` and
   `hbn_vegetation::buildVegetationPrototypes`: vegetation species mesh GUIDs
   resolve against registered meshes and copy CPU vertex/index data into
@@ -176,6 +476,10 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added `VegetationCellContentProvider`: mirrors `cell.vegetation` async loads onto
   `StreamingService` content-provider hooks and hands ready/deactivating data to
   callbacks. Tests cover registration, ready delivery and unload.
+- Added `TerrainHeightSampler` and `loadTerrainHeightChunk`: configured terrain
+  chunks are queried by world XZ, and local/packaged `.hbnterrain` files are loaded
+  from world manifest terrain references. Session, game and editor PIE now pass the
+  sampler into the vegetation runtime instead of the flat zero-height callback.
 - Added `VegetationCellRenderer`: ready cell data is placed from partition bounds and a
   height sampler, species prototypes get globally remapped layer indices, chunks are
   registered/removed with the cell lifecycle, and tests cover generated rendering.
@@ -188,7 +492,10 @@ Keep a Changelog, and the project uses semantic versioning.
   create standalone static `RigidBody`/`Collider` entities while visual instances
   stay in merged chunks.
 - Added `VegetationDensityEditor` with soft/erase brushes, statistics, Undo/Redo
-  and raw density payload save; the World tab exposes a basic coordinate brush panel.- Added `hbn_vegetation_render_smoke`: two material groups across adjacent chunks,
+  and raw density payload save. The World tab exposes normalized-coordinate painting
+  and viewport painting: left-drag maps the ground-plane hit through a configurable
+  world origin/extent, draws a brush cursor, and supports erase mode.
+- Added `hbn_vegetation_render_smoke`: two material groups across adjacent chunks,
   near LOD0 and far LOD1, cell-boundary background checks, and ecs-graphics D3D11 /
   hdrp-bgfx D3D11 goldens for the vegetation render path.
 - Added the editor Localization tab and `LocalizationProject`: flat catalog/table
@@ -526,10 +833,13 @@ Keep a Changelog, and the project uses semantic versioning.
   runtime-only `NavAgent.Destination`/`DestinationSet` fields.
 - Added editor `--navmesh=<file>` loading with navmesh-edge and selected-agent
   path overlays, plus a BehaviorTree inspector panel showing blackboard defaults
-  and loaded node type/name/status snapshots.
+  and loaded node type/name/status snapshots. Fixed the AI tab leaving the shared
+  ImGui tab bar open (`EndTabBar` was on a preprocessor directive line).
 - Wired editor PIE to optional nav/AI services: play-world navmesh loading,
   behavior-tree loading, BT tick → `NavRequest` → `NavAgentSystem`, and service
-  teardown on PIE stop. Added `--pie-cycles=N` start/stop soak mode.
+  teardown on PIE stop. Added `--pie-cycles=N` start/stop soak mode; verified
+  10 navmesh PIE cycles in the editor shell and added
+  `hbn.editor.pie_nav_cycles` (demo bake + two editor PIE cycles).
 - `hbn_packager` now scans assets and rejects malformed `.hbnnav` headers/sizes
   or non-XML/JSON `.hbnbt` files before staging; added `hbn.packager.ai_assets`.
 - Added `tools/run-tests.ps1 -Mode ai` for nav/AI unit and contract tests, plus
@@ -544,27 +854,35 @@ Keep a Changelog, and the project uses semantic versioning.
 - Added `NavMeshService::addTile/removeTile` multi-tile container, `.hbnnav` v2
   grid metadata, and `buildNavMeshTiles` global-bake clipping with normal/portal
   links; 4-tile cross-cell path and add/remove unit coverage. `hbn_nav_bake`
-  --grid-output-dir writes all split tiles, covered by `hbn.nav.bake_grid`.
+  --grid-output-dir writes all split tiles, covered by `hbn.nav.bake_grid`;
+  bake now accepts `--source=render|collision|both` and `--report=<json>`.
 - PIE navmesh cells now read v2 tile coordinates correctly and fall back from
   sibling `.hbnnav` files to packaged raw assets through `AssetService::openRaw`.
   Added `NavMeshService::tileState`/`PathPending`, tile memory accounting, and
-  `setTileBudget`/`trimTiles`, and pinned alwaysLoaded tiles; 24 nav tests /
-  4226 assertions.
+  `setTileBudget`/`trimTiles`, and pinned alwaysLoaded tiles; 26 nav tests /
+  4306 assertions.
 - Added DetourCrowd/steering avoidance with priority and separation, per-frame
   path query budgeting/cancel, area mask/costs, off-mesh links with path flags
   and traversal callbacks, direct-movement fallback, Tracy zones, and 4x4 /
   1000-cycle / 200-agent coverage. Door links emit `Door` path flags and
   `NavTraversalEvent`; session runtime forwards them as animation events.
 - Editor nav baking now consumes MeshRenderer, `Collider`, `CompoundCollider`,
-  `MeshCollision`, and `HeightFieldCollider`, runs on a cancellable worker with
-  progress, shows missing-tile heatmaps and PIE tile overlays.
+  `MeshCollision`, and `HeightFieldCollider`; triangulates ConvexHull/Compound
+  hull vertices, clips collected triangles to the enabled `NavMeshVolume`
+  center/extents union, runs on a cancellable worker with progress, and shows
+  missing-tile heatmaps and PIE tile overlays.
 - Added dedicated corrupted payload rollback coverage for AI component types
   25-27.
 - Added `hbn_ai_nav_bench` (200-agent BT+nav, 1000-agent nav, path queries) and
   `hbn.ai.bench_bt_nav_200`/`hbn.nav.bench_agents_1000`/`hbn.nav.bench_path_1000`,
-  plus 600-frame soak and 1 km² bake benchmarks. NAV/AI none/nav/ai/both
+  plus 600-frame soak and 1 km² bake benchmarks; Release p95 1.27 ms (BT+nav),
+  0.37 ms (1000 agents), 0.006 ms (1000 paths). NAV/AI none/nav/ai/both
   contract and `hbn_min` smoke matrix verified. Added `peak_ws_mb` to the
   benchmark and documented the 30-minute realtime soak command.
+- Nav Tracy zones now gate on `hbn::profile::tracyEnabled()` like the rest of the
+  engine; profiler-off 200k-frame soaks stay flat at 4.1 MB (1000 agents) and
+  17.2 MB (200-agent BT+nav) instead of growing ~80 MB. A 1200-frame asset-scene
+  realtime soak (5 s warmup, `--expect-scene`) reported 0 MB PrivateMemory growth.
 - Added `hbn::AnimationBlendTree` (Linear1D, Directional2D, Cartesian2D) with
   phase-synchronized pose blending, dominant-clip events/root motion, layer
   composition, morph weight blending, and `blendTreeSamples`/
@@ -1457,6 +1775,7 @@ Keep a Changelog, and the project uses semantic versioning.
 
 ### Added
 
+- P2 rendering modernization starts with RM-100/110/120: both bgfx renderers persist Vulkan pipeline caches through `BgfxCallback` with validated/atomic files, D3D11 reports startup `warmupMs`, and `RenderDevice` exposes `psoCacheStats()`/`clearPsoCache()`/`setPsoCacheEnabled()` plus `r.pso.*` CVars. Cold/warm/truncated/versioned cache and D3D11 no-op are covered by `hbn.render.pso_*`.
 - C++20 CMake project with `hbn_min` and `hbn_full` aggregate targets, module
   manifest generation, and the M0 test suite.
 - Core, platform, world, plugin, and diagnostics modules, including logging,

@@ -218,6 +218,43 @@ TEST_CASE("log records level, category, and message") {
     hbn::log::setLevel(hbn::LogLevel::Info);
 }
 
+TEST_CASE("log multiple sinks receive records and can be removed") {
+    hbn::log::setLevel(hbn::LogLevel::Trace);
+    int legacyCalls = 0;
+    std::vector<std::string> firstMessages;
+    std::vector<std::string> secondMessages;
+    hbn::log::setSink([&](const hbn::LogRecord& record) {
+        ++legacyCalls;
+        (void)record;
+    });
+    const hbn::LogSinkId first = hbn::log::addSink([&](const hbn::LogRecord& record) {
+        firstMessages.emplace_back(record.message);
+    });
+    const hbn::LogSinkId second = hbn::log::addSink([&](const hbn::LogRecord& record) {
+        secondMessages.emplace_back(record.message);
+    });
+    REQUIRE(first != 0);
+    REQUIRE(second != 0);
+    CHECK(first != second);
+    CHECK(hbn::log::addSink({}) == 0);
+
+    HBN_LOG_INFO("multi-sink") << "first";
+    CHECK(legacyCalls == 1);
+    CHECK(firstMessages == std::vector<std::string>{"first"});
+    CHECK(secondMessages == std::vector<std::string>{"first"});
+
+    hbn::log::removeSink(first);
+    hbn::log::removeSink(0);
+    HBN_LOG_INFO("multi-sink") << "second";
+    CHECK(legacyCalls == 2);
+    CHECK(firstMessages == std::vector<std::string>{"first"});
+    CHECK(secondMessages == std::vector<std::string>{"first", "second"});
+
+    hbn::log::removeSink(second);
+    hbn::log::setSink({});
+    hbn::log::setLevel(hbn::LogLevel::Info);
+}
+
 TEST_CASE("result carries values and errors") {
     auto success = hbn::Result<int>::success(42);
     CHECK(success.hasValue());

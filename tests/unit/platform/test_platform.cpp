@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include <hbn/plugin/sandbox_command_wire.hpp>
 #include <hbn/plugin/sandbox_component_snapshot.hpp>
 #include <hbn/plugin/sandbox_event_wire.hpp>
+#include <hbn/plugin/sandbox_hash.hpp>
 #include <hbn/plugin/sandbox_host_controller.hpp>
 #include <hbn/plugin/sandbox_host_session.hpp>
 #include <hbn/plugin/sandbox_ipc.hpp>
@@ -48,6 +50,12 @@ struct HostSpin {
     float speed = 0.0f;
     float angle = 0.0f;
 };
+
+struct UnauthorizedHostProbe {
+    std::uint32_t value = 0;
+};
+
+constexpr std::uint64_t kUnauthorizedHostType = 0x554e4155544831ull;
 
 bool isNull(entt::entity entity) { return entity == entt::null; }
 
@@ -80,6 +88,18 @@ bool isSandboxAssetCommand(hbn::plugin::sandbox::SandboxCommandKind kind) {
 }
 
 } // namespace
+
+TEST_CASE("sandbox sha256 matches known vectors") {
+    const auto digest = [](std::string_view text) {
+        return hbn::plugin::sandbox::sha256Hex(std::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(text.data()), text.size()));
+    };
+    CHECK(digest("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(digest("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(digest("hello") == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+    CHECK(hbn::plugin::sandbox::isSha256Hex(std::string(64, 'a')));
+    CHECK_FALSE(hbn::plugin::sandbox::isSha256Hex("not-a-hash"));
+}
 
 TEST_CASE("process memory reports the current process usage") {
     const hbn::platform::ProcessMemoryStats stats = hbn::platform::processMemoryStats();
@@ -1068,6 +1088,59 @@ TEST_CASE("sandbox plugin runtime loads, ticks, and stops a plugin") {
     CHECK(finalView.begin() == finalView.end());
 }
 
+#if defined(_WIN32) && defined(HBN_PLUGIN_HOST) && defined(HBN_DEPENDENCY_PLUGIN) &&               \
+    defined(HBN_PLUGIN_DEPENDENCY_DIR)
+TEST_CASE("sandbox plugin runtime loads dependencies from allowed roots") {
+    const std::filesystem::path pluginPath = std::filesystem::absolute(HBN_DEPENDENCY_PLUGIN);
+    const std::filesystem::path dependencyRoot =
+        std::filesystem::absolute(HBN_PLUGIN_DEPENDENCY_DIR);
+    CHECK_FALSE(dependencyRoot == pluginPath.parent_path());
+    const hbn::Result<std::string> expectedHash = hbn::plugin::sandbox::sha256FileHex(pluginPath);
+    REQUIRE(expectedHash.hasValue());
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = pluginPath.string();
+    config.expectedPluginSha256 = expectedHash.value();
+    config.allowedPluginRoots = {pluginPath.parent_path().string(), dependencyRoot.string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+    bool dependencyLogSeen = false;
+    config.logSink = [&dependencyLogSeen](const hbn::plugin::sandbox::SandboxLogEvent& event) {
+        if (event.message == "dependency plugin attached") {
+            dependencyLogSeen = true;
+        }
+    };
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    const hbn::Result<void> started = runtime.start(world, std::move(config));
+    const std::string startError = started.hasValue() ? std::string() : started.error();
+    CAPTURE(startError);
+    REQUIRE(started.hasValue());
+    CHECK(runtime.ready());
+    CHECK(dependencyLogSeen);
+    REQUIRE(runtime.stop().hasValue());
+}
+#endif
+
+#if defined(_WIN32) && defined(HBN_PLUGIN_HOST) && defined(HBN_DEPENDENCY_PLUGIN)
+TEST_CASE("sandbox plugin runtime rejects a plugin SHA-256 mismatch") {
+    const std::filesystem::path pluginPath = std::filesystem::absolute(HBN_DEPENDENCY_PLUGIN);
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = pluginPath.string();
+    config.expectedPluginSha256 = std::string(64, '0');
+    config.allowedPluginRoots = {pluginPath.parent_path().string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    const hbn::Result<void> started = runtime.start(world, std::move(config));
+    REQUIRE_FALSE(started.hasValue());
+    CHECK(started.error().find("SHA-256 mismatch") != std::string::npos);
+    CHECK_FALSE(runtime.running());
+}
+#endif
+
 TEST_CASE("sandbox plugin runtime rejects a plugin outside allowed roots") {
     std::error_code error;
     const std::filesystem::path root =
@@ -1091,6 +1164,174 @@ TEST_CASE("sandbox plugin runtime rejects a plugin outside allowed roots") {
 
     std::filesystem::remove_all(root, error);
 }
+
+#if defined(HBN_UNAUTHORIZED_PLUGIN)
+TEST_CASE("sandbox unauthorized plugin fixture is contained") {
+    static std::atomic<unsigned> sequence{0};
+    std::error_code error;
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path(error) /
+        ("hbn_unauthorized_fixture_" + std::to_string(GetCurrentProcessId()) + "_" +
+         std::to_string(sequence.fetch_add(1)));
+    std::filesystem::create_directories(root, error);
+    REQUIRE_FALSE(error);
+
+    const std::filesystem::path pluginPath = std::filesystem::absolute(HBN_UNAUTHORIZED_PLUGIN);
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = pluginPath.string();
+    config.allowedPluginRoots = {pluginPath.parent_path().string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+    config.componentBindings.push_back(
+        {kUnauthorizedHostType, sizeof(UnauthorizedHostProbe),
+         [](entt::registry& registry, entt::entity entity, std::span<const std::byte> bytes) {
+             auto& component = registry.emplace_or_replace<UnauthorizedHostProbe>(entity);
+             std::memcpy(&component.value, bytes.data(), sizeof(component.value));
+         },
+         [](entt::registry& registry, entt::entity entity) {
+             registry.remove<UnauthorizedHostProbe>(entity);
+         },
+         [](const entt::registry& registry, entt::entity entity, std::span<std::byte> bytes) {
+             const auto* component = registry.try_get<UnauthorizedHostProbe>(entity);
+             if (component == nullptr) {
+                 return false;
+             }
+             std::memcpy(bytes.data(), &component->value, sizeof(component->value));
+             return true;
+         }});
+    config.assetBridge.allowedRoots = {root.string()};
+    config.assetBridge.backend.load = [pluginPath](std::string_view) {
+        return hbn::Result<hbn::plugin::sandbox::SandboxAssetRecord>::success(
+            hbn::plugin::sandbox::SandboxAssetRecord{1, pluginPath.string()});
+    };
+    config.assetBridge.backend.release = [](std::uint64_t) {};
+    bool fixtureLogSeen = false;
+    config.logSink = [&fixtureLogSeen](const hbn::plugin::sandbox::SandboxLogEvent& event) {
+        if (event.message == "unauthorized fixture rejected all") {
+            fixtureLogSeen = true;
+        }
+    };
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    const hbn::Result<void> started = runtime.start(world, std::move(config));
+    const std::string startError = started.hasValue() ? std::string() : started.error();
+    CAPTURE(startError);
+    REQUIRE(started.hasValue());
+    CHECK(runtime.ready());
+    CHECK(runtime.assetCount() == 0);
+    CHECK(fixtureLogSeen);
+    REQUIRE(runtime.stop().hasValue());
+
+    std::filesystem::remove_all(root, error);
+}
+#endif
+
+#if defined(HBN_DETACH_CRASH_PLUGIN)
+TEST_CASE("sandbox runtime destroys owned entities after detach failure") {
+    const std::filesystem::path pluginPath = std::filesystem::absolute(HBN_DETACH_CRASH_PLUGIN);
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = pluginPath.string();
+    config.allowedPluginRoots = {pluginPath.parent_path().string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+
+    hbn::plugin::sandbox::SandboxComponentBinding binding;
+    binding.typeId = 0x4C45414Bull;
+    binding.size = sizeof(std::int32_t);
+    binding.write = [](entt::registry& registry, entt::entity entity,
+                       std::span<const std::byte> bytes) {
+        auto& value = registry.get_or_emplace<std::int32_t>(entity);
+        if (bytes.size() >= sizeof(value)) {
+            std::memcpy(&value, bytes.data(), sizeof(value));
+        }
+    };
+    binding.remove = [](entt::registry& registry, entt::entity entity) {
+        registry.remove<std::int32_t>(entity);
+    };
+    binding.read = [](const entt::registry& registry, entt::entity entity,
+                      std::span<std::byte> bytes) {
+        const auto* value = registry.try_get<std::int32_t>(entity);
+        if (value == nullptr || bytes.size() < sizeof(*value)) {
+            return false;
+        }
+        std::memcpy(bytes.data(), value, sizeof(*value));
+        return true;
+    };
+    config.componentBindings.push_back(std::move(binding));
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    const hbn::Result<void> started = runtime.start(world, std::move(config));
+    const std::string startError = started.hasValue() ? std::string() : started.error();
+    CAPTURE(startError);
+    REQUIRE(started.hasValue());
+    CHECK(world.registry().view<std::int32_t>().begin() !=
+          world.registry().view<std::int32_t>().end());
+
+    const hbn::Result<void> stopped = runtime.stop();
+    CHECK_FALSE(stopped.hasValue());
+    CHECK_FALSE(runtime.ready());
+    world.endFrame();
+    CHECK(world.registry().view<std::int32_t>().begin() ==
+          world.registry().view<std::int32_t>().end());
+}
+#endif
+
+#if defined(HBN_SEH_PLUGIN)
+TEST_CASE("sandbox plugin runtime restarts after a child crash") {
+    const std::filesystem::path pluginPath = std::filesystem::absolute(HBN_SEH_PLUGIN);
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = pluginPath.string();
+    config.allowedPluginRoots = {pluginPath.parent_path().string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+    config.attachTimeoutMs = 5000;
+    config.frameTimeoutMs = 5000;
+    config.stopTimeoutMs = 5000;
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    REQUIRE(runtime.start(world, std::move(config)).hasValue());
+    CHECK(runtime.ready());
+    CHECK_FALSE(runtime.beginFrame(0.1f).hasValue());
+    CHECK_FALSE(runtime.ready());
+
+    const hbn::Result<void> restarted = runtime.restart();
+    const std::string restartError = restarted.hasValue() ? std::string() : restarted.error();
+    CAPTURE(restartError);
+    REQUIRE(restarted.hasValue());
+    CHECK(runtime.ready());
+    REQUIRE(runtime.stop().hasValue());
+}
+
+TEST_CASE("sandbox plugin runtime auto restarts a crashed child") {
+    const std::filesystem::path pluginPath = std::filesystem::absolute(HBN_SEH_PLUGIN);
+    hbn::plugin::sandbox::SandboxPluginRuntimeConfig config;
+    config.hostExecutable = std::filesystem::absolute(HBN_PLUGIN_HOST).string();
+    config.pluginPath = pluginPath.string();
+    config.allowedPluginRoots = {pluginPath.parent_path().string()};
+    config.security = hbn::platform::ChildProcessSecurity::RestrictedToken;
+    config.attachTimeoutMs = 5000;
+    config.frameTimeoutMs = 5000;
+    config.stopTimeoutMs = 5000;
+    config.autoRestartAttempts = 1;
+
+    hbn::World world;
+    hbn::plugin::sandbox::SandboxPluginRuntime runtime;
+    REQUIRE(runtime.start(world, std::move(config)).hasValue());
+    CHECK(runtime.ready());
+
+    REQUIRE(runtime.beginFrame(0.1f).hasValue());
+    CHECK(runtime.ready());
+    CHECK(runtime.restartCount() == 1);
+
+    CHECK_FALSE(runtime.beginFrame(0.1f).hasValue());
+    CHECK_FALSE(runtime.ready());
+    CHECK(runtime.restartCount() == 1);
+    REQUIRE(runtime.stop().hasValue());
+}
+#endif
 #endif
 
 #if defined(_WIN32) && defined(HBN_SANDBOX_ECHO_CHILD)

@@ -14,6 +14,9 @@
 
 #include <anim/clip/ClipIO.h>
 
+#include <algorithm>
+#include <parcel/assets/animation_clip_asset.hpp>
+
 #include <parcel/assets/asset_codec.hpp>
 #include <parcel/assets/material_asset.hpp>
 #include <parcel/assets/mesh_asset.hpp>
@@ -193,31 +196,6 @@ bool WriteHumanoidPack(const std::filesystem::path& project, const std::filesyst
         return false;
     }
 
-    parcel::pack::PackConfig packConfig;
-    packConfig.project_root = ToUtf8(project);
-    packConfig.cooked_root = ToUtf8(cooked);
-    packConfig.output_root = ToUtf8(output);
-    packConfig.package_name = "hbn_sample";
-    packConfig.package_version = "1.0.0";
-    packConfig.target = "windows";
-    packConfig.jobs = 1;
-    for (const auto& [name, path] : std::array<std::pair<const char*, const char*>, 4>{
-             std::pair{"materials", "materials"}, std::pair{"meshes", "meshes"},
-             std::pair{"textures", "textures"}, std::pair{"raw", "raw"}}) {
-        parcel::pack::CollectorConfig collector;
-        collector.name = name;
-        collector.type = parcel::pack::CollectorType::Main;
-        collector.path = path;
-        collector.address_rule = parcel::pack::AddressRule::AssetPath;
-        collector.bundle = name;
-        packConfig.collectors.push_back(std::move(collector));
-    }
-    const auto packResult = parcel::pack::RunPack(packConfig);
-    if (!packResult) {
-        std::fprintf(stderr, "failed to pack humanoid assets\n");
-        return false;
-    }
-
     hbn::World sceneWorld;
     const hbn::PersistentId rootJoint =
         sceneWorld.commands().create({}, [&sceneWorld](const entt::entity entity) {
@@ -259,6 +237,107 @@ bool WriteHumanoidPack(const std::filesystem::path& project, const std::filesyst
         sceneWorld.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
     });
     sceneWorld.endFrame(0.0f);
+    parcel::assets::AnimationClipAsset parcelClip;
+    parcelClip.name = "humanoid-parcel-take";
+    parcelClip.duration = 1.0f;
+    parcel::assets::AnimationChannel parcelTranslation;
+    parcelTranslation.target = parcel::scene::SceneEntityId{tipJoint.value};
+    parcelTranslation.path = parcel::assets::AnimationPath::Translation;
+    parcelTranslation.interpolation = parcel::assets::AnimationInterpolation::Linear;
+    parcelTranslation.times = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+    parcelTranslation.values = {
+        parcel::Vec4{0.0f, 0.5f, 0.0f, 0.0f}, parcel::Vec4{0.25f, 0.5f, 0.0f, 0.0f},
+        parcel::Vec4{0.0f, 0.5f, 0.0f, 0.0f}, parcel::Vec4{-0.25f, 0.5f, 0.0f, 0.0f},
+        parcel::Vec4{0.0f, 0.5f, 0.0f, 0.0f}};
+    parcelClip.channels.push_back(std::move(parcelTranslation));
+    const parcel::core::AssetGuid parcelClipGuid = GuidFrom("humanoid-parcel-clip");
+    const auto parcelClipBytes = parcel::assets::EncodeAssetBytes(parcelClip, registry);
+    if (!parcelClipBytes || !WriteFile(cooked / "animations" / (parcelClipGuid.ToHex() + ".prca"),
+                                       parcelClipBytes.Value())) {
+        std::fprintf(stderr, "failed to write humanoid parcel animation\n");
+        return false;
+    }
+
+    hbn::World parcelSceneWorld;
+    parcelSceneWorld.commands().reserveIdsThrough(std::max(rootJoint.value, tipJoint.value));
+    parcelSceneWorld.commands().createWithId(
+        rootJoint, {}, [&parcelSceneWorld, parcelClipGuid](const entt::entity entity) {
+            parcelSceneWorld.registry().emplace<hbn::Name>(entity, hbn::Name{"Root"});
+            parcelSceneWorld.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+            hbn::AnimationPlayer player;
+            player.clips = {ToEngineGuid(parcelClipGuid)};
+            parcelSceneWorld.registry().emplace<hbn::AnimationPlayer>(entity, std::move(player));
+        });
+    parcelSceneWorld.commands().createWithId(
+        tipJoint, rootJoint, [&parcelSceneWorld](const entt::entity entity) {
+            parcelSceneWorld.registry().emplace<hbn::Name>(entity, hbn::Name{"Tip"});
+            hbn::LocalTransform transform;
+            transform.position = {0.0f, 0.5f, 0.0f};
+            parcelSceneWorld.registry().emplace<hbn::LocalTransform>(entity, transform);
+        });
+    parcelSceneWorld.commands().create({}, [&parcelSceneWorld](const entt::entity entity) {
+        hbn::Camera camera;
+        camera.aspect = 16.0f / 9.0f;
+        camera.clearColor = hbn::Vec4{0.05f, 0.06f, 0.10f, 1.0f};
+        parcelSceneWorld.registry().emplace<hbn::Camera>(entity, camera);
+        hbn::LocalTransform transform;
+        transform.position = {0.0f, 0.5f, 3.0f};
+        parcelSceneWorld.registry().emplace<hbn::LocalTransform>(entity, transform);
+    });
+    parcelSceneWorld.commands().create({}, [&parcelSceneWorld, rootJoint, tipJoint, meshGuid,
+                                            materialGuid](const entt::entity entity) {
+        parcelSceneWorld.registry().emplace<hbn::Name>(entity, hbn::Name{"HumanoidMesh"});
+        parcelSceneWorld.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
+        hbn::MeshRenderer renderer;
+        renderer.mesh = ToEngineGuid(meshGuid);
+        renderer.materials = {ToEngineGuid(materialGuid)};
+        renderer.castShadows = false;
+        renderer.receiveShadows = false;
+        parcelSceneWorld.registry().emplace<hbn::MeshRenderer>(entity, renderer);
+        hbn::SkinBinding skin;
+        skin.joints = {rootJoint, tipJoint};
+        skin.inverseBindMatrices = {hbn::Mat4::identity(), Translation(0.0f, -0.5f, 0.0f)};
+        parcelSceneWorld.registry().emplace<hbn::SkinBinding>(entity, std::move(skin));
+    });
+    parcelSceneWorld.endFrame(0.0f);
+    hbn::scene::SceneData parcelSceneData;
+    std::string parcelSceneError;
+    if (!hbn::scene::SceneWriter::write(parcelSceneWorld, {}, parcelSceneData, &parcelSceneError)) {
+        std::fprintf(stderr, "failed to build humanoid parcel scene: %s\n",
+                     parcelSceneError.c_str());
+        return false;
+    }
+    std::vector<std::byte> parcelSceneBytes;
+    if (!hbn::scene::SceneWriter::encode(parcelSceneData, parcelSceneBytes, &parcelSceneError)) {
+        std::fprintf(stderr, "failed to encode humanoid parcel scene: %s\n",
+                     parcelSceneError.c_str());
+        return false;
+    }
+    parcel::pack::PackConfig packConfig;
+    packConfig.project_root = ToUtf8(project);
+    packConfig.cooked_root = ToUtf8(cooked);
+    packConfig.output_root = ToUtf8(output);
+    packConfig.package_name = "hbn_sample";
+    packConfig.package_version = "1.0.0";
+    packConfig.target = "windows";
+    packConfig.jobs = 1;
+    for (const auto& [name, path] : std::array<std::pair<const char*, const char*>, 5>{
+             std::pair{"materials", "materials"}, std::pair{"meshes", "meshes"},
+             std::pair{"textures", "textures"}, std::pair{"raw", "raw"},
+             std::pair{"animations", "animations"}}) {
+        parcel::pack::CollectorConfig collector;
+        collector.name = name;
+        collector.type = parcel::pack::CollectorType::Main;
+        collector.path = path;
+        collector.address_rule = parcel::pack::AddressRule::AssetPath;
+        collector.bundle = name;
+        packConfig.collectors.push_back(std::move(collector));
+    }
+    const auto packResult = parcel::pack::RunPack(packConfig);
+    if (!packResult) {
+        std::fprintf(stderr, "failed to pack humanoid assets\n");
+        return false;
+    }
 
     hbn::scene::SceneData sceneData;
     std::string sceneError;
@@ -273,7 +352,8 @@ bool WriteHumanoidPack(const std::filesystem::path& project, const std::filesyst
     }
     const std::filesystem::path packageRoot =
         output / packConfig.target / packConfig.package_name / packConfig.package_version;
-    if (!WriteFile(packageRoot / "scenes" / "humanoid.hbnscene", sceneBytes)) {
+    if (!WriteFile(packageRoot / "scenes" / "humanoid.hbnscene", sceneBytes) ||
+        !WriteFile(packageRoot / "scenes" / "humanoid_parcel.hbnscene", parcelSceneBytes)) {
         std::fprintf(stderr, "failed to write humanoid scene\n");
         return false;
     }

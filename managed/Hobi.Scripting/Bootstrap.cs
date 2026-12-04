@@ -1,3 +1,5 @@
+using Hobi.Scripting.Components;
+
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
@@ -11,17 +13,21 @@ namespace Hobi.Scripting;
 public static unsafe class Bootstrap
 {
     private const int MaxConsecutiveFailures = 5;
-    private const uint ScriptHostAbiVersion = 8;
+    private const uint ScriptHostAbiVersion = 20;
 
     private static Dictionary<int, InstanceRecord> _instances = new();
+    private static Dictionary<int, UiSubscriptionRecord> _uiSubscriptions = new();
     private static Dictionary<string, Type> _types = new(StringComparer.Ordinal);
     private static string[] _typeNames = [];
     private static FieldRecord[][] _typeFields = [];
     private static AssemblyLoadContext? _context;
     private static HostApiV1 _api;
     private static int _nextHandle = 1;
+    private static int _nextUiSubscription = 1;
+    private static int _activeInstance;
     private static int _exceptionCount;
     private static string _lastError = string.Empty;
+    private static readonly HashSet<string> _warned = new(StringComparer.Ordinal);
     private static bool _initialized;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -34,6 +40,73 @@ public static unsafe class Bootstrap
         public fixed float Vec3Value[3];
         public byte* String;
         public int StringLength;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct AnimatorLayerStateV1
+    {
+        public int ClipIndex;
+        public float Time;
+        public float Speed;
+        public float Weight;
+        public float TargetWeight;
+        public byte Additive;
+        public byte Valid;
+        public byte Reserved0;
+        public byte Reserved1;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct AnimatorStateV1
+    {
+        public int ClipIndex;
+        public float Time;
+        public float NormalizedTime;
+        public float Speed;
+        public byte Playing;
+        public byte ApplyRootMotion;
+        public int LayerCount;
+        public int StateMachineState;
+        public byte StateMachineEnabled;
+        public byte BlendTreeEnabled;
+        public byte Reserved0;
+        public byte Reserved1;
+        public float BlendTreeX;
+        public float BlendTreeY;
+        public float RootMotionTranslationX;
+        public float RootMotionTranslationY;
+        public float RootMotionTranslationZ;
+        public float RootMotionRotationX;
+        public float RootMotionRotationY;
+        public float RootMotionRotationZ;
+        public float RootMotionRotationW;
+        public byte RootMotionValid;
+        public byte LastIKIssue;
+        public byte Reserved2;
+        public byte Reserved3;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct AnimatorIKV1
+    {
+        public uint Kind;
+        public uint Side;
+        public uint Space;
+        public ulong Target;
+        public float PositionX;
+        public float PositionY;
+        public float PositionZ;
+        public float RotationX;
+        public float RotationY;
+        public float RotationZ;
+        public float RotationW;
+        public float PositionWeight;
+        public float RotationWeight;
+        public float Weight;
+        public byte Enabled;
+        public byte Reserved0;
+        public byte Reserved1;
+        public byte Reserved2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -148,6 +221,68 @@ public static unsafe class Bootstrap
         public delegate* unmanaged[Cdecl]<byte*, int, int> PrefabExists;
         public delegate* unmanaged[Cdecl]<byte*, int, ulong, float*, float*, float*, ulong*, int>
             PrefabInstantiate;
+        public delegate* unmanaged[Cdecl]<ulong, int> HasScript;
+        public delegate* unmanaged[Cdecl]<ulong, float*, int> Physics2DAngularVelocity;
+        public delegate* unmanaged[Cdecl]<ulong, uint, float, float, int, float, float, int>
+            Physics2DApplyV2;
+        public delegate* unmanaged[Cdecl]<float, float, float, float, float, float, float, float,
+            float, float, int, float, int> DebugLine;
+        public delegate* unmanaged[Cdecl]<float, float, float, float, float, float, float, float,
+            int, int, float, int> DebugSphere;
+        public delegate* unmanaged[Cdecl]<float, float, float, uint, ulong, ulong*, int, int>
+            Physics2DOverlap;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, uint, int*, float*, int> InputQuery;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, int> SceneRequest;
+        public delegate* unmanaged[Cdecl]<int*, int*, byte*, int, byte*, int, int> SceneStatus;
+        public delegate* unmanaged[Cdecl]<ulong, uint, byte*, int, float, float*, int>
+            AnimatorParameter;
+        public delegate* unmanaged[Cdecl]<ulong, int, AnimatorLayerStateV1*, int>
+            AnimatorLayerState;
+        public delegate* unmanaged[Cdecl]<byte*, int, int, uint*, int> UiLoadDocument;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int, uint*, int>
+            UiLoadDocumentFromMemory;
+        public delegate* unmanaged[Cdecl]<uint, void> UiUnloadDocument;
+        public delegate* unmanaged[Cdecl]<byte*, int, uint*, int> UiFindDocument;
+        public delegate* unmanaged[Cdecl]<int> UiDocumentCount;
+        public delegate* unmanaged[Cdecl]<int, uint*, int> UiDocumentAt;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, int> UiElementExists;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, byte*, int, int> UiGetText;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, byte*, int, int> UiSetValue;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, byte*, int, int> UiGetValue;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, byte*, int, byte*, int, int>
+            UiSetStyle;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> UiBindData;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> UiSetData;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> UiGetData;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, int, int, int> UiSubscribe;
+        public delegate* unmanaged[Cdecl]<uint, int, int> UiUnsubscribe;
+        public delegate* unmanaged[Cdecl]<int, int*, int> UiCaptureState;
+        public delegate* unmanaged[Cdecl]<uint, int> UiDocumentValid;
+        public delegate* unmanaged[Cdecl]<uint, int*, int> UiDocumentVisible;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, byte*, int, int> UiDocumentSetText;
+        public delegate* unmanaged[Cdecl]<uint, int, int> UiDocumentSetVisible;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> AssetVariantSet;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> AssetVariantSetGroup;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> AssetVariantActive;
+        public delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int*, byte*, int, int>
+            AssetVariantStatus;
+        public delegate* unmanaged[Cdecl]<ulong, AnimatorStateV1*, int> AnimatorGetState;
+        public delegate* unmanaged[Cdecl]<ulong, uint, float, float, ulong, byte*, int, int>
+            AnimatorOp;
+        public delegate* unmanaged[Cdecl]<ulong, int> AnimatorClipCount;
+        public delegate* unmanaged[Cdecl]<ulong, int, byte*, int> AnimatorGetClip;
+        public delegate* unmanaged[Cdecl]<ulong, int, float*, int> AnimatorClipDuration;
+        public delegate* unmanaged[Cdecl]<ulong, uint, int, float, float*, int> AnimatorMorph;
+        public delegate* unmanaged[Cdecl]<ulong, AnimatorIKV1*, int> AnimatorIK;
+        public delegate* unmanaged[Cdecl]<byte*, int, int, int, float, float, float, float, uint>
+            AudioPlayEx;
+        public delegate* unmanaged[Cdecl]<uint, uint, float, float, float, int> AudioVoiceOp;
+        public delegate* unmanaged[Cdecl]<uint, float, int> AudioBusGain;
+        public delegate* unmanaged[Cdecl]<float, float, float, float, float, float, float, int>
+            AudioListener;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, byte*, int*, int> AssetOp;
+        public delegate* unmanaged[Cdecl]<uint, byte*, int, byte*, int, int> L10nOp;
+        public delegate* unmanaged[Cdecl]<byte*, int, int> SceneSave;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -199,6 +334,16 @@ public static unsafe class Bootstrap
         public bool Disabled { get; set; }
     }
 
+    private sealed class UiSubscriptionRecord
+    {
+        public int Id { get; init; }
+        public int Owner { get; init; }
+        public uint Document { get; init; }
+        public int Kind { get; init; }
+        public string ElementId { get; init; } = string.Empty;
+        public Delegate Callback { get; init; } = null!;
+    }
+
     private sealed class Snapshot
     {
         public int Handle { get; init; }
@@ -244,6 +389,7 @@ public static unsafe class Bootstrap
         }
 
         _api = *api;
+        _warned.Clear();
         _initialized = true;
         return 0;
     }
@@ -328,20 +474,33 @@ public static unsafe class Bootstrap
             return -1;
         }
 
+        var handle = _nextHandle++;
+        InstanceRecord? record = null;
+        var previousInstance = _activeInstance;
         try
         {
             var behaviour = (ScriptBehaviour)Activator.CreateInstance(type)!;
             behaviour.Entity = new Entity(entity);
             SeedProperties(behaviour, entity);
+            record = new InstanceRecord(handle, name, entity, behaviour);
+            _instances.Add(handle, record);
+            _activeInstance = handle;
             behaviour.OnCreate();
-            var handle = _nextHandle++;
-            _instances.Add(handle, new InstanceRecord(handle, name, entity, behaviour));
             return handle;
         }
         catch (Exception exception)
         {
+            if (record != null)
+            {
+                _instances.Remove(handle);
+                ReleaseUiSubscriptions(record);
+            }
             SetError($"script create failed: {name}: {exception}");
             return -1;
+        }
+        finally
+        {
+            _activeInstance = previousInstance;
         }
     }
 
@@ -349,6 +508,20 @@ public static unsafe class Bootstrap
     public static void DestroyInstance(int handle)
     {
         DestroyRecord(handle);
+    }
+
+    internal static int QueryInput(uint operation, string? name, uint index, int* flags, float* values)
+    {
+        if (_api.InputQuery == null)
+        {
+            return 0;
+        }
+
+        var bytes = name == null ? null : Encoding.UTF8.GetBytes(name);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.InputQuery(operation, pointer, bytes?.Length ?? 0, index, flags, values);
+        }
     }
 
     public static void RefreshInput()
@@ -387,6 +560,188 @@ public static unsafe class Bootstrap
             return _api.LoadScene(pointer, bytes.Length) != 0;
         }
     }
+
+    internal static int RequestScene(uint operation, string? path)
+    {
+        if (_api.SceneRequest == null)
+        {
+            return 0;
+        }
+
+        var bytes = string.IsNullOrEmpty(path) ? null : Encoding.UTF8.GetBytes(path);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.SceneRequest(operation, pointer, bytes?.Length ?? 0);
+        }
+    }
+
+    internal static bool TryGetSceneStatus(out bool loaded, out bool loading, out string currentPath,
+        out string lastError)
+    {
+        loaded = false;
+        loading = false;
+        currentPath = string.Empty;
+        lastError = string.Empty;
+        if (_api.SceneStatus == null)
+        {
+            return false;
+        }
+
+        const int capacity = 512;
+        int loadedRaw;
+        int loadingRaw;
+        byte* pathBuffer = stackalloc byte[capacity];
+        byte* errorBuffer = stackalloc byte[capacity];
+        if (_api.SceneStatus(&loadedRaw, &loadingRaw, pathBuffer, capacity, errorBuffer, capacity) == 0)
+        {
+            return false;
+        }
+        loaded = loadedRaw != 0;
+        loading = loadingRaw != 0;
+        currentPath = ReadUtf8(pathBuffer, capacity);
+        lastError = ReadUtf8(errorBuffer, capacity);
+        return true;
+    }
+
+    internal static bool AnimatorParameter(ulong entity, uint operation, string? name, float value,
+        out float result)
+    {
+        result = 0.0F;
+        if (_api.AnimatorParameter == null || entity == 0 || string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(name);
+        fixed (byte* pointer = bytes)
+        fixed (float* resultPointer = &result)
+        {
+            return _api.AnimatorParameter(entity, operation, pointer, bytes.Length, value,
+                resultPointer) != 0;
+        }
+    }
+
+    internal static bool TryGetAnimatorLayerState(ulong entity, int layer,
+        out AnimatorLayerStateV1 state)
+    {
+        state = default;
+        if (_api.AnimatorLayerState == null || entity == 0 || layer < 0)
+        {
+            return false;
+        }
+
+        AnimatorLayerStateV1 value;
+        if (_api.AnimatorLayerState(entity, layer, &value) == 0 || value.Valid == 0)
+        {
+            return false;
+        }
+        state = value;
+        return true;
+    }
+
+    internal static bool TryGetAnimatorState(ulong entity, out AnimatorStateV1 state)
+    {
+        state = default;
+        if (_api.AnimatorGetState == null || entity == 0)
+        {
+            return false;
+        }
+        AnimatorStateV1 value;
+        if (_api.AnimatorGetState(entity, &value) == 0)
+        {
+            return false;
+        }
+        state = value;
+        return true;
+    }
+
+    internal static unsafe bool AnimatorOp(ulong entity, uint operation, float a, float b,
+        string? text)
+    {
+        if (_api.AnimatorOp == null || entity == 0)
+        {
+            return false;
+        }
+        var bytes = string.IsNullOrEmpty(text) ? null : Encoding.UTF8.GetBytes(text);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.AnimatorOp(entity, operation, a, b, 0, pointer, bytes?.Length ?? 0) != 0;
+        }
+    }
+
+    internal static int AnimatorClipCount(ulong entity) =>
+        _api.AnimatorClipCount != null && entity != 0 ? _api.AnimatorClipCount(entity) : 0;
+
+    internal static unsafe bool TryGetAnimatorClip(ulong entity, int index, out Guid128 clip)
+    {
+        clip = default;
+        if (_api.AnimatorGetClip == null || entity == 0 || index < 0)
+        {
+            return false;
+        }
+        byte* buffer = stackalloc byte[16];
+        if (_api.AnimatorGetClip(entity, index, buffer) == 0)
+        {
+            return false;
+        }
+        clip = new Guid128
+        {
+            A = BitConverter.ToUInt32(new ReadOnlySpan<byte>(buffer, 4)),
+            B = BitConverter.ToUInt32(new ReadOnlySpan<byte>(buffer + 4, 4)),
+            C = BitConverter.ToUInt32(new ReadOnlySpan<byte>(buffer + 8, 4)),
+            D = BitConverter.ToUInt32(new ReadOnlySpan<byte>(buffer + 12, 4)),
+        };
+        return true;
+    }
+
+    internal static unsafe bool TryGetAnimatorClipDuration(ulong entity, int index,
+        out float seconds)
+    {
+        seconds = 0.0F;
+        if (_api.AnimatorClipDuration == null || entity == 0 || index < 0)
+        {
+            return false;
+        }
+        float value;
+        if (_api.AnimatorClipDuration(entity, index, &value) == 0)
+        {
+            return false;
+        }
+        seconds = value;
+        return true;
+    }
+
+    internal static unsafe bool AnimatorMorph(ulong entity, uint operation, int index, float value,
+        out float result)
+    {
+        result = 0.0F;
+        if (_api.AnimatorMorph == null || entity == 0)
+        {
+            return false;
+        }
+        float output;
+        if (_api.AnimatorMorph(entity, operation, index, value, &output) == 0)
+        {
+            return false;
+        }
+        result = output;
+        return true;
+    }
+
+    internal static bool AnimatorIK(ulong entity, AnimatorIKV1 target)
+    {
+        return _api.AnimatorIK != null && entity != 0 && _api.AnimatorIK(entity, &target) != 0;
+    }
+
+    private static string ReadUtf8(byte* buffer, int capacity)
+    {
+        var length = 0;
+        while (length < capacity && buffer[length] != 0)
+        {
+            ++length;
+        }
+        return Encoding.UTF8.GetString(new ReadOnlySpan<byte>(buffer, length));
+    }
     public static bool AssetExists(string address)
     {
         if (_api.AssetExists == null || string.IsNullOrEmpty(address))
@@ -400,6 +755,92 @@ public static unsafe class Bootstrap
             return _api.AssetExists(pointer, bytes.Length) != 0;
         }
     }
+
+    public static unsafe bool SetAssetVariant(string logicalGuid, string variant)
+    {
+        if (_api.AssetVariantSet == null || string.IsNullOrEmpty(logicalGuid))
+        {
+            return false;
+        }
+        var guidBytes = Encoding.UTF8.GetBytes(logicalGuid);
+        var variantBytes = Encoding.UTF8.GetBytes(variant ?? string.Empty);
+        fixed (byte* guidPointer = guidBytes)
+        fixed (byte* variantPointer = variantBytes)
+        {
+            return _api.AssetVariantSet(guidPointer, guidBytes.Length, variantPointer,
+                variantBytes.Length) != 0;
+        }
+    }
+
+    public static unsafe bool SetAssetVariantGroup(string group, string variant)
+    {
+        if (_api.AssetVariantSetGroup == null || string.IsNullOrEmpty(group))
+        {
+            return false;
+        }
+        var groupBytes = Encoding.UTF8.GetBytes(group);
+        var variantBytes = Encoding.UTF8.GetBytes(variant ?? string.Empty);
+        fixed (byte* groupPointer = groupBytes)
+        fixed (byte* variantPointer = variantBytes)
+        {
+            return _api.AssetVariantSetGroup(groupPointer, groupBytes.Length, variantPointer,
+                variantBytes.Length) != 0;
+        }
+    }
+
+    public static unsafe string AssetVariantActive(string logicalGuid)
+    {
+        if (_api.AssetVariantActive == null || string.IsNullOrEmpty(logicalGuid))
+        {
+            return string.Empty;
+        }
+        var guidBytes = Encoding.UTF8.GetBytes(logicalGuid);
+        fixed (byte* guidPointer = guidBytes)
+        {
+            var length = _api.AssetVariantActive(guidPointer, guidBytes.Length, null, 0);
+            if (length <= 0)
+            {
+                return string.Empty;
+            }
+            var buffer = new byte[length];
+            fixed (byte* bufferPointer = buffer)
+            {
+                _api.AssetVariantActive(guidPointer, guidBytes.Length, bufferPointer, length);
+            }
+            return Encoding.UTF8.GetString(buffer);
+        }
+    }
+
+    public static unsafe bool TryGetAssetVariantStatus(string logicalGuid, out int state,
+        out string variant, out string error)
+    {
+        state = 0;
+        variant = string.Empty;
+        error = string.Empty;
+        if (_api.AssetVariantStatus == null || string.IsNullOrEmpty(logicalGuid))
+        {
+            return false;
+        }
+        var guidBytes = Encoding.UTF8.GetBytes(logicalGuid);
+        fixed (byte* guidPointer = guidBytes)
+        {
+            const int variantCapacity = 128;
+            const int errorCapacity = 512;
+            var variantBuffer = stackalloc byte[variantCapacity];
+            var errorBuffer = stackalloc byte[errorCapacity];
+            int rawState;
+            if (_api.AssetVariantStatus(guidPointer, guidBytes.Length, variantBuffer,
+                    variantCapacity, &rawState, errorBuffer, errorCapacity) == 0)
+            {
+                return false;
+            }
+            state = rawState;
+            variant = ReadUtf8(variantBuffer, variantCapacity);
+            error = ReadUtf8(errorBuffer, errorCapacity);
+            return true;
+        }
+    }
+
     public static bool PlayAudio(string clip, bool loop)
     {
         if (_api.AudioPlay == null || string.IsNullOrEmpty(clip))
@@ -411,6 +852,97 @@ public static unsafe class Bootstrap
         fixed (byte* pointer = bytes)
         {
             return _api.AudioPlay(pointer, bytes.Length, loop ? 1 : 0) != 0;
+        }
+    }
+
+    public static unsafe uint PlayAudioEx(string clip, bool loop, bool spatial, float volume,
+        Vector3 position)
+    {
+        if (_api.AudioPlayEx == null || string.IsNullOrEmpty(clip))
+        {
+            return 0;
+        }
+        var bytes = Encoding.UTF8.GetBytes(clip);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.AudioPlayEx(pointer, bytes.Length, loop ? 1 : 0, spatial ? 1 : 0, volume,
+                position.X, position.Y, position.Z);
+        }
+    }
+
+    public static bool AudioVoiceOp(uint voice, uint operation, float a, float b, float c) =>
+        _api.AudioVoiceOp != null && _api.AudioVoiceOp(voice, operation, a, b, c) != 0;
+
+    public static bool AudioBusGain(uint bus, float gain) =>
+        _api.AudioBusGain != null && _api.AudioBusGain(bus, gain) != 0;
+
+    public static bool AudioListener(Vector3 position, Quaternion rotation) =>
+        _api.AudioListener != null && _api.AudioListener(position.X, position.Y, position.Z,
+            rotation.X, rotation.Y, rotation.Z, rotation.W) != 0;
+
+    public static unsafe bool AssetOp(uint operation, string address, out Guid128 guid,
+        out int state)
+    {
+        guid = default;
+        state = 0;
+        if (_api.AssetOp == null || string.IsNullOrEmpty(address))
+        {
+            return false;
+        }
+        var bytes = Encoding.UTF8.GetBytes(address);
+        byte* guidBuffer = stackalloc byte[16];
+        int assetState;
+        fixed (byte* pointer = bytes)
+        {
+            if (_api.AssetOp(operation, pointer, bytes.Length, guidBuffer, &assetState) == 0)
+            {
+                return false;
+            }
+        }
+        guid = new Guid128
+        {
+            A = BitConverter.ToUInt32(new ReadOnlySpan<byte>(guidBuffer, 4)),
+            B = BitConverter.ToUInt32(new ReadOnlySpan<byte>(guidBuffer + 4, 4)),
+            C = BitConverter.ToUInt32(new ReadOnlySpan<byte>(guidBuffer + 8, 4)),
+            D = BitConverter.ToUInt32(new ReadOnlySpan<byte>(guidBuffer + 12, 4)),
+        };
+        state = assetState;
+        return true;
+    }
+
+    public static unsafe string L10nOp(uint operation, string input)
+    {
+        if (_api.L10nOp == null)
+        {
+            return string.Empty;
+        }
+        var bytes = Encoding.UTF8.GetBytes(input ?? string.Empty);
+        fixed (byte* pointer = bytes)
+        {
+            var length = _api.L10nOp(operation, pointer, bytes.Length, null, 0);
+            if (length <= 0)
+            {
+                return string.Empty;
+            }
+            var buffer = new byte[length + 1];
+            fixed (byte* bufferPointer = buffer)
+            {
+                _api.L10nOp(operation, pointer, bytes.Length, bufferPointer, buffer.Length);
+            }
+            return Encoding.UTF8.GetString(buffer, 0, length);
+        }
+    }
+
+    public static unsafe bool SaveScene(string? path)
+    {
+        if (_api.SceneSave == null)
+        {
+            return false;
+        }
+        var bytes = Encoding.UTF8.GetBytes(path ?? string.Empty);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.SceneSave(pointer, bytes.Length) != 0;
         }
     }
     public static bool SetUiText(string elementId, string text)
@@ -442,6 +974,458 @@ public static unsafe class Bootstrap
             return _api.UiSetVisible(element, elementBytes.Length, visible ? 1 : 0) != 0;
         }
     }
+
+    public static unsafe bool UiLoadDocument(string path, bool show, out uint document)
+    {
+        document = 0;
+        if (_api.UiLoadDocument == null || string.IsNullOrEmpty(path))
+        {
+            return false;
+        }
+        var pathBytes = Encoding.UTF8.GetBytes(path);
+        uint handle = 0;
+        fixed (byte* pathPointer = pathBytes)
+        {
+            if (_api.UiLoadDocument(pathPointer, pathBytes.Length, show ? 1 : 0, &handle) == 0)
+            {
+                return false;
+            }
+        }
+        document = handle;
+        return true;
+    }
+
+    public static unsafe bool UiLoadDocumentFromMemory(string rml, string source, bool show,
+        out uint document)
+    {
+        document = 0;
+        if (_api.UiLoadDocumentFromMemory == null || string.IsNullOrEmpty(rml))
+        {
+            return false;
+        }
+        var rmlBytes = Encoding.UTF8.GetBytes(rml);
+        var sourceBytes = Encoding.UTF8.GetBytes(source ?? string.Empty);
+        uint handle = 0;
+        fixed (byte* rmlPointer = rmlBytes)
+        fixed (byte* sourcePointer = sourceBytes)
+        {
+            if (_api.UiLoadDocumentFromMemory(rmlPointer, rmlBytes.Length, sourcePointer,
+                    sourceBytes.Length, show ? 1 : 0, &handle) == 0)
+            {
+                return false;
+            }
+        }
+        document = handle;
+        return true;
+    }
+
+    public static void UiUnloadDocument(uint document)
+    {
+        DropUiSubscriptions(document);
+        if (_api.UiUnloadDocument != null)
+        {
+            _api.UiUnloadDocument(document);
+        }
+    }
+
+    public static unsafe bool UiFindDocument(string path, out uint document)
+    {
+        document = 0;
+        if (_api.UiFindDocument == null || string.IsNullOrEmpty(path))
+        {
+            return false;
+        }
+        var pathBytes = Encoding.UTF8.GetBytes(path);
+        uint handle = 0;
+        fixed (byte* pathPointer = pathBytes)
+        {
+            if (_api.UiFindDocument(pathPointer, pathBytes.Length, &handle) == 0)
+            {
+                return false;
+            }
+        }
+        document = handle;
+        return true;
+    }
+
+    public static int UiDocumentCount() => _api.UiDocumentCount != null ? _api.UiDocumentCount() : 0;
+
+    public static unsafe bool UiDocumentAt(int index, out uint document)
+    {
+        document = 0;
+        if (_api.UiDocumentAt == null || index < 0)
+        {
+            return false;
+        }
+        uint handle = 0;
+        if (_api.UiDocumentAt(index, &handle) == 0)
+        {
+            return false;
+        }
+        document = handle;
+        return true;
+    }
+
+    public static unsafe bool UiElementExists(uint document, string elementId)
+    {
+        if (_api.UiElementExists == null || string.IsNullOrEmpty(elementId))
+        {
+            return false;
+        }
+        var idBytes = Encoding.UTF8.GetBytes(elementId);
+        fixed (byte* idPointer = idBytes)
+        {
+            return _api.UiElementExists(document, idPointer, idBytes.Length) != 0;
+        }
+    }
+
+    public static unsafe string UiGetText(uint document, string elementId)
+    {
+        if (_api.UiGetText == null || string.IsNullOrEmpty(elementId))
+        {
+            return string.Empty;
+        }
+        var idBytes = Encoding.UTF8.GetBytes(elementId);
+        fixed (byte* idPointer = idBytes)
+        {
+            var length = _api.UiGetText(document, idPointer, idBytes.Length, null, 0);
+            if (length <= 0)
+            {
+                return string.Empty;
+            }
+            var buffer = new byte[length];
+            fixed (byte* bufferPointer = buffer)
+            {
+                _api.UiGetText(document, idPointer, idBytes.Length, bufferPointer, length);
+            }
+            return Encoding.UTF8.GetString(buffer);
+        }
+    }
+
+    public static unsafe bool UiSetValue(uint document, string elementId, string value)
+    {
+        if (_api.UiSetValue == null || string.IsNullOrEmpty(elementId))
+        {
+            return false;
+        }
+        var idBytes = Encoding.UTF8.GetBytes(elementId);
+        var valueBytes = Encoding.UTF8.GetBytes(value ?? string.Empty);
+        fixed (byte* idPointer = idBytes)
+        fixed (byte* valuePointer = valueBytes)
+        {
+            return _api.UiSetValue(document, idPointer, idBytes.Length, valuePointer,
+                valueBytes.Length) != 0;
+        }
+    }
+
+    public static unsafe string UiGetValue(uint document, string elementId)
+    {
+        if (_api.UiGetValue == null || string.IsNullOrEmpty(elementId))
+        {
+            return string.Empty;
+        }
+        var idBytes = Encoding.UTF8.GetBytes(elementId);
+        fixed (byte* idPointer = idBytes)
+        {
+            var length = _api.UiGetValue(document, idPointer, idBytes.Length, null, 0);
+            if (length <= 0)
+            {
+                return string.Empty;
+            }
+            var buffer = new byte[length];
+            fixed (byte* bufferPointer = buffer)
+            {
+                _api.UiGetValue(document, idPointer, idBytes.Length, bufferPointer, length);
+            }
+            return Encoding.UTF8.GetString(buffer);
+        }
+    }
+
+    public static unsafe bool UiSetStyle(uint document, string elementId, string property,
+        string value)
+    {
+        if (_api.UiSetStyle == null || string.IsNullOrEmpty(elementId) ||
+            string.IsNullOrEmpty(property))
+        {
+            return false;
+        }
+        var idBytes = Encoding.UTF8.GetBytes(elementId);
+        var propertyBytes = Encoding.UTF8.GetBytes(property);
+        var valueBytes = Encoding.UTF8.GetBytes(value ?? string.Empty);
+        fixed (byte* idPointer = idBytes)
+        fixed (byte* propertyPointer = propertyBytes)
+        fixed (byte* valuePointer = valueBytes)
+        {
+            return _api.UiSetStyle(document, idPointer, idBytes.Length, propertyPointer,
+                propertyBytes.Length, valuePointer, valueBytes.Length) != 0;
+        }
+    }
+
+    public static unsafe bool UiBindData(string name, string value)
+    {
+        if (_api.UiBindData == null || string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+        var nameBytes = Encoding.UTF8.GetBytes(name);
+        var valueBytes = Encoding.UTF8.GetBytes(value ?? string.Empty);
+        fixed (byte* namePointer = nameBytes)
+        fixed (byte* valuePointer = valueBytes)
+        {
+            return _api.UiBindData(namePointer, nameBytes.Length, valuePointer,
+                valueBytes.Length) != 0;
+        }
+    }
+
+    public static unsafe bool UiSetData(string name, string value)
+    {
+        if (_api.UiSetData == null || string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+        var nameBytes = Encoding.UTF8.GetBytes(name);
+        var valueBytes = Encoding.UTF8.GetBytes(value ?? string.Empty);
+        fixed (byte* namePointer = nameBytes)
+        fixed (byte* valuePointer = valueBytes)
+        {
+            return _api.UiSetData(namePointer, nameBytes.Length, valuePointer,
+                valueBytes.Length) != 0;
+        }
+    }
+
+    public static unsafe string UiGetData(string name)
+    {
+        if (_api.UiGetData == null || string.IsNullOrEmpty(name))
+        {
+            return string.Empty;
+        }
+        var nameBytes = Encoding.UTF8.GetBytes(name);
+        fixed (byte* namePointer = nameBytes)
+        {
+            var length = _api.UiGetData(namePointer, nameBytes.Length, null, 0);
+            if (length <= 0)
+            {
+                return string.Empty;
+            }
+            var buffer = new byte[length];
+            fixed (byte* bufferPointer = buffer)
+            {
+                _api.UiGetData(namePointer, nameBytes.Length, bufferPointer, length);
+            }
+            return Encoding.UTF8.GetString(buffer);
+        }
+    }
+
+    public static unsafe bool UiCaptureState(int query, out int value)
+    {
+        value = 0;
+        if (_api.UiCaptureState == null)
+        {
+            return false;
+        }
+        int current = 0;
+        if (_api.UiCaptureState(query, &current) == 0)
+        {
+            return false;
+        }
+        value = current;
+        return true;
+    }
+
+    public static bool UiDocumentValid(uint document) =>
+        _api.UiDocumentValid != null && _api.UiDocumentValid(document) != 0;
+
+    public static unsafe bool UiDocumentVisible(uint document, out bool visible)
+    {
+        visible = false;
+        if (_api.UiDocumentVisible == null)
+        {
+            return false;
+        }
+        int current = 0;
+        if (_api.UiDocumentVisible(document, &current) == 0)
+        {
+            return false;
+        }
+        visible = current != 0;
+        return true;
+    }
+
+    public static unsafe bool UiDocumentSetText(uint document, string elementId, string text)
+    {
+        if (_api.UiDocumentSetText == null || string.IsNullOrEmpty(elementId))
+        {
+            return false;
+        }
+        var idBytes = Encoding.UTF8.GetBytes(elementId);
+        var textBytes = Encoding.UTF8.GetBytes(text ?? string.Empty);
+        fixed (byte* idPointer = idBytes)
+        fixed (byte* textPointer = textBytes)
+        {
+            return _api.UiDocumentSetText(document, idPointer, idBytes.Length, textPointer,
+                textBytes.Length) != 0;
+        }
+    }
+
+    public static bool UiDocumentSetVisible(uint document, bool visible) =>
+        _api.UiDocumentSetVisible != null &&
+        _api.UiDocumentSetVisible(document, visible ? 1 : 0) != 0;
+
+    internal static unsafe bool SubscribeUi(uint document, int kind, string elementId,
+        Delegate callback)
+    {
+        if (_api.UiSubscribe == null || string.IsNullOrEmpty(elementId) || callback == null)
+        {
+            return false;
+        }
+        var idBytes = Encoding.UTF8.GetBytes(elementId);
+        var subscriptionId = _nextUiSubscription++;
+        fixed (byte* idPointer = idBytes)
+        {
+            if (_api.UiSubscribe(document, idPointer, idBytes.Length, kind, subscriptionId) == 0)
+            {
+                return false;
+            }
+        }
+        var record = new UiSubscriptionRecord
+        {
+            Id = subscriptionId,
+            Owner = _activeInstance,
+            Document = document,
+            Kind = kind,
+            ElementId = elementId,
+            Callback = callback,
+        };
+        _uiSubscriptions.Add(subscriptionId, record);
+        return true;
+    }
+
+    internal static bool UnsubscribeUi(int subscriptionId)
+    {
+        if (!_uiSubscriptions.Remove(subscriptionId, out var record))
+        {
+            return false;
+        }
+        if (_api.UiUnsubscribe != null)
+        {
+            _api.UiUnsubscribe(record.Document, subscriptionId);
+        }
+        return true;
+    }
+
+    private static void DropUiSubscriptions(uint document)
+    {
+        foreach (var subscriptionId in _uiSubscriptions.Values
+                     .Where(value => value.Document == document)
+                     .Select(value => value.Id)
+                     .ToArray())
+        {
+            UnsubscribeUi(subscriptionId);
+        }
+    }
+
+    private static void ReleaseUiSubscriptions(InstanceRecord record)
+    {
+        foreach (var subscriptionId in _uiSubscriptions.Values
+                     .Where(value => value.Owner == record.Handle)
+                     .Select(value => value.Id)
+                     .ToArray())
+        {
+            UnsubscribeUi(subscriptionId);
+        }
+    }
+
+    internal static bool RebindUiSubscriptions()
+    {
+        if (_api.UiSubscribe == null)
+        {
+            return false;
+        }
+        var success = true;
+        foreach (var record in _uiSubscriptions.Values.ToArray())
+        {
+            var idBytes = Encoding.UTF8.GetBytes(record.ElementId);
+            fixed (byte* idPointer = idBytes)
+            {
+                if (_api.UiSubscribe(record.Document, idPointer, idBytes.Length, record.Kind,
+                        record.Id) == 0)
+                {
+                    success = false;
+                }
+            }
+        }
+        return success;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static void DispatchAnimationEvent(ulong entity, byte* clip, ulong nameHash,
+        float normalizedTime, float time, byte kind)
+    {
+        if (clip == null)
+        {
+            return;
+        }
+        var guid = new Guid128
+        {
+            A = BitConverter.ToUInt32(new ReadOnlySpan<byte>(clip, 4)),
+            B = BitConverter.ToUInt32(new ReadOnlySpan<byte>(clip + 4, 4)),
+            C = BitConverter.ToUInt32(new ReadOnlySpan<byte>(clip + 8, 4)),
+            D = BitConverter.ToUInt32(new ReadOnlySpan<byte>(clip + 12, 4)),
+        };
+        var animationEvent = new AnimationEvent(new Entity(entity), guid, nameHash, normalizedTime,
+            time, (AnimationEventKind)kind);
+        foreach (var record in _instances.Values.ToArray())
+        {
+            if (record.Disabled || record.Entity != entity)
+            {
+                continue;
+            }
+            try
+            {
+                record.Behaviour.OnAnimationEvent(animationEvent);
+            }
+            catch (Exception exception)
+            {
+                RecordException(exception);
+            }
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static void DispatchUiEvent(int subscriptionId, byte* elementId, int elementLength,
+        byte* value, int valueLength)
+    {
+        if (!_uiSubscriptions.TryGetValue(subscriptionId, out var record))
+        {
+            return;
+        }
+        var element = elementId != null && elementLength > 0
+            ? Encoding.UTF8.GetString(elementId, elementLength)
+            : string.Empty;
+        var text = value != null && valueLength > 0
+            ? Encoding.UTF8.GetString(value, valueLength)
+            : string.Empty;
+        try
+        {
+            switch (record.Kind)
+            {
+                case 0 when record.Callback is Action click:
+                    click();
+                    break;
+                case 1 when record.Callback is Action<string> delegated:
+                    delegated(element);
+                    break;
+                case 2 when record.Callback is Action<string> changed:
+                    changed(text);
+                    break;
+            }
+        }
+        catch (Exception exception)
+        {
+            RecordException(exception);
+        }
+    }
+
     internal static unsafe bool TryGetVfx(ulong entity, HbnVfxEmitterV1* data)
     {
         return _api.VfxGet != null && data != null && _api.VfxGet(entity, data, sizeof(HbnVfxEmitterV1)) != 0;
@@ -748,6 +1732,69 @@ public static unsafe class Bootstrap
         }
     }
 
+    internal static unsafe bool AttachScript(ulong entity, string className)
+    {
+        if (_api.AttachScript == null || string.IsNullOrEmpty(className))
+        {
+            return false;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(className);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.AttachScript(entity, pointer, bytes.Length) != 0;
+        }
+    }
+
+    internal static bool DetachScript(ulong entity)
+    {
+        return _api.DetachScript != null && _api.DetachScript(entity) != 0;
+    }
+
+    internal static bool HasScript(ulong entity)
+    {
+        return _api.HasScript != null && _api.HasScript(entity) != 0;
+    }
+
+    internal static unsafe bool PrefabExists(string address)
+    {
+        if (_api.PrefabExists == null || string.IsNullOrEmpty(address))
+        {
+            return false;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(address);
+        fixed (byte* pointer = bytes)
+        {
+            return _api.PrefabExists(pointer, bytes.Length) != 0;
+        }
+    }
+
+    internal static unsafe ulong PrefabInstantiate(string address, ulong parent,
+        Vector3 position, Quaternion rotation, Vector3 scale)
+    {
+        if (_api.PrefabInstantiate == null || string.IsNullOrEmpty(address))
+        {
+            return 0;
+        }
+
+        var addressBytes = Encoding.UTF8.GetBytes(address);
+        var positionValues = new[] { position.X, position.Y, position.Z };
+        var rotationValues = new[] { rotation.X, rotation.Y, rotation.Z, rotation.W };
+        var scaleValues = new[] { scale.X, scale.Y, scale.Z };
+        fixed (byte* addressPointer = addressBytes)
+        fixed (float* positionPointer = positionValues)
+        fixed (float* rotationPointer = rotationValues)
+        fixed (float* scalePointer = scaleValues)
+        {
+            ulong root = 0;
+            return _api.PrefabInstantiate(addressPointer, addressBytes.Length, parent,
+                positionPointer, rotationPointer, scalePointer, &root) != 0
+                ? root
+                : 0;
+        }
+    }
+
     internal static unsafe int QueryComponents(uint typeId, Entity[] results)
     {
         if (_api.QueryComponent == null || results == null)
@@ -972,6 +2019,8 @@ public static unsafe class Bootstrap
             return;
         }
 
+        var previousInstance = _activeInstance;
+        _activeInstance = handle;
         try
         {
             record.Behaviour.OnDestroy();
@@ -979,6 +2028,11 @@ public static unsafe class Bootstrap
         catch (Exception exception)
         {
             RecordException(exception);
+        }
+        finally
+        {
+            _activeInstance = previousInstance;
+            ReleaseUiSubscriptions(record);
         }
     }
 
@@ -1104,6 +2158,8 @@ public static unsafe class Bootstrap
             return true;
         }
 
+        var previousInstance = _activeInstance;
+        _activeInstance = record.Handle;
         try
         {
             if (late != 0)
@@ -1129,6 +2185,10 @@ public static unsafe class Bootstrap
             }
 
             return false;
+        }
+        finally
+        {
+            _activeInstance = previousInstance;
         }
     }
 
@@ -1355,6 +2415,9 @@ public static unsafe class Bootstrap
         }
 
         _instances = new Dictionary<int, InstanceRecord>();
+        _uiSubscriptions.Clear();
+        _activeInstance = 0;
+        _nextUiSubscription = 1;
         _types = new Dictionary<string, Type>(StringComparer.Ordinal);
         _typeNames = [];
         if (_context != null)
@@ -1404,6 +2467,8 @@ public static unsafe class Bootstrap
                         continue;
                     }
 
+                    var previousInstance = _activeInstance;
+                    _activeInstance = snapshot.Handle;
                     try
                     {
                         var behaviour = (ScriptBehaviour)Activator.CreateInstance(type)!;
@@ -1416,6 +2481,10 @@ public static unsafe class Bootstrap
                     catch (Exception exception)
                     {
                         RecordException(exception);
+                    }
+                    finally
+                    {
+                        _activeInstance = previousInstance;
                     }
                 }
             }
@@ -1731,6 +2800,36 @@ public static unsafe class Bootstrap
         }
 
         velocity = new Vector2(values[0], values[1]);
+        return true;
+    }
+
+    internal static bool Physics2DApply(ulong entity, uint operation, Vector2 value,
+        bool hasPoint, Vector2 point)
+    {
+        if (_api.Physics2DApplyV2 == null)
+        {
+            return false;
+        }
+
+        return _api.Physics2DApplyV2(entity, operation, value.X, value.Y, hasPoint ? 1 : 0,
+            point.X, point.Y) != 0;
+    }
+
+    internal static unsafe bool TryGetPhysics2DAngularVelocity(ulong entity, out float velocity)
+    {
+        velocity = 0.0F;
+        if (_api.Physics2DAngularVelocity == null)
+        {
+            return false;
+        }
+
+        float value = 0.0F;
+        if (_api.Physics2DAngularVelocity(entity, &value) == 0)
+        {
+            return false;
+        }
+
+        velocity = value;
         return true;
     }
 
@@ -2178,6 +3277,53 @@ public static unsafe class Bootstrap
     internal static void LogMessage(string message)
     {
         Log(0, message);
+    }
+
+    internal static bool DebugLine(Vector3 from, Vector3 to, Vector4 color, bool depthTest,
+        float duration)
+    {
+        if (_api.DebugLine == null)
+        {
+            return false;
+        }
+
+        return _api.DebugLine(from.X, from.Y, from.Z, to.X, to.Y, to.Z, color.X, color.Y, color.Z,
+            color.W, depthTest ? 1 : 0, duration) != 0;
+    }
+
+    internal static unsafe int Physics2DOverlap(Vector2 center, float radius, uint layerMask,
+        ulong ignore, ulong[] results)
+    {
+        if (_api.Physics2DOverlap == null || results == null || results.Length == 0)
+        {
+            return 0;
+        }
+
+        fixed (ulong* pointer = results)
+        {
+            return _api.Physics2DOverlap(center.X, center.Y, radius, layerMask, ignore, pointer,
+                results.Length);
+        }
+    }
+
+    internal static bool DebugSphere(Vector3 center, float radius, Vector4 color, int segments,
+        float duration, bool depthTest)
+    {
+        if (_api.DebugSphere == null)
+        {
+            return false;
+        }
+
+        return _api.DebugSphere(center.X, center.Y, center.Z, radius, color.X, color.Y, color.Z,
+            color.W, depthTest ? 1 : 0, segments, duration) != 0;
+    }
+
+    internal static void WarnOnce(string key, string message)
+    {
+        if (_warned.Add(key))
+        {
+            Log(1, message);
+        }
     }
 
     private static void Log(int level, string message)

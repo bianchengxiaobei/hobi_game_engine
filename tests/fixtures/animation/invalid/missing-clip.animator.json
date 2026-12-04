@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "MissingClipController",
+  "clips": [],
+  "parameters": [],
+  "layers": [
+    {
+      "name": "Base",
+      "states": [
+        { "name": "idle", "clip": "absent" }
+      ],
+      "transitions": [],
+      "defaultState": "idle"
+    }
+  ]
+}

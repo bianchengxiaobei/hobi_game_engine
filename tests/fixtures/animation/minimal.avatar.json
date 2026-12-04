@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "skeleton": "guid:33333333333333333333333333333333",
+  "hipsHeight": 1.0,
+  "bones": [
+    { "role": "Hips", "bone": "Hips" },
+    { "role": "Spine", "bone": "Spine" },
+    { "role": "Head", "bone": "Head" },
+    { "role": "LeftUpperArm", "bone": "LeftArm" },
+    { "role": "RightUpperArm", "bone": "RightArm" }
+  ]
+}

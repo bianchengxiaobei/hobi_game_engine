@@ -5,6 +5,7 @@
 #include <hbn/core/log.hpp>
 #include <hbn/platform/platform.hpp>
 #include <hbn/plugin/sandbox_component_snapshot.hpp>
+#include <hbn/plugin/sandbox_hash.hpp>
 #include <hbn/plugin/sandbox_path.hpp>
 
 #include <atomic>
@@ -38,6 +39,7 @@ Result<void> SandboxPluginRuntime::start(World& world, SandboxPluginRuntimeConfi
     if (ready_ || controller_ != nullptr) {
         return Result<void>::failure("sandbox plugin runtime is already started");
     }
+    restartCount_ = 0;
     if (config.hostExecutable.empty() || config.pluginPath.empty()) {
         return Result<void>::failure("sandbox plugin runtime requires a host and plugin path");
     }
@@ -57,6 +59,18 @@ Result<void> SandboxPluginRuntime::start(World& world, SandboxPluginRuntimeConfi
     const Result<std::string> pluginPath = canonicalizeSandboxPluginPath(config.pluginPath);
     if (!pluginPath.hasValue()) {
         return Result<void>::failure("sandbox plugin: " + pluginPath.error());
+    }
+    if (!config.expectedPluginSha256.empty()) {
+        if (!isSha256Hex(config.expectedPluginSha256)) {
+            return Result<void>::failure("sandbox plugin expected SHA-256 is invalid");
+        }
+        const Result<std::string> actualHash = sha256FileHex(utf8::fromString(pluginPath.value()));
+        if (!actualHash.hasValue()) {
+            return Result<void>::failure("sandbox plugin SHA-256: " + actualHash.error());
+        }
+        if (!sha256HexEquals(actualHash.value(), config.expectedPluginSha256)) {
+            return Result<void>::failure("sandbox plugin SHA-256 mismatch");
+        }
     }
     std::vector<std::string> pluginRoots;
     pluginRoots.reserve(config.allowedPluginRoots.size());
@@ -184,7 +198,7 @@ Result<void> SandboxPluginRuntime::restart() {
         return Result<void>::failure("sandbox plugin runtime is not configured");
     }
     const Result<void> stopped = stop();
-    if (!stopped.hasValue()) {
+    if (!stopped.hasValue() && running()) {
         return stopped;
     }
     SandboxPluginRuntimeConfig config = config_;
@@ -203,16 +217,11 @@ Result<void> SandboxPluginRuntime::beginFrame(float dt) {
     }
     const Result<void> sent = controller_->beginFrame(dt);
     if (!sent.hasValue()) {
-        fail(sent.error());
-        terminate();
-        return Result<void>::failure(lastError_);
+        return recoverFromCrash(sent.error());
     }
     const Result<void> ticked = pumpUntilHeartbeat();
     if (!ticked.hasValue()) {
-        const std::string error = ticked.error();
-        terminate();
-        lastError_ = error;
-        return Result<void>::failure(error);
+        return recoverFromCrash(ticked.error());
     }
     return Result<void>::success();
 }
@@ -225,6 +234,7 @@ Result<void> SandboxPluginRuntime::stop() {
         if (assetBridge_ != nullptr) {
             assetBridge_->releaseAll();
         }
+        releaseOwnedEntities();
         return Result<void>::success();
     }
     const SandboxCommandHandler handler = [this](const SandboxReceivedCommand& command) {
@@ -240,9 +250,7 @@ Result<void> SandboxPluginRuntime::stop() {
     if (assetBridge_ != nullptr) {
         assetBridge_->releaseAll();
     }
-    if (world_ != nullptr) {
-        world_->endFrame();
-    }
+    releaseOwnedEntities();
     ready_ = false;
     controller_.reset();
     resetTransport();
@@ -258,7 +266,19 @@ void SandboxPluginRuntime::terminate() noexcept {
     if (assetBridge_ != nullptr) {
         assetBridge_->releaseAll();
     }
+    releaseOwnedEntities();
     resetTransport();
+}
+
+void SandboxPluginRuntime::releaseOwnedEntities() noexcept {
+    if (applier_ == nullptr || world_ == nullptr) {
+        return;
+    }
+    try {
+        applier_->releaseOwnedEntities();
+        world_->endFrame();
+    } catch (...) {
+    }
 }
 
 bool SandboxPluginRuntime::running() const noexcept {
@@ -315,6 +335,12 @@ Result<void> SandboxPluginRuntime::pumpUntilReady() {
             return Result<void>::failure("sandbox plugin host stopped during attach");
         }
         if (const auto* log = std::get_if<SandboxLogEvent>(&event)) {
+            if (config_.logSink) {
+                config_.logSink(*log);
+            }
+            if (log->level == SandboxLogLevel::Error || log->level == SandboxLogLevel::Fatal) {
+                lastError_ = log->message;
+            }
             if (log->message == "plugin attached") {
                 return Result<void>::success();
             }
@@ -357,6 +383,9 @@ Result<void> SandboxPluginRuntime::pumpUntilHeartbeat() {
             return Result<void>::failure("sandbox plugin host stopped during a frame");
         }
         if (const auto* log = std::get_if<SandboxLogEvent>(&event)) {
+            if (config_.logSink) {
+                config_.logSink(*log);
+            }
             if (log->level == SandboxLogLevel::Error || log->level == SandboxLogLevel::Fatal) {
                 lastError_ = log->message;
             }
@@ -412,6 +441,21 @@ Result<void> SandboxPluginRuntime::readResultSnapshot() {
         return applied;
     }
     world_->endFrame();
+    return Result<void>::success();
+}
+
+Result<void> SandboxPluginRuntime::recoverFromCrash(std::string error) {
+    fail(error);
+    terminate();
+    if (config_.autoRestartAttempts == 0 || restartCount_ >= config_.autoRestartAttempts) {
+        return Result<void>::failure(error);
+    }
+    const Result<void> restarted = restart();
+    if (!restarted.hasValue()) {
+        return Result<void>::failure(error + "; auto restart failed: " + restarted.error());
+    }
+    ++restartCount_;
+    lastError_.clear();
     return Result<void>::success();
 }
 

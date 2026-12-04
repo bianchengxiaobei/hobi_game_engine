@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 
+#include <ecs_render/material_property_registry.h>
 #include <hbn/components/render.hpp>
 #include <hbn/render/ecs_bridge.hpp>
 #include <hbn/render/render_device.hpp>
@@ -207,6 +208,68 @@ TEST_CASE("ECS bridge draw source exposes batched draw items") {
 
     bridge.shutdown();
     CHECK(bridge.drawSource() == nullptr);
+}
+
+TEST_CASE("ECS bridge packs per-entity material property overrides") {
+    hbg::render::RenderScene scene;
+    hbg::asset::Mesh mesh;
+    hbg::asset::SubMesh submesh;
+    submesh.indexCount = 3;
+    submesh.bounds.min = hbn::Vec3{-1.0f, -1.0f, -1.0f};
+    submesh.bounds.max = hbn::Vec3{1.0f, 1.0f, 1.0f};
+    mesh.submeshes.push_back(submesh);
+    mesh.indices = {0, 1, 2};
+    mesh.bounds = submesh.bounds;
+    scene.meshes.push_back(std::move(mesh));
+    scene.meshIds.push_back(1);
+    scene.materials.emplace_back();
+    scene.materialIds.push_back(1);
+
+    hbn::World world;
+    const entt::entity entity = world.registry().create();
+    addRenderable(world, entity);
+    world.registry().get<hbn::components::RenderBounds>(entity).value = submesh.bounds;
+
+    hbn::render::EcsBridgeConfig config;
+    config.maxEntitiesPerBatch = 64;
+    config.allocatorBytes = 1u << 20;
+    config.initialInstanceBytes = 16u << 10;
+    config.maxInstanceBytes = 1u << 20;
+    config.copyChunkBytes = 4u << 10;
+    hbn::render::EcsBridge bridge;
+    bridge.setRenderScene(&scene);
+    std::string error;
+    REQUIRE(bridge.initialize(config, &error));
+    REQUIRE(bridge.update(world, &error));
+
+    const hbg::render::EcsDrawSource* source = bridge.drawSource();
+    REQUIRE(source != nullptr);
+    REQUIRE(source->items().size() == 1);
+    CHECK(source->items()[0].instancePropertyMask == 0);
+
+    world.registry().emplace<hbn::components::HDRPMaterialPropertyBaseColor>(
+        entity,
+        hbn::components::HDRPMaterialPropertyBaseColor{hbn::Vec4{0.25f, 0.5f, 0.75f, 1.0f}});
+    world.registry().emplace<hbn::components::HDRPMaterialPropertyMetallic>(
+        entity, hbn::components::HDRPMaterialPropertyMetallic{0.8f});
+    REQUIRE(bridge.update(world, &error));
+    REQUIRE(source->items().size() == 1);
+    CHECK(source->items()[0].instancePropertyMask ==
+          (hbg::ecs_render::kInstanceBaseColorPropertyMask |
+           hbg::ecs_render::kInstanceMetallicPropertyMask));
+
+    world.registry().remove<hbn::components::HDRPMaterialPropertyMetallic>(entity);
+    REQUIRE(bridge.update(world, &error));
+    REQUIRE(source->items().size() == 1);
+    CHECK(source->items()[0].instancePropertyMask ==
+          hbg::ecs_render::kInstanceBaseColorPropertyMask);
+
+    world.registry().remove<hbn::components::HDRPMaterialPropertyBaseColor>(entity);
+    REQUIRE(bridge.update(world, &error));
+    REQUIRE(source->items().size() == 1);
+    CHECK(source->items()[0].instancePropertyMask == 0);
+
+    bridge.shutdown();
 }
 
 TEST_CASE("ECS bridge applies a camera layer culling mask") {

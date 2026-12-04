@@ -203,6 +203,38 @@ std::vector<Vec2> simplify(const std::vector<Vec2>& input, const float tolerance
 
 } // namespace
 
+bool simplifySpritePhysicsShape(const std::vector<Vec2>& points, const float tolerance,
+                                const std::size_t maxPoints, std::vector<Vec2>& simplified,
+                                std::string* error) {
+    simplified.clear();
+    if (points.size() < 3U) {
+        return fail(error, "sprite physics shape requires at least three points");
+    }
+    if (points.size() > kMaxSpritePhysicsShapePoints) {
+        return fail(error, "sprite physics shape has too many points");
+    }
+    if (maxPoints < 3U || maxPoints > kMaxSpritePhysicsShapePoints) {
+        return fail(error, "simplified physics shape maxPoints must be between 3 and " +
+                               std::to_string(kMaxSpritePhysicsShapePoints));
+    }
+    if (!std::isfinite(tolerance) || tolerance < 0.0F) {
+        return fail(error, "sprite physics shape tolerance must be a non-negative finite value");
+    }
+    SpritePhysicsShapeInfo info;
+    if (!inspectSpritePhysicsShape(points, info, error)) {
+        return false;
+    }
+    simplified = simplify(points, tolerance, maxPoints, error);
+    if (simplified.empty()) {
+        return false;
+    }
+    if (!inspectSpritePhysicsShape(simplified, info, error)) {
+        simplified.clear();
+        return false;
+    }
+    return true;
+}
+
 bool extractSpriteAlphaContour(const std::vector<std::uint8_t>& rgba, const std::uint32_t width,
                                const std::uint32_t height, const Vec4 rect,
                                const SpriteAlphaContourOptions& options,

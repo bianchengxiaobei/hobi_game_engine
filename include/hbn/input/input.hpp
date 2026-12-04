@@ -244,6 +244,7 @@ struct InputRebindResult {
     std::string bindingId;
     std::string path;
     std::string error;
+    std::vector<std::string> conflicts;
 };
 
 struct InputInjection {
@@ -255,6 +256,14 @@ struct InputInjection {
     float value = 0.0f;
     bool hasAxis = false;
     InputVector2 axis{};
+};
+
+struct InputTraceInfo {
+    bool recording = false;
+    std::uint64_t events = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t droppedEvents = 0;
+    std::string error;
 };
 
 struct InputService {
@@ -275,6 +284,11 @@ struct InputService {
     InputSnapshot snapshot() const;
     InputUiFrame uiFrame();
     bool injectKey(char key, bool down);
+
+    /// Test/headless raw device injection; player selects that local player's device.
+    /// Applied on the next update.
+    bool injectMouseState(const InputMouseState& state);
+    bool injectGamepadState(const InputGamepadState& state, std::uint32_t player = 0);
 
     InputActionHandle findAction(std::string_view actionName, std::uint32_t player = 0) const;
     InputActionState action(std::string_view actionName, std::uint32_t player = 0) const;
@@ -316,6 +330,14 @@ struct InputService {
 
     void queueInjection(const InputInjection& injection);
     void queueInjection(std::span<const InputInjection> injections);
+
+    /// Low-level device trace backed by insys EventTrace. Recording is opt-in.
+    bool startInputTrace(std::string* error = nullptr);
+    void stopInputTrace();
+    bool saveInputTrace(std::string_view path, std::string* error = nullptr) const;
+    bool loadInputTrace(std::string_view path, std::string* error = nullptr);
+    bool replayInputTrace(double speed = 1.0, std::string* error = nullptr);
+    InputTraceInfo inputTraceInfo() const;
 
     /// Applies the current UI capture state to subsequent snapshots.
     void setUiCapture(bool pointer, bool keyboard, bool text);

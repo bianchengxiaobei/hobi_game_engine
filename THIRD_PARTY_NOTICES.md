@@ -26,6 +26,7 @@ its upstream license before a public release.
 | doctest | 2.5.3 (vcpkg) | MIT | Tests |
 | Catch2 | 3.16.0 (vcpkg) | BSL-1.0 | Tests |
 | Tracy | 0.14.1 (vcpkg) | BSD-3-Clause | Profiler |
+| RenderDoc in-application API | 1.0 ABI prefix (private declarations) | MIT | Optional GPU capture via dynamically loaded `renderdoc.dll`; no RenderDoc binary is shipped |
 | meshoptimizer | 0.18 | MIT | Geometry compression |
 | cgltf | 1.15 | MIT | glTF parsing |
 | assimp | vcpkg | BSD-3-Clause | FBX import |
@@ -52,4 +53,7 @@ its upstream license before a public release.
 - `tests/fixtures/video/*.webm` are FFmpeg FATE sample vectors used only by
   tests; source URLs and hashes are recorded in `tests/fixtures/video/SOURCE.md`.
 - Vendored sources retain their upstream license files under their directories.
+- RenderDoc is not bundled or redistributed. The engine only declares the
+  public in-application API and loads a user-installed/injected
+  `renderdoc.dll` when present.
 - Do not add a dependency without updating this file and `deps.lock.json`.

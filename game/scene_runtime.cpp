@@ -1,7 +1,11 @@
 #include "scene_runtime.hpp"
 
+#include "input_plan.hpp"
+
+#include <hbn/input/input.hpp>
 #include <hbn/session/runtime.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -62,10 +66,135 @@ std::string jsonString(const std::string_view value) {
 
 std::string jsonBool(const bool value) { return value ? "true" : "false"; }
 
+constexpr std::uint64_t kMaxInputTraceFrames = 10000;
+
+struct InputActionTrack {
+    std::string name;
+    bool vector2 = false;
+    std::uint64_t pressed = 0;
+    std::uint64_t canceled = 0;
+    float value = 0.0f;
+    float axisX = 0.0f;
+    float axisY = 0.0f;
+};
+
+struct InputReportData {
+    bool requested = false;
+    bool available = false;
+    std::string asset;
+    std::string source;
+    std::string plan;
+    std::size_t planLines = 0;
+    std::size_t appliedLines = 0;
+    std::uint64_t frames = 0;
+    std::vector<InputActionTrack> tracks;
+    std::vector<std::string> warnings;
+    std::string trace;
+    std::size_t traceLines = 0;
+    bool traceTruncated = false;
+};
+
+void writeInputObject(std::ostream& stream, const InputReportData& input) {
+    stream << "{\n";
+    stream << "    \"available\": " << jsonBool(input.available) << ",\n";
+    stream << "    \"asset\": " << jsonString(input.asset) << ",\n";
+    stream << "    \"source\": " << jsonString(input.source) << ",\n";
+    stream << "    \"plan\": " << jsonString(input.plan) << ",\n";
+    stream << "    \"planLines\": " << input.planLines << ",\n";
+    stream << "    \"appliedLines\": " << input.appliedLines << ",\n";
+    stream << "    \"frames\": " << input.frames << ",\n";
+    stream << "    \"actions\": [";
+    for (std::size_t index = 0; index < input.tracks.size(); ++index) {
+        const InputActionTrack& track = input.tracks[index];
+        if (index != 0) {
+            stream << ", ";
+        }
+        stream << "{\"name\": " << jsonString(track.name) << ", \"pressed\": " << track.pressed
+               << ", \"canceled\": " << track.canceled << ", \"lastValue\": ";
+        if (track.vector2) {
+            stream << '[' << track.axisX << ", " << track.axisY << ']';
+        } else {
+            stream << track.value;
+        }
+        stream << '}';
+    }
+    stream << "],\n";
+    stream << "    \"warnings\": [";
+    for (std::size_t index = 0; index < input.warnings.size(); ++index) {
+        if (index != 0) {
+            stream << ", ";
+        }
+        stream << jsonString(input.warnings[index]);
+    }
+    stream << ']';
+    if (!input.trace.empty()) {
+        stream << ",\n    \"trace\": " << jsonString(input.trace);
+        stream << ",\n    \"traceLines\": " << input.traceLines;
+        stream << ",\n    \"traceTruncated\": " << jsonBool(input.traceTruncated);
+    }
+    stream << "\n  }";
+}
+
+void writeInputTraceLine(std::ostream& stream, const std::uint64_t frame,
+                         const std::vector<InputActionTrack>& tracks,
+                         const hbn::InputService& input) {
+    stream << "{\"frame\": " << frame << ", \"actions\": [";
+    for (std::size_t index = 0; index < tracks.size(); ++index) {
+        const InputActionTrack& track = tracks[index];
+        const hbn::InputActionState state = input.action(track.name);
+        if (index != 0) {
+            stream << ", ";
+        }
+        stream << "{\"name\": " << jsonString(track.name)
+               << ", \"pressed\": " << jsonBool(state.pressed)
+               << ", \"held\": " << jsonBool(state.held)
+               << ", \"released\": " << jsonBool(state.released);
+        if (track.vector2) {
+            stream << ", \"axis\": [" << state.axis.x << ", " << state.axis.y << ']';
+        } else {
+            stream << ", \"value\": " << state.value;
+        }
+        stream << '}';
+    }
+    stream << "]}\n";
+}
+
+bool writeInputReport(const std::string& path, const InputReportData& input, std::string* error) {
+    std::error_code filesystemError;
+    const std::filesystem::path reportPath(path);
+    if (!reportPath.parent_path().empty()) {
+        std::filesystem::create_directories(reportPath.parent_path(), filesystemError);
+        if (filesystemError) {
+            if (error != nullptr) {
+                *error = "cannot create input report directory: " + filesystemError.message();
+            }
+            return false;
+        }
+    }
+    std::ofstream stream(reportPath, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        if (error != nullptr) {
+            *error = "cannot open input report file: " + path;
+        }
+        return false;
+    }
+    stream << std::setprecision(10);
+    stream << "{\n  \"schema\": 1,\n  \"input\": ";
+    writeInputObject(stream, input);
+    stream << "\n}\n";
+    if (!stream) {
+        if (error != nullptr) {
+            *error = "failed to write input report file: " + path;
+        }
+        return false;
+    }
+    return true;
+}
+
 bool writeReport(const std::string& path, const SceneRuntimeOptions& options,
                  const hbn::session::RuntimeStats& stats, const std::size_t screenshotBytes,
                  const double elapsedMs, const bool ok, const std::vector<std::string>& errors,
-                 std::string* error) {
+                 const InputReportData* input, std::string* error) {
     std::error_code filesystemError;
     const std::filesystem::path reportPath(path);
     if (!reportPath.parent_path().empty()) {
@@ -119,7 +248,8 @@ bool writeReport(const std::string& path, const SceneRuntimeOptions& options,
     stream << "  },\n";
 
     stream << "  \"timeline\": {\n";
-    stream << "    \"players\": " << stats.timelinePlayers << "\n";
+    stream << "    \"players\": " << stats.timelinePlayers << ",\n";
+    stream << "    \"playing\": " << stats.timelinePlaying << "\n";
     stream << "  },\n";
 
     stream << "  \"vfx\": {\n";
@@ -138,6 +268,11 @@ bool writeReport(const std::string& path, const SceneRuntimeOptions& options,
     stream << "    \"cells\": " << stats.streamingCells << "\n";
     stream << "  },\n";
 
+    stream << "  \"localization\": {\n";
+    stream << "    \"locale\": " << jsonString(stats.locale) << ",\n";
+    stream << "    \"enabled\": " << jsonBool(stats.features.localization) << "\n";
+    stream << "  },\n";
+
     stream << "  \"features\": {\n";
     stream << "    \"audio\": " << jsonBool(stats.features.audio) << ",\n";
     stream << "    \"timeline\": " << jsonBool(stats.features.timeline) << ",\n";
@@ -145,7 +280,8 @@ bool writeReport(const std::string& path, const SceneRuntimeOptions& options,
     stream << "    \"vfx\": " << jsonBool(stats.features.vfx) << ",\n";
     stream << "    \"nav\": " << jsonBool(stats.features.nav) << ",\n";
     stream << "    \"ai\": " << jsonBool(stats.features.ai) << ",\n";
-    stream << "    \"streaming\": " << jsonBool(stats.features.streaming) << "\n";
+    stream << "    \"streaming\": " << jsonBool(stats.features.streaming) << ",\n";
+    stream << "    \"localization\": " << jsonBool(stats.features.localization) << "\n";
     stream << "  },\n";
 
     const bool screenshotWritten = !options.screenshot.empty() && screenshotBytes > 0;
@@ -154,6 +290,11 @@ bool writeReport(const std::string& path, const SceneRuntimeOptions& options,
     stream << "    \"bytes\": " << screenshotBytes << ",\n";
     stream << "    \"written\": " << jsonBool(screenshotWritten) << "\n";
     stream << "  },\n";
+    if (input != nullptr && input->requested) {
+        stream << "  \"input\": ";
+        writeInputObject(stream, *input);
+        stream << ",\n";
+    }
 
     stream << "  \"frame\": " << stats.frame << ",\n";
     stream << "  \"entities\": " << stats.entities << ",\n";
@@ -201,6 +342,14 @@ int runSceneRuntime(const SceneRuntimeOptions& options) {
     config.scriptAssembly = options.scriptAssembly;
     config.scriptRuntimeConfig = options.scriptRuntimeConfig;
     config.scriptBootstrap = options.scriptBootstrap;
+    config.inputAsset = options.inputAsset;
+    config.inputOverrides = options.inputOverrides;
+    config.language = options.language;
+    config.languageSettings = options.languageSettings;
+    config.languagesRoot = options.languagesRoot;
+    if (!options.defaultLocale.empty()) {
+        config.defaultLocale = options.defaultLocale;
+    }
     config.headless = options.headless;
     config.realtime = options.realtime;
     config.enableAudio = options.audio;
@@ -208,6 +357,45 @@ int runSceneRuntime(const SceneRuntimeOptions& options) {
     config.width = options.width;
     config.height = options.height;
     config.fixedDelta = options.fixedDelta;
+
+    InputPlan inputPlan;
+    InputReportData inputData;
+    if (!options.inputPlan.empty()) {
+        std::string planError;
+        if (!parseInputPlanFile(options.inputPlan, inputPlan, &planError)) {
+            std::fprintf(stderr, "scene runtime: %s\n", planError.c_str());
+            return 1;
+        }
+        inputData.requested = true;
+        inputData.asset = options.inputAsset.empty() ? "builtin" : options.inputAsset;
+        inputData.source = "game";
+        inputData.plan = options.inputPlan;
+        inputData.planLines = inputPlan.lineCount;
+        inputData.frames = options.frames;
+        inputData.trace = options.inputTrace;
+    }
+    std::ofstream inputTraceStream;
+    if (!options.inputTrace.empty()) {
+        if (!inputData.requested) {
+            return failUsage("scene runtime --input-trace requires --input-plan");
+        }
+        const std::filesystem::path tracePath(options.inputTrace);
+        if (!tracePath.parent_path().empty()) {
+            std::error_code traceError;
+            std::filesystem::create_directories(tracePath.parent_path(), traceError);
+            if (traceError) {
+                std::fprintf(stderr, "scene runtime: cannot create input trace directory: %s\n",
+                             traceError.message().c_str());
+                return 1;
+            }
+        }
+        inputTraceStream.open(tracePath, std::ios::binary | std::ios::trunc);
+        if (!inputTraceStream) {
+            std::fprintf(stderr, "scene runtime: cannot open input trace: %s\n",
+                         tracePath.string().c_str());
+            return 1;
+        }
+    }
 
     const auto start = std::chrono::steady_clock::now();
     hbn::session::RuntimeSession session;
@@ -226,11 +414,132 @@ int runSceneRuntime(const SceneRuntimeOptions& options) {
         ok = false;
         failureCode = "scene_load_failed";
         errors.push_back(runtimeError);
+    } else if (inputData.requested) {
+        hbn::InputService* input = session.input();
+        if (input == nullptr) {
+            ok = false;
+            failureCode = "input_unavailable";
+            errors.push_back("input plan requires an available input service");
+        } else {
+            inputData.available = true;
+            const std::vector<hbn::InputActionInfo> availableActions = input->actions();
+            std::vector<InputPlanLine> scheduled;
+            for (const InputPlanLine& line : inputPlan.lines) {
+                if (line.player != 0) {
+                    inputData.warnings.push_back(
+                        "input plan line " + std::to_string(line.sourceLine) + ": player " +
+                        std::to_string(line.player) + " is unavailable; skipped");
+                    continue;
+                }
+                const auto found = std::find_if(availableActions.begin(), availableActions.end(),
+                                                [&line](const hbn::InputActionInfo& action) {
+                                                    return action.name == line.action;
+                                                });
+                if (found == availableActions.end()) {
+                    const std::string message = "input plan line " +
+                                                std::to_string(line.sourceLine) +
+                                                ": unknown action '" + line.action + "'";
+                    if (options.strictPlan) {
+                        ok = false;
+                        failureCode = "plan_invalid";
+                        errors.push_back(message);
+                        break;
+                    }
+                    inputData.warnings.push_back(message + "; skipped");
+                    continue;
+                }
+                if (line.frame >= options.frames) {
+                    const std::string message =
+                        "input plan line " + std::to_string(line.sourceLine) + ": frame " +
+                        std::to_string(line.frame) +
+                        " is beyond --frames=" + std::to_string(options.frames);
+                    if (options.strictPlan) {
+                        ok = false;
+                        failureCode = "plan_invalid";
+                        errors.push_back(message);
+                        break;
+                    }
+                    inputData.warnings.push_back(message + "; skipped");
+                    continue;
+                }
+
+                scheduled.push_back(line);
+                if (std::none_of(inputData.tracks.begin(), inputData.tracks.end(),
+                                 [&line](const InputActionTrack& track) {
+                                     return track.name == line.action;
+                                 })) {
+                    InputActionTrack track;
+                    track.name = line.action;
+                    track.vector2 = found->type == hbn::InputActionType::Value &&
+                                    found->controlType == "Vector2";
+                    inputData.tracks.push_back(std::move(track));
+                }
+            }
+
+            if (ok) {
+                for (std::uint64_t frame = 0; frame < options.frames; ++frame) {
+                    for (const InputPlanLine& line : scheduled) {
+                        if (line.frame != frame) {
+                            continue;
+                        }
+                        hbn::InputInjection injection;
+                        injection.player = line.player;
+                        injection.action = line.action;
+                        injection.hasButton = line.hasButton;
+                        injection.button = line.button;
+                        injection.hasValue = line.hasValue;
+                        injection.value = line.value;
+                        injection.hasAxis = line.hasAxis;
+                        injection.axis = {line.axisX, line.axisY};
+                        input->queueInjection(injection);
+                        ++inputData.appliedLines;
+                    }
+                    if (!session.step(static_cast<float>(options.fixedDelta), &runtimeError)) {
+                        ok = false;
+                        failureCode = "runtime_error";
+                        errors.push_back(runtimeError);
+                        break;
+                    }
+                    for (InputActionTrack& track : inputData.tracks) {
+                        const hbn::InputActionState state = input->action(track.name);
+                        if (state.pressed) {
+                            ++track.pressed;
+                        }
+                        if (state.released) {
+                            ++track.canceled;
+                        }
+                        track.value = state.value;
+                        track.axisX = state.axis.x;
+                        track.axisY = state.axis.y;
+                    }
+                    if (inputTraceStream.is_open()) {
+                        if (inputData.traceLines < kMaxInputTraceFrames) {
+                            writeInputTraceLine(inputTraceStream, frame, inputData.tracks, *input);
+                            if (!inputTraceStream) {
+                                ok = false;
+                                failureCode = "io_error";
+                                errors.push_back("failed to write input trace: " +
+                                                 options.inputTrace);
+                                break;
+                            }
+                            ++inputData.traceLines;
+                        } else if (!inputData.traceTruncated) {
+                            inputData.traceTruncated = true;
+                            inputData.warnings.push_back("input trace truncated after " +
+                                                         std::to_string(kMaxInputTraceFrames) +
+                                                         " frames");
+                        }
+                    }
+                }
+            }
+        }
     } else if (!session.runFrames(options.frames, &runtimeError)) {
         ok = false;
         failureCode = "runtime_error";
         errors.push_back(runtimeError);
-    } else {
+    }
+
+    if (ok) {
         stats = session.stats();
         if (!stats.lastError.empty()) {
             ok = false;
@@ -279,13 +588,30 @@ int runSceneRuntime(const SceneRuntimeOptions& options) {
     }
 
     session.shutdown();
+    if (inputTraceStream.is_open()) {
+        inputTraceStream.close();
+        if (!inputTraceStream && ok) {
+            ok = false;
+            failureCode = "io_error";
+            errors.push_back("failed to close input trace: " + options.inputTrace);
+        }
+    }
     const double elapsedMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+
+    if (inputData.requested && !options.inputReport.empty()) {
+        std::string inputReportError;
+        if (!writeInputReport(options.inputReport, inputData, &inputReportError)) {
+            ok = false;
+            failureCode = "io_error";
+            errors.push_back(inputReportError);
+        }
+    }
 
     std::string reportError;
     if (!options.reportJson.empty() &&
         !writeReport(options.reportJson, options, stats, screenshotBytes, elapsedMs, ok, errors,
-                     &reportError)) {
+                     inputData.requested ? &inputData : nullptr, &reportError)) {
         ok = false;
         failureCode = "io_error";
         errors.push_back(reportError);

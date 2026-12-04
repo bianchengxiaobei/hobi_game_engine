@@ -1,4 +1,5 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -13,6 +14,8 @@
 #include <hbn/app/localization_runtime.hpp>
 #include <hbn/asset/asset.hpp>
 #include <hbn/l10n/localization.hpp>
+
+#include "../../support/unique_temp_path.hpp"
 
 #if defined(HBN_APP_TEST_HAS_LANG_PACK)
 #include "lang_pack.hpp"
@@ -119,7 +122,7 @@ PackedAsset packBase(const std::filesystem::path& root) {
 TEST_CASE("localization runtime switches packs and restores state on failure") {
     std::error_code fsError;
     const std::filesystem::path root =
-        std::filesystem::temp_directory_path() / "hbn_app_localization_runtime";
+        hbn::test::uniqueTempPath("hbn_app_localization_runtime");
     std::filesystem::remove_all(root, fsError);
     std::filesystem::create_directories(root);
 
@@ -139,9 +142,18 @@ TEST_CASE("localization runtime switches packs and restores state on failure") {
         REQUIRE(resources);
     }
 
+    const std::filesystem::path tablePath = root / "en.json";
+    {
+        std::ofstream table(tablePath, std::ios::binary);
+        REQUIRE(table);
+        table << R"({"hello":"Hello"})";
+        REQUIRE(table);
+    }
+
     hbn::lang_pack::BuildOptions options;
     options.basePackage = base.root;
     options.resourcesFile = root / "resources.json";
+    options.l10nFile = tablePath;
     options.outputRoot = root / "languages";
     options.locale = "en";
     options.name = "English";
@@ -187,20 +199,21 @@ TEST_CASE("localization runtime switches packs and restores state on failure") {
         ++onLocaleChangedCalls;
     };
 
+    hbn::app::LanguagePackInstallSource source;
+    source.languagesRoot = (root / "languages").string();
     hbn::app::LocalizationRuntime runtime;
+    REQUIRE(runtime.setLanguagePackInstallSource(std::move(source), &error));
     REQUIRE(runtime.initialize(assets, text, std::move(callbacks), &error));
     CHECK(runtime.state().locale == "zh-Hans");
     CHECK(runtime.state().installed);
     CHECK(runtime.state().active);
-
-    const hbn::asset::LanguagePackMount mount{packReport.packageName,
-                                              packReport.assetsRoot.string(), "en"};
-    REQUIRE(assets.mountLanguagePack(mount, &error));
+    CHECK(text.table("en") != nullptr);
 
     REQUIRE(runtime.setLocale("en", &error));
     CHECK(error.empty());
     CHECK(assets.activeLanguagePack() == "en");
     CHECK(text.locale() == "en");
+    CHECK(text.translate("hello") == "Hello");
     CHECK(runtime.state().locale == "en");
     CHECK(runtime.state().installed);
     CHECK(runtime.state().active);
@@ -218,6 +231,7 @@ TEST_CASE("localization runtime switches packs and restores state on failure") {
     CHECK(error.empty());
     CHECK(assets.activeLanguagePack() == "");
     CHECK(text.locale() == "zh-Hans");
+    CHECK(text.table("en") != nullptr);
     CHECK(runtime.state().locale == "zh-Hans");
     CHECK(reloadUiCalls == 1);
     CHECK(reloadTimelineCalls == 1);
@@ -250,6 +264,121 @@ TEST_CASE("localization runtime switches packs and restores state on failure") {
     CHECK_FALSE(runtime.state().installed);
     CHECK_FALSE(runtime.state().active);
     CHECK(order.empty());
+
+    assets.shutdown();
+    CHECK(assets.leaks());
+    std::filesystem::remove_all(root, fsError);
+}
+#endif
+#if defined(HBN_APP_TEST_HAS_LANG_PACK) && defined(HBN_APP_TEST_HAS_PARCEL)
+TEST_CASE("localization runtime installs a missing pack and switches") {
+    std::error_code fsError;
+    const std::filesystem::path root =
+        hbn::test::uniqueTempPath("hbn_app_localization_install");
+    std::filesystem::remove_all(root, fsError);
+    std::filesystem::create_directories(root);
+
+    const PackedAsset base = packBase(root / "base");
+    {
+        std::ofstream note(root / "en_note.txt", std::ios::binary);
+        REQUIRE(note);
+        note << "localized note";
+        REQUIRE(note);
+    }
+    {
+        std::ofstream resources(root / "resources.json", std::ios::binary);
+        REQUIRE(resources);
+        resources
+            << R"({"schema":1,"resources":[{"address":"text/note","type":"text","sources":{"en":"en_note.txt"}}]})";
+        REQUIRE(resources);
+    }
+
+    const std::filesystem::path tablePath = root / "en.json";
+    {
+        std::ofstream table(tablePath, std::ios::binary);
+        REQUIRE(table);
+        table << R"({"hello":"Hello"})";
+        REQUIRE(table);
+    }
+
+    hbn::lang_pack::BuildOptions options;
+    options.basePackage = base.root;
+    options.resourcesFile = root / "resources.json";
+    options.l10nFile = tablePath;
+    options.outputRoot = root / "languages";
+    options.locale = "en";
+    options.name = "English";
+    options.jobs = 1;
+    hbn::lang_pack::BuildReport packReport;
+    std::string error;
+    REQUIRE_MESSAGE(hbn::lang_pack::buildLanguagePack(options, packReport, &error), error);
+
+    hbn::asset::AssetConfig config;
+    config.packageName = "hbn_app_l10n_base";
+    config.root = base.root.string();
+    config.workerThreads = 1;
+    hbn::asset::AssetService assets;
+    REQUIRE(assets.initialize(config, &error));
+
+    hbn::l10n::LocalizationService text;
+    REQUIRE(text.loadCatalog(kCatalog, &error));
+
+    std::size_t installCalls = 0;
+    const std::string installedRoot = (root / "installed").string();
+    hbn::app::LocalizationRuntime runtime;
+    REQUIRE(runtime.initialize(assets, text, {}, &error));
+    hbn::app::LanguagePackInstallSource source;
+    source.languagesRoot = installedRoot;
+    source.install = [&](std::string_view locale, hbn::asset::LanguagePackMount& mount,
+                         std::string* installError) {
+        ++installCalls;
+        if (locale != "en") {
+            if (installError != nullptr) {
+                *installError = "no download for " + std::string(locale);
+            }
+            return false;
+        }
+        hbn::asset::LanguagePackInstallResult result;
+        if (!hbn::asset::installLanguagePackFromDirectory(
+                packReport.languageRoot.string(), installedRoot, {}, &result, installError)) {
+            return false;
+        }
+        const std::array<hbn::asset::LanguagePackRoot, 1> roots{
+            {installedRoot, hbn::asset::LanguagePackSource::UserData}};
+        const auto scan = hbn::asset::scanLanguagePacks(roots);
+        const auto* info = scan.find(locale);
+        if (info == nullptr) {
+            if (installError != nullptr) {
+                *installError = "installed pack is missing";
+            }
+            return false;
+        }
+        mount = info->mount();
+        return true;
+    };
+    REQUIRE(runtime.setLanguagePackInstallSource(std::move(source), &error));
+
+    REQUIRE_MESSAGE(runtime.setLocale("en", &error), error);
+    CHECK(installCalls == 1);
+    CHECK(assets.activeLanguagePack() == "en");
+    CHECK(text.locale() == "en");
+    CHECK(text.translate("hello") == "Hello");
+    CHECK(runtime.state().installed);
+    CHECK(runtime.state().active);
+    CHECK(std::filesystem::is_regular_file(std::filesystem::path(installedRoot) / "en" /
+                                           "locale.json"));
+
+    REQUIRE(runtime.setLocale("zh-Hans", &error));
+    CHECK(assets.activeLanguagePack().empty());
+    REQUIRE(runtime.setLocale("en", &error));
+    CHECK(installCalls == 1);
+    CHECK(text.translate("hello") == "Hello");
+
+    CHECK_FALSE(runtime.setLocale("fr", &error));
+    CHECK_FALSE(error.empty());
+    CHECK(installCalls == 2);
+    CHECK(assets.activeLanguagePack() == "en");
+    CHECK(text.locale() == "en");
 
     assets.shutdown();
     CHECK(assets.leaks());

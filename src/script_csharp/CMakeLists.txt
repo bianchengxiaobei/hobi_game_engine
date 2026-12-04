@@ -68,6 +68,7 @@ if(HBN_SCRIPTING_DOTNET_AVAILABLE)
         "${PROJECT_SOURCE_DIR}/managed/Hobi.Scripting/Scene.cs"
         "${PROJECT_SOURCE_DIR}/managed/Hobi.Scripting/Assets.cs"
         "${PROJECT_SOURCE_DIR}/managed/Hobi.Scripting/Audio.cs"
+        "${PROJECT_SOURCE_DIR}/managed/Hobi.Scripting/L10n.cs"
         "${PROJECT_SOURCE_DIR}/managed/Hobi.Scripting/Ui.cs"
         "${PROJECT_SOURCE_DIR}/managed/Hobi.Scripting/Physics.cs"
         "${PROJECT_SOURCE_DIR}/managed/Hobi.Scripting/Physics2D.cs"
