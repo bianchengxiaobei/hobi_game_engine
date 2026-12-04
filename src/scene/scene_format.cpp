@@ -1709,8 +1709,7 @@ encodeDestructibleMetadata(std::span<const SceneDestructibleRecord> destructible
 }
 
 bool decodeDestructibleMetadata(std::span<const std::byte> metadata,
-                                std::vector<SceneDestructibleRecord>& out,
-                                std::string* error) {
+                                std::vector<SceneDestructibleRecord>& out, std::string* error) {
     out.clear();
     if (metadata.empty()) {
         return true;
@@ -1748,8 +1747,8 @@ bool decodeDestructibleMetadata(std::span<const std::byte> metadata,
             !std::isfinite(record.destructible.impactThreshold) ||
             !std::isfinite(record.destructible.debrisLifetime) ||
             record.destructible.health < 0.0F || record.destructible.impactThreshold < 0.0F ||
-            record.destructible.debrisLifetime < 0.0F ||
-            record.destructible.maxChunks == 0U || record.destructible.maxChunks > 64U) {
+            record.destructible.debrisLifetime < 0.0F || record.destructible.maxChunks == 0U ||
+            record.destructible.maxChunks > 64U) {
             return fail(error, "destructible metadata is malformed");
         }
         record.destructible.enabled = (flags & 1u) != 0;
@@ -2048,8 +2047,7 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
             kSceneMetadataHeaderSizeV9 + prefabBytes.size() + vfxBytes.size() +
                 blendTreeBytes.size() + ikBytes.size() + lodBytes.size() + videoBytes.size() +
                 springBoneBytes.size() + softBodyBytes.size() + destructibleBytes.size() +
-                timelineBytes.size() +
-                animationGraphBytes.size() + animatorControllerBytes.size() +
+                timelineBytes.size() + animationGraphBytes.size() + animatorControllerBytes.size() +
                 materialPropertyBytes.size(),
             std::byte{0});
         writeU32(result, 0, kSceneMetadataMagic);
@@ -2077,8 +2075,7 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
         for (const std::vector<std::byte>* section :
              {&prefabBytes, &vfxBytes, &blendTreeBytes, &ikBytes, &lodBytes, &videoBytes,
               &springBoneBytes, &softBodyBytes, &destructibleBytes, &timelineBytes,
-              &animationGraphBytes,
-              &animatorControllerBytes, &materialPropertyBytes}) {
+              &animationGraphBytes, &animatorControllerBytes, &materialPropertyBytes}) {
             if (!section->empty()) {
                 std::copy(section->begin(), section->end(), result.begin() + offset);
                 offset += section->size();
@@ -2091,8 +2088,7 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
             kSceneMetadataHeaderSizeV8 + prefabBytes.size() + vfxBytes.size() +
                 blendTreeBytes.size() + ikBytes.size() + lodBytes.size() + videoBytes.size() +
                 springBoneBytes.size() + softBodyBytes.size() + destructibleBytes.size() +
-                timelineBytes.size() +
-                animationGraphBytes.size() + animatorControllerBytes.size(),
+                timelineBytes.size() + animationGraphBytes.size() + animatorControllerBytes.size(),
             std::byte{0});
         writeU32(result, 0, kSceneMetadataMagic);
         writeU32(result, 4, kSceneMetadataVersionAnimationGraph);
@@ -2117,8 +2113,7 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
         for (const std::vector<std::byte>* section :
              {&prefabBytes, &vfxBytes, &blendTreeBytes, &ikBytes, &lodBytes, &videoBytes,
               &springBoneBytes, &softBodyBytes, &destructibleBytes, &timelineBytes,
-              &animationGraphBytes,
-              &animatorControllerBytes}) {
+              &animationGraphBytes, &animatorControllerBytes}) {
             if (!section->empty()) {
                 std::copy(section->begin(), section->end(), result.begin() + offset);
                 offset += section->size();
@@ -2127,12 +2122,12 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
         return result;
     }
     if (!timelineBytes.empty()) {
-        std::vector<std::byte> result(
-            kSceneMetadataHeaderSizeV7 + prefabBytes.size() + vfxBytes.size() +
-                blendTreeBytes.size() + ikBytes.size() + lodBytes.size() + videoBytes.size() +
-                springBoneBytes.size() + softBodyBytes.size() + destructibleBytes.size() +
-                timelineBytes.size(),
-            std::byte{0});
+        std::vector<std::byte> result(kSceneMetadataHeaderSizeV7 + prefabBytes.size() +
+                                          vfxBytes.size() + blendTreeBytes.size() + ikBytes.size() +
+                                          lodBytes.size() + videoBytes.size() +
+                                          springBoneBytes.size() + softBodyBytes.size() +
+                                          destructibleBytes.size() + timelineBytes.size(),
+                                      std::byte{0});
         writeU32(result, 0, kSceneMetadataMagic);
         writeU32(result, 4, kSceneMetadataVersionTimeline);
         writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));
@@ -2160,12 +2155,11 @@ encodeSceneMetadata(std::span<const ScenePrefabSourceRecord> prefabs,
         return result;
     }
     if (!springBoneBytes.empty() || !softBodyBytes.empty() || !destructibleBytes.empty()) {
-        std::vector<std::byte> result(kSceneMetadataHeaderSizeV6 + prefabBytes.size() +
-                                          vfxBytes.size() + blendTreeBytes.size() + ikBytes.size() +
-                                          lodBytes.size() + springBoneBytes.size() +
-                                          softBodyBytes.size() + destructibleBytes.size() +
-                                          videoBytes.size(),
-                                      std::byte{0});
+        std::vector<std::byte> result(
+            kSceneMetadataHeaderSizeV6 + prefabBytes.size() + vfxBytes.size() +
+                blendTreeBytes.size() + ikBytes.size() + lodBytes.size() + springBoneBytes.size() +
+                softBodyBytes.size() + destructibleBytes.size() + videoBytes.size(),
+            std::byte{0});
         writeU32(result, 0, kSceneMetadataMagic);
         writeU32(result, 4, kSceneMetadataVersionSpringBone);
         writeU32(result, 8, static_cast<std::uint32_t>(prefabBytes.size()));

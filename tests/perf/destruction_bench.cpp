@@ -60,8 +60,7 @@ bool parseOptions(const int argc, char** argv, Options& options) {
 class BenchFractureProvider final : public hbn::destruction::FractureProvider {
   public:
     bool fracture(const hbn::destruction::FractureRequest&,
-                  std::vector<hbn::destruction::FractureChunkDesc>& chunks,
-                  std::string*) override {
+                  std::vector<hbn::destruction::FractureChunkDesc>& chunks, std::string*) override {
         chunks.resize(chunkCount);
         for (hbn::destruction::FractureChunkDesc& chunk : chunks) {
             chunk.positions = {hbn::Vec3{0.0F, 0.0F, 0.0F}, hbn::Vec3{1.0F, 0.0F, 0.0F},

@@ -590,8 +590,8 @@ bool DestructionSystem::update(World& world, const float dt, std::string* error)
 }
 
 bool DestructionSystem::destroyCharacter(World& world, const PersistentId ownerId,
-                                         const Destructible& destructible,
-                                         const DamageEvent& event, std::string* error) {
+                                         const Destructible& destructible, const DamageEvent& event,
+                                         std::string* error) {
     entt::registry& registry = world.registry();
     const entt::entity owner = ownerId.valid() ? world.lookup(ownerId) : entt::null;
     if (owner == entt::null || !registry.valid(owner)) {
@@ -716,10 +716,8 @@ bool DestructionSystem::destroyCharacter(World& world, const PersistentId ownerI
             world.commands().addComponent<Collider>(part, box);
         }
 
-        const Vec3 partCenter{partWorld.values[12], partWorld.values[13],
-                              partWorld.values[14]};
-        const float strength =
-            std::max(std::isfinite(event.impulse) ? event.impulse : 0.0F, 1.0F);
+        const Vec3 partCenter{partWorld.values[12], partWorld.values[13], partWorld.values[14]};
+        const float strength = std::max(std::isfinite(event.impulse) ? event.impulse : 0.0F, 1.0F);
         RigidBodyImpulse impulse;
         impulse.value = vecScale(impulseDirection(event.normal, event.point, partCenter), strength);
         impulse.worldPoint = partCenter;

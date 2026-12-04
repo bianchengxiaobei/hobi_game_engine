@@ -398,8 +398,7 @@ TEST_CASE("character death activates Ragdoll, removes control, and detaches part
             world.registry().emplace<hbn::LocalTransform>(entity, transform);
             world.registry().emplace<hbn::MeshRenderer>(entity, hbn::MeshRenderer{});
             world.registry().emplace<hbn::AnimationPlayer>(entity, hbn::AnimationPlayer{});
-            world.registry().emplace<hbn::CharacterController>(entity,
-                                                               hbn::CharacterController{});
+            world.registry().emplace<hbn::CharacterController>(entity, hbn::CharacterController{});
         });
     world.flushStructural();
 
@@ -437,8 +436,7 @@ TEST_CASE("character death activates Ragdoll, removes control, and detaches part
     const hbn::PersistentId partC = createPart(ownerId, {-1.0F, 0.0F, 0.0F}, false);
     const hbn::PersistentId partD = createPart(boneAId, {1.0F, 0.0F, 0.0F}, false);
     const hbn::PersistentId skinnedPart = createPart(boneAId, {0.0F, 0.0F, 1.0F}, true);
-    const hbn::PersistentId outsiderParent =
-        world.commands().create({}, [](const entt::entity) {});
+    const hbn::PersistentId outsiderParent = world.commands().create({}, [](const entt::entity) {});
     const hbn::PersistentId outsider = createPart(outsiderParent, {0.0F, 0.0F, 0.0F}, false);
     world.flushStructural();
 
@@ -536,8 +534,7 @@ TEST_CASE("character without a Ragdoll fails without removing control") {
         world.commands().create({}, [&world](const entt::entity entity) {
             world.registry().emplace<hbn::LocalTransform>(entity, hbn::LocalTransform{});
             world.registry().emplace<hbn::AnimationPlayer>(entity, hbn::AnimationPlayer{});
-            world.registry().emplace<hbn::CharacterController>(entity,
-                                                               hbn::CharacterController{});
+            world.registry().emplace<hbn::CharacterController>(entity, hbn::CharacterController{});
             hbn::Destructible destructible;
             destructible.kind = hbn::DestructionKind::Character;
             destructible.health = 1.0F;

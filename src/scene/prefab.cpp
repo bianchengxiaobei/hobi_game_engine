@@ -1314,8 +1314,7 @@ bool Prefab::instantiate(World& target, PersistentId parent, const LocalTransfor
         destination.emplace<Ragdoll>(destinationEntity, remapped);
         ++instanceStats.components;
     }
-    for (const auto [entity, destructible] :
-         source.registry().view<const Destructible>().each()) {
+    for (const auto [entity, destructible] : source.registry().view<const Destructible>().each()) {
         const entt::entity destinationEntity = mapping.at(source.persistentId(entity).value);
         Destructible remapped = destructible;
         for (PersistentId& part : remapped.detachableParts) {

@@ -1162,9 +1162,8 @@ bool validateClothAssets(const fs::path& assets, std::string& error) {
 }
 
 bool validateFractureNumberArray(const JsonValue& value, const std::size_t stride,
-                                 const std::size_t maxCount, const char* name,
-                                 std::size_t* count, std::string& error,
-                                 const std::string& prefix) {
+                                 const std::size_t maxCount, const char* name, std::size_t* count,
+                                 std::string& error, const std::string& prefix) {
     if (value.type != JsonValue::Type::Array || value.items.empty() ||
         value.items.size() % stride != 0 || value.items.size() / stride > maxCount) {
         error = prefix + name + " must be a non-empty numeric array";
@@ -1185,8 +1184,7 @@ bool validateFractureNumberArray(const JsonValue& value, const std::size_t strid
 
 bool validateFractureChunk(const JsonValue& value,
                            const std::unordered_set<std::string>& catalogGuids,
-                           const bool hasCatalog, std::string& error,
-                           const std::string& prefix) {
+                           const bool hasCatalog, std::string& error, const std::string& prefix) {
     if (value.type != JsonValue::Type::Object) {
         error = prefix + "chunk must be an object";
         return false;
@@ -1224,8 +1222,8 @@ bool validateFractureChunk(const JsonValue& value,
     if (const JsonValue* transform = value.find("localTransform"); transform != nullptr) {
         std::size_t ignored = 0;
         if (transform->type != JsonValue::Type::Array || transform->items.size() != 16 ||
-            !validateFractureNumberArray(*transform, 1, 16, "chunk.localTransform", &ignored,
-                                         error, prefix)) {
+            !validateFractureNumberArray(*transform, 1, 16, "chunk.localTransform", &ignored, error,
+                                         prefix)) {
             error = prefix + "chunk.localTransform must contain 16 finite floats";
             return false;
         }
@@ -1233,7 +1231,8 @@ bool validateFractureChunk(const JsonValue& value,
     if (const JsonValue* hull = value.find("convexHull"); hull != nullptr) {
         std::size_t hullCount = 0;
         if (!validateFractureNumberArray(*hull, 3, 4096, "chunk.convexHull", &hullCount, error,
-                                         prefix) || hullCount < 4) {
+                                         prefix) ||
+            hullCount < 4) {
             error = prefix + "chunk.convexHull must contain at least four points";
             return false;
         }
@@ -1274,7 +1273,8 @@ bool validateFractureChunk(const JsonValue& value,
         if (uvs != nullptr) {
             std::size_t uvCount = 0;
             if (!validateFractureNumberArray(*uvs, 2, kMaxFractureVertices, "chunk.uvs", &uvCount,
-                                             error, prefix) || uvCount != vertexCount) {
+                                             error, prefix) ||
+                uvCount != vertexCount) {
                 error = prefix + "chunk.uvs must match positions";
                 return false;
             }
