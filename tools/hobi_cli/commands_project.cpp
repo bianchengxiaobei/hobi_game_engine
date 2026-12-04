@@ -325,6 +325,39 @@ bool writeBytes(const std::filesystem::path& path, const std::span<const std::by
     return true;
 }
 
+bool writeFallbackInputAsset(const std::filesystem::path& root, std::string& error) {
+#if !defined(HBN_CLI_TEMPLATE_ROOT)
+    (void)root;
+    error = "default input asset is not configured in this build";
+    return false;
+#else
+    const std::filesystem::path source =
+        std::filesystem::path(HBN_CLI_TEMPLATE_ROOT) / "input" / "player.insys.json";
+    std::error_code filesystemError;
+    if (!std::filesystem::is_regular_file(source, filesystemError)) {
+        error = "default input asset template is missing: " + source.string();
+        return false;
+    }
+    for (const std::filesystem::path& destination :
+         {root / "Assets" / "input" / "player.insys.json",
+          root / "cooked" / "input" / "player.insysb"}) {
+        std::filesystem::create_directories(destination.parent_path(), filesystemError);
+        if (filesystemError) {
+            error = "cannot create input directory: " + filesystemError.message();
+            return false;
+        }
+        std::filesystem::copy_file(source, destination,
+                                   std::filesystem::copy_options::overwrite_existing,
+                                   filesystemError);
+        if (filesystemError) {
+            error = "cannot write fallback input asset: " + filesystemError.message();
+            return false;
+        }
+    }
+    return true;
+#endif
+}
+
 bool copyTemplateFiles(const std::filesystem::path& root, const std::string& templateName,
                        std::string& error) {
 #if !defined(HBN_CLI_TEMPLATE_ROOT) && !defined(HBN_CLI_TEMPLATE_DIR)
@@ -739,14 +772,14 @@ Response projectNew(const Options& options) {
 
     std::string message;
     hbn::InputActionAsset inputAsset;
-    if (!hbn::InputActionAsset::loadFromDefault(inputAsset, &message)) {
-        return failure("project.new", "input_failed",
-                       "failed to load built-in input asset: " + message,
-                       static_cast<int>(ExitCode::Runtime));
+    bool inputWritten = hbn::InputActionAsset::loadFromDefault(inputAsset, &message);
+    if (inputWritten) {
+        inputWritten =
+            inputAsset.saveJson((root / "Assets" / "input" / "player.insys.json").string(),
+                                &message) &&
+            inputAsset.saveBinary((root / "cooked" / "input" / "player.insysb").string(), &message);
     }
-    if (!inputAsset.saveJson((root / "Assets" / "input" / "player.insys.json").string(),
-                             &message) ||
-        !inputAsset.saveBinary((root / "cooked" / "input" / "player.insysb").string(), &message)) {
+    if (!inputWritten && !writeFallbackInputAsset(root, message)) {
         return failure("project.new", "input_failed",
                        "failed to write default input asset: " + message,
                        static_cast<int>(ExitCode::Runtime));
