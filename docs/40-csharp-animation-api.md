@@ -2,7 +2,7 @@
 
 ## 0. 状态与范围
 
-- 状态：P4.1 完成（ANIM-001~009 完成；P4.2 实现另开任务）。
+- 状态：P4.1/P4.2 完成（ANIM-001~009）。
 - 目标：让 C# 脚本控制已有的 `AnimationPlayer`：播放/暂停/时间/速度/层/事件，
   并明确根运动、混合树、IK、Morph 的首版边界。
 - 非目标：运行时创建动画 Clip、运行时编辑骨骼/蒙皮、替换 AnimatorSystem、
@@ -267,7 +267,7 @@ using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
 
 ### 4.4 AE-140 当前实现
 
-- `HostApiV1` 当前 ABI v19/1048，尾部已有 `AnimatorParameterFn`、`AnimatorLayerStateFn` 和
+- `HostApiV1` 当前 ABI v20/1120，尾部已有 `AnimatorParameterFn`、`AnimatorLayerStateFn` 和
   P4 的 `AnimatorGetStateFn`/`AnimatorOpFn`/Clip 列表回调。
 - 原生 `AnimatorSystem`：`setParameterFloat/SetBool/SetTrigger/ResetTrigger/
   TryGetParameterFloat/TryGetBool`、`tryGetLayerState`；controller graph 优先，
@@ -282,7 +282,7 @@ using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
   状态/层权重/速度/Clip/时间；`AnimatorSystem::drainEvents` + managed `OnAnimationEvent`
   marker/end 派发；session animator 单测 51 断言、script 动画事件 24 断言、
   animator 事件回归 50 断言。
-- 尚未实现：P4.2 状态机强制切换/混合树参数写入/IK/Morph/根运动 delta；`TryGetLayer` 仍复用现有 graph layer 读取。
+- 已实现 P4.2：状态机读取/强制切换/启用、独立 BlendTree X/Y、Morph 读写、根运动快照、Foot/Hand/LookAt IK 目标写入；`tryGetLayerState` 在无 graph 时回退 `AnimationPlayer` 层。
 
 ## 6. 任务清单
 
@@ -294,7 +294,7 @@ using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
 - [x] ANIM-006 game/session/editor PIE Animator 服务与动画事件接线。
 - [x] ANIM-007 状态/播放/控制/层单测（session 51 断言）、动画事件单测（24 断言）与热重载事件单测（17 断言）。
 - [x] ANIM-008 更新 `docs/09`、`docs/21`、`docs/40`；`docs/07`/`docs/24` 后续同步。
-- [x] ANIM-009 P4.2 评估状态机/混合树/IK/Morph API；结论见 §9，实现另开任务。
+- [x] ANIM-009 P4.2 状态机/混合树/Morph/根运动/IK API 实现；ABI v20。
 
 ## 7. 验收标准
 
@@ -336,7 +336,7 @@ using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
 | P4.2-C | `SetFootIK/SetHandIK/SetLookAtIK` 目标与权重、读取 `lastIKIssue` | 需要 PersistentId/空间/权重完整校验，且依赖 ground query 与骨骼绑定 |
 | 后置 | Morph 覆盖语义、运行时 graph 编辑、增删 Clip/层、`boneMask` 暴露 | 会改变资产/状态机权威边界，不进入 P4.2 |
 
-### 9.3 约束与测试
+### 9.3 实现状态与约束
 
 - 强制状态切换只允许已有 state index；越界/无状态机返回 false；切换后清理当前过渡、重置层时间和
   `firedMarkers`，不绕过 `OnAnimationEvent`。
@@ -346,6 +346,6 @@ using AnimationEventAtFn = int (*)(int index, HbnAnimationEventV1* out);
   现有累计重复应用。
 - IK 写入走现有组件字段，不新增跨 World 目标解析；缺失 entity/ground query 时返回 false 并记录
   `lastIKIssue`。
-- 建议新增单测：`script.animator.state`、`script.animator.blendtree`、`script.animator.morph`、
-  `script.animator.rootmotion`、`script.animator.ik`；继续跑现有 `hbn.animator.*` 回归，不跑
-  render smoke。
+- 已新增 `script.animator.state`、`script.animator.blendtree`、`script.animator.morph`、
+  `script.animator.rootmotion`、`script.animator.ik` 的托管/绑定覆盖；继续跑现有
+  `hbn.animator.*` 回归，不跑 render smoke。

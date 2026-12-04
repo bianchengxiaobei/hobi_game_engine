@@ -47,3 +47,4 @@ examples/**/bin/
 # Local smoke screenshots and generated meshes
 /*.png
 /*.obj
+testout.txt

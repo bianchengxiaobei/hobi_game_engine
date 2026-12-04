@@ -97,3 +97,9 @@ ctest --preset win-release
 - **UI 未显示**：检查 RmlUi 是否构建、字体路径是否存在；`--no-ui` 可关闭。
 
 更完整的构建/依赖说明见 `docs/11-platform-build-deps.md`。
+
+## C# P4.2/P5 quick check
+
+- `Animator.SetStateMachineState/SetBlendTreeX/SetMorphWeight/SetIKTarget` 可直接操作已有组件。
+- `Audio.Play` 的 voice 重载、`Assets.Preload/TryGetGuid`、`L10n.SetLocale`、`Scene.Save` 由 session/editor PIE 绑定。
+- 示例：`examples/csharp-slice`，验证入口 `examples/csharp-slice/verify.ps1`。

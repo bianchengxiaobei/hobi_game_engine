@@ -2,7 +2,7 @@
 
 ## 0. 状态与范围
 
-- 状态：规划稿，依赖 `docs/36` 的 P0–P4。
+- 状态：P5/P6 骨架实现，依赖 `docs/36` 的 P0–P4；外部渲染/场景树修复后补全运行验证。
 - 目标：补齐「做游戏还需要」的服务 API，并用一个只用 C# 脚本驱动的切片验收。
 - 非目标：网络、服务器、完整玩家存档格式、音频中间件、复杂材质/Shader 脚本 API。
 - 本册优先级低于实体/输入/UI/动画；不阻塞 P1–P4。
@@ -228,20 +228,35 @@ public sealed class PlayerController : ScriptBehaviour
 | `csharp_slice.headless` | 集成 | `--headless --frames=3` |
 | `csharp_slice.screenshot` | 集成 | 窗口截图 + 报告 |
 
+## 8.5 当前实现（2026-12-04）
+
+- 音频：`Audio.Play` 新增 voice/空间/音量重载，`Stop/SetVolume/SetPitch/SetPosition/SetSpatial`、
+  `SetBusGain`、`SetListener`；地址未加载时通过 `AssetService` 自动加载 WAV/OGG。
+- 资产：`Assets.Preload/TryGetGuid/GetState`，通过 `assetOp` 统一走 `AssetService`；
+  Preload 复用绑定内句柄缓存。
+- 本地化：`L10n.Locale/SetLocale/Translate` 走 `l10nOp`；`SetLocale` 优先调用
+  `LocalizationRuntime`，由其刷新 UI/Timeline。
+- 场景写回：`RuntimeSystems::saveScene` + `Scene.Save(path)`；只写世界/引擎元数据，
+  Script State 明确不写入，settings 使用空引用。
+- 组件评估：MeshRenderer/Light/AudioSource 继续走生成组件或专用 API；不把渲染大组件
+  跨 DLL 传给脚本生成器。
+- 垂直切片：`examples/csharp-slice` 由 CLI 模板生成，包含 Player/Cube 脚本、内存 HUD、
+  Scene.Reload 和 package/verify 脚本。DEMO-005 动画资产仍未加入。
+
 ## 9. 任务清单
 
-- [ ] SVC-001 音频 host 回调/托管 API（voice/音量/总线/listener）。
-- [ ] SVC-002 资产预热 API（Prefab/Scene/AudioClip、GUID 解析）。
-- [ ] SVC-003 本地化 `L10n` API + UI 重载编排。
-- [ ] SVC-004 场景写回 API + 限制文档（Script State 不进场景）。
-- [ ] SVC-005 MeshRenderer/Light/AudioSource 专用/生成组件评估。
-- [ ] DEMO-001 新增 `examples/csharp-slice` 资产 + 项目文件。
-- [ ] DEMO-002 启动/角色/输入脚本。
-- [ ] DEMO-003 UI HUD + 按钮事件。
-- [ ] DEMO-004 场景切换/重载。
-- [ ] DEMO-005 动画（有资源时）。
-- [ ] DEMO-006 打包 + headless + 截图自动测试。
-- [ ] DOC-001 更新 `docs/20`、`docs/21`、`docs/10`、`docs/17`。
+- [x] SVC-001 音频 host 回调/托管 API（voice/音量/总线/listener）。
+- [x] SVC-002 资产预热 API（Prefab/Scene/AudioClip、GUID 解析）。
+- [x] SVC-003 本地化 `L10n` API + UI 重载编排。
+- [x] SVC-004 场景写回 API + 限制文档（Script State 不进场景）。
+- [x] SVC-005 MeshRenderer/Light/AudioSource 专用/生成组件评估（结论：专用 API 优先，不把大组件塞进生成器）。
+- [x] DEMO-001 新增 `examples/csharp-slice` 项目文件（CLI 模板 + 场景资产）。
+- [x] DEMO-002 启动/角色/输入脚本（`SliceGameScript`）。
+- [x] DEMO-003 UI HUD + 按钮事件（内存 RML + Reload 按钮）。
+- [x] DEMO-004 场景切换/重载（`Scene.Reload`，R 键/HUD 按钮）。
+- [ ] DEMO-005 动画（等待包含 Animator 资源的模板资产）。
+- [x] DEMO-006 打包/headless/截图脚本入口（`package.ps1`、`verify.ps1`）。
+- [x] DOC-001 更新 `docs/20`、`docs/10`、`docs/17`（`docs/21` 已同步 v20）。
 
 ## 10. 验收标准
 

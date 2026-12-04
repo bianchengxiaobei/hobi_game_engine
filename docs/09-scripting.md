@@ -40,7 +40,7 @@
   `SamplePosition`/`IsPathPending`/`Warp`；`BehaviorTree` helper 通过
   `behaviorTreeSet/Get/Control/Enabled/Status` 读写黑板、重启/停止/启停树，
   无服务回调时回退到 `BehaviorTreeAgent` 组件黑板。Host callback 表已升级到
-  ABI v19；native 与 `Hobi.Scripting` 必须一起重建，旧托管 DLL 会被拒绝。
+  ABI v20；native 与 `Hobi.Scripting` 必须一起重建，旧托管 DLL 会被拒绝。
 - C# 自定义行为树节点：XML `<ScriptAction script="NodeName"/>` 调用实体脚本的
   `OnBehaviorTreeNode`，返回 `BehaviorTreeStatus`；无脚本实例时节点失败。
 - AI 脚本快速开始/示例：`docs/35-ai-scripting.md`、`examples/ai-scripts/`。
@@ -158,15 +158,15 @@ public readonly struct Entity {
   `applyServices` 安装 audio/animator/UI；nav 仍由编辑器独立系统管理。
 - 禁止：原生指针、线程、文件系统直接访问（只能走 Assets/Platform 服务）。
 
-### 3.1 Host ABI v19 回调表与版本策略
+### 3.1 Host ABI v20 回调表与版本策略
 
-`HostApiV1` 是 native → managed 的 C 函数表；当前 `kScriptHostAbiVersion = 19`。
-Windows x64 下 `sizeof(HostApiV1) = 1048`，`abiVersion` 偏移 432；`abiVersion` 之后
+`HostApiV1` 是 native → managed 的 C 函数表；当前 `kScriptHostAbiVersion = 20`。
+Windows x64 下 `sizeof(HostApiV1) = 1120`，`abiVersion` 偏移 432；`abiVersion` 之后
 的 2D/车辆回调属于 v7 布局，v8 实体/Prefab 回调追加在 `abiVersion` 之后，v9 追加
 `hasScript`、2D 角速度读取回调 `physics2DAngularVelocity` 和带位置的 2D apply 回调
 `physics2DApplyV2`，v10 追加调试线/球回调，v11 追加 `physics2DOverlap`，v12 追加
 `inputQuery`（动作/指针/键盘/手柄/UI 捕获统一查询），v13 追加 `sceneRequest`/
-`sceneStatus`；v14/v15 追加 Animator 参数与层状态回调；v16 追加 UI 文档/元素/数据绑定/订阅/捕获回调，v17 追加资产变体回调并接入 UI 事件派发，v18 追加 Animator 状态/操作/Clip 列表回调，v19 接入动画事件派发（当前 ABI v19）。
+`sceneStatus`；v14/v15 追加 Animator 参数与层状态回调；v16 追加 UI 文档/元素/数据绑定/订阅/捕获回调，v17 追加资产变体回调并接入 UI 事件派发，v18 追加 Animator 状态/操作/Clip 列表回调，v19 接入动画事件派发，v20 追加 Morph/IK、音频 voice、资产预载、L10n 与 Scene.Save（当前 ABI v20）。
 
 | 组 | 字段 |
 |---|---|
@@ -195,11 +195,12 @@ Windows x64 下 `sizeof(HostApiV1) = 1048`，`abiVersion` 偏移 432；`abiVersi
 | UI 事件（v17 接入） | managed `DispatchUiEvent` 在 `ScriptService::update` 前派发；不新增 HostApiV1 字段 |
 | Animator P4（v18 追加） | `animatorGetState`、`animatorOp`、`animatorClipCount`、`animatorGetClip`、`animatorClipDuration` |
 | 动画事件（v19 接入） | managed `DispatchAnimationEvent` 在 `ScriptService::update` 前派发；事件来自 `AnimatorSystem::drainEvents` |
+| P4.2/P5（v20 追加） | `animatorMorph`、`animatorIK`、`audioPlayEx`/voice/bus/listener、`assetOp`、`l10nOp`、`sceneSave` |
 
 版本策略：
 
 - native 与 `Hobi.Scripting` 必须使用同一 ABI 版本；native 只接受
-  `GetAbiVersion() == kScriptHostAbiVersion`，旧托管 DLL（v18 及以下）直接拒绝初始化。
+  `GetAbiVersion() == kScriptHostAbiVersion`，旧托管 DLL（v19 及以下）直接拒绝初始化。
 - managed 只接受 `api->Size == sizeof(HostApiV1)`；结构大小不匹配同样拒绝，避免
   同一版本内的布局漂移。错误信息为
   `managed script ABI version does not match native host` 或

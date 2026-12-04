@@ -178,6 +178,8 @@ bool EditorPieSession::start(const hbn::World& editWorld, const EditorPieConfig&
         services.audio = impl_->runtime->audioService();
         services.animators = impl_->runtime->animatorSystem();
         services.ui = impl_->runtime->uiService();
+        services.navMesh = config.navMesh;
+        services.navAgents = config.navAgents;
         hbn::session::makeScriptRuntimeBindings(services).applyServices(*impl_->scripts);
 
         hbn::session::ScriptRuntimeBindings runtimeBindings;

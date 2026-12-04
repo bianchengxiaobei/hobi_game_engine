@@ -233,7 +233,7 @@ UI 单测使用 `UiService::loadDocumentFromMemory` + `dispatchInput`/直接调�
   表单 change 回调（36 断言）。
 - [x] UI-002 host 回调类型 + ABI 追加；旧 `UiSetText/SetVisible` 映射默认文档。
   `HostApiV1` 当时为 v16/976 字节，尾部新增 load/find/count/at、元素存在性、文本/值/样式、
-  数据绑定、订阅、捕获，以及文档有效性/可见性/文本/可见性写入回调；当前共享树为 v19/1048
+  数据绑定、订阅、捕获，以及文档有效性/可见性/文本/可见性写入回调；当前共享树为 v20/1120
   （含资产变体回调），managed 镜像同步。
 - [x] UI-003 managed `UiDocument`/`Ui` 文档 API：load/fromMemory/find/count/at/unload、
   IsValid/IsVisible、元素存在性、文本/值/样式、BindData/SetData/GetData、捕获状态；

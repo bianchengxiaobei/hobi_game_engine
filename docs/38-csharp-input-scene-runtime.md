@@ -4,8 +4,8 @@
 
 - 状态：实施中（2026-12-04）；TIME-001、Input 2.0 原生运行时/CLI、C# 动作/原始输入/
   捕获查询（ABI v12）以及 Scene 请求/状态、session 与编辑器 PIE 替换/卸载（scene 字段
-  ABI v13，当前 host ABI v15）已完成；Input/Scene 运行时绑定契约与 CLI 文档已落地，
-  剩余编辑器宿主服务迁移（RT-001b）。
+  ABI v13，当前 host ABI v20）已完成；Input/Scene 运行时绑定契约与 CLI 文档已落地，
+  RT-001b 已补齐编辑器 PIE 的 nav 脚本绑定。
 - 目标：让 C# 脚本具备通用游戏循环所需输入、场景切换、时间控制和运行时服务绑定。
 - 非目标：网络同步、输入回放/录像、复杂 UI 文本输入、完整存档系统（存档见 `docs/41`）。
 
@@ -254,10 +254,10 @@ P0/BASE-001 要求所有入口一致：
   当前状态：`ScriptRuntimeBindings` 已包含 `inputQuery`/`sceneRequest`/`sceneStatus`，
   `makeScriptRuntimeBindings` 统一构造，`hbn_session` 与编辑器 PIE 共用
   `applyInputAndScene`；契约测试 50 断言覆盖安装/清空、输入动作、场景请求、Debug Draw 与宿主回调保留。
-- [ ] RT-001b 编辑器 PIE 完整宿主服务迁移到 `ScriptRuntimeBindings`（audio、physics、
+- [x] RT-001b 编辑器 PIE 完整宿主服务迁移到 `ScriptRuntimeBindings`（audio、physics、
   nav、UI、video 等），保留现有 PIE 生命周期语义。debug/video/physics/physics2D/joint/
   ragdoll/vehicle/character 已由编辑器 host bindings 安装；audio/animator/UI 由
-  `applyServices` 安装并在 stop 清理；nav 仍由编辑器独立系统管理。
+  `applyServices` 安装并在 stop 清理；nav 由 EditorPieConfig 传入并安装到脚本绑定。
 - [x] RT-002 更新 `docs/09`、`docs/21`、`docs/32`（CLI 运行时）；补充 Input/Scene/Time
   运行时语义、失败保留旧场景与定向测试状态。
 

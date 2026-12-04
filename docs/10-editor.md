@@ -146,7 +146,8 @@
 1. 进入：克隆编辑 World（实体 + 组件 + 资产引用）到运行 World；启动脚本域；切输入焦点到视口。
 2. 运行：编辑器 UI 仍可查看统计，但默认不修改运行 World；断点式暂停可后置。
    PIE 通过 `EditorPieSession` 将 play World 交给 `hbn_session::RuntimeSystems`
-   （`enableRender=false`），物理/2D 物理/脚本/动画/音频/时间线/UI 由 `World::runFrame`
+   （`enableRender=false`），物理/2D 物理/脚本/动画/音频/时间线/UI 由 `World::runFrame`；
+   `EditorPieConfig` 的 navMesh/navAgents 也进入 `ScriptRuntimeBindings`，C# Nav API 在 PIE 可用。
    推进；Nav/AI/Streaming/Video/插件仍由编辑器独立步进，视口渲染仍使用编辑器
    `RenderDevice`。`HBN_ENABLE_PHYSICS2D=OFF` 时只运行 3D。
 3. 停止：`EditorPieSession` 先 detach RuntimeSystems，再销毁运行 World；恢复编辑

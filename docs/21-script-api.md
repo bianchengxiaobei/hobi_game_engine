@@ -178,6 +178,11 @@ if (Entities.TryFindByName("Marker", out var markerByName))
 | `Animator.SetApplyRootMotion` | 切换 AnimatorSystem 根运动应用 |
 | `Animator.GetLayerCount/TryGetLayer/SetLayer*` | 层状态与权重/速度/Clip/时间；层 0 为基层 |
 | `ScriptBehaviour.OnAnimationEvent(AnimationEvent)` | marker/end 事件在 `OnUpdate` 前派发 |
+| `Animator.SetStateMachineState/SetBlendTree*/Morph*/SetIKTarget` | P4.2 状态机、混合树、Morph、IK 写入 |
+| `Audio.Play/Stop/SetVolume/SetBusGain/SetListener` | voice 与总线控制 |
+| `Assets.Preload/TryGetGuid/GetState` | Prefab/Scene/AudioClip 资产预载与 GUID 解析 |
+| `L10n.Locale/SetLocale/Translate` | 本地化查询与切换（切换刷新 UI） |
+| `Scene.Save(path)` | 场景写回；Script State 不写入 |
 | `Animator.HashName(name)` | 与 Animator 相同的 UTF-8 FNV-1a 名称哈希 |
 | `Physics.Raycast(...)` | 查询宿主物理 World，返回 `Entity`/point/normal/distance |
 | `Physics.AddForce/AddImpulse/SetLinearVelocity` | 对动态 body 施力/冲量或设置速度 |
@@ -402,12 +407,12 @@ world.registry().emplace<hbn::Script>(entity, script);
   `WheelCount` + `GetWheel/SetWheel` 访问最多 32 个 wheel，字段为
   `WheeledVehicle2DWheel`；
   `Joint2D.Connected` 是 `PersistentId`，可用 `new Entity(connected)` 转成句柄。
-- host ABI 当前为 v19，native 与 `Hobi.Scripting` 必须同版本；2D/车辆字段位于
+- host ABI 当前为 v20，native 与 `Hobi.Scripting` 必须同版本；2D/车辆字段位于
   `abiVersion` 之后，实体/Prefab/脚本/输入/场景/Animator/UI 回调位于结构尾部（v8 加入实体/Prefab，
   v9 加入 `hasScript` 与 2D apply/角速度，v10 加入调试线/球，v11 加入 2D overlap，v12
   加入 `inputQuery`，v13 加入 `sceneRequest`/`sceneStatus`，v14/v15 加入 Animator 参数/层状态，
-  v16 加入 UI 文档/元素/数据绑定/订阅/捕获，v17 加入资产变体并接入 UI 事件派发，v18 加入 Animator 状态/操作/Clip 列表，v19 接入动画事件），
-  也随结构大小一起校验。旧 C# 程序集（v18 及以下）会被拒绝，不能只替换 DLL；版本策略见
+  v16 加入 UI 文档/元素/数据绑定/订阅/捕获，v17 加入资产变体并接入 UI 事件派发，v18 加入 Animator 状态/操作/Clip 列表，v19 接入动画事件，v20 加入 P4.2/P5 服务回调），
+  也随结构大小一起校验。旧 C# 程序集（v19 及以下）会被拒绝，不能只替换 DLL；版本策略见
   `docs/09-scripting.md` §3.1。
 
 ## 8. AI 与导航

@@ -27,6 +27,11 @@ class ScriptService;
 class ScriptUpdateSystem;
 } // namespace script
 
+namespace nav {
+class NavMeshService;
+class NavAgentSystem;
+} // namespace nav
+
 } // namespace hbn
 
 namespace hbn::editor {
@@ -38,6 +43,8 @@ struct EditorPieConfig {
     hbn::asset::AssetService* assets = nullptr;
     hbn::InputService* input = nullptr;
     hbn::script::ScriptService* scripts = nullptr;
+    hbn::nav::NavMeshService* navMesh = nullptr;
+    hbn::nav::NavAgentSystem* navAgents = nullptr;
     bool headless = true;
     bool realtime = false;
     bool enablePhysics = true;

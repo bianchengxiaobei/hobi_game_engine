@@ -728,9 +728,6 @@ bool DestructionSystem::destroyCharacter(World& world, const PersistentId ownerI
         ++stats_.detachedParts;
     }
 
-    if (error != nullptr) {
-        error->clear();
-    }
     return true;
 }
 

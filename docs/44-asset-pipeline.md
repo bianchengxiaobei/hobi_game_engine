@@ -966,6 +966,12 @@ asset variant list/set --asset <guid|source> --variant <name> [--json]
 > assertions 通过（项目 variant/group draft、copy/move/remove、路径校验、applyTo）；
 > `hobi_editor` 与 Variants tab 编译通过；`hbn.editor.shell_smoke`、`hbn.editor.project` 通过。
 
+> P2 sidecar（2026-12-04）：`hbn_packager` 同时扫描 `.hbncloth` 与
+> `.hbnfracture`。破坏 sidecar 校验 v1、sourceMesh/sourceHash、maxChunks、
+> chunk mesh/material、CPU positions/normals/uvs/indices 和索引范围；有
+> `asset_catalog.json` 时校验引用的 GUID 存在，缺 catalog 时只做语义校验并告警。
+> 覆盖用例 `hbn.packager.secondary_assets`。
+
 ### 9.2 P1：材质源与实例
 
 | ID | 交付 | 主要文件 | 验收 |

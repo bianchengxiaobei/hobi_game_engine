@@ -272,6 +272,8 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
   `PersistentId`；`DestructibleState` 记录 destroyed/chunkCount/revision。
 - `DebrisTag.lifetime=0` 不自动回收；寿命到期或全局预算超限时经 CommandBuffer
   销毁。`registerDestructionSystem(..., priority=30)` 注册到 `FramePhase::Update`。
+- `DestructionSystemStats` 额外暴露 `activatedRagdolls`、`detachedParts`、
+  `failedCharacters`、`skippedParts`，便于玩法/测试区分掩体与角色破坏。
 
 
 ## 6. `.hbnfracture` 格式
@@ -537,4 +539,6 @@ DES-010..100 同时随 `quick`/`full` 运行。4 组 destruction golden 的
 - `docs/16`：backlog 状态。
 - `docs/17`：`secondary` 测试模式与破坏预算。
 - `docs/18`：P2 preflight 事实。
-- `docs/4
+- `docs/45`：共享动态网格/metadata v6。
+- `patches/`：破坏相关渲染补丁（仅运行时碎片动态网格需要）。
+- `docs/44`：`.hbnfracture` 打包/校验（实现时补）。

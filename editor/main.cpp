@@ -7951,6 +7951,20 @@ int main(int argc, char** argv) {
         if (options.pluginsEnabled) {
             editorPlugins.suspendAll();
         }
+#if defined(HBN_EDITOR_HAS_NAV)
+        pieNavMesh = std::make_unique<hbn::nav::NavMeshService>();
+        if (!options.navMeshFile.empty()) {
+            std::string navError;
+            const std::vector<std::byte> navBytes = readBinaryFile(options.navMeshFile, &navError);
+            if (navBytes.empty() || !pieNavMesh->load(navBytes, &navError)) {
+                pieNavMesh.reset();
+                pieNavAgents.reset();
+                ui.setText("inspector-message", "PIE navmesh load failed: " + navError);
+                return;
+            }
+        }
+        pieNavAgents = std::make_unique<hbn::nav::NavAgentSystem>(*pieNavMesh);
+#endif
         hbn::editor::EditorPieConfig pieConfig;
         pieConfig.projectRoot = projectConfig.projectRoot;
         pieConfig.assetsRoot = options.assetsRoot;
@@ -7958,6 +7972,10 @@ int main(int argc, char** argv) {
         pieConfig.assets = previewAssetService;
         pieConfig.input = pieInputReady ? &pieInput : nullptr;
         pieConfig.scripts = serviceReady ? &service : nullptr;
+#if defined(HBN_EDITOR_HAS_NAV)
+        pieConfig.navMesh = pieNavMesh.get();
+        pieConfig.navAgents = pieNavAgents.get();
+#endif
         pieConfig.headless = options.pieCycles > 0;
         pieConfig.realtime = !pieConfig.headless;
         pieConfig.width = 640;
@@ -8000,22 +8018,6 @@ int main(int argc, char** argv) {
 #if defined(HBN_HAS_VFX)
         editorVfx.reset();
         previewAssets.clearSprites();
-#endif
-#if defined(HBN_EDITOR_HAS_NAV)
-        pieNavMesh = std::make_unique<hbn::nav::NavMeshService>();
-        if (!options.navMeshFile.empty()) {
-            std::string navError;
-            const std::vector<std::byte> navBytes = readBinaryFile(options.navMeshFile, &navError);
-            if (navBytes.empty() || !pieNavMesh->load(navBytes, &navError)) {
-                pieNavMesh.reset();
-                pieNavAgents.reset();
-                stopPie();
-                syncEditorScene();
-                ui.setText("inspector-message", "PIE navmesh load failed: " + navError);
-                return;
-            }
-        }
-        pieNavAgents = std::make_unique<hbn::nav::NavAgentSystem>(*pieNavMesh);
 #endif
 #if defined(HBN_EDITOR_HAS_AI)
         pieBehaviorTrees = std::make_unique<hbn::ai::BehaviorTreeService>();

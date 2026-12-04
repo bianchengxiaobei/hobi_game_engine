@@ -2,8 +2,8 @@
 
 ## 0. 状态与范围
 
-- 状态（2026-12-04）：ENT-001～ENT-010 已完成，ABI 当前 v15；v9 已加入实体/组件/Prefab/
-  脚本回调，v12 追加输入查询，v13 追加场景请求/状态，v14/v15 追加 Animator 参数/层状态。`ScriptService` setter；`Entities.Create/Destroy`、POD
+- 状态（2026-12-04）：ENT-001～ENT-010 已完成，ABI 当前 v20；v9 已加入实体/组件/Prefab/
+  脚本回调，v12 追加输入查询，v13 追加场景请求/状态，v14/v15 追加 Animator 参数/层状态，v16 UI，v17 资产变体，v18 Animator 状态/操作，v19 动画事件，v20 P4.2/P5 服务回调。`ScriptService` setter；`Entities.Create/Destroy`、POD
   `Entity.Add/Remove<T>`、`Count/FindAll/TryFindByName`、名字/父子 API、
   `Scripts.Attach/Detach/Has` 与 `Prefab.Exists/Instantiate` 已可用；默认句柄、
   未注册组件与 bridge warning 已统一。`docs/09`/`docs/21`/`docs/06` 已同步，
@@ -24,7 +24,7 @@
 - `ComponentRegistry.IdOf<T>()` 对未注册类型抛 `NotSupportedException`；
   `IsBridge<T>()` 标记 `Collider2D`/`WheeledVehicle2D`，`Add/Remove` 返回 `false`
   并每个类型记录一次 warning。
-- 原生 host 已声明 ABI v15（实体/组件/Prefab 回调自 v9）的 `CreateEntity`、
+- 原生 host 已声明 ABI v20（实体/组件/Prefab 回调自 v9）的 `CreateEntity`、
   `AddComponent`/`RemoveComponent`、查询、
   父子、脚本 attach/detach/has、Prefab 回调；`CreateEntity`、`AddComponent`、
   `RemoveComponent`、`FindEntityByName`、`ComponentCount`、`QueryComponent`、
@@ -217,7 +217,7 @@ using PrefabInstantiateFn = int (*)(const std::uint8_t* address, int length,
 - `1` 成功；`0` 服务缺失/非法参数/未注册类型；不返回负值给 C#（C# 统一转 bool）。
 - 字符串查询沿用「先查长度，再拷贝」。
 - `PersistentId` 使用 u64；`0` 为无效。
-- 结构尾部追加新回调，ABI 版本已从 v7 升到 v15；native 与 `Hobi.Scripting` 同版本。
+- 结构尾部追加新回调，ABI 版本已从 v7 升到 v20；native 与 `Hobi.Scripting` 同版本。
    ENT-001 完成 v8 字段/setter，ENT-002～ENT-005 接入 create/add/remove/query/name/parent，
   ENT-006 在尾部追加 `hasScript` 并升到 v9，ENT-007 接入 Prefab 回调；
   ENT-008 只做托管侧校验/warning，不改 ABI。

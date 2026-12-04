@@ -220,7 +220,6 @@ void copyOverrideComponents(const entt::registry& source, entt::registry& target
     copy(MeshCollisionSettings{});
     copy(CompoundCollider{});
     copy(CharacterController{});
-    copy(Destructible{});
     copy(Script{});
     copy(AnimationPlayer{});
     copy(AnimationBlendTree{});

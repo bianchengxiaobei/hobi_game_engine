@@ -68,7 +68,7 @@
     "renderer_upstream": {
       "url": "https://github.com/bianchengxiaobei/render_bgfx.git",
       "ref": "modernization/rendering",
-      "commit": "13e11caaff40d638a19cd21893c7a4c4611dc63e",
+      "commit": "5e62db4f22db576ec729d3cf3da4fb65f10297dd",
       "status": "reference",
       "optional_backend": "HBN_HDRP_ROOT",
       "local_hint": "E:/Learn/hdrp-bgfx",
