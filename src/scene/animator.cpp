@@ -4331,8 +4331,7 @@ bool AnimatorSystem::tryGetClipDuration(const asset::AssetGuid guid, float& seco
 bool AnimatorSystem::tryGetLayerState(World& world, const PersistentId entity, const int layer,
                                       AnimatorLayerState& state, std::string* error) {
     AnimationGraph* graph = impl_->scriptGraph(world, entity);
-    if (graph != nullptr && layer >= 0 &&
-        static_cast<std::size_t>(layer) < graph->layers.size()) {
+    if (graph != nullptr && layer >= 0 && static_cast<std::size_t>(layer) < graph->layers.size()) {
         const AnimationGraphLayer& graphLayer = graph->layers[static_cast<std::size_t>(layer)];
         state = {};
         state.valid = true;

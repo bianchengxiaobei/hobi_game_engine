@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -491,5 +492,36 @@ bool FractureAssetCache::load(asset::AssetService& assets, const std::string_vie
 }
 
 const FractureAssetCacheStats& FractureAssetCache::stats() const noexcept { return stats_; }
+
+PrebakedFractureProvider::PrebakedFractureProvider(asset::AssetService& assets) noexcept
+    : assets_(&assets) {}
+
+bool PrebakedFractureProvider::fracture(const FractureRequest& request,
+                                        std::vector<FractureChunkDesc>& chunks,
+                                        std::string* error) {
+    chunks.clear();
+    if (assets_ == nullptr || !assets_->initialized()) {
+        return fail(error, "fracture asset service is unavailable");
+    }
+    if (!request.mesh.valid()) {
+        return fail(error, "fracture request has no mesh GUID");
+    }
+    const std::optional<asset::AssetInfo> info = assets_->findByGuid(request.mesh);
+    if (!info.has_value()) {
+        return fail(error, "fracture asset is not registered");
+    }
+    std::shared_ptr<const FractureAsset> asset;
+    if (!cache_.load(*assets_, info->address, asset, error)) {
+        return false;
+    }
+    if (!asset || !asset->valid()) {
+        return fail(error, "fracture asset is invalid");
+    }
+    chunks = asset->chunks;
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
 
 } // namespace hbn::destruction

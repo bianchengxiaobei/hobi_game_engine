@@ -43,9 +43,9 @@
 #include <hbn/water/water_runtime.hpp>
 #endif
 #include <hbn/core/ids.hpp>
-#include <hbn/platform/file_system.hpp>
 #include <hbn/core/log.hpp>
 #include <hbn/physics/physics.hpp>
+#include <hbn/platform/file_system.hpp>
 #if defined(HBN_SESSION_HAS_PHYSICS2D)
 #include <hbn/physics2d/physics2d.hpp>
 #endif
@@ -65,8 +65,8 @@
 #include <hbn/scene/planar_light_resolve.hpp>
 #include <hbn/scene/render_sync.hpp>
 #include <hbn/scene/scene_loader.hpp>
-#include <hbn/scene/scene_writer.hpp>
 #include <hbn/scene/scene_resolve.hpp>
+#include <hbn/scene/scene_writer.hpp>
 #include <hbn/scene/sprite_resolve.hpp>
 #include <hbn/script_csharp/script_service.hpp>
 #include <hbn/script_csharp/script_system.hpp>

@@ -146,3 +146,15 @@ TEST_CASE("fracture asset cache reuses stored assets") {
     CHECK(cache.size() == 0);
     CHECK(cache.find("cover").get() == nullptr);
 }
+
+TEST_CASE("prebaked fracture provider fails safely without an asset service") {
+    hbn::asset::AssetService assets;
+    hbn::destruction::PrebakedFractureProvider provider(assets);
+    hbn::destruction::FractureRequest request;
+    request.mesh.bytes[0] = 1;
+    std::vector<hbn::destruction::FractureChunkDesc> chunks;
+    std::string error;
+    CHECK_FALSE(provider.fracture(request, chunks, &error));
+    CHECK(chunks.empty());
+    CHECK(error.find("unavailable") != std::string::npos);
+}

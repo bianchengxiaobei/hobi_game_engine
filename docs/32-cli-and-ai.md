@@ -1323,15 +1323,19 @@ P2/P3 -> CLI-014/015/016/017/018
 .\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.demo"
 .\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.release"
 .\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.audit_doctor"
+.\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.scale"
+.\tools\run-tests.ps1 -Mode cli -Filter "hbn.cli.input.replay"
 .\tools\run-tests.ps1 -Mode editor
 .\tools\run-tests.ps1 -Mode data
 .\tools\run-tests.ps1 -Mode full
 ```
 
 - `-Mode cli`：构建 `hobi_cli`、`hbn_editor_tests`、`hbn_editor_project_tests`、
-  `hbn_cli_screenshot_check`；`src/session/CMakeLists.txt` 存在时附加
-  `hbn_session_tests`。测试过滤
+  `hbn_cli_screenshot_check`、`hbn_cli_scale_tests`；`src/session/CMakeLists.txt`
+  存在时附加 `hbn_session_tests`。测试过滤
   `^hbn\.cli\.|^hbn\.editor\..*command (service|stack)|^hbn\.editor\.editor project|^hbn\.session\.`。
+  CI 每日（`schedule`）和手动触发在 Windows 全量构建后执行
+  `-Mode cli -BuildDir build/ci -Config RelWithDebInfo -SkipBuild`。
 - `-Mode auto` 将 `tools/hobi_cli/`、`tools/hobi.ps1`、`templates/`、`cli_smoke.cmake`、
   `cli_demo_setup.cmake`、`cli_screenshot_check.cpp`、`hbn_session` / `hbn/session` /
   `unit/session` 识别为 `cli`。
@@ -1352,6 +1356,9 @@ CLI smoke、demo/screenshot checker、command service/stack 与 `hbn.session.*`�
 `hbn.cli.demo.check` 解码 PNG 并校验报告；`hbn.session.*` 覆盖生命周期、场景加载、物理 step、
 场景内脚本首帧实例化、可选系统关闭与 headless 错误；`run.json` 输出 features 与各服务计数。
 `hbn.contract.session_matrix` 锁定 `HBN_ENABLE_SESSION`、`hbn_full` 链接与 `hbn_min` 不链接 session。
+CLI-015/016/017/018 增补：`hbn.cli.input.replay` 连跑两次固定 plan 比较 report/trace；
+`hbn.cli.scale` 实测 1000 实体/脚本命令（本机约 5ms，预算 2s）；`cli_smoke` 覆盖
+`recipes/` 与 `--template minimal`；`hbn.cli.package` 覆盖包内输入参数透传。
 
 ### 13.4 DoD
 

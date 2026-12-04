@@ -64,4 +64,21 @@ class FractureAssetCache {
     FractureAssetCacheStats stats_;
 };
 
+// Reads prebaked `.hbnfracture` RawFiles by the GUID stored on Destructible.
+// The provider owns a cache; a missing/invalid asset returns false so
+// DestructionSystem can report the provider failure without crashing.
+class PrebakedFractureProvider final : public FractureProvider {
+  public:
+    explicit PrebakedFractureProvider(asset::AssetService& assets) noexcept;
+
+    bool fracture(const FractureRequest& request, std::vector<FractureChunkDesc>& chunks,
+                  std::string* error = nullptr) override;
+
+    [[nodiscard]] const FractureAssetCache& cache() const noexcept { return cache_; }
+
+  private:
+    asset::AssetService* assets_ = nullptr;
+    FractureAssetCache cache_;
+};
+
 } // namespace hbn::destruction

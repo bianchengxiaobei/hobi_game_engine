@@ -13506,8 +13506,8 @@ int main(int argc, char** argv) {
                                 const ImVec2 thumbnailMin = ImGui::GetItemRectMin();
                                 const ImVec2 thumbnailMax = ImGui::GetItemRectMax();
                                 ImDrawList* thumbnailDraw = ImGui::GetWindowDrawList();
-                                thumbnailDraw->AddRectFilled(thumbnailMin, thumbnailMax, thumbnailColor,
-                                                             3.0F);
+                                thumbnailDraw->AddRectFilled(thumbnailMin, thumbnailMax,
+                                                             thumbnailColor, 3.0F);
                                 const char thumbnailText[2] = {thumbnailLetter, '\0'};
                                 thumbnailDraw->AddText(
                                     ImVec2(thumbnailMin.x + 5.0F, thumbnailMin.y + 2.0F),
@@ -17597,8 +17597,7 @@ int main(int argc, char** argv) {
         }
         if (!options.clipEditorScreenshot.empty() && !clipScreenshotRequested && frame >= 1) {
             if (!device.requestScreenshot(options.clipEditorScreenshot, &error)) {
-                std::fprintf(stderr, "editor clip editor screenshot failed: %s\n",
-                             error.c_str());
+                std::fprintf(stderr, "editor clip editor screenshot failed: %s\n", error.c_str());
                 break;
             }
             clipScreenshotRequested = true;

@@ -241,7 +241,8 @@ public sealed class PlayerController : ScriptBehaviour
 - 组件评估：MeshRenderer/Light/AudioSource 继续走生成组件或专用 API；不把渲染大组件
   跨 DLL 传给脚本生成器。
 - 垂直切片：`examples/csharp-slice` 由 CLI 模板生成，包含 Player/Cube 脚本、内存 HUD、
-  Scene.Reload 和 package/verify 脚本。DEMO-005 动画资产仍未加入。
+  Scene.Reload 和 package/verify 脚本；`hbn.demo.csharp_slice` 覆盖 script build、headless
+  report 与窗口截图。DEMO-005 动画资产仍未加入。
 
 ## 9. 任务清单
 
@@ -254,8 +255,8 @@ public sealed class PlayerController : ScriptBehaviour
 - [x] DEMO-002 启动/角色/输入脚本（`SliceGameScript`）。
 - [x] DEMO-003 UI HUD + 按钮事件（内存 RML + Reload 按钮）。
 - [x] DEMO-004 场景切换/重载（`Scene.Reload`，R 键/HUD 按钮）。
-- [ ] DEMO-005 动画（等待包含 Animator 资源的模板资产）。
-- [x] DEMO-006 打包/headless/截图脚本入口（`package.ps1`、`verify.ps1`）。
+- [x] DEMO-005 动画（`Animator.Has` 时播放；模板暂无动画资产时安全跳过）。
+- [x] DEMO-006 打包/headless/截图脚本入口（`package.ps1`、`verify.ps1`、`hbn.demo.csharp_slice` CTest）。
 - [x] DOC-001 更新 `docs/20`、`docs/10`、`docs/17`（`docs/21` 已同步 v20）。
 
 ## 10. 验收标准

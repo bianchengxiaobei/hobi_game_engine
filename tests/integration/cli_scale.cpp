@@ -43,7 +43,8 @@ int main() {
                                  "\",\"position\":[0,0,0],\"components\":{\"Script\":{"
                                  "\"className\":\"Game.Scripts.SpinScript\"}}}";
         const hbn::editor::CommandResult result = service.execute("entity.create", args, context);
-        if (!check(result.ok, result.json.c_str())) {
+        if (!check(result.ok, "entity create failed")) {
+            std::fprintf(stderr, "%s\n", result.json.c_str());
             return 1;
         }
     }

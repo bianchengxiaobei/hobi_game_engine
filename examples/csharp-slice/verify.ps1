@@ -18,11 +18,14 @@ Push-Location $project
 try {
     & $Cli script build --project $project --json
     if ($LASTEXITCODE -ne 0) { throw "script build failed" }
-    & $Cli run --project $project --headless --frames=$Frames --screenshot=$shot --report-json=$report --json
+    & $Cli run --project $project --headless --frames=$Frames --report-json=$report --json
     if ($LASTEXITCODE -ne 0) { throw "headless run failed" }
     if (-not (Test-Path -LiteralPath $report)) { throw "run report missing" }
     $text = Get-Content -LiteralPath $report -Raw
     if ($text -notmatch '"ok"\s*:\s*true') { throw "run report not ok" }
+    & $Cli run --project $project --window --frames=2 --screenshot=$shot --report-json=(Join-Path $project "build/screenshot.json") --json
+    if ($LASTEXITCODE -ne 0) { throw "screenshot run failed" }
+    if (-not (Test-Path -LiteralPath $shot)) { throw "screenshot missing" }
     Write-Output "csharp-slice verification passed"
 }
 finally {

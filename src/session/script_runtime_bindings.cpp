@@ -174,8 +174,8 @@ ScriptRuntimeBindings makeScriptRuntimeBindings(const ScriptRuntimeServices& ser
     }
 
     if (services.assets != nullptr) {
-        const auto handles = std::make_shared<
-            std::unordered_map<std::string, hbn::asset::AssetHandle>>();
+        const auto handles =
+            std::make_shared<std::unordered_map<std::string, hbn::asset::AssetHandle>>();
         bindings.assetOp = [assets = services.assets,
                             handles](const hbn::script::ScriptAssetOperation operation,
                                      const std::string_view address, hbn::asset::AssetGuid& guid,
@@ -254,7 +254,7 @@ ScriptRuntimeBindings makeScriptRuntimeBindings(const ScriptRuntimeServices& ser
             return audio->loadWav(*assets, clip, &error);
         };
         bindings.audioPlay = [audio = services.audio, clipFor](const std::string_view clip,
-                                                              const bool loop) {
+                                                               const bool loop) {
             const hbn::audio::AudioClipId clipId = clipFor(clip);
             if (clipId == 0) {
                 return false;
@@ -265,8 +265,8 @@ ScriptRuntimeBindings makeScriptRuntimeBindings(const ScriptRuntimeServices& ser
             request.spatial = false;
             return audio->play(request) != 0;
         };
-        bindings.audioPlayEx = [audio = services.audio, clipFor](
-                                   const hbn::script::ScriptAudioPlayExRequest& request) {
+        bindings.audioPlayEx = [audio = services.audio,
+                                clipFor](const hbn::script::ScriptAudioPlayExRequest& request) {
             const hbn::audio::AudioClipId clipId = clipFor(request.clip);
             if (clipId == 0) {
                 return std::uint32_t{0};
@@ -279,30 +279,29 @@ ScriptRuntimeBindings makeScriptRuntimeBindings(const ScriptRuntimeServices& ser
             play.position = request.position;
             return static_cast<std::uint32_t>(audio->play(play));
         };
-        bindings.audioVoiceOp = [audio = services.audio](const std::uint32_t voice,
-                                                         const std::uint32_t operation,
-                                                         const float a, const float b,
-                                                         const float c) {
-            switch (operation) {
-            case 0:
-                audio->stop(voice, std::max(0.0F, a));
-                return true;
-            case 3:
-                audio->setVoiceVolume(voice, a);
-                return true;
-            case 4:
-                audio->setVoicePitch(voice, a);
-                return true;
-            case 5:
-                audio->setVoicePosition(voice, hbn::Vec3{a, b, c});
-                return true;
-            case 6:
-                audio->setVoiceSpatial(voice, a != 0.0F);
-                return true;
-            default:
-                return false;
-            }
-        };
+        bindings.audioVoiceOp =
+            [audio = services.audio](const std::uint32_t voice, const std::uint32_t operation,
+                                     const float a, const float b, const float c) {
+                switch (operation) {
+                case 0:
+                    audio->stop(voice, std::max(0.0F, a));
+                    return true;
+                case 3:
+                    audio->setVoiceVolume(voice, a);
+                    return true;
+                case 4:
+                    audio->setVoicePitch(voice, a);
+                    return true;
+                case 5:
+                    audio->setVoicePosition(voice, hbn::Vec3{a, b, c});
+                    return true;
+                case 6:
+                    audio->setVoiceSpatial(voice, a != 0.0F);
+                    return true;
+                default:
+                    return false;
+                }
+            };
         bindings.audioBusGain = [audio = services.audio](const std::uint32_t bus,
                                                          const float gain) {
             if (bus > static_cast<std::uint32_t>(hbn::AudioBus::Voice)) {
@@ -312,7 +311,7 @@ ScriptRuntimeBindings makeScriptRuntimeBindings(const ScriptRuntimeServices& ser
             return true;
         };
         bindings.audioListener = [audio = services.audio](const hbn::Vec3 position,
-                                                           const hbn::Quat rotation) {
+                                                          const hbn::Quat rotation) {
             audio->setListener(position, rotation);
         };
     }
@@ -901,11 +900,12 @@ ScriptRuntimeBindings makeScriptRuntimeBindings(const ScriptRuntimeServices& ser
         };
 
         bindings.animatorMorph = [world](const hbn::PersistentId entity,
-                                          const hbn::script::ScriptAnimatorMorphOperation operation,
-                                          const int index, const float value, float& result) {
+                                         const hbn::script::ScriptAnimatorMorphOperation operation,
+                                         const int index, const float value, float& result) {
             const entt::entity handle = world->lookup(entity);
-            auto* morph = handle != entt::null ? world->registry().try_get<hbn::MorphWeights>(handle)
-                                               : nullptr;
+            auto* morph = handle != entt::null
+                              ? world->registry().try_get<hbn::MorphWeights>(handle)
+                              : nullptr;
             if (morph == nullptr) {
                 return false;
             }
@@ -932,7 +932,7 @@ ScriptRuntimeBindings makeScriptRuntimeBindings(const ScriptRuntimeServices& ser
         };
 
         bindings.animatorIK = [world](const hbn::PersistentId entity,
-                                       const hbn::script::ScriptAnimatorIK& target) {
+                                      const hbn::script::ScriptAnimatorIK& target) {
             const entt::entity handle = world->lookup(entity);
             if (handle == entt::null) {
                 return false;

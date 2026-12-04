@@ -17,7 +17,7 @@ class World;
 namespace asset {
 struct AssetGuid;
 }
-}
+} // namespace hbn
 
 namespace hbn::script {
 
@@ -177,9 +177,9 @@ using ScriptAnimatorClipDurationCallback =
     std::function<bool(PersistentId entity, int index, float& seconds)>;
 
 enum class ScriptAnimatorMorphOperation : std::uint32_t { Count = 0, Get = 1, Set = 2 };
-using ScriptAnimatorMorphCallback = std::function<bool(
-    PersistentId entity, ScriptAnimatorMorphOperation operation, int index, float value,
-    float& result)>;
+using ScriptAnimatorMorphCallback =
+    std::function<bool(PersistentId entity, ScriptAnimatorMorphOperation operation, int index,
+                       float value, float& result)>;
 
 struct ScriptAnimatorIK {
     std::uint32_t kind = 0;
@@ -210,12 +210,13 @@ using ScriptAudioBusGainCallback = std::function<bool(std::uint32_t bus, float g
 using ScriptAudioListenerCallback = std::function<void(Vec3 position, Quat rotation)>;
 
 enum class ScriptAssetOperation : std::uint32_t { Preload = 0, Resolve = 1, State = 2 };
-using ScriptAssetOpCallback = std::function<bool(
-    ScriptAssetOperation operation, std::string_view address, hbn::asset::AssetGuid& guid, int& state)>;
+using ScriptAssetOpCallback =
+    std::function<bool(ScriptAssetOperation operation, std::string_view address,
+                       hbn::asset::AssetGuid& guid, int& state)>;
 
 enum class ScriptL10nOperation : std::uint32_t { Locale = 0, SetLocale = 1, Translate = 2 };
-using ScriptL10nCallback = std::function<bool(ScriptL10nOperation operation,
-                                              std::string_view input, std::string& output)>;
+using ScriptL10nCallback =
+    std::function<bool(ScriptL10nOperation operation, std::string_view input, std::string& output)>;
 using ScriptSceneSaveCallback = std::function<bool(std::string_view path)>;
 
 enum class ScriptDebugDrawShape : std::uint32_t { Line = 0, Sphere };

@@ -161,8 +161,7 @@ class RuntimeSystems {
     bool loadScene(hbn::World& world, std::string_view path, std::string* error = nullptr);
     bool replaceScene(hbn::World& world, std::string_view path, std::string* error = nullptr);
     bool unloadScene(hbn::World& world, std::string* error = nullptr);
-    bool saveScene(hbn::World& world, std::string_view path = {},
-                   std::string* error = nullptr);
+    bool saveScene(hbn::World& world, std::string_view path = {}, std::string* error = nullptr);
     RuntimeStats stats(const hbn::World& world) const;
 
     hbn::physics::PhysicsWorld* physics() noexcept;

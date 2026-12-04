@@ -29,6 +29,7 @@ body { font-family: SegoeUI; font-size: 16px; color: #f4f7fb; }
     private UiDocument _hud;
     private float _verticalVelocity;
     private bool _grounded = true;
+    private bool _animationChecked;
 
     public override void OnCreate()
     {
@@ -41,6 +42,14 @@ body { font-family: SegoeUI; font-size: 16px; color: #f4f7fb; }
 
     public override void OnUpdate(float deltaSeconds)
     {
+        if (!_animationChecked)
+        {
+            _animationChecked = true;
+            if (Animator.Has(Entity))
+            {
+                _ = Animator.Play(Entity, 0, 0.2F);
+            }
+        }
         var move = Input.GetAxis2D("Move");
         if (Entity.TryGetTransform(out var position, out var rotation, out var scale))
         {

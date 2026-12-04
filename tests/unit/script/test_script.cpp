@@ -2205,28 +2205,26 @@ TEST_CASE("script managed service APIs route through host callbacks") {
     REQUIRE(service.loadProject(assembly, &error));
 
     int assetState = 0;
-    service.setAssetOpCallback(
-        [&assetState](const hbn::script::ScriptAssetOperation operation, const std::string_view,
-                      hbn::asset::AssetGuid& guid, int& state) {
-            guid = {};
-            guid.bytes[15] = 1;
-            if (operation == hbn::script::ScriptAssetOperation::Preload) {
-                assetState = 2;
-            } else if (assetState == 0) {
-                assetState = 1;
-            }
-            state = assetState;
-            return true;
-        });
+    service.setAssetOpCallback([&assetState](const hbn::script::ScriptAssetOperation operation,
+                                             const std::string_view, hbn::asset::AssetGuid& guid,
+                                             int& state) {
+        guid = {};
+        guid.bytes[15] = 1;
+        if (operation == hbn::script::ScriptAssetOperation::Preload) {
+            assetState = 2;
+        } else if (assetState == 0) {
+            assetState = 1;
+        }
+        state = assetState;
+        return true;
+    });
     service.setAudioPlayExCallback([](const hbn::script::ScriptAudioPlayExRequest& request) {
         return request.clip == "assets/demo.wav" ? std::uint32_t{42} : std::uint32_t{0};
     });
-    service.setAudioVoiceOpCallback([](std::uint32_t voice, std::uint32_t, float, float, float) {
-        return voice == 42;
-    });
-    service.setAudioBusGainCallback([](std::uint32_t bus, float gain) {
-        return bus == 2 && gain == 0.5F;
-    });
+    service.setAudioVoiceOpCallback(
+        [](std::uint32_t voice, std::uint32_t, float, float, float) { return voice == 42; });
+    service.setAudioBusGainCallback(
+        [](std::uint32_t bus, float gain) { return bus == 2 && gain == 0.5F; });
     service.setL10nCallback([](const hbn::script::ScriptL10nOperation operation,
                                const std::string_view input, std::string& output) {
         if (operation == hbn::script::ScriptL10nOperation::Locale) {

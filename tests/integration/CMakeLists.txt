@@ -174,7 +174,7 @@ set_tests_properties(hbn.cli.input.doctor_stub PROPERTIES
     LABELS "integration;cli;input"
     TIMEOUT 15)
 
-if(TARGET hobi_cli)
+if(TARGET hobi_cli AND TARGET insys AND TARGET insys_backend_glfw)
     add_test(NAME hbn.cli.input
         COMMAND "${CMAKE_COMMAND}"
             "-DCLI=$<TARGET_FILE:hobi_cli>"
@@ -185,16 +185,14 @@ if(TARGET hobi_cli)
         LABELS "integration;cli;input"
         TIMEOUT 120)
 
-    if(TARGET insys AND TARGET insys_backend_glfw)
-        add_test(NAME hbn.cli.input.replay
-            COMMAND "${CMAKE_COMMAND}"
-                "-DCLI=$<TARGET_FILE:hobi_cli>"
-                "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hbn_cli_input_replay"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_input_replay.cmake")
-        set_tests_properties(hbn.cli.input.replay PROPERTIES
-            LABELS "integration;cli;input"
-            TIMEOUT 120)
-    endif()
+    add_test(NAME hbn.cli.input.replay
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCLI=$<TARGET_FILE:hobi_cli>"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hbn_cli_input_replay"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_input_replay.cmake")
+    set_tests_properties(hbn.cli.input.replay PROPERTIES
+        LABELS "integration;cli;input"
+        TIMEOUT 120)
 endif()
 
 add_executable(hbn_app_window_smoke app_window_smoke.cpp)
@@ -1750,6 +1748,17 @@ add_executable(hbn_cli_package_game cli_package_game.cpp)
 hbn_set_engine_warnings(hbn_cli_package_game)
 hbn_set_runtime_library(hbn_cli_package_game)
 set_target_properties(hbn_cli_package_game PROPERTIES FOLDER "tests")
+
+if(TARGET hobi_cli AND EXISTS "${PROJECT_SOURCE_DIR}/examples/csharp-slice/hobi.project.json")
+    add_test(NAME hbn.demo.csharp_slice
+        COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:hobi_cli>"
+            "-DPROJECT=${PROJECT_SOURCE_DIR}/examples/csharp-slice"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/hbn_demo_csharp_slice"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/csharp_slice.cmake")
+    set_tests_properties(hbn.demo.csharp_slice PROPERTIES
+        LABELS "demo;cli" TIMEOUT 180)
+endif()
 
 if(TARGET hobi_cli AND TARGET hbn_packager AND TARGET hbn_cli_package_game)
     add_test(NAME hbn.cli.package_locale

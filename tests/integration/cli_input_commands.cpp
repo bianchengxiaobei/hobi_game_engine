@@ -67,6 +67,10 @@ bool checkError(const Response& response, std::string_view code, int exitCode) {
 } // namespace
 
 int main() {
+#if !defined(HBN_CLI_HAS_INSYS)
+    std::puts("cli input commands: skipped (insys unavailable)");
+    return 0;
+#endif
     {
         Options options;
         options.positionals = {"input", "actions"};

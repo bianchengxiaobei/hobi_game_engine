@@ -66,9 +66,9 @@
 | 场景 Ragdoll | 已接 SceneLoader/SceneWriter/Prefab/编辑器 | `src/scene/scene_loader.cpp`、`scene_writer.cpp` |
 | 物理接触 | `PhysicsContact` 有 point/normal/penetration/sensor，无冲量 | `include/hbn/physics/physics.hpp` |
 | 物理施力 | `addImpulse`/`addForce`/velocity 已支持 | `PhysicsWorld` |
-| 场景 metadata | 当前 v6 容器；SpringBone section 已用，Destructible section 预留 | `src/scene/scene_format.cpp` |
+| 场景 metadata | 当前 v6 容器；SpringBone/SoftBody/Destructible section 均已实现 | `src/scene/scene_format.cpp` |
 | 动态网格 | 由 `docs/45` 的 `DynamicMeshSink` 提供；v1 破坏可复用 | `docs/45` |
-| 破坏组件 | 当前无 `Destructible`/`FractureProvider` | 仓库搜索 |
+| 破坏组件 | `Destructible`/`DestructibleState`/`DamageEvent`/`FractureProvider` 已实现 | `include/hbn/scene/components.hpp`、`include/hbn/destruction/destruction.hpp` |
 | 动画停止 | `AnimationPlayer.playing=false` 仍会采样写 pose；角色死亡需移除组件 | `src/scene/animator.cpp` |
 
 `AnimationPlayer.playing=false` 不能阻止 Animator 写 joint；角色破坏必须通过
@@ -234,6 +234,9 @@ class FractureProvider {
 - 预碎片 provider 可返回 `meshAsset` 使用现有 MeshRenderer；运行时 provider
   返回 CPU 顶点/索引，由 `FractureMeshSink` 提交。
 - v1 用一个 mock provider 单测证明运行时替换路径。
+- `PrebakedFractureProvider` 通过 `AssetService::findByGuid` 查找 `Destructible.fracture`
+  对应 RawFile，并用 `FractureAssetCache` 解析/缓存；未注册/缺文件/坏 JSON 返回
+  provider 错误，不崩溃。测试 `hbn.destruction.prebaked...` 覆盖无资产服务回退。
 
 运行时碎块渲染不直接依赖 `hbn_render`；`hbn_destruction` 定义 POD 更新记录，
 `hbn_session` 适配到 `DynamicMeshSink`：
@@ -448,6 +451,7 @@ using FractureMeshSink = std::function<bool(const FractureMeshUpdate&,
 - `hbn.packager.secondary_assets`：`.hbnfracture` 合法资产、缺源 Mesh、空 hash、
   坏索引。
 - `hbn.destruction.bench_fracture`：32 chunk 生成中位耗时预算。
+- `hbn.destruction.prebaked`：`PrebakedFractureProvider` 缺资产服务/缺文件回退不崩溃。
 - 模块矩阵：`HBN_ENABLE_DESTRUCTION=OFF`、`hbn_min`。
 
 ### 12.2 渲染

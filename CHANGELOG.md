@@ -29,8 +29,9 @@ Keep a Changelog, and the project uses semantic versioning.
   transforms, bodies, colliders, and impulses. Destructible metadata now
   round-trips through Scene/Prefab/deferred/cell paths, `.hbnfracture` assets
   are validated by the packager, and a 32-chunk fracture benchmark is wired
-  into `secondary`. Destruction render goldens remain pending external
-  renderer recovery.
+  into `secondary`; `PrebakedFractureProvider` resolves and caches `.hbnfracture`
+  RawFiles by GUID. Destruction render goldens remain pending external renderer
+  recovery.
 - `hbn::log` supports multiple removable sinks, and
   `hbn::diagnostics::CvarRegistry` provides typed runtime CVars with
   validation, reset, and change listeners.

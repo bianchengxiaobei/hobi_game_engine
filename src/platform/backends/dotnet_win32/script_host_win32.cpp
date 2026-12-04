@@ -1447,7 +1447,8 @@ int animatorOpBridge(const std::uint64_t entity, const std::uint32_t operation, 
     if (!g_animatorOp) {
         return 0;
     }
-    if (operation > static_cast<std::uint32_t>(hbn::script::ScriptAnimatorOperation::SetBlendTreeEnabled)) {
+    if (operation >
+        static_cast<std::uint32_t>(hbn::script::ScriptAnimatorOperation::SetBlendTreeEnabled)) {
         return 0;
     }
     const std::string_view value = text != nullptr && textLength > 0
@@ -1662,8 +1663,8 @@ std::uint32_t audioPlayExBridge(const std::uint8_t* clip, const int length, cons
         return 0;
     }
     hbn::script::ScriptAudioPlayExRequest request;
-    request.clip = std::string_view(reinterpret_cast<const char*>(clip),
-                                    static_cast<std::size_t>(length));
+    request.clip =
+        std::string_view(reinterpret_cast<const char*>(clip), static_cast<std::size_t>(length));
     request.loop = loop != 0;
     request.spatial = spatial != 0;
     request.volume = volume;
@@ -1716,10 +1717,10 @@ int l10nOpBridge(const std::uint32_t operation, const std::uint8_t* text, const 
     if (!g_l10n) {
         return 0;
     }
-    const std::string_view input =
-        text != nullptr && length > 0
-            ? std::string_view(reinterpret_cast<const char*>(text), static_cast<std::size_t>(length))
-            : std::string_view{};
+    const std::string_view input = text != nullptr && length > 0
+                                       ? std::string_view(reinterpret_cast<const char*>(text),
+                                                          static_cast<std::size_t>(length))
+                                       : std::string_view{};
     std::string output;
     if (!g_l10n(static_cast<hbn::script::ScriptL10nOperation>(operation), input, output)) {
         return 0;
@@ -1737,10 +1738,10 @@ int sceneSaveBridge(const std::uint8_t* path, const int length) {
     if (!g_sceneSave) {
         return 0;
     }
-    const std::string_view value =
-        path != nullptr && length > 0
-            ? std::string_view(reinterpret_cast<const char*>(path), static_cast<std::size_t>(length))
-            : std::string_view{};
+    const std::string_view value = path != nullptr && length > 0
+                                       ? std::string_view(reinterpret_cast<const char*>(path),
+                                                          static_cast<std::size_t>(length))
+                                       : std::string_view{};
     return g_sceneSave(value) ? 1 : 0;
 }
 int uiSetTextBridge(const std::uint8_t* id, const int idLength, const std::uint8_t* text,
@@ -3160,9 +3161,7 @@ void setManagedAnimatorMorph(ScriptAnimatorMorphCallback callback) {
     g_animatorMorph = std::move(callback);
 }
 
-void setManagedAnimatorIK(ScriptAnimatorIKCallback callback) {
-    g_animatorIK = std::move(callback);
-}
+void setManagedAnimatorIK(ScriptAnimatorIKCallback callback) { g_animatorIK = std::move(callback); }
 
 void setManagedAudioPlayEx(ScriptAudioPlayExCallback callback) {
     g_audioPlayEx = std::move(callback);
